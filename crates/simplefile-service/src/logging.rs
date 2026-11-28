@@ -43,6 +43,27 @@ fn line(level: Level, message: &str) -> String {
     format!("simplefile-service {label}: {message}")
 }
 
+/// A line for the log that is neither a warning nor an error: who decodes
+/// video thumbnails, say. It is written whatever [`MAX_LEVEL`] is, so it is
+/// only for what happens a few times in the life of the service, never once
+/// a file.
+pub fn note(message: &str) {
+    #[cfg(test)]
+    NOTED.with(|noted| noted.borrow_mut().push(message.to_string()));
+    eprintln!("{}", line(Level::Info, message));
+}
+
+#[cfg(test)]
+thread_local! {
+    static NOTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The notes this thread has written since the last call, for tests.
+#[cfg(test)]
+pub(crate) fn take_noted() -> Vec<String> {
+    NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut()))
+}
+
 /// Installs the logger. Called once when the service starts; a second call
 /// changes nothing.
 pub fn install() {
@@ -77,6 +98,26 @@ mod tests {
         assert!(enabled(Level::Warn));
         assert!(!enabled(Level::Info));
         assert!(!enabled(Level::Debug));
+    }
+
+    #[test]
+    fn a_note_is_an_info_line_and_is_written_although_info_records_are_not() {
+        assert!(!LOGGER.enabled(&Metadata::builder().level(Level::Info).build()));
+        take_noted();
+
+        note("video thumbnails: the graphics card is decoding");
+
+        assert_eq!(
+            take_noted(),
+            ["video thumbnails: the graphics card is decoding"]
+        );
+        assert_eq!(
+            line(
+                Level::Info,
+                "video thumbnails: the graphics card is decoding"
+            ),
+            "simplefile-service info: video thumbnails: the graphics card is decoding"
+        );
     }
 
     #[test]

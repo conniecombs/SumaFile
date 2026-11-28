@@ -55,11 +55,12 @@ impl ClientProvider {
         self.tally.status()
     }
 
-    /// Count one decoded video thumbnail, and log when the decoder in use
-    /// has changed.
+    /// Count one decoded video thumbnail, and write a line to the log the
+    /// first time each kind of decode happens. The line is a note, not a
+    /// record: the logger keeps only warnings and errors.
     fn count(&self, decoder: VideoDecoder, reason: Option<SoftwareReason>) {
         if let Some(line) = self.tally.record(decoder, reason) {
-            log::info!("{line}");
+            crate::logging::note(&line);
         }
     }
 }
@@ -348,6 +349,26 @@ mod tests {
     /// A program that cannot be loaded must fail quietly: see
     /// `quiet_error_boxes`. The setting belongs to this process, and the
     /// programs it starts inherit it.
+    /// The service's logger keeps warnings and errors only. The line that
+    /// says who is decoding video thumbnails is neither, and it was sent as
+    /// an ordinary record: it never reached the log.
+    #[test]
+    fn the_first_decode_of_a_kind_is_written_to_the_log() {
+        let provider = ClientProvider::new(
+            ClientConfig::for_helper("no-such-program"),
+            ClientConfig::for_helper("no-such-video-program"),
+        );
+        crate::logging::take_noted();
+
+        provider.count(VideoDecoder::Software, Some(SoftwareReason::NoDevice));
+        provider.count(VideoDecoder::Software, Some(SoftwareReason::NoDevice));
+
+        assert_eq!(
+            crate::logging::take_noted(),
+            ["video thumbnails: the processor is decoding (no_device)"]
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn error_boxes_are_off_for_this_process_and_the_programs_it_starts() {

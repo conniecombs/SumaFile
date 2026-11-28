@@ -180,7 +180,9 @@ icon. The service turns Windows' error boxes off for itself and the programs it 
 missing system file shows nothing.
 
 **What reaches the app.** The service counts thumbnails decoded by the graphics card and by the processor since it
-started, keeps the last reason, logs the first use of each decoder and every change, and offers all of it through a
+started, keeps the last reason, writes a line to the log the first time each kind of decode happens (the graphics
+card, and the processor for each reason; not every change, which in a folder of mixed videos is every file), and
+offers all of it through a
 small request, `get_media_status`. A thumbnail that comes from the disk cache is not decoded, so it is not counted.
 
 ### 4. In the app

@@ -515,7 +515,9 @@ preview pane), and do not wait for foreground work.
 **The counts.** The provider counts each decode by who made it and keeps the last reason for a
 processor decode (`media_status.rs`). `get_media_status` answers from those counts without asking
 the video process. A thumbnail that comes from the cache was not decoded and is not counted. The
-log gets a line at the first decode and whenever the decoder in use changes.
+log gets a line the first time each kind of decode happens: the graphics card, and the processor
+for each reason. It is written as a note (`logging::note`): the service's logger keeps only
+warnings and errors.
 
 **In the app.** `FileListThumbnailHost` asks the service for a video's thumbnail with the position
 of its frame, then Windows' own thumbnail. Local videos load two at a time; videos on a network

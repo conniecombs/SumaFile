@@ -52,7 +52,24 @@ pub fn reason_word(reason: SoftwareReason) -> &'static str {
 #[derive(Default)]
 struct Counted {
     status: VideoStatus,
-    last_decoder: Option<VideoDecoder>,
+    /// The kinds of decode that have had their line in the log, by
+    /// [`kind_of`].
+    logged: [bool; KINDS],
+}
+
+/// The graphics card, the processor for each of its four reasons, and the
+/// processor without one.
+const KINDS: usize = 6;
+
+fn kind_of(decoder: VideoDecoder, reason: Option<SoftwareReason>) -> usize {
+    match (decoder, reason) {
+        (VideoDecoder::Hardware, _) => 0,
+        (VideoDecoder::Software, Some(SoftwareReason::TurnedOff)) => 1,
+        (VideoDecoder::Software, Some(SoftwareReason::NoDevice)) => 2,
+        (VideoDecoder::Software, Some(SoftwareReason::NoHardwareDecoder)) => 3,
+        (VideoDecoder::Software, Some(SoftwareReason::HardwareFailed)) => 4,
+        (VideoDecoder::Software, None) => 5,
+    }
 }
 
 /// Counts the video thumbnails decoded since the service started.
@@ -69,15 +86,16 @@ impl VideoTally {
                     software: 0,
                     last_software_reason: None,
                 },
-                last_decoder: None,
+                logged: [false; KINDS],
             }),
         }
     }
 
-    /// Count one decode. The answer is a line for the log when this is the
-    /// first decode, or the decoder is not the one that made the last: so
-    /// the log shows when the graphics card is in use and when it stops
-    /// being, without a line for every thumbnail.
+    /// Count one decode. The answer is a line for the log the first time
+    /// each kind of decode happens: the graphics card, and the processor for
+    /// each reason. So the log shows whether the graphics card was ever in
+    /// use and each reason it was not, in six lines at most: in a folder of
+    /// mixed videos the decoder changes from file to file.
     pub(crate) fn record(
         &self,
         decoder: VideoDecoder,
@@ -91,9 +109,8 @@ impl VideoTally {
                 counted.status.last_software_reason = reason;
             }
         }
-        let changed = counted.last_decoder != Some(decoder);
-        counted.last_decoder = Some(decoder);
-        changed.then(|| match (decoder, reason) {
+        let first = !std::mem::replace(&mut counted.logged[kind_of(decoder, reason)], true);
+        first.then(|| match (decoder, reason) {
             (VideoDecoder::Hardware, _) => {
                 "video thumbnails: the graphics card is decoding".to_string()
             }
@@ -152,19 +169,25 @@ mod tests {
         );
     }
 
+    /// The log gets a line the first time each kind of decode happens: the
+    /// graphics card, and the processor for each reason. In a folder of
+    /// mixed videos the decoder changes from file to file, and a line for
+    /// every change would be a line for every thumbnail.
     #[test]
-    fn the_first_use_of_each_decoder_and_each_change_are_logged_once() {
+    fn each_kind_of_decode_is_logged_the_first_time_only() {
         let tally = VideoTally::new();
         let hardware = || tally.record(VideoDecoder::Hardware, None);
-        let software =
-            || tally.record(VideoDecoder::Software, Some(SoftwareReason::HardwareFailed));
+        let software = |reason| tally.record(VideoDecoder::Software, Some(reason));
 
-        assert!(hardware().is_some(), "the first decode");
-        assert_eq!(hardware(), None, "the same again says nothing");
-        let changed = software().expect("a change is logged");
-        assert!(changed.contains("processor") && changed.contains("hardware_failed"));
-        assert_eq!(software(), None);
         assert!(hardware().is_some_and(|line| line.contains("graphics card")));
+        assert_eq!(hardware(), None, "the same again says nothing");
+        let failed = software(SoftwareReason::HardwareFailed).expect("a new kind is logged");
+        assert!(failed.contains("processor") && failed.contains("hardware_failed"));
+        assert_eq!(software(SoftwareReason::HardwareFailed), None);
+        assert_eq!(hardware(), None, "back to a kind already logged");
+        assert!(software(SoftwareReason::NoHardwareDecoder)
+            .is_some_and(|line| line.contains("no_hardware_decoder")));
+        assert_eq!(software(SoftwareReason::HardwareFailed), None);
     }
 
     #[test]
