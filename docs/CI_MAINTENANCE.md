@@ -51,6 +51,64 @@ A compiler or API error, a failing test, a security advisory without a
 bounded patch and a version mismatch are real failures. The automation below
 does not suppress them or weaken a check to make a build green.
 
+## Nightly builds
+
+`nightly.yml` publishes the installers of the development branch
+(`WorkingBranch`) as one prerelease, tagged `nightly`. Every build replaces
+its three files, which keep their names, so the links in the README's Install
+table never change:
+
+| File | Link |
+| --- | --- |
+| `SumaFile_nightly_x64-winui-setup.exe` | `releases/download/nightly/SumaFile_nightly_x64-winui-setup.exe` |
+| `SumaFile_nightly_x64-winui.msi` | `releases/download/nightly/SumaFile_nightly_x64-winui.msi` |
+| `SumaFile_nightly_x64-winui-portable.zip` | `releases/download/nightly/SumaFile_nightly_x64-winui-portable.zip` |
+
+It runs at 05:17 UTC each day, and from Actions -> Nightly -> Run workflow,
+where another branch can be named and a build can be forced. A schedule runs
+only from the default branch, so the workflow file lives on `main` and checks
+the development branch out. GitHub turns the schedules of a public repository
+off after 60 days without activity in it; Actions -> Nightly -> Enable
+workflow turns this one on again.
+
+| Job | What it does |
+| --- | --- |
+| Plan the nightly | Reads the branch's commit and version. When the `nightly` tag is already at that commit, the branch has not changed and nothing else runs |
+| CI passed for this commit | The gate. Takes a CI run of exactly this commit that was started by hand or by a nightly (those include the installer verification) and passed. With none, it starts CI on the branch and waits for it. A failed run stops the nightly: that commit is not published |
+| Build the installers | Checks the commit out, writes the nightly version into it with the branch's own `scripts/release-version.mjs` (nothing is committed) and runs `scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller`, with the script's start-up, file-operation and MSI smokes |
+| Publish the Nightly prerelease | Renames the three files, uploads them over the old ones, moves the `nightly` tag to the commit and rewrites the release page. Then it reads the release back and fails unless it is a prerelease, is not the latest release, holds exactly the three files and is tagged at the commit |
+
+The rules are in `scripts/lib/nightly.mjs` and its tests; the commands the
+jobs run are in `scripts/nightly.mjs`.
+
+- **The branch says how it is tested.** The gate is the branch's own `ci.yml`,
+  not a copy of its steps here, so a test or a set-up step added on the branch
+  is part of the gate at once. A commit whose CI failed is tried again only
+  after a new commit, or after a CI run of that commit passes: start one from
+  Actions -> CI -> Run workflow, then run the nightly.
+- **Whose code runs where.** Plan, gate and publish run the tools of the commit
+  the workflow itself is at. Only the build job runs the development branch's
+  code, and its token can read the repository and nothing else. The gate may
+  start workflows; only publish may write.
+- **The version.** `<numbers>-nightly.<YYYYMMDD>.g<commit>`, for example
+  `1.2.0-nightly.20261128.gaf2dde9`. The numbers are the branch's while no
+  stable release has them, and one patch above the latest stable release once
+  one has: the app offers a stable release to a nightly with the same
+  numbers, and would otherwise offer a nightly the release it already
+  contains.
+- **Never an update.** The release is marked as a prerelease on every publish,
+  so it is never "the latest release" that the in-app updater reads. It holds
+  no `latest-winui.json` and no signature, and the build is not given the
+  updater's private key. The public key is compiled in, so a nightly can
+  verify and install a stable release.
+- **MSI.** A nightly and the stable release with the same numbers have the
+  same MSI version: uninstall the nightly MSI before installing that stable
+  MSI. The setup and the portable ZIP need no such step.
+
+To stop the nightlies, disable the workflow (Actions -> Nightly -> Disable
+workflow). To take the build away as well, delete the `nightly` release and
+its tag; the next nightly makes both again.
+
 ## Update coverage and reproducibility
 
 Dependabot opens weekly update pull requests for Cargo, npm, GitHub Actions

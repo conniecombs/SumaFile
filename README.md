@@ -78,8 +78,23 @@ is in the [roadmap](docs/ROADMAP.md).
 
 ## Install
 
-Download the latest Windows release from
-[GitHub Releases](https://github.com/conniecombs/SumaFile/releases).
+| Channel | Build | Download |
+| --- | --- | --- |
+| **Stable** | [![Stable release](https://img.shields.io/github/v/release/conniecombs/SumaFile?label=stable)](https://github.com/conniecombs/SumaFile/releases/latest) | [Latest release](https://github.com/conniecombs/SumaFile/releases/latest) |
+| **Nightly** | [![Nightly](https://github.com/conniecombs/SumaFile/actions/workflows/nightly.yml/badge.svg)](https://github.com/conniecombs/SumaFile/releases/tag/nightly) | [Setup](https://github.com/conniecombs/SumaFile/releases/download/nightly/SumaFile_nightly_x64-winui-setup.exe) · [MSI](https://github.com/conniecombs/SumaFile/releases/download/nightly/SumaFile_nightly_x64-winui.msi) · [Portable ZIP](https://github.com/conniecombs/SumaFile/releases/download/nightly/SumaFile_nightly_x64-winui-portable.zip) |
+
+The stable channel is the versioned release, and the one the in-app updater
+follows. A nightly is built from the development branch (`WorkingBranch`) on
+each night that branch changed, and only when its tests and installer smokes
+passed. It is a development build that nobody has tried by hand: use it to see
+what is coming, not for files you cannot afford to lose. The three nightly
+links always give the newest build; its version and commit are on the
+[Nightly page](https://github.com/conniecombs/SumaFile/releases/tag/nightly).
+A nightly does not update itself. It offers the stable release once that is
+newer. Uninstall a nightly MSI before installing the stable MSI with the same
+version number; the setup and the portable ZIP need no such step.
+
+A release holds these files:
 
 | Artifact | Recommended use |
 | --- | --- |
