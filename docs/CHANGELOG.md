@@ -676,6 +676,18 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   free "name (n)" each exist once, in the transfer crate. Row decoration keys
   and thumbnail cache keys share one path rule.
 
+### CI, releases and maintenance
+
+- **Nightly builds.** A new workflow builds the development branch
+  (`WorkingBranch`) on each night it changed, after that commit passed the
+  branch's CI with the installer verification, and publishes the setup, the
+  MSI and the portable ZIP as one prerelease tagged `nightly`. Its files are
+  replaced every night and keep their names, and the README's Install section
+  links to them beside the stable release. A nightly shows a version such as
+  `1.2.0-nightly.20261128.gaf2dde9`, does not update itself, is never offered
+  by the updater, and offers the stable release once that is newer. See
+  [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
+
 ---
 
 ## [1.1.5] - 2026-11-22
