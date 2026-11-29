@@ -1348,12 +1348,18 @@ pub(crate) fn copy_file_with_progress_versioned(
     // record. One written straight to its final name keeps a record of its
     // own, which carries the mark that says the file was completed.
     let mut lease = Some(if use_inplace {
+        // A file with a record of its own: its folder goes into the pass's
+        // list here, as `FolderRecords::begin` does for the others.
+        if let Some(folder) = staged_path.parent() {
+            ctx.records.enter(folder);
+        }
         crate::transfer_journal::StagingLease::begin_for_move(
             &src.to_string_lossy(),
             dst,
             &staged_path,
             moving.then_some(file_len),
         )?
+        .in_list(ctx.records.list())
     } else {
         ctx.records.begin(
             &src.to_string_lossy(),
@@ -1596,13 +1602,16 @@ pub(crate) fn copy_symlink_with_progress(
             "Refusing an unowned temporary symlink destination",
         ));
     }
+    if let Some(folder) = staged_path.parent() {
+        ctx.records.enter(folder);
+    }
     recreate_symlink(src_path, &staged_path)?;
     let mut lease = match crate::transfer_journal::StagingLease::record_created(
         &src_path.to_string_lossy(),
         dst_path,
         &staged_path,
     ) {
-        Ok(lease) => lease,
+        Ok(lease) => lease.in_list(ctx.records.list()),
         Err(error) => {
             // Without a record nothing would ever claim the link just
             // created: recovery acts on recorded files only.
@@ -1718,7 +1727,7 @@ pub(crate) fn move_by_rename(
                 if ctx.progress.check_cancelled().is_err() {
                     return Some(Err(Failure::cancelled()));
                 }
-                match swap_source_into_place(source, &dst) {
+                match swap_source_into_place(source, &dst, ctx.records) {
                     Ok(Swapped::Yes) => return Some(Ok(renamed_outcome(&dst))),
                     // The existing file is back under its name; the item is
                     // copied over it instead.
@@ -1772,11 +1781,27 @@ enum Swapped {
     OtherVolume,
 }
 
-fn swap_source_into_place(source: &Path, dst: &Path) -> Result<Swapped, Failure> {
+fn swap_source_into_place(
+    source: &Path,
+    dst: &Path,
+    records: &crate::transfer_journal::FolderRecords,
+) -> Result<Swapped, Failure> {
     use crate::transfer_journal::SwapRecord;
     use simplefile_core::path_conflict::rename_exclusive;
 
     let backup = crate::transfer_staging::unique_backup_path(dst).map_err(Failure::from)?;
+    // The swap keeps a record of its own in the destination's folder, and
+    // can leave the existing file under its backup name there.
+    if let Some(folder) = dst.parent() {
+        records.enter(folder);
+    }
+    // Where the swap ends with its record still on disk, for recovery to
+    // finish: the pass's list stays, so the next start does it.
+    let left_for_recovery = || {
+        if let Some(list) = records.list() {
+            list.left_behind();
+        }
+    };
     let record = match SwapRecord::begin(source, dst, &backup) {
         Ok(record) => Some(record),
         // A record that cannot be written does not stop the Replace: the
@@ -1844,11 +1869,14 @@ fn swap_source_into_place(source: &Path, dst: &Path) -> Result<Swapped, Failure>
                 )
             }),
             // The record stays: recovery puts the original back.
-            Err(restore) => Err(Failure::from(format!(
+            Err(restore) => Err({
+                left_for_recovery();
+                Failure::from(format!(
                 "Finalize destination [{}]: {error}; original remains [{}], restore failed: {restore}",
                 dst.display(),
                 backup.display()
-            ))),
+            ))
+            }),
         };
     }
     // Promotion already committed: never replay it just because backup cleanup failed.
@@ -1858,10 +1886,13 @@ fn swap_source_into_place(source: &Path, dst: &Path) -> Result<Swapped, Failure>
             Ok(Swapped::Yes)
         }
         // The record stays: recovery removes the backup.
-        Err(error) => Err(Failure::from(format!(
-            "Transferred, but backup remains [{}]: {error}",
-            backup.display()
-        ))),
+        Err(error) => Err({
+            left_for_recovery();
+            Failure::from(format!(
+                "Transferred, but backup remains [{}]: {error}",
+                backup.display()
+            ))
+        }),
     }
 }
 

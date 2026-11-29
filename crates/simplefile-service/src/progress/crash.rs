@@ -45,6 +45,27 @@ const SCENARIO: &str = "SUMAFILE_CRASH_SCENARIO";
 const OTHER_VOLUME: &str = "SUMAFILE_CRASH_OTHER_VOLUME";
 /// How often a sweep is repeated.
 const SWEEPS: &str = "SUMAFILE_CRASH_SWEEPS";
+/// Where a child keeps the lists of the folders its transfers write into.
+/// The file service keeps them in its app-data folder; a child is given a
+/// folder in its root, so that the list's own steps have crash points too.
+const LISTS: &str = "SUMAFILE_CRASH_LISTS";
+const LIST: &str = ".open";
+
+/// Where the children of a scenario under `root` keep their lists.
+fn lists_of(root: &Path) -> PathBuf {
+    root.join("lists")
+}
+
+/// The lists left under `root`.
+fn lists_left(root: &Path) -> Vec<PathBuf> {
+    fs::read_dir(lists_of(root))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.to_string_lossy().ends_with(LIST))
+        .collect()
+}
 /// A child that has not ended by now is given up.
 const CHILD_LIMIT: Duration = Duration::from_secs(60);
 /// No scenario has this many crash points; a sweep that gets here never ends.
@@ -539,6 +560,9 @@ fn crash_child() {
     if let Some(volume) = std::env::var_os(OTHER_VOLUME) {
         declare_other_volume(Path::new(&volume));
     }
+    if let Some(lists) = std::env::var_os(LISTS) {
+        sumafile_transfer::open_list::use_directory(Some(PathBuf::from(lists)));
+    }
     let fixture = (scenario(&name.to_string_lossy()).describe)(&root);
     run(&fixture).expect("a transfer that is not stopped ends without an error");
 }
@@ -566,6 +590,7 @@ fn run_child(scenario: &Scenario, root: &Path, fixture: &Fixture, at: u64) -> En
         .env(crash::ROOT, root)
         .env(crash::AT, at.to_string())
         .env(crash::LOG, &log)
+        .env(LISTS, lists_of(root))
         .stdout(Stdio::null())
         .stderr(fs::File::create(&errors).unwrap());
     if let Some(volume) = &fixture.other_volume {
@@ -1162,7 +1187,9 @@ fn a_moved_file_is_flushed_twice_and_a_copied_file_once() {
         let flushes = log
             .iter()
             .filter(|entry| {
-                entry.op == Op::Flush && !entry.path.to_string_lossy().ends_with(RECORD)
+                entry.op == Op::Flush
+                    && entry.path.starts_with(&fixture.destination)
+                    && !entry.path.to_string_lossy().ends_with(RECORD)
             })
             .count();
         let _ = fs::remove_dir_all(root);
@@ -1226,4 +1253,57 @@ fn a_replace_without_a_record_leaves_no_backup_name_at_any_point() {
         .collect();
     assert!(backups.is_empty(), "a backup name was used: {backups:?}");
     let _ = fs::remove_dir_all(root);
+}
+
+/// While a transfer runs it keeps a list of the folders it writes into, and
+/// deletes the list when it ends. A list that is still there names the
+/// folders of a transfer that did not end, which is where recovery at start
+/// looks.
+#[test]
+fn a_finished_transfer_leaves_no_list_and_a_stopped_one_leaves_it() {
+    use sumafile_transfer::ops::Op;
+    let name = "one_small_file_copied_into_an_empty_folder";
+
+    let (root, fixture, log) = uninterrupted(name);
+    assert_eq!(
+        lists_left(&root),
+        Vec::<PathBuf>::new(),
+        "after the whole copy"
+    );
+    // It was kept while the copy ran, from before anything was created at
+    // the destination.
+    let listed = log
+        .iter()
+        .position(|entry| entry.op == Op::Open && entry.path.to_string_lossy().ends_with(LIST))
+        .expect("the copy kept a list");
+    let created = log
+        .iter()
+        .position(|entry| entry.path.starts_with(&fixture.destination))
+        .expect("the copy created something at the destination");
+    assert!(listed < created, "{log:?}");
+    let _ = fs::remove_dir_all(root);
+
+    // Stopped at each of its steps after the list's first line is on disk
+    // (create, write, flush): the list is there and names the destination
+    // once the copy has reached that folder.
+    let scenario = scenario(name);
+    for at in 4..=10 {
+        let root = test_root(&format!("crash_list_{at}"));
+        let fixture = (scenario.describe)(&root);
+        build(&fixture);
+        let Ended::Stopped(log) = run_child(scenario, &root, &fixture, at) else {
+            panic!("the copy has more than {at} crash points");
+        };
+        let lists = lists_left(&root);
+        assert_eq!(lists.len(), 1, "stopped at {at}: {lists:?}");
+        let reached = log[..log.len() - 1]
+            .iter()
+            .any(|entry| entry.path.starts_with(&fixture.destination));
+        if reached {
+            let text = fs::read_to_string(&lists[0]).unwrap();
+            let folder = serde_json::to_string(&fixture.destination.to_string_lossy()).unwrap();
+            assert!(text.contains(&folder), "stopped at {at}: {text}");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
 }

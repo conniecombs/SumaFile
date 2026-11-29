@@ -142,6 +142,14 @@ pub mod crash {
     }
 
     static ARMED: Mutex<Option<Armed>> = Mutex::new(None);
+
+    /// The crash points are one for the process: the tests of this crate
+    /// that arm them take turns.
+    #[cfg(test)]
+    pub(crate) fn one_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
     static FROM_ENVIRONMENT: Once = Once::new();
 
     fn armed() -> std::sync::MutexGuard<'static, Option<Armed>> {
@@ -453,9 +461,6 @@ mod tests {
         assert_eq!(counter.counts().total(), 0);
     }
 
-    /// The crash points are one for the process, so the tests that arm them
-    /// take turns.
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static FIRED: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 
     fn note(number: u64) {
@@ -468,7 +473,7 @@ mod tests {
         name: &str,
         at: Option<u64>,
     ) -> (std::sync::MutexGuard<'static, ()>, PathBuf, PathBuf) {
-        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let turn = crash::one_test_at_a_time();
         let root = folder(name);
         std::fs::create_dir_all(&root).unwrap();
         let log = root.join("crash.log");

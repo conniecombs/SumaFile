@@ -288,6 +288,47 @@ pub(crate) fn transfer_items_with_tuning_blocking(
     )
 }
 
+/// The list of the folders a pass writes into, for as long as the pass runs.
+///
+/// A list that is still there when SumaFile next starts names the folders
+/// of a transfer that did not end, which recovery at start then cleans up
+/// (`sumafile_transfer::open_list`). The records of the pass find the list
+/// by the task's ID. Kept only where the process named a folder for lists:
+/// the file service does when it starts.
+struct ListedPass {
+    task: String,
+}
+
+impl ListedPass {
+    fn begin(operation_type: &str, request: &Request, destination: &str, task: &str) -> Self {
+        use sumafile_transfer::open_list::{self, Origin, TaskKind};
+        let kind = if operation_type == "move" {
+            TaskKind::Move
+        } else {
+            TaskKind::Copy
+        };
+        let origin = match request {
+            Request::Selection { sources, .. } => Origin::of_selection(sources),
+            Request::Items(items) => Origin::of_items(
+                &items
+                    .iter()
+                    .map(|item| (item.source.clone(), item.destination.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+        };
+        open_list::start(task, kind, Path::new(destination), &origin);
+        Self {
+            task: task.to_string(),
+        }
+    }
+}
+
+impl Drop for ListedPass {
+    fn drop(&mut self) {
+        sumafile_transfer::open_list::finish(&self.task);
+    }
+}
+
 enum Request {
     Selection {
         sources: Vec<String>,
@@ -547,6 +588,9 @@ fn transfer_with_policy_blocking(
     let request = request.normalized();
     let destination = collapse_separators(&destination);
     let requested_sources = request.requested_sources();
+    // From here to the end of the pass, whichever way it ends, the pass
+    // keeps a list of the folders it writes into; see `ListedPass`.
+    let _listed = ListedPass::begin(operation_type, &request, &destination, &operation_id);
     let total_bytes = Arc::new(AtomicU64::new(0));
     let total_files = Arc::new(AtomicU64::new(0));
     let completed_files = Arc::new(AtomicU64::new(0));

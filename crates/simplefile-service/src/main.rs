@@ -15,6 +15,14 @@ async fn run() -> Result<(), String> {
     // Only registers a provider; the media process starts when a thumbnail
     // or a preview first needs it.
     simplefile_service::media_provider::install();
+    // Transfers keep, while they run, a list of the folders they write into;
+    // one left by a transfer that did not end is what recovery at start
+    // goes by. Without an app-data folder no lists are kept.
+    sumafile_transfer::open_list::use_directory(
+        simplefile_core::settings_store::app_data_dir()
+            .ok()
+            .map(|folder| folder.join("transfers")),
+    );
     let args = Args::parse(std::env::args().skip(1))?;
     let pipe = pipe_path(&args.pipe_name);
     eprintln!(

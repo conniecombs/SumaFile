@@ -53,6 +53,9 @@ pub struct StagingLease {
     /// Set by `finish` and by an `abort` that cleaned up. A lease that ends
     /// any other way leaves its record for recovery.
     settled: bool,
+    /// The list of the folders the lease's transfer writes into, which is
+    /// told when the lease ends with something left behind.
+    list: Option<Arc<crate::open_list::OpenList>>,
 }
 
 /// Where a lease's record is kept.
@@ -247,6 +250,7 @@ impl StagingLease {
             staged_file,
             home: Home::Own { path, file },
             settled: false,
+            list: None,
         };
         if let Err(error) = lease.persist() {
             // Nothing was recorded, so nothing must be left behind: an empty
@@ -269,6 +273,15 @@ impl StagingLease {
             return Err(error);
         }
         Ok(lease)
+    }
+
+    /// Names the list of the folders this lease's transfer writes into. A
+    /// lease that ends with its file or its record left behind says so to
+    /// the list, which then stays for the next start to recover the folder.
+    /// The leases of [`FolderRecords::begin`] have their list already.
+    pub fn in_list(mut self, list: Option<Arc<crate::open_list::OpenList>>) -> Self {
+        self.list = list;
+        self
     }
 
     /// The open staging handle, once. Later calls return `None` so retries
@@ -384,6 +397,9 @@ impl Drop for StagingLease {
         if self.settled {
             return;
         }
+        if let Some(list) = &self.list {
+            list.left_behind();
+        }
         // The file's own record simply stays on disk. A line of the folder
         // record is remembered, so that the record is kept when the pass ends
         // and a later try of the same file can take the partial over.
@@ -451,6 +467,9 @@ pub struct FolderRecords {
     keep_open: usize,
     open: Mutex<OpenRecords>,
     unsettled: Arc<Unsettled>,
+    /// The list of the folders the pass's transfer writes into, when it
+    /// keeps one.
+    list: Option<Arc<crate::open_list::OpenList>>,
 }
 
 #[derive(Default)]
@@ -489,8 +508,33 @@ const ROTATE_BYTES: u64 = 256 * 1024;
 const OPEN_FOLDER_RECORDS: usize = 64;
 
 impl FolderRecords {
+    /// The records of a pass of the running task `operation_id`, with the
+    /// list that task keeps, when it keeps one.
     pub fn new(operation_id: &str) -> Self {
-        Self::with_limits(operation_id, ROTATE_BYTES, OPEN_FOLDER_RECORDS)
+        Self::listed(operation_id, crate::open_list::of(operation_id))
+    }
+
+    /// The records of a pass that writes the folders it enters into `list`.
+    pub fn listed(operation_id: &str, list: Option<Arc<crate::open_list::OpenList>>) -> Self {
+        Self {
+            list,
+            ..Self::with_limits(operation_id, ROTATE_BYTES, OPEN_FOLDER_RECORDS)
+        }
+    }
+
+    /// The list of the folders this pass's transfer writes into.
+    pub fn list(&self) -> Option<Arc<crate::open_list::OpenList>> {
+        self.list.clone()
+    }
+
+    /// Says that the pass is about to create something in `folder`, for a
+    /// file that keeps a record of its own (one written directly, a link, a
+    /// file a same-drive Replace moves aside). [`Self::begin`] says it for
+    /// its own files.
+    pub fn enter(&self, folder: &Path) {
+        if let Some(list) = &self.list {
+            list.enter(folder);
+        }
     }
 
     fn with_limits(operation_id: &str, rotate_at: u64, keep_open: usize) -> Self {
@@ -500,6 +544,7 @@ impl FolderRecords {
             keep_open,
             open: Mutex::new(OpenRecords::default()),
             unsettled: Arc::new(Unsettled::default()),
+            list: None,
         }
     }
 
@@ -520,6 +565,9 @@ impl FolderRecords {
         let directory = staged
             .parent()
             .ok_or_else(|| "Cannot get destination directory".to_string())?;
+        // Before the partial file exists: a stop right after it is created
+        // leaves a file no record names, and the list is what finds it.
+        self.enter(directory);
         let create = || open_staged(staged, false, true);
         let stage = match create() {
             Ok(file) => file,
@@ -580,6 +628,7 @@ impl FolderRecords {
                     unsettled: self.unsettled.clone(),
                 },
                 settled: false,
+                list: self.list.clone(),
             }),
             Err(error) => {
                 drop(stage);
@@ -1519,6 +1568,110 @@ mod tests {
         lease.finish().unwrap();
         assert!(!record.exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn list_in(root: &Path, task: &str) -> Arc<crate::open_list::OpenList> {
+        crate::open_list::OpenList::begin(
+            &root.join("lists"),
+            task,
+            crate::open_list::TaskKind::Copy,
+            root,
+            &crate::open_list::Origin::default(),
+        )
+        .unwrap()
+    }
+
+    /// A stop between creating a partial file and writing its line leaves a
+    /// file that no record names. Recovery at start finds it only when its
+    /// folder is in the list by then.
+    #[test]
+    fn a_folder_is_in_the_list_before_its_first_partial_file_exists() {
+        use crate::ops::{crash, Op};
+        let _turn = crash::one_test_at_a_time();
+        let root = root();
+        let folder = root.join("dest");
+        fs::create_dir(&folder).unwrap();
+        let destination = folder.join("a.txt");
+        let stage = crate::staging::staging_path_for(&destination, "listed").unwrap();
+        let log = root.join("crash.log");
+        let list = list_in(&root, "listed");
+        let records = FolderRecords::listed("listed", Some(list.clone()));
+        crash::arm(&root, None, &log);
+
+        let mut lease = records.begin("source", &destination, &stage, None).unwrap();
+
+        crash::disarm();
+        let entries = crash::read_log(&log).unwrap();
+        let listed = entries
+            .iter()
+            .position(|entry| entry.op == Op::Write && entry.path == list.path())
+            .expect("the folder's line was written");
+        let created = entries
+            .iter()
+            .position(|entry| entry.op == Op::Open && entry.path == stage)
+            .expect("the partial file was created");
+        assert!(listed < created, "{entries:?}");
+        assert!(fs::read_to_string(list.path())
+            .unwrap()
+            .contains(&serde_json::to_string(&folder.to_string_lossy()).unwrap()));
+        drop(lease.take_staged_file());
+        lease.abort().unwrap();
+        drop(records);
+        list.end();
+        assert!(!list.path().exists(), "nothing was left: the list goes");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A lease that ends without having published or removed its file leaves
+    /// the file and its record for recovery: the list stays, so the next
+    /// start knows where to look.
+    #[test]
+    fn a_lease_that_could_not_clean_up_keeps_the_list() {
+        let root = root();
+        let destination = root.join("a.txt");
+        let stage = crate::staging::staging_path_for(&destination, "kept").unwrap();
+        let list = list_in(&root, "kept");
+        let records = FolderRecords::listed("kept", Some(list.clone()));
+
+        let lease = records.begin("source", &destination, &stage, None).unwrap();
+        drop(lease);
+        drop(records);
+        list.end();
+
+        assert!(list.path().exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The same for a file that keeps a record of its own (written directly,
+    /// a link, a same-drive swap): its folder is entered by hand and its
+    /// lease is told the list.
+    #[test]
+    fn a_file_with_its_own_record_that_is_left_keeps_the_list() {
+        let root = root();
+        let destination = root.join("direct.txt");
+        let list = list_in(&root, "own");
+        let records = FolderRecords::listed("own", Some(list.clone()));
+
+        records.enter(&root);
+        let lease = StagingLease::begin_for_move("source", &destination, &destination, None)
+            .unwrap()
+            .in_list(records.list());
+        drop(lease);
+        list.end();
+
+        assert!(list.path().exists());
+        assert!(fs::read_to_string(list.path())
+            .unwrap()
+            .contains(&serde_json::to_string(&root.to_string_lossy()).unwrap()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The passes of a transfer find their task's list by its ID.
+    #[test]
+    fn records_made_for_a_task_without_a_list_keep_none() {
+        let records = FolderRecords::new("no-such-running-task");
+
+        assert!(records.list().is_none());
     }
 
     #[test]
