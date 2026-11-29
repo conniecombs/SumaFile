@@ -304,6 +304,7 @@ public sealed partial class MainWindow : Window
 
     private async Task RunDeferredStartupNavigationAsync(ExplorerWorkspace workspace, CancellationTokenSource cts)
     {
+        var cancelled = false;
         try
         {
             var cancellationToken = cts.Token;
@@ -314,6 +315,8 @@ public sealed partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
+            // The window is closing, or the session is being replaced.
+            cancelled = true;
         }
         catch (Exception exception)
         {
@@ -330,6 +333,60 @@ public sealed partial class MainWindow : Window
             }
 
             cts.Dispose();
+        }
+
+        // The first folder is shown (or could not be): start-up is over, and nothing waits on this.
+        if (!cancelled)
+        {
+            await ReportInterruptedTransfersAsync(workspace).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Asks the file service to clean up what a transfer that was cut short (by a crash, a kill or a power
+    /// cut) left in its destination folders, and says in the message bar what it did. Nothing is shown when
+    /// there was nothing to do. The service does the work once in its life, so a second window says nothing.
+    /// </summary>
+    private async Task ReportInterruptedTransfersAsync(ExplorerWorkspace workspace)
+    {
+        try
+        {
+            var fileOps = workspace.FileOps;
+            if (fileOps is null)
+            {
+                return;
+            }
+
+            // Off the UI thread: the service may be waking a drive.
+            var result = await Task.Run(() => fileOps.RecoverInterruptedTransfersAsync(CancellationToken.None))
+                .ConfigureAwait(false);
+            var text = InterruptedTransfersText.Message(result);
+            if (text is null)
+            {
+                return;
+            }
+
+            var severity = InterruptedTransfersText.KeptSomething(result)
+                ? InfoBarSeverity.Warning
+                : InfoBarSeverity.Informational;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ReferenceEquals(_workspace, workspace))
+                {
+                    ShowMessage("Transfers", text, severity);
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            // A file service that cannot be asked: it is asked again at the next start.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ReferenceEquals(_workspace, workspace))
+                {
+                    SetStatusText(exception.Message);
+                }
+            });
         }
     }
 

@@ -131,6 +131,12 @@ public sealed partial class MainWindow
 
             if (baseline) return true;
 
+            // What a copy that was cut short left is cleaned up when the app asks, as it does after a start,
+            // and the message bar says so. First of all: the file service does this once in its life, and no
+            // scenario has transferred anything yet.
+            await CheckpointAsync("interrupted-transfer");
+            await SmokeInterruptedTransferAsync(workspace, root, results);
+
             await CheckpointAsync("typing-and-columns");
             await SmokeTypingAndColumnsAsync(results, root);
 

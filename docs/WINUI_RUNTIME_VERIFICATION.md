@@ -43,7 +43,7 @@ rendering performance measurement.
 
 The plugin switches select one of three modes. Every mode runs the common
 scenarios: `large-folder` and `navigate-during-loading` for each folder size,
-`thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
+`interrupted-transfer`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`
@@ -177,6 +177,14 @@ run folder by hand.
   are deleted; a pane whose folder is deleted or renamed goes to the folder
   above it; and a folder that is removed and made again stays open, shows
   its new contents and is followed again.
+- What a copy that was cut short left is cleaned up when the window asks, as
+  it does after a start (the `interrupted-transfer` scenario): the scenario
+  plants the list of a stopped copy in the file service's data folder and its
+  partial file in a folder, written as the service writes them; the message
+  bar then says "An interrupted transfer was cleaned up: 1 leftover removed.",
+  the partial file and the list are gone, and the folder's other file is
+  untouched. It runs before any scenario that transfers files, because the
+  service does this once in its life.
 - The conflict dialog's cards show a thumbnail for a picture and none for a
   text file, and "Make the sidebar wider" and "narrower" move the sidebar by
   one step.
