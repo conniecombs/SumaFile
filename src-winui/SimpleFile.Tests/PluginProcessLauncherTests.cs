@@ -124,6 +124,26 @@ public class PluginProcessLauncherTests
         Assert.Equal(JobObject.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, job.TryGetLimitFlags());
     }
 
+    /// <summary>
+    /// A process that has already ended cannot be tied to a job any more (Windows refuses, with "access denied")
+    /// and needs none: nothing is left that could be orphaned. A backend that ended before the launcher got to it
+    /// used to fail the launch with "Failed to assign ... to the job object", which a short-lived process did
+    /// whenever it was quick enough.
+    /// </summary>
+    [Fact]
+    public void BackendJob_AProcessThatHasAlreadyEnded_NeedsNoJob()
+    {
+        using var job = ProcessLauncher.CreateJob();
+        using var ended = Process.Start(new ProcessStartInfo(Cmd, "/d /c exit 0")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        })!;
+        Assert.True(ended.WaitForExit(10_000), "cmd /c exit did not end");
+
+        job.Assign(ended);
+    }
+
     [Fact]
     public async Task BackendJob_Close_KillsTheBackendsChildProcesses()
     {
