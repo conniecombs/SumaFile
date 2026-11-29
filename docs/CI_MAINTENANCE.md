@@ -13,7 +13,7 @@ or `C#`, and on manual dispatch.
 
 | Job | What it runs |
 | --- | --- |
-| Rust quality gate | `cargo fmt --all -- --check`, Clippy with warnings denied, `cargo test --locked --all-features --no-fail-fast` (every test binary runs even after one has failed, so one run shows every failure), and a packaging dry run of the `simplefile-ipc` and `sumafile-plugin` crates. A formatting failure uploads the repair as the `rustfmt-repair` artifact |
+| Rust quality gate | `cargo fmt --all -- --check`, Clippy with warnings denied, `cargo test --locked --all-features --no-fail-fast` (every test binary runs even after one has failed, so one run shows every failure), the transfer engine's recovery and crash tests once more on an exFAT disk and on a FAT32 disk, and a packaging dry run of the `simplefile-ipc` and `sumafile-plugin` crates. A formatting failure uploads the repair as the `rustfmt-repair` artifact |
 | Repo checks | `npm ci --ignore-scripts`, `npm run check`, `npm run test:maintenance` |
 | Security checks | The Rust dependency audit, `node scripts/cargo-audit-release.mjs` |
 | Build (Windows x64) | A locked release build of `simplefile-service` |
@@ -27,6 +27,20 @@ video program (`sumafile-video`) cannot start without it, so the jobs that make 
 the UI smoke, here and in `release.yml` and `installer-smoke.yml`) first run
 `.github/actions/setup-media-foundation`. It installs the feature, which takes about three minutes, and fails when
 `mfplat.dll` is still missing afterwards.
+
+The transfer engine's crash tests (`crates/simplefile-service/src/progress/crash.rs`) stop a transfer before each
+change it makes to the disk, run recovery and check what is left. Where the engine uses a second thread, one sweep
+is a sample of the orders its steps can take, so the test step sets `SUMAFILE_CRASH_SWEEPS: 3` and every sweep is
+made three times; they take about three minutes of the step. Run locally, a sweep is made once.
+
+Recovery tells files by their IDs, and FAT and exFAT give a file a new ID when it is renamed. Two more steps
+therefore run the recovery and crash tests with their folders on another file system:
+`scripts/test-on-filesystem.ps1 -FileSystem exfat` and `-FileSystem fat32` make a 512 MB virtual disk with
+`diskpart`, format it, run `cargo test --locked --all-features --no-fail-fast -- journal crash` with
+`SUMAFILE_TEST_ROOT` set to the disk, and detach it again. That is the test step's own command with the test names
+added, so nothing is built a second time. A disk that cannot be made and a failing test both fail the step; the
+outcome is also in the run summary. The script needs an administrator, which the runners are, and can be run on a
+PC the same way.
 
 The branch protection baseline in `.github/branch-protection.json` requires
 the `CI required` check on an up-to-date branch.

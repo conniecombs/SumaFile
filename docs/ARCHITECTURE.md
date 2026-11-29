@@ -590,7 +590,25 @@ backend uses the same code. Unless the policy asks for in-place writes, a file i
 `.{name}.{hash}.sumafile-partial` beside its destination and moved into place when complete.
 `journal.rs` keeps a locked ownership record next to each staged file (`.state`), and
 `recover_directory` cleans up what an interrupted transfer left, touching only files whose recorded
-identity matches and never a source. The adaptive scheduler is split the same way:
+identity matches and never a source. On FAT and exFAT, where a rename gives a file a new ID, the
+record of a Replace also notes what its two files look like (`ReplaceLook`).
+
+A running task keeps a list of the folders it writes into (`open_list.rs`:
+`transfers\<task ID>.open` in the application data folder), which is deleted when the task ends
+and has left nothing behind. `interrupted.rs` reads the lists that are still there:
+`recover_interrupted` recovers the folders of each task that did not end, removes what no record
+names when it is provably that task's and not an only copy, and reports what it did. The app asks
+for this once, after its first folder is shown: the request `recover_interrupted_transfers` is
+answered on the transfer lane (`interrupted_transfers.rs`), the service does the work once in its
+life, and `MainWindow.ReportInterruptedTransfersAsync` puts the report in the message bar
+(`InterruptedTransfersText`).
+
+Every call in these modules that changes the file system has a crash point before it
+(`ops::crash_point`, compiled for tests only; `tests/crash_point_coverage.rs` fails when one is
+missing). `progress/crash.rs` runs each kind of transfer in a child process, stops it at each crash
+point in turn, runs recovery and checks what is left: no file lost, no half-written file under a
+final name, nothing left behind, and a second run that finishes the job.
+[CI maintenance](CI_MAINTENANCE.md#ci) says how CI runs them. The adaptive scheduler is split the same way:
 `sumafile_transfer::tuning` holds the decisions as pure functions (the starting concurrency, how
 throughput and write latency are read, when to try more or fewer simultaneous files), and
 `progress/adaptive.rs` and `progress/tuning.rs` supply the drive kinds, the clock, the stored

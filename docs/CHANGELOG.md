@@ -282,6 +282,32 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
 ### Transfers
 
+- **After a crash, a kill or a power cut, SumaFile cleans up when it next
+  starts.** A transfer keeps a small list of the folders it writes into, and
+  one that did not end leaves the list behind. Once the first folder is shown
+  after the next start, SumaFile looks into those folders: it finishes moved
+  files whose last step was lost, puts back originals that a Replace had
+  moved aside, and removes partial files. The message bar says once what was
+  done, and names any file that was kept because it may be the only copy.
+  Until now this clean-up waited for the next transfer into the same folder.
+- A partial file that no record names (its line had not reached the disk, or
+  the copy was stopped between two steps) is removed at the next start when
+  it is provably that transfer's and nothing is lost with it. Such a file
+  used to stay until someone deleted it.
+- A move to another drive forces each file to disk once more, under its final
+  name, before it deletes the source. A power loss could otherwise keep the
+  delete and lose the rename, leaving the only copy under its hidden partial
+  name.
+- An interrupted Replace on a FAT32 or exFAT drive (most USB sticks and
+  memory cards) is recovered. Those file systems give a renamed file a new
+  ID, and recovery, which went by the ID, left the original hidden under its
+  backup name and the file's own name empty.
+- A Replace within one drive that cannot write its record (a full drive)
+  renames the file over the existing one in one step and leaves nothing
+  behind. Before, a stop between its two renames left the original under a
+  backup name that nothing knew about.
+- A record left empty by a stop no longer makes every later transfer of the
+  same file fail with "File exists" for a day.
 - A transfer row no longer looks as if one file were copied at a time. While
   several files run at once its line names one and counts the rest ("Movie
   A.mkv and 7 more files").
@@ -666,6 +692,17 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 - The check for Windows device names (`CON`, `COM1`, ...) and the rule for a
   free "name (n)" each exist once, in the transfer crate. Row decoration keys
   and thumbnail cache keys share one path rule.
+- **Crash tests for the transfer engine.** Every call that changes the file
+  system during a transfer has a marker before it, and a test fails when one
+  is missing. The tests stop thirteen kinds of transfer at each marker in
+  turn, run recovery and check that no file is lost, that nothing
+  half-written has a final name, that nothing is left behind and that a
+  second run finishes the job; a variant also cuts everything that was never
+  flushed, as a power loss does. They found the empty record and, on their
+  first run on FAT32 and exFAT disks, the Replace that was not recovered. CI
+  makes every sweep three times and runs the recovery and crash tests once
+  more on a disk of each of those file systems. See
+  [CI](CI_MAINTENANCE.md#ci).
 - **Nightly builds.** A new workflow builds the development branch
   (`WorkingBranch`) on each night it changed, after that commit passed the
   branch's CI with the installer verification, and publishes the setup, the

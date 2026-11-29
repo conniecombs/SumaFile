@@ -143,10 +143,32 @@ is on, every file is copied in these steps:
    written through, so the file is not opened again; if the destination
    refuses that, for a reason other than a file under the name or a file in
    use, the service renames by path.
-6. In a move, the source is deleted next.
+6. In a move, the file is flushed once more under its final name, through the
+   handle it was renamed through, and then the source is deleted. The flush
+   of step 4 puts the file's data on disk; this one puts the rename there
+   too. Without it a power loss could keep the delete and lose the rename:
+   the complete file back under its hidden partial name, and its source
+   gone. A file that was renamed by path is opened again for this flush; when
+   it cannot be opened to write (a read-only file), the flush is left out and
+   `service.log` says so. A flush the drive refuses fails the file with
+   "Copied, but the copy could not be forced to disk; the source was kept".
+   A file that is moved by one rename on the same drive is not copied and has
+   none of these steps.
 
 A half-written file therefore never appears under its final name, and an
 existing file is not touched until its replacement is complete.
+
+Before a task creates anything in a destination folder, it writes the folder
+into its list: a small file, `transfers\<task ID>.open`, in SumaFile's
+application data folder (see [Where settings and learned values are
+stored](#where-settings-and-learned-values-are-stored)), not in the
+destination. Its first line says whether the task copies or moves, where to,
+and what was selected (up to 200 items), and is on disk before the task
+creates anything. Then comes one line for each folder, forced to disk at most
+once a second. The list is deleted when the task ends and has left nothing
+behind. A list that is still there when SumaFile next starts names the folders
+[recovery](#recovery) looks into. A list that cannot be written is a warning in
+`service.log` and never fails a transfer.
 
 Before it starts, the service looks for a file under the final name, to apply
 the conflict answer. It does not look in a folder the pass created itself when
@@ -288,7 +310,10 @@ reuses the answer for subsequent conflicts in the same transfer.
   After a stop between the two renames, recovery puts the existing file back
   under its name and the source stays where it was; after a stop one step
   later, recovery deletes the backup. When the record cannot be written, for
-  example on a full drive, the file is replaced without one.
+  example on a full drive, no backup name is used at all: the source is
+  renamed over the existing file in one step, which Windows does without a
+  moment in which the name is empty. Nothing is left for recovery to find
+  then.
 * A move is not all-or-nothing. After a failure or a cancel, some files are at
   the destination only and the rest are at the source only.
 
@@ -368,16 +393,24 @@ was published but its own record could not be deleted at that moment.
 
 After a power loss, a partial file may be left that no record names: its line
 had not reached the disk. That can be one file for each file that was being
-copied at that moment. A crash of SumaFile alone does not cause it.
+copied at that moment. A kill between the two steps leaves the same, for one
+file. [Recovery](#recovery) at the next start deals with these too.
+
+Outside the destination, a task that did not end leaves its list of folders,
+`transfers\<task ID>.open`, in SumaFile's application data folder.
 
 ### Recovery
 
-Recovery is the clean-up of what an interrupted transfer left. It runs at the
-start of every copy or move in the destination folder, and then in each
-existing subfolder the transfer is about to write into. A Retry runs it in the
-folder of each retried item, and an FTP/SFTP download runs it in its local
-destination folder. It does not run when SumaFile starts or when a folder is
-only opened.
+Recovery is the clean-up of what an interrupted transfer left. It runs:
+
+* **when SumaFile starts**, in the folders of every transfer that did not end
+  ([Recovery at start](#recovery-at-start));
+* at the start of every copy or move, in the destination folder, and then in
+  each existing subfolder the transfer is about to write into. A Retry runs it
+  in the folder of each retried item, and an FTP/SFTP download runs it in its
+  local destination folder.
+
+It does not run when a folder is only opened.
 
 Recovery reads every `.sumafile-partial.state` record in the folder. It acts
 only on the files a record names, and only when the file it finds is the very
@@ -394,12 +427,16 @@ it does the following.
    lines is a line of another kind of record, or names anything but a partial
    file. A line that cannot be read at all, which a failed write leaves, is
    skipped, and the other lines are acted on. A record without one complete
-   line names nothing; it is deleted once it is a day old.
+   line names nothing; it is deleted once it is a day old, and a new transfer
+   of the same file takes it over at once. (Until that was changed, such a
+   record made every later transfer of its file fail with "File exists" for a
+   day.)
 2. If the record names a backup and the backup is still the recorded file: it
    renames the backup back to the original name when that name is free, which
    restores the original; it deletes the backup when that name holds the
    recorded new file, because the Replace had completed. If the name holds any
-   other file, it keeps everything.
+   other file, it keeps everything. [On FAT and exFAT](#fat-and-exfat) the
+   two files are told another way.
 3. It deletes the partial file when that is the recorded file. For a
    write-directly record this is the half-written file under its final name,
    unless the record says the file was completed. A folder found under a
@@ -430,24 +467,96 @@ that file and the record, deals with the other files the record names, and
 goes on to the next record; what it kept stays until someone removes it. The
 file service writes a warning to `service.log` when this happens.
 
-A partial file that no record names is never deleted automatically: its name
-alone does not prove which transfer owns it. That includes a partial file left
-by a power loss before its line was on disk. A later try of a file that finds
-the partial file of its own earlier try (left by a clean-up that failed) takes
-it over: within a pass from what the pass remembers, and in a later pass of
-the same task by recovering the folder first.
+A partial file that no record names is not deleted by the recovery a transfer
+runs: its name alone does not prove which transfer owns it.
+[Recovery at start](#recovery-at-start) knows which task it is cleaning up
+after, and deals with these. A later try of a file that finds the partial file
+of its own earlier try (left by a clean-up that failed) takes it over: within
+a pass from what the pass remembers, and in a later pass of the same task by
+recovering the folder first.
 
 A build of SumaFile from before folder records skips them and leaves what they
 name in place; a current build cleans up the next time it writes into the
 folder. The records of single files that an earlier build left are recovered
 as before.
 
+#### Recovery at start
+
+Once its first folder is shown, SumaFile asks the file service to clean up
+after transfers that did not end. The service does it once for as long as it
+runs, off the path of everything else: start-up does not wait for it.
+
+A task's list (`transfers\<task ID>.open`) that is still there, and that no
+running task holds, belongs to a transfer that did not end: SumaFile crashed
+or was killed, the PC lost power, or the task ended and could not remove
+something it had made. For each such list the service recovers the task's
+destination folder and every folder the list names, as described above, and
+then looks there for what no record names:
+
+* A partial file whose name this task made. The name holds a hash of the
+  final path and the task's ID, so making the name again proves whose the
+  file is; a partial file under another spelling of the folder, or one whose
+  name was cut to fit, is nobody's and stays. When the task was a copy the
+  file is deleted: a copy never deletes a source. When the task was a move
+  it is deleted when it is empty, or when the file it was copied from still
+  begins with exactly its bytes. Otherwise it may be the only copy: it is
+  kept and reported. The source is known from what was selected, which the
+  list holds for up to 200 items; beyond that, a move's partial file with
+  data in it is kept.
+* A record of this task that is empty: a folder's record at once, and a
+  file's own record once it is ten seconds old and nobody holds it, together
+  with the empty file it stood for.
+
+A list is deleted when all its folders have been dealt with. A folder that
+was deleted since counts as dealt with. A folder that cannot be reached now (a
+drive that is not plugged in, a share that is offline) keeps the list for the
+next start. A list older than 30 days is deleted without looking, and so is
+one that cannot be read.
+
+When something was done, the message bar says so once: how many moved files
+were finished, leftovers removed and originals put back, how many folders
+cannot be reached, and which files were kept because they may be the only
+copy (the first three, then a count). `service.log` has the same with every
+kept file named. Nothing is shown when there was nothing to do.
+
+After a power loss, the folders a task reached in its last second can be
+missing from its list. The destination folder is always looked into; what is
+left in such a subfolder is recovered by the next transfer into it. Nothing in
+it is deleted or lost meanwhile.
+
+#### FAT and exFAT
+
+Recovery tells the files a record names by their file IDs. NTFS keeps a file's
+ID for the file's life. FAT, FAT32 and exFAT (most USB sticks and memory
+cards) give a file a new ID when it is renamed, and a Replace renames two
+files: the original to its backup name, and the new file to the final name.
+Until this was changed, recovery there knew neither after an interruption: the
+original stayed hidden under its backup name, and the final name stayed empty.
+Nothing was deleted, and nothing put the file back.
+
+On such a volume the record of a Replace also notes what the two files look
+like just before they are renamed:
+
+* The original: its length and its modification time. A file of that length
+  and time under the backup name, which is SumaFile's own and is in the
+  record, is the original. Two seconds either way count as the same time,
+  because FAT keeps times in steps of two seconds.
+* The new file: its length. Once the name it came from (its partial name, or
+  the source of a same-drive move) is free, a file of that length under the
+  final name is the new file, and only then is the original deleted.
+
+A FAT32 volume keeps local time. If the clock's offset changes between the
+interruption and the next start (daylight saving time begins or ends, the
+time zone is changed), the original is not recognised and stays under its
+backup name; recovery at start reports it as kept. On NTFS and every other
+file system a record notes nothing more and goes by the ID alone.
+
 ### Deleting leftovers by hand
 
-Let recovery try first: copy any file into the folder with SumaFile and wait
-for the task to finish. What is still there afterwards was not claimed by
-recovery. Then, with hidden files shown and with no transfer into that folder
-running or queued (FTP/SFTP downloads included):
+Let recovery try first: start SumaFile again, or copy any file into the folder
+with SumaFile and wait for the task to finish. What is still there afterwards
+was not claimed by recovery. Then, with hidden files shown and with no
+transfer into that folder running or queued (FTP/SFTP downloads included):
 
 * **`.sumafile-partial` files.** One left by a copy is an incomplete copy,
   and deleting it loses nothing, because a copy never changes its source. One
@@ -470,6 +579,10 @@ running or queued (FTP/SFTP downloads included):
   present, the backup is the old version and can be deleted once the new file
   has been checked. Run a transfer into the folder first: recovery restores
   or deletes every backup that still has its record.
+* **`transfers\<task ID>.open` files** in SumaFile's application data folder
+  are the lists of transfers that did not end. Deleting one loses nothing in
+  any destination; SumaFile then no longer looks into that task's folders at
+  its start.
 
 The [changelog](CHANGELOG.md) entry for 1.1.4 describes copies that failed in
 earlier versions with "The parameter is incorrect" and left their partial
@@ -874,6 +987,17 @@ emptying and a write more, and a flush when the file is flushed. Elsewhere
 there are no streams to look for, and the rename goes by path after one more
 check of the partial file. A change that adds an operation to every file fails
 this test and has to change the table on purpose.
+
+A file that a move copies to another drive costs one flush more than this, the
+one of step 6 above, and the delete of its source. Two flushes for a moved
+file and one for a copied file are pinned by the test
+`a_moved_file_is_flushed_twice_and_a_copied_file_once`. What the second flush
+costs in time was not measured: on an SSD a flush of a file whose data is
+already on disk is short, and on a hard disk or a USB drive it can be a seek
+or more for each file. To measure it on your own drives, run the benchmark's
+`merge-move-300-folders` case with `SUMAFILE_BENCH_DST_ROOT` on another drive
+than `SUMAFILE_BENCH_ROOT`, once at commit `b244903` (before the flush) and
+once at the current one.
 
 **The benchmark.** `transfer_benchmark` times whole transfers. It is not run
 with the other tests. On the drive to measure:

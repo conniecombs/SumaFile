@@ -320,3 +320,57 @@ things behind; and the operation counter is not before every operation.
   app and reads the message.
 - What stays unproven: a real power cut. The model is the nearest thing here; pulling the plug on a test PC
   during a large move is a manual check, described in the release notes.
+
+## What was built
+
+All of A, B and F, in thirteen tasks on `WorkingBranch` (the plan is
+`docs/superpowers/plans/2026-11-29-transfer-safety-hardening.md`). Where the result differs from the text above,
+this section is right.
+
+**A1, crash at every operation.** `ops::crash_point(op, path)` stands before every call that changes the file
+system in the transfer crate, in the service's copy code and in the two core helpers it uses; it is compiled for
+tests only, and `tests/crash_point_coverage.rs` fails when a call has none. `progress/crash.rs` describes thirteen
+kinds of transfer, runs each in a child process that ends itself at crash point N, for every N, then recovers and
+checks six invariants, and runs the transfer a second time. The tests take about six seconds on Linux and about
+three minutes on a CI runner with every sweep made three times.
+
+**A2, the power-loss model.** Built as two things: a variant that cuts every file back to what its last flush
+covered and then recovers, and two checks of the order of operations read from an uninterrupted run's log (a
+move deletes a source only after its copy is durable under its name; an existing file is moved aside only after
+its record is on disk).
+
+**B, recovery at start.** As designed, with these differences. A folder's line in the list is flushed at most
+once a second in a move as well as in a copy; the destination from the first line is always recovered, and a
+subfolder missing from the list after a power loss is found by the next transfer into it. The answer of
+`recover_interrupted_transfers` has a count of the kept files beside the twenty it names. The window asks when
+its start-up navigation ended in any way but a cancel.
+
+**F1, files that no record names.** As designed. An empty own record is removed once it is ten seconds old and
+nobody holds it, whether or not an empty file stands beside it.
+
+**F2, a moved file that is flushed twice.** A move flushes each copied file again after the rename, through the
+handle it was renamed through, before it deletes the source. A read-only file that cannot be opened for that
+flush is moved as before, with a warning.
+
+**F3, a same-drive Replace without a record.** One rename that replaces (`MoveFileExW` with
+`MOVEFILE_REPLACE_EXISTING`), so no backup name exists at any point.
+
+**F4, FAT and exFAT.** The runner could make both disks. The first run there (CI run 46290929952) failed ten
+tests on each: every one a Replace whose files recovery no longer knew after their renames, plus one test that
+needs a hard link. In place, a file keeps its ID there, so partial files needed nothing. The record of a Replace
+on a FAT-family volume now notes the original's length and modification time and the new file's length
+(`ReplaceLook`); the original is known by its backup name, length and time, and the new file by its length once
+the name it came from is free. The disk steps fail the run since.
+
+**What the crash tests found.**
+
+1. A stop between creating a file's own record and writing it left an empty record, and every later transfer of
+   that file failed with "File exists" until the record was a day old. A new transfer now takes such a record
+   over.
+2. In this work itself: with the list's folder lines unflushed, recovery at start looked nowhere after a power
+   loss. The destination is now always recovered.
+3. The Replace on FAT and exFAT, above.
+
+**What is not proven.** A real power cut; a drive that reports a flush it did not make; the second flush's cost
+on a hard disk or a USB drive; the Windows judgement of a folder on a drive that is not plugged in (tested
+through a seam); and, until manual case 15 of the 1.2.0 notes is run, the message at start on a real PC.

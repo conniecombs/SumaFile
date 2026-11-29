@@ -105,9 +105,11 @@ on-demand column values have shipped. What remains:
 - A queue of tasks that survives a restart, overlapped I/O, and copying
   through Windows' own copy function: worth doing only where the benchmark
   shows a gain, and it has no numbers yet.
-- On FAT and exFAT a file's ID can change when it is renamed. Recovery then
-  does not recognise a file a Replace had moved aside and keeps it under its
-  backup name instead of putting it back. This was not tried on such a drive.
+- On a FAT32 drive, the original that an interrupted Replace moved aside is
+  not recognised when the clock's offset changed between the interruption and
+  the next start (daylight saving time, another time zone), because FAT32
+  keeps local time. It stays under its backup name and is reported as kept.
+  Comparing the times with the offsets Windows can have would close this.
 - A destination whose file system reports no file ID cannot be copied to:
   ownership cannot be recorded there, and the file fails.
 - A folder where another volume is mounted is taken for part of the drive it
@@ -128,9 +130,33 @@ on-demand column values have shipped. What remains:
   in subfolders, and recovery would have to look in parent folders as well.
   Measure trees of small folders (the benchmark's `one-file-folders` case)
   before deciding.
-- After a power loss, a partial file whose line had not reached the disk is
-  left with no record, and recovery does not remove it. The pass ID in the
-  partial file's name could prove which pass made it.
+- The crash tests stop the engine before each change it makes to the disk and
+  model a power loss by cutting what was never flushed. A real power cut
+  during a large move was never tried, and no test models a drive that
+  reports a flush it did not make; there, a complete moved file can still end
+  under its partial name with its source gone, and recovery keeps and reports
+  it. Where the engine uses a second thread, a sweep of crash points is a
+  sample of the orders its steps can take.
+- After a power loss, a subfolder a transfer reached in its last second can
+  be missing from the transfer's list of folders. What is left there is found
+  by the next transfer into that folder, not at the next start. Forcing a
+  folder's line to disk before the first file is created in it would close
+  this for one flush per folder.
+- Recovery at start keeps a move's partial file that has data in it when it
+  cannot tell which source it came from: a selection of more than 200 items
+  is not written into the transfer's list.
+- A move to another drive flushes each file a second time, after its rename,
+  before the source is deleted. What that costs on a hard disk, a USB drive
+  and a share was not measured
+  (see [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer)).
+- Recovery at start runs once for as long as the file service runs. A task
+  that ends later and leaves something it could not remove is cleaned up at
+  the next start of SumaFile, or by the next transfer into its folder.
+- Replace deletes the file it replaces, and a transfer does not check the
+  free space of its destination before it starts. Both are planned as the
+  second part of the safety work, which has no design yet: a replaced file
+  goes to the Recycle Bin where there is one, and a transfer that cannot fit
+  says so before it copies.
 - A small file copied into a new folder costs 15 Windows calls (see
   [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer)). A plain
   copy makes none of these: the file's line in its folder's record, the query

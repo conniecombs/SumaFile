@@ -127,12 +127,24 @@ of changes is in the [changelog](CHANGELOG.md).
 - **Write directly to the destination.** The option no longer applies to a file
   that replaces an existing one. Such a file is copied under a temporary name
   first, so a failed or cancelled Replace leaves the existing file as it was.
+- **After a crash, a kill or a power cut.** SumaFile cleans up when it next
+  starts, instead of waiting for the next transfer into the same folder. Once
+  the first folder is shown it looks into the folders of every transfer that
+  did not end, finishes moved files whose last step was lost, puts back
+  originals that a Replace had moved aside and removes partial files, also
+  those that no record names. The message bar says once what was done and
+  names any file that was kept because it may be the only copy.
 - **Interrupted moves.** A moved file whose final rename did not survive a
   power loss lay under its `.sumafile-partial` name with its source already
   deleted, and the next transfer into the folder deleted it. Such a file is
-  now kept, and gets its final name when it is complete. A file replaced by a
-  move within one drive is recorded first, so a stop between its two renames
-  is undone by the next transfer into the folder.
+  now kept, and gets its final name when it is complete. A move to another
+  drive also forces each file to disk under its final name before it deletes
+  the source, so that a power loss cannot keep the delete and lose the
+  rename. A file replaced by a move within one drive is recorded first, so a
+  stop between its two renames is undone at the next start.
+- **USB sticks and memory cards.** An interrupted Replace on a FAT32 or exFAT
+  drive is recovered. Before, the original stayed hidden under a backup name
+  and the file's own name stayed empty.
 - **Retries.** After a failed write, a failed flush or a checksum mismatch a
   file is copied again from its first byte instead of being continued. A
   retried move compares the two files in full before it deletes a source
@@ -141,8 +153,9 @@ of changes is in the [changelog](CHANGELOG.md).
   longer both be answered with Replace.
 - **Recovery.** What an interrupted transfer of 1.1.5 or earlier left is
   recognised and cleaned up. One damaged line in a record no longer keeps
-  recovery away from the other files the record names, and a record that
-  names nothing is deleted after a day.
+  recovery away from the other files the record names. A record that names
+  nothing is deleted after a day, and no longer makes every later transfer of
+  its file fail with "File exists" until then.
 - **Errors inside the service.** An internal error while one file is copied
   fails that file and the task carries on; it could stop the task for good.
 - **Logs.** `service.log` gets the service's warnings, such as each retried
@@ -260,6 +273,13 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     there.
 14. Rename the folder a pane shows from another program. The pane goes to
     the folder above and the status bar says the folder is no longer there.
+15. Start a copy of a folder of a few gigabytes. While it runs, end
+    `simplefile-service.exe` in Task Manager, close SumaFile and start it
+    again. Soon after the first folder is shown, the message bar says that an
+    interrupted transfer was cleaned up, and with hidden files shown the
+    destination holds no `.sumafile-partial` file. Do the same with a move to
+    another drive: every file is in the source or in the destination, and
+    none is in neither.
 
 ## Upgrading
 
@@ -285,7 +305,7 @@ the 1.2.0 MSI is installed, because both carry the same MSI version.
 ## Dogfood 10-Step Script
 
 1. Install 1.2.0 over a disposable v1.1.5 installation.
-2. Run the fourteen [Manual verification](#manual-verification) cases above.
+2. Run the fifteen [Manual verification](#manual-verification) cases above.
 3. Copy a folder of mixed large and small files to a removable drive with
    "Streams per large file" set to 4. The transfer finishes and the files match.
 4. With "Write directly to the destination" on, copy a large file onto an
@@ -326,13 +346,24 @@ No manual import is needed for normal SimpleFile-to-SumaFile use. SumaFile keeps
   developed picture.
 - A Windows without Media Foundation (the "N" editions) keeps Windows' own
   video thumbnails.
-- Recovery after a power loss was tested by putting files and records into
-  the state such a loss leaves, not by cutting power. That records written by
-  1.1.5 are recognised was established from the code of both versions, not
-  by upgrading over an interrupted transfer.
-- After a power loss, a file that was being copied may leave a hidden
-  `.sumafile-partial` file that no record names, at most one for each file
-  being copied at that moment. SumaFile does not delete those by itself.
+- Recovery after a crash or a power loss was tested by stopping the transfer
+  engine before each change it makes to the disk, and by cutting what was
+  never flushed, not by cutting power. A drive that reports a flush it did
+  not make is not covered by that. That records written by 1.1.5 are
+  recognised was established from the code of both versions, not by
+  upgrading over an interrupted transfer.
+- The clean-up at start and its message have run in the automated tests and
+  the UI smoke, not on a real PC after a real crash; manual case 15 is that
+  run. The recovery of a Replace on FAT32 and exFAT has run on a virtual disk
+  of each in CI, not on a USB stick.
+- After a power loss, what a transfer left in a subfolder it reached in its
+  last second is cleaned up by the next transfer into that folder, not at the
+  next start. On a FAT32 drive, an original that an interrupted Replace moved
+  aside stays under its backup name when the clock's offset changed in
+  between (daylight saving time, another time zone); the message at start
+  names it.
+- A move to another drive flushes each file a second time. What that costs
+  on a hard disk or a USB drive has not been measured.
 - A destination that cannot hold alternate data streams (FAT, some shares)
   gets a copied file without them; `service.log` says so.
 - How much faster the smaller number of calls per file makes a transfer has
