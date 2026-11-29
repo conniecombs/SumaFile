@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sumafile_transfer::ops::{Counter, Counts, Op};
 
-fn unique_root(name: &str) -> PathBuf {
+pub(super) fn unique_root(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "sumafile_bench_{name}_{}",
         super::generate_transfer_operation_id()
@@ -28,7 +28,7 @@ fn unique_root(name: &str) -> PathBuf {
 }
 
 /// Copies `sources` into `destination` and returns what it took.
-fn transfer(
+pub(super) fn transfer(
     operation: &'static str,
     sources: Vec<PathBuf>,
     destination: &Path,

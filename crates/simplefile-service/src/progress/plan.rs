@@ -82,6 +82,12 @@ pub(crate) fn volume_key(path: &Path) -> String {
 /// copy and delete on one drive as between two.
 pub(crate) fn same_volume(source: &Path, destination: &Path) -> bool {
     use std::path::Component;
+    // The crash tests have one volume to work on, and a move within one
+    // volume is a rename: they name a folder that counts as another volume.
+    #[cfg(test)]
+    if super::crash::on_separate_volumes(source, destination) {
+        return false;
+    }
     fn first(path: &Path) -> Option<Component<'_>> {
         path.components().next()
     }

@@ -123,6 +123,9 @@ fn reclaim_abandoned(path: &Path, staged: &Path, original: String) -> Result<Fil
 
 fn open_locked(path: &Path, create: bool) -> Result<File, String> {
     crate::ops::record(crate::ops::Op::Open, path);
+    if create {
+        crate::ops::crash_point(crate::ops::Op::Open, path);
+    }
     let file = OpenOptions::new()
         .read(true)
         .write(true)

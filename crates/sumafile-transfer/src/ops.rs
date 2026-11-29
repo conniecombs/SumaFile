@@ -157,6 +157,10 @@ pub mod crash {
     pub(super) fn arm_with(root: &Path, at: Option<u64>, log: &Path, end: fn(u64)) {
         // What the environment says no longer counts.
         FROM_ENVIRONMENT.call_once(|| {});
+        set(root, at, log, end);
+    }
+
+    fn set(root: &Path, at: Option<u64>, log: &Path, end: fn(u64)) {
         let log = OpenOptions::new().create(true).append(true).open(log).ok();
         *armed() = log.map(|log| Armed {
             root: root.to_path_buf(),
@@ -180,7 +184,8 @@ pub mod crash {
         let at = std::env::var(AT)
             .ok()
             .and_then(|number| number.trim().parse::<u64>().ok());
-        arm(Path::new(&root), at, Path::new(&log));
+        // Not `arm`: this runs inside the one-time call that `arm` makes too.
+        set(Path::new(&root), at, Path::new(&log), end_the_process);
     }
 
     pub(super) fn reached(op: Op, path: &Path) {
