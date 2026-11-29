@@ -268,6 +268,42 @@ needs a change of design (a record format, the copy steps) is brought to the use
 - Which scenarios also run with two files at once.
 - Whether F4's disk is made in `ci.yml`'s Rust job or in a job of its own.
 
+## Found while planning
+
+Reading the move path for the plan showed a gap the design did not know, and it changes four things above.
+
+**The gap.** A move renames the partial file to its final name and deletes the source at once. Nothing forces the
+rename to disk first. A power loss, or a drive pulled out, in that moment leaves the file under its hidden partial
+name with its source gone. Its record line is usually not on disk either (a folder record's lines are never
+flushed, except for a Replace), and the attribute and time that mark a complete file are set after the flush, so
+they are lost with the rename. Recovery then keeps the file, which is right, but cannot finish the move, and
+without the line does not even know it is a move's.
+
+**The fix (plan Task 5), which needs the user's yes because it costs time.** After the partial file has its final
+name, a move flushes it once more, and only then deletes the source: a source is deleted only after its copy is
+durable under its final name. The cost is one more flush for every file moved between drives (two in place of
+one). A move within one drive, which renames, and every copy cost what they did. What that is in seconds on a
+hard disk or a USB drive cannot be measured in development; the benchmark's move case can be run on the user's PC
+before and after. If it shows, the flush can be saved on NTFS by letting the next file's flush stand for it; that
+is not built now.
+
+**What it changes above.**
+- *F2 is not built.* The state it handled, a complete moved file under its partial name with the source gone,
+  no longer arises from this version. Leftovers of earlier versions keep today's rule.
+- *B's list is not flushed for each folder of a move.* That was to make sure a folder holding an only copy is in
+  the list after a power loss; with the fix there is no only copy to find. Copies and moves both flush the list
+  at most once a second, and the cost named for trees of one-file folders is gone.
+- *A2's second state becomes two checks of the order of operations,* read from the crash log of an uninterrupted
+  run: a source is deleted only after its copy was renamed and then flushed; an existing file is moved aside by
+  a Replace only after the record that says where it goes was written and flushed.
+- *F1, a move's partial file with data and no line:* it is removed only when the file it came from is still at
+  the source and begins with exactly the partial file's bytes. For that the list's first line also names what
+  the task was asked to transfer, when that is at most 200 entries. Otherwise the file is kept and reported.
+
+Smaller: on one volume a move is a rename, so the tests need a way to make the engine take two folders for two
+volumes; `same_volume` gets a test-only seam. And the FAT and exFAT disk is tried in the first CI gate, not the
+last, so one run answers both whether the crash tests pass on Windows and whether the runner can make the disk.
+
 ## What the review of this design changed
 
 A reviewer read the first draft against the code and found it wrong in five places, corrected above: the crash
