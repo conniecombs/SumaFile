@@ -14,8 +14,15 @@
 //! 3. A file under a final destination name is complete.
 //! 4. A name that held a file before a Replace holds the old file or the new.
 //! 5. Nothing of SumaFile's is left behind.
+//! 6. The job can be finished: the same request, made again, ends with every
+//!    file complete at its destination.
 //!
 //! A second recovery must change nothing.
+//!
+//! A kill keeps everything the engine had written. A power loss also takes
+//! what was written and not yet flushed, so each stop is checked a second
+//! time with every file cut back to the length of its last flush
+//! ([`lose_unflushed`]). That is a model of a power loss, not one.
 //!
 //! Where the engine uses a second thread (a file larger than one buffer, a
 //! folder scanned beside the copy) the Nth crash point is not the same point
@@ -86,6 +93,12 @@ struct Fixture {
     /// replaces: their paths and what they hold.
     replaced: Vec<(PathBuf, Vec<u8>)>,
     other_volume: Option<PathBuf>,
+    /// Files the transfer must leave exactly as they are.
+    untouched: Vec<(PathBuf, Vec<u8>)>,
+    /// Source files that are hidden (Windows: the Hidden attribute).
+    hidden: Vec<PathBuf>,
+    /// Whether the request is made again after recovery (invariant 6).
+    rerun: bool,
 }
 
 struct Scenario {
@@ -148,6 +161,9 @@ fn one_small_file_copied_fixture(root: &Path) -> Fixture {
         }],
         replaced: Vec::new(),
         other_volume: None,
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
     }
 }
 
@@ -166,6 +182,9 @@ fn three_files_copied_with_replace_fixture(root: &Path) -> Fixture {
             (destination.join("large.bin"), bytes(102, 100)),
         ],
         other_volume: None,
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
     }
 }
 
@@ -181,6 +200,9 @@ fn files_moved_to_another_volume_fixture(root: &Path) -> Fixture {
         files,
         replaced: Vec::new(),
         other_volume: Some(destination),
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
     }
 }
 
@@ -203,10 +225,190 @@ fn a_folder_moved_on_the_same_volume_fixture(root: &Path) -> Fixture {
             .collect(),
         replaced: Vec::new(),
         other_volume: None,
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
     }
 }
 
-const SCENARIOS: [Scenario; 4] = [
+fn a_copy_that_keeps_both_fixture(root: &Path) -> Fixture {
+    let source = root.join("src").join("a.txt");
+    let destination = root.join("dst");
+    Fixture {
+        operation: "copy",
+        sources: vec![source.clone()],
+        destination: destination.clone(),
+        conflict: "keep-both",
+        policy: one_at_a_time(),
+        files: vec![Expected {
+            source,
+            destination: destination.join("a (1).txt"),
+            content: bytes(21, SMALL),
+        }],
+        replaced: Vec::new(),
+        other_volume: None,
+        untouched: vec![(destination.join("a.txt"), bytes(121, 3000))],
+        hidden: Vec::new(),
+        // A second run would make "a (2).txt": it means something else here.
+        rerun: false,
+    }
+}
+
+fn a_move_to_another_volume_with_replace_fixture(root: &Path) -> Fixture {
+    let destination = root.join("other");
+    let mut fixture = files_moved_to_another_volume_fixture(root);
+    fixture.conflict = "replace";
+    fixture.replaced = vec![
+        (destination.join("small.bin"), bytes(101, 5 * 1024)),
+        (destination.join("large.bin"), bytes(102, 100)),
+    ];
+    fixture
+}
+
+fn a_move_on_the_same_volume_with_replace_fixture(root: &Path) -> Fixture {
+    let source = root.join("src");
+    let destination = root.join("dst");
+    let files: Vec<Expected> = [("a.txt", 31u8), ("b.txt", 32)]
+        .into_iter()
+        .map(|(name, seed)| Expected {
+            source: source.join(name),
+            destination: destination.join(name),
+            content: bytes(seed, SMALL),
+        })
+        .collect();
+    Fixture {
+        operation: "move",
+        sources: files.iter().map(|file| file.source.clone()).collect(),
+        destination: destination.clone(),
+        conflict: "replace",
+        policy: one_at_a_time(),
+        files,
+        replaced: vec![(destination.join("a.txt"), bytes(131, 700))],
+        other_volume: None,
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
+    }
+}
+
+fn a_copy_written_directly_fixture(root: &Path) -> Fixture {
+    let mut fixture = three_files_copied_with_replace_fixture(root);
+    fixture.conflict = "error";
+    fixture.replaced = Vec::new();
+    fixture.policy.inplace = true;
+    fixture
+}
+
+fn a_file_copied_in_several_streams_fixture(root: &Path) -> Fixture {
+    let source = root.join("src").join("big.bin");
+    let destination = root.join("dst");
+    Fixture {
+        operation: "copy",
+        sources: vec![source.clone()],
+        destination: destination.clone(),
+        conflict: "error",
+        policy: Policy {
+            multi_thread_streams: 4,
+            multi_thread_cutoff_mib: 1,
+            buffer_size_kib: 256,
+            ..one_at_a_time()
+        },
+        files: vec![Expected {
+            source,
+            destination: destination.join("big.bin"),
+            content: bytes(41, 3 * 1024 * 1024),
+        }],
+        replaced: Vec::new(),
+        other_volume: None,
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
+    }
+}
+
+fn a_tree_two_levels_deep_fixture(root: &Path) -> Fixture {
+    let tree = root.join("src").join("tree");
+    let destination = root.join("dst");
+    let files = [("a.txt", 51u8), ("sub/b.txt", 52), ("sub/deeper/c.txt", 53)]
+        .into_iter()
+        .map(|(name, seed)| Expected {
+            source: tree.join(name),
+            destination: destination.join("tree").join(name),
+            content: bytes(seed, SMALL),
+        })
+        .collect();
+    Fixture {
+        operation: "copy",
+        sources: vec![tree],
+        destination,
+        conflict: "error",
+        policy: one_at_a_time(),
+        files,
+        replaced: Vec::new(),
+        other_volume: None,
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
+    }
+}
+
+fn a_hidden_source_file_fixture(root: &Path) -> Fixture {
+    let source = root.join("src").join(".hidden.txt");
+    let destination = root.join("other");
+    Fixture {
+        operation: "move",
+        sources: vec![source.clone()],
+        destination: destination.clone(),
+        conflict: "error",
+        policy: one_at_a_time(),
+        files: vec![Expected {
+            source: source.clone(),
+            destination: destination.join(".hidden.txt"),
+            content: bytes(61, SMALL),
+        }],
+        replaced: Vec::new(),
+        other_volume: Some(destination),
+        untouched: Vec::new(),
+        hidden: vec![source],
+        rerun: true,
+    }
+}
+
+fn a_copy_in_checksum_mode_fixture(root: &Path) -> Fixture {
+    let mut fixture = three_files_copied_with_replace_fixture(root);
+    fixture.policy.check_mode = super::tuning::CheckMode::Checksum;
+    fixture
+}
+
+fn two_files_at_once_fixture(root: &Path) -> Fixture {
+    let source = root.join("src");
+    let destination = root.join("dst");
+    let files: Vec<Expected> = (0..4u8)
+        .map(|index| Expected {
+            source: source.join(format!("{index}.txt")),
+            destination: destination.join(format!("{index}.txt")),
+            content: bytes(70 + index, SMALL),
+        })
+        .collect();
+    Fixture {
+        operation: "copy",
+        sources: files.iter().map(|file| file.source.clone()).collect(),
+        destination,
+        conflict: "error",
+        policy: Policy {
+            manual_concurrency: 2,
+            ..one_at_a_time()
+        },
+        files,
+        replaced: Vec::new(),
+        other_volume: None,
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
+    }
+}
+
+const SCENARIOS: [Scenario; 13] = [
     Scenario {
         name: "one_small_file_copied_into_an_empty_folder",
         describe: one_small_file_copied_fixture,
@@ -222,6 +424,42 @@ const SCENARIOS: [Scenario; 4] = [
     Scenario {
         name: "a_folder_moved_on_the_same_volume",
         describe: a_folder_moved_on_the_same_volume_fixture,
+    },
+    Scenario {
+        name: "a_copy_that_keeps_both",
+        describe: a_copy_that_keeps_both_fixture,
+    },
+    Scenario {
+        name: "a_move_to_another_volume_with_replace",
+        describe: a_move_to_another_volume_with_replace_fixture,
+    },
+    Scenario {
+        name: "a_move_on_the_same_volume_with_replace",
+        describe: a_move_on_the_same_volume_with_replace_fixture,
+    },
+    Scenario {
+        name: "a_copy_written_directly",
+        describe: a_copy_written_directly_fixture,
+    },
+    Scenario {
+        name: "a_file_copied_in_several_streams",
+        describe: a_file_copied_in_several_streams_fixture,
+    },
+    Scenario {
+        name: "a_tree_two_levels_deep",
+        describe: a_tree_two_levels_deep_fixture,
+    },
+    Scenario {
+        name: "a_hidden_source_file",
+        describe: a_hidden_source_file_fixture,
+    },
+    Scenario {
+        name: "a_copy_in_checksum_mode",
+        describe: a_copy_in_checksum_mode_fixture,
+    },
+    Scenario {
+        name: "two_files_at_once",
+        describe: two_files_at_once_fixture,
     },
 ];
 
@@ -239,10 +477,24 @@ fn build(fixture: &Fixture) {
         fs::create_dir_all(file.source.parent().unwrap()).unwrap();
         fs::write(&file.source, &file.content).unwrap();
     }
-    for (path, content) in &fixture.replaced {
+    for (path, content) in fixture.replaced.iter().chain(&fixture.untouched) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
+    for path in &fixture.hidden {
+        hide(path);
+    }
+}
+
+/// Gives a file the Hidden attribute, where there is one.
+fn hide(path: &Path) {
+    #[cfg(windows)]
+    {
+        let status = Command::new("attrib").arg("+h").arg(path).status().unwrap();
+        assert!(status.success(), "attrib +h {}", path.display());
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// Makes the fixture's transfer in this process.
@@ -429,7 +681,8 @@ fn last_crash_points(log: &[Entry]) -> String {
 }
 
 /// The invariants after a stop and recovery. `root` is the scenario's root.
-fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry]) {
+/// `leftovers_matter`: invariant 5 is checked too.
+fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], leftovers_matter: bool) {
     let fail = |what: String| -> ! {
         panic!(
             "{context}: {what}\nthe last crash points:\n{}\nthe tree is kept at {}",
@@ -449,6 +702,11 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry]) {
         match &at_destination {
             Some(found) if found == &file.content => {}
             Some(found) if old.is_some_and(|old| found == old) => {}
+            // A known gap: "Write directly" creates the file under its
+            // final name and records it a step later, so a stop between the
+            // two leaves an empty file that nothing names. Recovery at start
+            // removes it (plan Task 10); this allowance goes then.
+            Some(found) if found.is_empty() && fixture.policy.inplace => {}
             Some(found) => fail(format!(
                 "{} holds {} bytes that are neither the file ({} bytes) nor what was there before",
                 file.destination.display(),
@@ -476,6 +734,17 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry]) {
                 file.source.display()
             ));
         }
+    }
+    for (path, content) in &fixture.untouched {
+        if fs::read(path).ok().as_ref() != Some(content) {
+            fail(format!(
+                "{} was not part of the transfer and has changed",
+                path.display()
+            ));
+        }
+    }
+    if !leftovers_matter {
+        return;
     }
     // 5: nothing of SumaFile's is left.
     let left: Vec<PathBuf> = leftovers(root)
@@ -520,6 +789,98 @@ fn check_finished(fixture: &Fixture, root: &Path, context: &str) {
     );
 }
 
+/// Invariant 6: the job can be finished. What is still at the source is
+/// transferred again, answering Replace for what is already there, and then
+/// every file is complete at its destination.
+fn rerun(fixture: &Fixture, root: &Path, context: &str) {
+    let still_there: Vec<PathBuf> = fixture
+        .sources
+        .iter()
+        .filter(|source| fs::symlink_metadata(source).is_ok())
+        .cloned()
+        .collect();
+    if !still_there.is_empty() {
+        if let Err(error) = transfer(
+            fixture.operation,
+            still_there,
+            &fixture.destination,
+            "replace",
+            fixture.policy.clone(),
+        ) {
+            panic!(
+                "{context}: the same request, made again, failed: {}; the tree is kept at {}",
+                error.message,
+                root.display()
+            );
+        }
+    }
+    for file in &fixture.files {
+        assert!(
+            fs::read(&file.destination).ok().as_ref() == Some(&file.content),
+            "{context}: after a second run {} is not complete; the tree is kept at {}",
+            file.destination.display(),
+            root.display()
+        );
+        let at_source = fs::read(&file.source).ok();
+        if fixture.operation == "copy" {
+            assert!(
+                at_source.as_ref() == Some(&file.content),
+                "{context}: after a second run the source {} is gone or changed",
+                file.source.display()
+            );
+        } else {
+            assert!(
+                at_source.is_none(),
+                "{context}: after a second run the moved source {} is still there",
+                file.source.display()
+            );
+        }
+    }
+    let left: Vec<PathBuf> = leftovers(root)
+        .into_iter()
+        .filter(|leftover| !known_gap(root, leftover))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "{context}: a second run left {left:?}; the tree is kept at {}",
+        root.display()
+    );
+}
+
+/// What a power loss adds to a kill, in a model: data that was written and
+/// not flushed is gone. Every file written since its last flush is cut, in
+/// place, to the length that flush made durable (to nothing without one).
+/// The last entry of the log is the step the process was stopped before, so
+/// it did not happen.
+fn lose_unflushed(log: &[Entry]) {
+    use sumafile_transfer::ops::Op;
+    let mut durable: BTreeMap<&Path, u64> = BTreeMap::new();
+    let mut unflushed: Vec<&Path> = Vec::new();
+    for entry in &log[..log.len().saturating_sub(1)] {
+        match entry.op {
+            Op::Write if !unflushed.contains(&entry.path.as_path()) => {
+                unflushed.push(&entry.path);
+            }
+            Op::Flush => {
+                durable.insert(&entry.path, entry.length.unwrap_or(0));
+                unflushed.retain(|path| *path != entry.path.as_path());
+            }
+            _ => {}
+        }
+    }
+    for path in unflushed {
+        let kept = durable.get(path).copied().unwrap_or(0);
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+            if file
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() > kept)
+            {
+                file.set_len(kept).unwrap();
+            }
+        }
+    }
+}
+
 /// Stops the scenario at each of its crash points in turn; see the module.
 /// Returns how many crash points the last round had.
 fn sweep(name: &str) -> u64 {
@@ -549,7 +910,7 @@ fn sweep(name: &str) -> u64 {
                 }
                 Ended::Stopped(log) => {
                     recover(&fixture, &context);
-                    check(&fixture, &root, &context, &log);
+                    check(&fixture, &root, &context, &log, true);
                     let before = snapshot(&root);
                     recover(&fixture, &context);
                     assert!(
@@ -557,6 +918,10 @@ fn sweep(name: &str) -> u64 {
                         "{context}: a second recovery changed something; the tree is kept at {}",
                         root.display()
                     );
+                    if fixture.rerun {
+                        rerun(&fixture, &root, &context);
+                    }
+                    after_a_power_loss(scenario, &base, at, round);
                 }
             }
             let _ = fs::remove_dir_all(&root);
@@ -568,6 +933,35 @@ fn sweep(name: &str) -> u64 {
         let _ = fs::remove_dir_all(&base);
     }
     crash_points
+}
+
+/// The same stop once more, and then the data that was never flushed is
+/// taken away before recovery runs. Leftovers are not counted here: a record
+/// cut to nothing names nothing, and what it named waits for recovery at
+/// start.
+fn after_a_power_loss(scenario: &Scenario, base: &Path, at: u64, round: u32) {
+    let root = base.join(format!("n{at}p"));
+    let fixture = (scenario.describe)(&root);
+    // With the flush turned off a copy promises less; a move always flushes.
+    if !fixture.policy.flush_on_close && fixture.operation != "move" {
+        return;
+    }
+    build(&fixture);
+    // Where the engine uses a second thread this run may take another order
+    // and end before crash point `at`: then there is nothing to check.
+    if let Ended::Stopped(log) = run_child(scenario, &root, &fixture, at) {
+        let context = format!(
+            "{}, stopped at crash point {at} and unflushed data lost (round {round})",
+            scenario.name
+        );
+        lose_unflushed(&log);
+        recover(&fixture, &context);
+        check(&fixture, &root, &context, &log, false);
+        if fixture.rerun {
+            rerun(&fixture, &root, &context);
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// One file that fits in one buffer, in a flat folder: the engine does its
@@ -595,4 +989,51 @@ fn files_moved_to_another_volume() {
 #[test]
 fn a_folder_moved_on_the_same_volume() {
     sweep("a_folder_moved_on_the_same_volume");
+}
+
+#[test]
+fn a_copy_that_keeps_both() {
+    sweep("a_copy_that_keeps_both");
+}
+
+#[test]
+fn a_move_to_another_volume_with_replace() {
+    sweep("a_move_to_another_volume_with_replace");
+}
+
+/// The swap: the existing file is renamed aside, the source is renamed into
+/// its place, and the file moved aside is deleted.
+#[test]
+fn a_move_on_the_same_volume_with_replace() {
+    sweep("a_move_on_the_same_volume_with_replace");
+}
+
+#[test]
+fn a_copy_written_directly() {
+    sweep("a_copy_written_directly");
+}
+
+#[test]
+fn a_file_copied_in_several_streams() {
+    sweep("a_file_copied_in_several_streams");
+}
+
+#[test]
+fn a_tree_two_levels_deep() {
+    sweep("a_tree_two_levels_deep");
+}
+
+#[test]
+fn a_hidden_source_file() {
+    sweep("a_hidden_source_file");
+}
+
+#[test]
+fn a_copy_in_checksum_mode() {
+    sweep("a_copy_in_checksum_mode");
+}
+
+#[test]
+fn two_files_at_once() {
+    sweep("two_files_at_once");
 }

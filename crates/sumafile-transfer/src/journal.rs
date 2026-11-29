@@ -97,15 +97,17 @@ fn reclaim_abandoned(path: &Path, staged: &Path, original: String) -> Result<Fil
         .take(RECORD_LIMIT)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Read abandoned transfer record [{}]: {e}", path.display()))?;
-    let last = bytes
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map(|end| {
-            bytes[..end]
-                .rsplit(|byte| *byte == b'\n')
-                .next()
-                .unwrap_or_default()
-        })
+    let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else {
+        // Not one complete line: a transfer stopped between creating the
+        // record and writing it, or its first write was cut short. It names
+        // nothing, and nobody holds it (it was locked just now), so it is
+        // taken over. Left alone, it refused every later transfer of this
+        // file until recovery found it a day old.
+        return emptied(file, path);
+    };
+    let last = bytes[..end]
+        .rsplit(|byte| *byte == b'\n')
+        .next()
         .unwrap_or_default();
     let Ok(record) = serde_json::from_slice::<Record>(last) else {
         return Err(original);
@@ -114,6 +116,11 @@ fn reclaim_abandoned(path: &Path, staged: &Path, original: String) -> Result<Fil
         return Err(original);
     }
     recover(&record)?;
+    emptied(file, path)
+}
+
+/// An abandoned record, emptied for the lease that takes it over.
+fn emptied(mut file: File, path: &Path) -> Result<File, String> {
     crate::ops::crash_point(crate::ops::Op::Set, path);
     file.set_len(0)
         .and_then(|()| file.seek(SeekFrom::Start(0)).map(|_| ()))
@@ -1466,6 +1473,46 @@ mod tests {
         assert!(retried.owns_staged());
         drop(retried.take_staged_file());
         retried.finish().unwrap();
+        assert!(!record.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A transfer that stops right after creating a file's own record, before
+    /// the record says anything, leaves an empty record. It names nothing and
+    /// nobody holds it: the next transfer of that file takes it over. It used
+    /// to fail on "File exists" until the record was a day old. Found by the
+    /// crash test of a copy written directly.
+    #[test]
+    fn a_record_that_says_nothing_does_not_stop_the_next_transfer_of_its_file() {
+        let root = root();
+        let destination = root.join("report.txt");
+        let record = record_path(&destination).unwrap();
+        // What the stop leaves: the record, created and never written.
+        fs::write(&record, b"").unwrap();
+
+        let mut lease = StagingLease::begin_for_move("source", &destination, &destination, None)
+            .expect("an empty record nobody holds is taken over");
+
+        assert!(lease.owns_staged());
+        drop(lease.take_staged_file());
+        lease.finish().unwrap();
+        assert!(!record.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The same for a record whose only line was cut short by a failed write.
+    #[test]
+    fn a_record_with_only_part_of_a_line_does_not_stop_the_next_transfer_of_its_file() {
+        let root = root();
+        let destination = root.join("report.txt");
+        let record = record_path(&destination).unwrap();
+        fs::write(&record, b"{\"version\":2,\"sour").unwrap();
+
+        let mut lease = StagingLease::begin_for_move("source", &destination, &destination, None)
+            .expect("a record without one complete line is taken over");
+
+        drop(lease.take_staged_file());
+        lease.finish().unwrap();
         assert!(!record.exists());
         fs::remove_dir_all(root).unwrap();
     }
