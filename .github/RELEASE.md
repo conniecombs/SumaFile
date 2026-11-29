@@ -286,6 +286,7 @@ executables or installers with a code-signing certificate.
 | `installer-smoke.yml` | Installer smoke | Daily at 06:00 UTC, manual dispatch, called by CI | Builds unsigned installers and runs the startup, file-operation, UI, MSI, NSIS, MSI lifecycle and upgrade smokes |
 | `release.yml` | Release | Push of a `v*` tag, manual dispatch | Version validation, quality gates, signed build, smokes, draft upload and publishing |
 | `release-build.yml` | Release build | Manual dispatch | Builds the release artifacts as an Actions artifact without a GitHub release |
+| `nightly.yml` | Nightly | Daily at 05:17 UTC, manual dispatch | Builds the development branch when it changed and its CI passed, and replaces the files of the `nightly` prerelease; see [Nightly builds](../docs/CI_MAINTENANCE.md#nightly-builds) |
 | `maintenance.yml` | Bounded maintenance | A failed CI or Installer smoke run, Mondays at 09:30 UTC, daily at 10:30 UTC, manual dispatch | Diagnoses failures, retries transport failures once and proposes bounded repair pull requests |
 | `dependabot-automerge.yml` | Validated maintenance automerge | A completed CI run, dispatch from CI | Merges eligible Dependabot and maintenance pull requests after re-checking them |
 

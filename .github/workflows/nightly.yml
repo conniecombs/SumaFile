@@ -1,0 +1,224 @@
+name: Nightly
+
+# Builds the development branch on each night it changed, and publishes the installers as one prerelease, tagged
+# "nightly", whose files are replaced every time. The README links to those files by names that never change.
+#
+# A schedule runs only from the default branch, so this file lives there and checks the development branch out.
+# The plan, gate and publish jobs run the tools of the commit this workflow is at (scripts/nightly.mjs); only the
+# build job runs the development branch's code, and it cannot write to the repository.
+#
+# docs/CI_MAINTENANCE.md, "Nightly builds", has the rules.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch to build'
+        required: true
+        default: WorkingBranch
+        type: string
+      force:
+        description: 'Build even when the branch has not changed since the last nightly'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  NIGHTLY_REF: ${{ inputs.ref || 'WorkingBranch' }}
+
+jobs:
+  plan:
+    name: Plan the nightly
+    runs-on: ubuntu-22.04
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      previous: ${{ steps.plan.outputs.previous }}
+    steps:
+      - name: Checkout the nightly tools
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      # Nothing is built on a night the branch did not change: the tag of the last nightly is at its commit.
+      - name: Decide whether there is anything new to build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_FORCE: ${{ inputs.force }}
+        run: node scripts/nightly.mjs plan
+
+  # The branch says how it is tested: the gate is the branch's own CI workflow, run for exactly this commit with
+  # the installer verification. A run that already passed is taken; otherwise one is started and waited for.
+  gate:
+    name: CI passed for this commit
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout the nightly tools
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      - name: Wait for CI on this commit, starting it when it has not run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_SHA: ${{ needs.plan.outputs.sha }}
+        run: node scripts/nightly.mjs gate
+
+  build:
+    name: Build the installers
+    needs: [plan, gate]
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Checkout the commit to build
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          key: x86_64-pc-windows-msvc-nightly
+
+      - name: Install WiX Toolset (MSI)
+        shell: pwsh
+        run: |
+          # The release build's own resolver: WiX 3.14.1 or later with WixUtilExtension (Product.wxs needs both), so
+          # an older WiX on the runner never skips the bootstrap.
+          . ./scripts/lib/wix-msi.ps1
+          $wixBin = Resolve-WixBin
+          if (-not $wixBin) {
+            choco install wixtoolset -y --no-progress
+            $wixBin = Resolve-WixBin
+          }
+          if (-not $wixBin) {
+            throw 'WiX 3.14.1 or later (candle, light, heat and WixUtilExtension.dll) not found after install.'
+          }
+          echo "$wixBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "WiX on PATH: $wixBin"
+          & (Join-Path $wixBin 'candle.exe') -? | Select-Object -First 1
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          function Resolve-NsisDir {
+            $command = Get-Command makensis.exe -ErrorAction SilentlyContinue
+            if ($command) { return $command.Source | Split-Path -Parent }
+
+            $candidates = @(
+              'C:\Program Files (x86)\NSIS',
+              'C:\Program Files\NSIS'
+            )
+            $candidate = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'makensis.exe') } | Select-Object -First 1
+            if ($candidate) { return $candidate }
+
+            return $null
+          }
+
+          $nsis = Resolve-NsisDir
+          if (-not $nsis) {
+            choco install nsis -y --no-progress
+            $nsis = Resolve-NsisDir
+          }
+          if (-not $nsis) {
+            throw 'NSIS directory not found after install.'
+          }
+          echo "$nsis" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "NSIS on PATH: $nsis"
+          & (Join-Path $nsis 'makensis.exe') /VERSION
+
+      # The branch's own release tool writes the version into every file that carries it. Nothing is committed.
+      - name: Stamp the nightly version
+        shell: pwsh
+        env:
+          NIGHTLY_VERSION: ${{ needs.plan.outputs.version }}
+        run: node scripts/release-version.mjs "$env:NIGHTLY_VERSION" --write
+
+      # The script's own smokes run too: the stamped build starts, does file operations, and its MSI unpacks.
+      # The updater's public key is compiled in, so a nightly can verify and install a stable release. A nightly
+      # itself is not signed with the updater's key: it is never an update.
+      - name: Build WinUI host, Rust IPC service, and installers
+        shell: pwsh
+        env:
+          SIMPLEFILE_UPDATER_PUBLIC_KEY: ${{ vars.SIMPLEFILE_UPDATER_PUBLIC_KEY }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller
+
+      - name: Keep the installers for the publish job
+        uses: actions/upload-artifact@v7
+        with:
+          name: sumafile-nightly
+          path: |
+            dist/winui/SumaFile_*_x64-winui-setup.exe
+            dist/winui/SumaFile_*_x64-winui.msi
+            dist/winui/SumaFile_*_x64-winui-portable.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish the Nightly prerelease
+    needs: [plan, gate, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Checkout the nightly tools
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name sumafile-nightly --dir nightly-assets
+
+      - name: Replace the Nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_SHA: ${{ needs.plan.outputs.sha }}
+          NIGHTLY_VERSION: ${{ needs.plan.outputs.version }}
+          NIGHTLY_PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: node scripts/nightly.mjs publish nightly-assets
