@@ -15,31 +15,131 @@ public class PaneGestureSourceShapeTests
     private static string App(string name) => File.ReadAllText(Path.Combine(UiAuditSprint3Tests.AppRoot(), name));
 
     [Fact]
-    public void Marquee_WorksInTheDetailsViewToo()
+    public void Marquee_WorksInEveryView_OnTheListThatShowsTheRows()
     {
         var marquee = App("MainWindow.Marquee.cs");
-        var begin = UiAuditSprint3Tests.Slice(marquee, "private void BeginMarquee(", "private void OnMarqueePointerMoved(");
+        var parts = UiAuditSprint3Tests.Slice(marquee, "private (ListViewBase List, Canvas Canvas, Rectangle Rect) MarqueeParts(", "private void OnMarqueePressed(");
 
-        // It used to return at once when the Details view was showing.
-        Assert.DoesNotMatch(@"if \(details\.Visibility == Visibility\.Visible\)\s*\{\s*return;", begin);
-        Assert.Contains("var inDetails = details.Visibility == Visibility.Visible;", begin);
-        // A press on a row selects it or drags it: the marquee starts on blank space, in either kind of list.
-        Assert.Contains("if (inDetails ? details.IsInsideRow(source) : IsInsideListViewItem(source, list)) return;", begin);
-        Assert.Contains("details.ClearSelection();", begin);
-        Assert.Contains("inDetails ? details.SelectedRows : list.SelectedItems", begin);
+        // The Details view keeps its rows in a list of its own; the other views are the pane's plain list.
+        Assert.Contains("details.Visibility == Visibility.Visible", parts);
+        Assert.Contains("? details.MarqueeList", parts);
+        Assert.Contains("internal ListView MarqueeList => _list;", App("DetailsFileListView.cs"));
 
-        var update = UiAuditSprint3Tests.Slice(marquee, "private void UpdateMarqueeSelection(", "private static bool IsInsideListViewItem(");
-        Assert.Contains("details.RowsIntersecting(marqueeBounds, canvas)", update);
-        Assert.Contains("details.SelectRows(MarqueeSelection.Resolve(", update);
-        // One rule for both kinds of list.
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(update, @"MarqueeSelection\.Resolve\(").Count);
-        Assert.Contains("MarqueeSelection.Intersects(", update);
-        Assert.Contains("MarqueeSelection.Bounds(", marquee);
+        var begin = UiAuditSprint3Tests.Slice(marquee, "private bool BeginMarquee(", "private static List<MarqueeSample> MarqueeSamples(");
+        // With Ctrl it starts from the selection there is; without, from none.
+        Assert.Contains("list.SelectedRanges.Select(", begin);
+        Assert.Contains("list.SelectedItems.Clear();", begin);
+        // A press on blank space starts it at once; a row's own press is the list's.
+        var pressed = UiAuditSprint3Tests.Slice(marquee, "private void OnMarqueePressed(", "private void OnFilePointerPressed(");
+        Assert.Contains("IsInsideRow(e.OriginalSource as DependencyObject, list)", pressed);
         Assert.DoesNotContain("RectIntersects", marquee);
     }
 
     [Fact]
-    public void DetailsList_ChangesAMarqueeSelectionRowByRow()
+    public void Marquee_BelongsToTheListAndSelectsRowsThatHaveScrolledAway()
+    {
+        var marquee = App("MainWindow.Marquee.cs");
+        var begin = UiAuditSprint3Tests.Slice(marquee, "private bool BeginMarquee(", "private static List<MarqueeSample> MarqueeSamples(");
+        var update = UiAuditSprint3Tests.Slice(marquee, "private void UpdateMarquee(", "private static void ShowMarqueeRect(");
+        var apply = UiAuditSprint3Tests.Slice(marquee, "private static void ApplyMarqueeSelection(", "private void OnMarqueeTick(");
+
+        // Its start is kept in the list's own space, so scrolling does not move it.
+        Assert.Contains("Anchor = new Point(start.X - originX, start.Y - originY),", begin);
+        Assert.Contains("MarqueeSelection.Bounds(drag.Anchor.X, drag.Anchor.Y, position.X - originX, position.Y - originY)", update);
+        // The rows it touches come from where rows lie, not from the rows on screen.
+        Assert.Contains("drag.Layout.Touched(x, y, width, height)", update);
+        Assert.Contains("MarqueeSelection.Resolve(drag.Initial,", update);
+        Assert.DoesNotContain("RealizedContainers", update);
+        // Rows that changed under it end it; it does not select by indexes that mean other rows now.
+        Assert.Contains("drag.List.Items.Count != layout.Count || !layout.Fits(samples)", update);
+
+        // The list is given runs of rows, and only those that differ: not ten thousand rows one by one.
+        Assert.Contains("MarqueeSelection.Change(drag.Applied, drag.Desired)", apply);
+        Assert.Contains("drag.List.DeselectRange(new ItemIndexRange(run.Start, (uint)run.Length));", apply);
+        Assert.Contains("drag.List.SelectRange(new ItemIndexRange(run.Start, (uint)run.Length));", apply);
+        Assert.DoesNotContain("SelectedItems.Add(", marquee);
+        Assert.Contains("MarqueeSelectionIntervalMilliseconds", apply);
+    }
+
+    [Fact]
+    public void Marquee_ScrollsTheListAtTheEdgesAndWithTheWheel()
+    {
+        var marquee = App("MainWindow.Marquee.cs");
+        var tick = UiAuditSprint3Tests.Slice(marquee, "private void OnMarqueeTick(", "private static void ScrollMarqueeList(");
+        var scroll = UiAuditSprint3Tests.Slice(marquee, "private static void ScrollMarqueeList(", "private void OnMarqueeListScrolled(");
+        var wheel = UiAuditSprint3Tests.Slice(marquee, "private void OnFilePointerWheelChanged(", "private void UpdateMarquee(");
+        var scrolled = UiAuditSprint3Tests.Slice(marquee, "private void OnMarqueeListScrolled(", "private void FinishMarquee(");
+
+        Assert.Contains("MarqueeScroll.Step(drag.Position.Y, drag.Canvas.ActualHeight, seconds)", tick);
+        Assert.Contains("scroller.ChangeView(null, target, null, disableAnimation: true);", scroll);
+        Assert.Contains("Math.Clamp(from + step, 0, scroller.ScrollableHeight)", scroll);
+        // The file area holds the pointer while the marquee is dragged, so the wheel has to be passed on.
+        Assert.Contains("MarqueeScroll.WheelStep(turned,", wheel);
+        Assert.Contains("e.Handled = true;", wheel);
+        // However the list scrolled, the marquee follows it.
+        Assert.Contains("UpdateMarquee(drag.Position);", scrolled);
+        Assert.Contains("scroller.ViewChanged += OnMarqueeListScrolled;", marquee);
+        Assert.Contains("scroller.ViewChanged -= OnMarqueeListScrolled;", marquee);
+    }
+
+    [Fact]
+    public void Marquee_StartsFromTheEmptyPartOfARow_AndTheIconAndNameStillDragTheRow()
+    {
+        var marquee = App("MainWindow.Marquee.cs");
+        var pressed = UiAuditSprint3Tests.Slice(marquee, "private void OnFilePointerPressed(object sender, PointerRoutedEventArgs e, PaneId pane)", "private void OnFilePointerMoved(");
+        var moved = UiAuditSprint3Tests.Slice(marquee, "private void OnFilePointerMoved(", "private void OnFilePointerEnded(");
+
+        // The press is only remembered: a click still selects the row. A drag from there becomes the marquee.
+        Assert.Contains("MarqueeStart.FromRow(", pressed);
+        Assert.Contains("onIconOrName: rowView?.IsOnIconOrName(e) ?? false,", pressed);
+        Assert.Contains("PointerDeviceType.Mouse or Microsoft.UI.Input.PointerDeviceType.Pen", pressed);
+        Assert.Contains("IsInsideAControl(source)", pressed);
+        Assert.DoesNotContain("e.Handled = true", pressed);
+        Assert.DoesNotContain("CapturePointer", pressed);
+        Assert.Contains("MarqueeStart.HasMoved(press.Start.X, press.Start.Y, point.Position.X, point.Position.Y) && StartMarqueeFromPress()", moved);
+
+        // The list handles a press on its rows, so the file area listens to handled events too.
+        var pane = App("PaneView.xaml.cs");
+        foreach (var routed in new[]
+                 {
+                     "PointerPressedEvent", "PointerMovedEvent", "PointerReleasedEvent", "PointerCanceledEvent",
+                     "PointerCaptureLostEvent", "PointerWheelChangedEvent",
+                 })
+        {
+            Assert.Matches($@"PartFileViewport\.AddHandler\({routed}, new PointerEventHandler\([^;]+\), handledEventsToo: true\);", pane);
+        }
+
+        // The list's own drag of the row is called off for such a press, in both kinds of list.
+        var transfer = App("MainWindow.Transfer.cs");
+        Assert.Contains("if (MarqueeTakesListDrag() || !PopulateFileDragData(e.Items.OfType<FileRow>(), e.Data))", transfer);
+        Assert.Contains("e.Cancel = MarqueeTakesListDrag() || !PopulateFileDragData(e.Rows, e.Data);", transfer);
+        Assert.Contains("private bool MarqueeTakesListDrag() => _marquee is not null || StartMarqueeFromPress();", marquee);
+
+        // The name is as wide as its text, not as its column.
+        var row = App("FileRowView.xaml.cs");
+        var onName = UiAuditSprint3Tests.Slice(row, "public bool IsOnIconOrName(PointerRoutedEventArgs e)", "private const double NameSlack");
+        Assert.Contains("MarqueeStart.TextSpan(name.ActualWidth, name.DesiredSize.Width, side)", onName);
+        Assert.Contains("e.GetCurrentPoint(icon).Position", onName);
+        Assert.Contains("if (IsRenaming)", onName);
+    }
+
+    [Fact]
+    public void Marquee_EndsWhenTheFileAreaLosesThePointer_NotWhenARowDoes()
+    {
+        var marquee = App("MainWindow.Marquee.cs");
+        var lost = UiAuditSprint3Tests.Slice(marquee, "private void OnFilePointerCaptureLost(", "private void OnFilePointerWheelChanged(");
+        var finish = UiAuditSprint3Tests.Slice(marquee, "private void FinishMarquee(", "private static bool IsInsideRow(");
+
+        // A row that hands the pointer over to the marquee reports the same event from further down.
+        Assert.Contains("ReferenceEquals(e.OriginalSource, drag.Container)", lost);
+        // The marquee is over before the pointer is let go, so letting it go does not end it twice.
+        Assert.True(finish.IndexOf("_marquee = null;", System.StringComparison.Ordinal) < finish.IndexOf("ReleasePointerCapture", System.StringComparison.Ordinal));
+        Assert.Contains("ApplyMarqueeSelection(drag, force: true);", finish);
+        Assert.Contains("_marqueeTimer?.Stop();", finish);
+    }
+
+    [Fact]
+    public void DetailsList_KeepsTheRowTestAndTheRowByRowSelectionOtherCallersUse()
     {
         var details = App("DetailsFileListView.cs");
         var select = UiAuditSprint3Tests.Slice(details, "public void SelectRows(", "public FileRowView? RealizedRowView(");
@@ -50,7 +150,6 @@ public class PaneGestureSourceShapeTests
         Assert.Contains("_list.SelectedItems.Add(row);", select);
         Assert.DoesNotContain("_suppressSelectionChanged", select);
         Assert.DoesNotContain("SetSelection(", select);
-        Assert.Contains("public IReadOnlyList<FileRow> RowsIntersecting(Rect bounds, UIElement relativeTo)", details);
         Assert.Contains("public bool IsInsideRow(DependencyObject? source)", details);
     }
 

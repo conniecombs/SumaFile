@@ -339,6 +339,18 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
   folder with any file that could not be moved out of it. The folder is now
   removed only when it is empty, and stays with what it holds otherwise;
   Redo then uses the folder that stayed.
+- **A drag-select scrolls the list.** While a selection rectangle is dragged,
+  the list scrolls when the pointer nears the top or bottom edge of the pane
+  or passes it, faster the further it goes, and when the wheel is turned.
+  Every row the rectangle has passed stays selected, on screen or not; Ctrl
+  still reverses the rows it touches. Before, the rectangle selected only the
+  rows on screen and nothing scrolled, so a drag could not reach past the
+  pane.
+- **A drag-select can start on a row.** A drag from the empty part of a row
+  (anywhere but its icon and the text of its name) is a selection rectangle,
+  so one can start in a folder whose rows fill the pane. A click there still
+  selects the row, and the icon and the name still drag the row. Works with
+  a mouse or a pen; a finger on a row scrolls the list as before.
 - Rubber-band selection works in the Details view. Press on the blank space
   below the rows and drag over the files to select; with Ctrl held, the
   files the rectangle touches are added to the selection or taken out of

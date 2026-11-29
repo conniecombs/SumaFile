@@ -339,23 +339,11 @@ public sealed class DetailsFileListView : UserControl
         return false;
     }
 
-    /// <summary>The rows on screen whose bounds, as <paramref name="relativeTo"/> sees them, meet <paramref name="bounds"/>.</summary>
-    public IReadOnlyList<FileRow> RowsIntersecting(Rect bounds, UIElement relativeTo)
-    {
-        var rows = new List<FileRow>();
-        foreach (var (index, container) in RealizedContainers(_list))
-        {
-            var row = container.TransformToVisual(relativeTo)
-                .TransformBounds(new Rect(0, 0, container.ActualWidth, container.ActualHeight));
-            if (index < _rows.Count
-                && MarqueeSelection.Intersects(bounds.X, bounds.Y, bounds.Width, bounds.Height, row.X, row.Y, row.Width, row.Height))
-            {
-                rows.Add(_rows[index]);
-            }
-        }
-
-        return rows;
-    }
+    /// <summary>
+    /// The list the rows are in, for a drag-select: it selects rows by index, on screen or not, reads where the
+    /// rows on screen are, and scrolls the list while it is dragged.
+    /// </summary>
+    internal ListView MarqueeList => _list;
 
     /// <summary>
     /// Makes <paramref name="rows"/> the selection by removing and adding only the rows that differ, so

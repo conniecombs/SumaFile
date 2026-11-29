@@ -42,7 +42,8 @@ public sealed partial class MainWindow
 
     private void OnFileDragItemsStarting(object sender, DragItemsStartingEventArgs e)
     {
-        if (!PopulateFileDragData(e.Items.OfType<FileRow>(), e.Data))
+        // A drag from the empty part of a row is a drag-select, not a drag of the row.
+        if (MarqueeTakesListDrag() || !PopulateFileDragData(e.Items.OfType<FileRow>(), e.Data))
         {
             e.Cancel = true;
         }
@@ -50,7 +51,7 @@ public sealed partial class MainWindow
 
     private void OnDetailsRowsDragStarting(object? sender, DetailsFileRowsDragStartingEventArgs e)
     {
-        e.Cancel = !PopulateFileDragData(e.Rows, e.Data);
+        e.Cancel = MarqueeTakesListDrag() || !PopulateFileDragData(e.Rows, e.Data);
     }
 
     private void OnDetailsRowsDragCompleted(object? sender, EventArgs e)

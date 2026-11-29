@@ -157,8 +157,9 @@ uninstalling, or remove those entries in Credential Manager. Settings in
   locations, smart folders, and folder tree sections
 - Persistent pane-local filter counts, Clear filter, and search result banners
   with Return to folder
-- Marquee selection, multi-selection, type-ahead selection, and live directory
-  refresh: a file renamed elsewhere stays selected, and a pane whose folder is
+- Marquee selection that scrolls the list at the pane's edges and with the
+  wheel and can start on the empty part of a row, multi-selection, type-ahead
+  selection, and live directory refresh: a file renamed elsewhere stays selected, and a pane whose folder is
   deleted or renamed elsewhere goes to the folder above it
 - Recycle Bin as a browsable location with restore, permanent delete, and empty
   actions

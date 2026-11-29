@@ -289,6 +289,17 @@ public static class MarqueeSelection
         selection.SymmetricExceptWith(new HashSet<T>(touched));
         return selection;
     }
+
+    /// <summary>The same rule for rows named by index: the rows touched, or with Ctrl the starting selection with them reversed.</summary>
+    public static IndexRanges Resolve(IndexRanges initial, IndexRanges touched, bool toggle) =>
+        toggle ? initial.SymmetricExcept(touched) : touched;
+
+    /// <summary>
+    /// What to select and what to deselect to get from the selection the marquee has made so far to the one it
+    /// should make now. A marquee changes its selection a little on every move, however many rows it covers.
+    /// </summary>
+    public static (IndexRanges Select, IndexRanges Deselect) Change(IndexRanges applied, IndexRanges desired) =>
+        (desired.Except(applied), applied.Except(desired));
 }
 
 public static class FolderTree

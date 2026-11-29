@@ -212,6 +212,11 @@ public sealed partial class MainWindow
         PrimaryPane.MarqueePointerMoved += OnMarqueePointerMoved;
         PrimaryPane.MarqueePointerReleased += OnMarqueePointerReleased;
         PrimaryPane.MarqueePointerCanceled += OnMarqueePointerCanceled;
+        PrimaryPane.FilePointerPressed += OnPrimaryFilePointerPressed;
+        PrimaryPane.FilePointerMoved += OnFilePointerMoved;
+        PrimaryPane.FilePointerEnded += OnFilePointerEnded;
+        PrimaryPane.FilePointerCaptureLost += OnFilePointerCaptureLost;
+        PrimaryPane.FilePointerWheelChanged += OnFilePointerWheelChanged;
         PrimaryPane.FileDoubleTapped += OnPrimaryFileDoubleTapped;
         PrimaryPane.FileDragItemsStarting += OnFileDragItemsStarting;
         PrimaryPane.FileDragItemsCompleted += OnFileDragItemsCompleted;
@@ -242,6 +247,11 @@ public sealed partial class MainWindow
         SecondaryPane.MarqueePointerMoved += OnMarqueePointerMoved;
         SecondaryPane.MarqueePointerReleased += OnMarqueePointerReleased;
         SecondaryPane.MarqueePointerCanceled += OnMarqueePointerCanceled;
+        SecondaryPane.FilePointerPressed += OnSecondaryFilePointerPressed;
+        SecondaryPane.FilePointerMoved += OnFilePointerMoved;
+        SecondaryPane.FilePointerEnded += OnFilePointerEnded;
+        SecondaryPane.FilePointerCaptureLost += OnFilePointerCaptureLost;
+        SecondaryPane.FilePointerWheelChanged += OnFilePointerWheelChanged;
         SecondaryPane.FileDoubleTapped += OnSecondaryFileDoubleTapped;
         SecondaryPane.FileDragItemsStarting += OnFileDragItemsStarting;
         SecondaryPane.FileDragItemsCompleted += OnFileDragItemsCompleted;

@@ -220,6 +220,13 @@ public sealed partial class MainWindow
         SmokeSendMouse(0, 0, data, flag);
     }
 
+    /// <summary>Turns the wheel where the pointer is: 120 is one notch away from the user, -120 one towards.</summary>
+    private static void SmokeMouseWheel(int delta)
+    {
+        const uint MOUSEEVENTF_WHEEL = 0x0800;
+        SmokeSendMouse(0, 0, unchecked((uint)delta), MOUSEEVENTF_WHEEL);
+    }
+
     private static void SmokeSendMouse(int dx, int dy, uint data, uint flags)
     {
         var input = new SmokeInput { Type = 0, Mouse = new SmokeMouseInput { Dx = dx, Dy = dy, MouseData = data, Flags = flags } };

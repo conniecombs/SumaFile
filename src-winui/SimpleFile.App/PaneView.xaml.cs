@@ -33,6 +33,16 @@ public sealed partial class PaneView : UserControl
         PartDetailsFileList.BackgroundContextRequested += (_, e) => DetailsBackgroundContextRequested?.Invoke(this, e);
         PartDetailsFileList.RowsDragStarting += (_, e) => DetailsRowsDragStarting?.Invoke(this, e);
         PartDetailsFileList.RowsDragCompleted += (_, e) => DetailsRowsDragCompleted?.Invoke(this, e);
+
+        // A list handles a press on one of its rows, and the XAML handlers above never hear of it. These hear every
+        // pointer event in the file area, handled or not: a drag-select can start on the empty part of a row, and
+        // while it is dragged the wheel scrolls the list.
+        PartFileViewport.AddHandler(PointerPressedEvent, new PointerEventHandler((s, e) => FilePointerPressed?.Invoke(s, e)), handledEventsToo: true);
+        PartFileViewport.AddHandler(PointerMovedEvent, new PointerEventHandler((s, e) => FilePointerMoved?.Invoke(s, e)), handledEventsToo: true);
+        PartFileViewport.AddHandler(PointerReleasedEvent, new PointerEventHandler((s, e) => FilePointerEnded?.Invoke(s, e)), handledEventsToo: true);
+        PartFileViewport.AddHandler(PointerCanceledEvent, new PointerEventHandler((s, e) => FilePointerEnded?.Invoke(s, e)), handledEventsToo: true);
+        PartFileViewport.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((s, e) => FilePointerCaptureLost?.Invoke(s, e)), handledEventsToo: true);
+        PartFileViewport.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((s, e) => FilePointerWheelChanged?.Invoke(s, e)), handledEventsToo: true);
     }
 
     public PaneId Pane
@@ -96,6 +106,18 @@ public sealed partial class PaneView : UserControl
     public event PointerEventHandler? MarqueePointerMoved;
     public event PointerEventHandler? MarqueePointerReleased;
     public event PointerEventHandler? MarqueePointerCanceled;
+
+    /// <summary>Every press in the file area, on a row or not, handled or not.</summary>
+    public event PointerEventHandler? FilePointerPressed;
+
+    public event PointerEventHandler? FilePointerMoved;
+
+    /// <summary>The pointer was released or cancelled in the file area.</summary>
+    public event PointerEventHandler? FilePointerEnded;
+
+    public event PointerEventHandler? FilePointerCaptureLost;
+
+    public event PointerEventHandler? FilePointerWheelChanged;
     public event DoubleTappedEventHandler? FileDoubleTapped;
     public event DragItemsStartingEventHandler? FileDragItemsStarting;
     public event TypedEventHandler<ListViewBase, DragItemsCompletedEventArgs>? FileDragItemsCompleted;

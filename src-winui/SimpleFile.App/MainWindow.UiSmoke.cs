@@ -143,6 +143,8 @@ public sealed partial class MainWindow
             // With -PointerInput, the panes' gestures that only a real mouse makes.
             if (SmokePointerInput)
             {
+                await CheckpointAsync("marquee-scroll");
+                await SmokeMarqueeScrollAsync(results, root);
                 await CheckpointAsync("pane-pointer-gestures");
                 await SmokePanePointerAsync(results, root);
             }

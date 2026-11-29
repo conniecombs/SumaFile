@@ -52,6 +52,47 @@ public sealed partial class FileRowView : UserControl
     public bool IsRenaming => _renameRow is not null;
 
     /// <summary>
+    /// Whether the pointer is on the row's icon or on the text of its name: the parts that are the row itself,
+    /// where a press selects the row or drags it. The rest of the row is empty space, where a drag-select can
+    /// start. Worked out from where the icon and the text are, not from the element under the pointer: the name's
+    /// text block is as wide as its column, and the name only as wide as its text.
+    /// </summary>
+    public bool IsOnIconOrName(PointerRoutedEventArgs e)
+    {
+        if (IsRenaming)
+        {
+            return true;
+        }
+
+        if (_iconImage is { ActualWidth: > 0 } icon)
+        {
+            var onIcon = e.GetCurrentPoint(icon).Position;
+            if (onIcon.X >= 0 && onIcon.X <= icon.ActualWidth && onIcon.Y >= 0 && onIcon.Y <= icon.ActualHeight)
+            {
+                return true;
+            }
+        }
+
+        if (_nameText is not { ActualWidth: > 0 } name)
+        {
+            return false;
+        }
+
+        var side = name.TextAlignment switch
+        {
+            TextAlignment.Center => TextSide.Center,
+            TextAlignment.Right => TextSide.Right,
+            _ => TextSide.Left,
+        };
+        var (from, to) = MarqueeStart.TextSpan(name.ActualWidth, name.DesiredSize.Width, side);
+        var onName = e.GetCurrentPoint(name).Position;
+        return onName.Y >= 0 && onName.Y <= name.ActualHeight && onName.X >= from - NameSlack && onName.X <= to + NameSlack;
+    }
+
+    /// <summary>How far beside a name's text, in pixels, a press still counts as on the name.</summary>
+    private const double NameSlack = 3;
+
+    /// <summary>
     /// Shows the rename box over the name cell with the current name, selecting the name
     /// without its extension. Enter commits through <paramref name="commit"/>; Escape or
     /// losing focus cancels. Returns false when the row cannot be edited in place.
