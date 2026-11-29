@@ -1432,8 +1432,9 @@ pub(crate) fn copy_file_with_progress_versioned(
                 let cleanup = lease.take().map_or(Ok(()), |owner| owner.abort());
                 return Err(Failure::cancelled().after_cleanup(cleanup));
             }
+            let mut not_durable = None;
             if !use_inplace {
-                if let Err(error) = promote_leased_with_policy(
+                let renamed = match promote_leased_with_policy(
                     &staged_path,
                     dst,
                     replace_existing,
@@ -1447,20 +1448,26 @@ pub(crate) fn copy_file_with_progress_versioned(
                         }
                     },
                 ) {
-                    drop(written_file.take());
-                    // The clean-up's own failure used to be dropped here, so
-                    // the report did not say a partial file was left behind.
-                    let cleanup = lease.take().map_or(Ok(()), |owner| owner.abort());
-                    let failure = error;
-                    return Err(if failure.is_conflict() || failure.is_cancelled() {
-                        failure
-                    } else {
-                        Failure::with_kind(
-                            format!("Finalize destination [{}]: {}", dst.display(), failure),
-                            failure.kind,
-                        )
+                    Ok(renamed) => renamed,
+                    Err(error) => {
+                        drop(written_file.take());
+                        // The clean-up's own failure used to be dropped here, so
+                        // the report did not say a partial file was left behind.
+                        let cleanup = lease.take().map_or(Ok(()), |owner| owner.abort());
+                        let failure = error;
+                        return Err(if failure.is_conflict() || failure.is_cancelled() {
+                            failure
+                        } else {
+                            Failure::with_kind(
+                                format!("Finalize destination [{}]: {}", dst.display(), failure),
+                                failure.kind,
+                            )
+                        }
+                        .after_cleanup(cleanup));
                     }
-                    .after_cleanup(cleanup));
+                };
+                if moving {
+                    not_durable = flush_under_final_name(renamed, dst).err();
                 }
             }
             drop(written_file);
@@ -1472,6 +1479,17 @@ pub(crate) fn copy_file_with_progress_versioned(
                 owner.finish().map_err(|error| {
                     Failure::from(format!("Finish destination [{}]: {error}", dst.display()))
                 })?;
+            }
+            if let Some(error) = not_durable {
+                // The copy is whole and has its name. What could not be done
+                // is to force it to disk, so the source is not deleted.
+                return Err(Failure::with_kind(
+                    format!(
+                        "Copied, but the copy could not be forced to disk; the source was kept [{}]: {error}",
+                        dst.display()
+                    ),
+                    FailureKind::Permanent,
+                ));
             }
             *completed_bytes += written;
             ctx.progress
@@ -1502,6 +1520,56 @@ pub(crate) fn copy_file_with_progress_versioned(
                 )),
             }
         }
+    }
+}
+
+/// Forces a moved file to disk under its final name, before its source is
+/// deleted.
+///
+/// A move between volumes renames its copy on one volume and deletes the
+/// source on another. A power loss, or a pulled drive, can take a rename that
+/// was not yet on disk and leave the delete: the copy is then back under its
+/// hidden partial name with its source gone. Flushing the file once more
+/// after the rename puts the rename on disk first.
+///
+/// `renamed` is the handle the file was renamed through, when it was. A file
+/// renamed by path is opened again; one that cannot be opened for that (a
+/// read-only file) is left as it was before this flush existed, with a
+/// warning. Only a flush that is refused is an error.
+fn flush_under_final_name(renamed: Option<fs::File>, dst: &Path) -> std::io::Result<()> {
+    let file = match renamed {
+        Some(file) => file,
+        None => {
+            count(Op::Open, dst);
+            let opened = fs::OpenOptions::new()
+                .write(true)
+                .open(dst)
+                .or_else(|_| fs::File::open(dst));
+            match opened {
+                Ok(file) => file,
+                Err(error) => {
+                    log::warn!(
+                        "A moved file could not be opened to force its name to disk [{}]: {error}",
+                        dst.display()
+                    );
+                    return Ok(());
+                }
+            }
+        }
+    };
+    count(Op::Flush, dst);
+    crash_point(Op::Flush, dst);
+    match file.sync_all() {
+        // A handle that can only read cannot flush on Windows: the file was
+        // read-only and renamed by path. As above, not an error.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            log::warn!(
+                "A moved file's name could not be forced to disk [{}]: {error}",
+                dst.display()
+            );
+            Ok(())
+        }
+        result => result,
     }
 }
 

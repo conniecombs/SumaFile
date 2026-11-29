@@ -2385,6 +2385,7 @@ mod tests {
                 handle,
                 |_, _| {},
             )
+            .map(|_| ())
         }
 
         // Through the handle the lease created.

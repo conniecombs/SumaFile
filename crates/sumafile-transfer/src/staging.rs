@@ -1114,6 +1114,9 @@ fn promote_attempt(
 /// file again to compare its ID first. Where the handle cannot be renamed (no
 /// delete access, a file system or a version of Windows that refuses it), the
 /// rename by path is used.
+///
+/// Returns the handle, still open, when the file was renamed through it: a
+/// move flushes the file under its new name before it deletes the source.
 #[allow(clippy::too_many_arguments)]
 pub fn promote_leased_with_policy(
     staged: &Path,
@@ -1124,7 +1127,7 @@ pub fn promote_leased_with_policy(
     lease: &mut crate::journal::StagingLease,
     handle: Option<fs::File>,
     mut waiting: impl FnMut(std::time::Duration, &str),
-) -> Result<(), Failure> {
+) -> Result<Option<fs::File>, Failure> {
     // Every byte is already written: a file held open by a scanner for a
     // while is waited out with the whole retry budget, not three attempts.
     let mut retry = Retry::from_policy(policy).patient_with_busy();
@@ -1138,7 +1141,9 @@ pub fn promote_leased_with_policy(
             .map_err(|_| Failure::cancelled())?;
         if let Some(file) = &by_handle {
             match rename_handle_exclusive(file, destination) {
-                Ok(()) => return Ok(()),
+                // Renamed through the handle: the caller gets it back,
+                // still open, to flush the file under its new name.
+                Ok(()) => return Ok(by_handle),
                 Err(error) if is_already_exists_error(&error) => {
                     return Err(conflict_for_existing_destination(destination).into());
                 }
@@ -1161,7 +1166,7 @@ pub fn promote_leased_with_policy(
             return Err("Transfer staging identity changed; artifact retained".into());
         }
         match promote_attempt_leased(staged, destination, replace, Some(lease)) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(None),
             Err(error) => {
                 let reason = error.to_string();
                 // Keep the kind: a sharing violation or transient error on the

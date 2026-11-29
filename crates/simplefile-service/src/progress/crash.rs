@@ -1037,3 +1037,126 @@ fn a_copy_in_checksum_mode() {
 fn two_files_at_once() {
     sweep("two_files_at_once");
 }
+
+/// A scenario run to its end, with every crash point it passed logged.
+fn uninterrupted(name: &str) -> (PathBuf, Fixture, Vec<Entry>) {
+    let scenario = scenario(name);
+    let root = unique_root(&format!("crash_order_{name}"));
+    let fixture = (scenario.describe)(&root);
+    if let Some(volume) = &fixture.other_volume {
+        declare_other_volume(volume);
+    }
+    build(&fixture);
+    // Crash point 0 is none: the child logs and runs to its end.
+    assert!(
+        matches!(run_child(scenario, &root, &fixture, 0), Ended::Finished),
+        "{name}: the transfer did not run to its end"
+    );
+    let log = crash::read_log(&root.join("crash.log")).unwrap();
+    (root, fixture, log)
+}
+
+/// A move between volumes renames its copy on one volume and deletes the
+/// source on another, and a power loss, or a pulled drive, can take the
+/// rename and leave the delete. So the copy is flushed once more after it
+/// has its name, and the source is deleted only then. Without that flush
+/// the copy could be left under its hidden partial name with its source
+/// gone, and usually without the record line that says whose it is.
+#[test]
+fn a_move_deletes_a_source_only_after_its_copy_is_durable_under_its_name() {
+    use sumafile_transfer::ops::Op;
+    let (root, fixture, log) = uninterrupted("files_moved_to_another_volume");
+
+    for file in &fixture.files {
+        let deleted = log
+            .iter()
+            .position(|entry| entry.op == Op::Delete && entry.path == file.source)
+            .unwrap_or_else(|| panic!("the source {} was never deleted", file.source.display()));
+        let renamed = log[..deleted]
+            .iter()
+            .rposition(|entry| entry.op == Op::Rename && entry.path == file.destination)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} was deleted before its copy had its name",
+                    file.source.display()
+                )
+            });
+        assert!(
+            log[renamed + 1..deleted]
+                .iter()
+                .any(|entry| entry.op == Op::Flush && entry.path.starts_with(&fixture.destination)),
+            "{} was deleted with no flush after its copy was renamed to {}",
+            file.source.display(),
+            file.destination.display()
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A Replace renames the existing file aside before the new one takes its
+/// name. The record that says where it went is what puts it back after a
+/// stop between the two, so the record is written and flushed first.
+#[test]
+fn an_existing_file_is_moved_aside_only_after_its_record_is_on_disk() {
+    use sumafile_transfer::ops::Op;
+    for name in [
+        "three_files_copied_with_replace",
+        "a_move_on_the_same_volume_with_replace",
+    ] {
+        let (root, _fixture, log) = uninterrupted(name);
+        let moved_aside: Vec<usize> = (0..log.len())
+            .filter(|index| {
+                log[*index].op == Op::Rename && log[*index].path.to_string_lossy().contains(BACKUP)
+            })
+            .collect();
+        assert!(!moved_aside.is_empty(), "{name}: no file was moved aside");
+
+        for index in moved_aside {
+            let folder = log[index].path.parent();
+            let is_record = |entry: &Entry| {
+                entry.path.parent() == folder && entry.path.to_string_lossy().ends_with(RECORD)
+            };
+            let flushed = log[..index]
+                .iter()
+                .rposition(|entry| entry.op == Op::Flush && is_record(entry))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}: {} was moved aside before any record was flushed",
+                        log[index].path.display()
+                    )
+                });
+            assert!(
+                log[..flushed]
+                    .iter()
+                    .any(|entry| entry.op == Op::Write && entry.path == log[flushed].path),
+                "{name}: the record flushed before the rename aside was never written"
+            );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// What the flush after the rename costs, pinned: a file moved to another
+/// volume is flushed twice (its data, then its name), a copied file once. A
+/// change that adds a flush to every file shows here.
+#[test]
+fn a_moved_file_is_flushed_twice_and_a_copied_file_once() {
+    use sumafile_transfer::ops::Op;
+    let data_flushes = |name: &str| -> (usize, usize) {
+        let (root, fixture, log) = uninterrupted(name);
+        let flushes = log
+            .iter()
+            .filter(|entry| {
+                entry.op == Op::Flush && !entry.path.to_string_lossy().ends_with(RECORD)
+            })
+            .count();
+        let _ = fs::remove_dir_all(root);
+        (flushes, fixture.files.len())
+    };
+
+    assert_eq!(data_flushes("files_moved_to_another_volume"), (6, 3));
+    assert_eq!(
+        data_flushes("one_small_file_copied_into_an_empty_folder"),
+        (1, 1)
+    );
+}
