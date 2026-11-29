@@ -114,6 +114,7 @@ fn reclaim_abandoned(path: &Path, staged: &Path, original: String) -> Result<Fil
         return Err(original);
     }
     recover(&record)?;
+    crate::ops::crash_point(crate::ops::Op::Set, path);
     file.set_len(0)
         .and_then(|()| file.seek(SeekFrom::Start(0)).map(|_| ()))
         .map_err(|e| format!("Reset abandoned transfer record [{}]: {e}", path.display()))?;
@@ -187,6 +188,7 @@ impl StagingLease {
         ) {
             Ok(file) => file,
             Err(error) => {
+                crate::ops::crash_point(crate::ops::Op::Delete, &path);
                 let _ = fs::remove_file(&path);
                 return Err(format!(
                     "Create owned transfer staging [{}]: {error}",
@@ -247,9 +249,11 @@ impl StagingLease {
             };
             drop(lease);
             if let Some(record_path) = record_path {
+                crate::ops::crash_point(crate::ops::Op::Delete, &record_path);
                 let _ = fs::remove_file(&record_path);
             }
             if owns_stage {
+                crate::ops::crash_point(crate::ops::Op::Delete, &staged);
                 let _ = fs::remove_file(&staged);
             }
             return Err(error);
@@ -318,6 +322,7 @@ impl StagingLease {
         // mark first failed on a full volume and left a finished file to be
         // deleted as unfinished.
         crate::ops::record(crate::ops::Op::Delete, &path);
+        crate::ops::crash_point(crate::ops::Op::Delete, &path);
         let removed = fs::remove_file(&path)
             .map_err(|e| format!("Remove transfer ownership record [{}]: {e}", path.display()));
         let Err(error) = removed else {
@@ -384,6 +389,7 @@ impl Drop for StagingLease {
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn open_staged(staged: &Path, overwrite: bool, hidden: bool) -> std::io::Result<File> {
     crate::ops::record(crate::ops::Op::Open, staged);
+    crate::ops::crash_point(crate::ops::Op::Open, staged);
     let mut options = OpenOptions::new();
     if overwrite {
         options.write(true).create(true).truncate(true);
@@ -567,6 +573,7 @@ impl FolderRecords {
             }),
             Err(error) => {
                 drop(stage);
+                crate::ops::crash_point(crate::ops::Op::Delete, staged);
                 let _ = fs::remove_file(staged);
                 Err(error)
             }
@@ -722,6 +729,7 @@ impl FolderRecord {
         }
         // Nothing else writes to this file, so it is always at its end.
         crate::ops::record(crate::ops::Op::Write, &self.path);
+        crate::ops::crash_point(crate::ops::Op::Write, &self.path);
         if let Err(error) = file.write_all(&line) {
             self.torn.store(true, Ordering::Relaxed);
             return Err(format!(
@@ -745,10 +753,12 @@ impl FolderRecord {
             let flushed = match OpenOptions::new().write(true).open(&self.path) {
                 Ok(own) => {
                     crate::ops::record(crate::ops::Op::Flush, &self.path);
+                    crate::ops::crash_point(crate::ops::Op::Flush, &self.path);
                     own.sync_all()
                 }
                 Err(_) => {
                     crate::ops::record(crate::ops::Op::Flush, &self.path);
+                    crate::ops::crash_point(crate::ops::Op::Flush, &self.path);
                     self.file.sync_all()
                 }
             };
@@ -765,6 +775,7 @@ impl Drop for FolderRecord {
         if self.unsettled.load(Ordering::Relaxed) == 0 {
             // Every file recorded here was published or cleaned up.
             crate::ops::record(crate::ops::Op::Delete, &self.path);
+            crate::ops::crash_point(crate::ops::Op::Delete, &self.path);
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -867,6 +878,7 @@ impl SwapRecord {
         };
         if let Err(error) = persist_own(&mut file, &path, &record) {
             drop(file);
+            crate::ops::crash_point(crate::ops::Op::Delete, &path);
             let _ = fs::remove_file(&path);
             return Err(error);
         }
@@ -878,6 +890,7 @@ impl SwapRecord {
     /// way drops its record without this, and recovery finishes it.
     pub fn finish(self) {
         crate::ops::record(crate::ops::Op::Delete, &self.path);
+        crate::ops::crash_point(crate::ops::Op::Delete, &self.path);
         if let Err(error) = fs::remove_file(&self.path) {
             // Recovery removes it: the state it describes needs nothing done.
             log::warn!(
@@ -914,8 +927,10 @@ fn persist_own(file: &mut File, path: &Path, record: &Record) -> Result<(), Stri
         return Err("Transfer ownership record is full; artifacts retained for recovery".into());
     }
     crate::ops::record(crate::ops::Op::Write, path);
+    crate::ops::crash_point(crate::ops::Op::Write, path);
     file.write_all(&line).map_err(|e| e.to_string())?;
     crate::ops::record(crate::ops::Op::Flush, path);
+    crate::ops::crash_point(crate::ops::Op::Flush, path);
     file.sync_all()
         .map_err(|e| format!("Persist transfer ownership [{}]: {e}", path.display()))
 }
@@ -1199,6 +1214,7 @@ pub fn recover_directory(directory: &Path) -> Result<(), String> {
             // It is removed once it is old; a new one may belong to a pass
             // that is creating it at this moment and has yet to lock it.
             if names_nothing_for_long(&file) {
+                crate::ops::crash_point(crate::ops::Op::Delete, &path);
                 let _ = fs::remove_file(&path);
             }
             continue;
@@ -1248,6 +1264,7 @@ pub fn recover_directory(directory: &Path) -> Result<(), String> {
             continue;
         }
         crate::ops::record(crate::ops::Op::Delete, &path);
+        crate::ops::crash_point(crate::ops::Op::Delete, &path);
         fs::remove_file(&path)
             .map_err(|e| format!("Remove recovered transfer record [{}]: {e}", path.display()))?;
     }

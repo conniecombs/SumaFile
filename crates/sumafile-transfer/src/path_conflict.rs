@@ -129,6 +129,7 @@ pub fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()
     let src_wide = wide_path(source);
     let dst_wide = wide_path(destination);
     // Flags = 0: omit MOVEFILE_REPLACE_EXISTING so Windows atomically refuses replacement.
+    crate::ops::crash_point(crate::ops::Op::Rename, destination);
     let ok = unsafe { MoveFileExW(src_wide.as_ptr(), dst_wide.as_ptr(), 0) };
     if ok != 0 {
         Ok(())
@@ -156,11 +157,13 @@ pub fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()
         ));
     }
     crate::ops::record(crate::ops::Op::Rename, destination);
+    crate::ops::crash_point(crate::ops::Op::Rename, destination);
     fs::rename(source, destination)
 }
 
 pub fn create_dir_exclusive(path: &Path) -> Result<(), String> {
     crate::ops::record(crate::ops::Op::CreateDir, path);
+    crate::ops::crash_point(crate::ops::Op::CreateDir, path);
     fs::create_dir(path).map_err(|error| {
         if is_already_exists_error(&error) {
             format!(

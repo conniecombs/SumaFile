@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use sumafile_transfer::ops::{record as count, Op};
+use sumafile_transfer::ops::{crash_point, record as count, Op};
 
 const OVERLAPPED_RING_SLOTS: usize = 3;
 
@@ -60,6 +60,7 @@ fn create_new_staging_sequential(dst: &Path) -> std::io::Result<fs::File> {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.ends_with(".sumafile-partial"));
+    crash_point(Op::Open, dst);
     let mut opts = fs::OpenOptions::new();
     opts.write(true)
         .create_new(true)
@@ -73,6 +74,7 @@ fn create_new_staging_sequential(dst: &Path) -> std::io::Result<fs::File> {
 #[cfg(not(windows))]
 fn create_new_staging_sequential(dst: &Path) -> std::io::Result<fs::File> {
     count(Op::Open, dst);
+    crash_point(Op::Open, dst);
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -230,6 +232,7 @@ pub(crate) fn copy_file_attempt_versioned(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(parent) = dst.parent() {
                     count(Op::CreateDir, parent);
+                    crash_point(Op::CreateDir, parent);
                     fs::create_dir_all(parent)
                         .map_err(|e| Failure::io("Create parent directory", parent, e))?;
                 }
@@ -242,6 +245,7 @@ pub(crate) fn copy_file_attempt_versioned(
         Ok(file) => {
             if ctx.policy.preallocates(ctx.network, file_len) {
                 count(Op::Set, dst);
+                crash_point(Op::Set, dst);
                 preallocate_file(&file, file_len);
             }
             (0u64, file)
@@ -313,6 +317,7 @@ pub(crate) fn copy_file_attempt_versioned(
                 .map_err(|e| Failure::io("Open temporary destination", dst, e))?;
             if partial == Partial::Discard {
                 count(Op::Set, dst);
+                crash_point(Op::Set, dst);
                 // Still in doubt when this fails, so the attempt after it
                 // empties the file too.
                 file.set_len(0).map_err(|e| {
@@ -323,6 +328,7 @@ pub(crate) fn copy_file_attempt_versioned(
                 .map_err(|e| Failure::io("Seek temporary destination", dst, e))?;
             if existing == 0 && ctx.policy.preallocates(ctx.network, file_len) {
                 count(Op::Set, dst);
+                crash_point(Op::Set, dst);
                 preallocate_file(&file, file_len);
             }
             (existing, file)
@@ -455,6 +461,7 @@ pub(crate) fn copy_file_attempt_versioned(
     // of after the file was verified from memory.
     if must_sync || verify_checksum {
         count(Op::Flush, dst);
+        crash_point(Op::Flush, dst);
         dst_file
             .sync_all()
             .map_err(|e| Failure::io("Finalize temporary destination", dst, e).restart_file())?;
@@ -496,6 +503,7 @@ pub(crate) fn copy_file_attempt_versioned(
     // treatment as directories: keep the file, log the loss.
     count(Op::Query, dst);
     count(Op::Set, dst);
+    crash_point(Op::Set, dst);
     if let Err(error) =
         simplefile_core::file_ops::apply_basic_metadata_to_handle(&dst_file, &source_after)
     {
@@ -656,6 +664,7 @@ fn copy_file_overlapped_with_hash(
                     }
                     let write_started = ctx.progress.write_started(read);
                     count(Op::Write, dst);
+                    crash_point(Op::Write, dst);
                     if let Err(error) = dst_file.write_all(&buf[..read]) {
                         write_result =
                             Err(Failure::io("Write temporary destination", dst, error)
@@ -734,6 +743,7 @@ pub(crate) fn copy_file_multistream(
 
     let stream_count = streams.clamp(1, 16);
     count(Op::Set, dst);
+    crash_point(Op::Set, dst);
     preallocate_file(dst_file, file_len);
     count(Op::Set, dst);
     let sparse = set_sparse(dst_file, true);
@@ -968,6 +978,7 @@ pub(crate) fn copy_file_multistream(
 /// partial is deleted, and a new pass starts from a new file.
 #[cfg(windows)]
 fn discard_stripes(dst_file: &fs::File, dst: &Path, failure: Failure) -> Failure {
+    crash_point(Op::Set, dst);
     match dst_file.set_len(0) {
         Ok(()) => failure,
         Err(_) if failure.is_cancelled() => failure,
@@ -1104,6 +1115,7 @@ fn copy_file_stream_with_hash(
         }
         let write_started = ctx.progress.write_started(read);
         count(Op::Write, dst);
+        crash_point(Op::Write, dst);
         writer
             .write_all(&buffer[..read])
             .map_err(|e| Failure::io("Write temporary destination", dst, e).restart_file())?;

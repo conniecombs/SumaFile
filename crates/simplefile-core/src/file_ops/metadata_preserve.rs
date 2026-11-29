@@ -26,6 +26,7 @@ pub fn preserve_basic_metadata(src: &Path, dst: &Path) -> Result<(), String> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(dst)
         .map_err(|e| format!("Failed to open the copy to preserve its metadata: {e}"))?;
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, dst);
     apply_basic_metadata_to_handle(&handle, &metadata)
 }
 
@@ -38,6 +39,7 @@ pub fn preserve_basic_metadata(src: &Path, dst: &Path) -> Result<(), String> {
         filetime::FileTime::from_last_modification_time(&metadata),
     )
     .map_err(|e| format!("Failed to preserve file timestamps: {e}"))?;
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, dst);
     fs::set_permissions(dst, metadata.permissions())
         .map_err(|e| format!("Failed to preserve permissions: {e}"))
 }
@@ -208,6 +210,7 @@ fn set_basic_info(
         return Err(std::io::Error::from_raw_os_error(87));
     }
     let ok = unsafe {
+        // crash-point: the caller's, which knows the path
         SetFileInformationByHandle(
             handle,
             FileBasicInfo,
@@ -232,6 +235,7 @@ pub fn apply_basic_metadata_to_handle(
         .set_modified(source.modified().map_err(|e| e.to_string())?);
     file.set_times(times)
         .map_err(|e| format!("Failed to preserve file timestamps: {e}"))?;
+    // crash-point: the caller's, which knows the path
     file.set_permissions(source.permissions())
         .map_err(|e| format!("Failed to preserve permissions: {e}"))
 }
@@ -431,6 +435,7 @@ fn copy_stream(
     let mut input = fs::File::open(stream_path(source, name)).map_err(StreamFailure::Io)?;
     // Emptied through the handle rather than by an open that truncates: the
     // file the stream belongs to can be a hidden partial file.
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Open, destination);
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -445,9 +450,12 @@ fn copy_stream(
             ) => StreamFailure::Unsupported,
             _ => StreamFailure::Io(error),
         })?;
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, destination);
     output.set_len(0).map_err(StreamFailure::Io)?;
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Write, destination);
     std::io::copy(&mut input, &mut output).map_err(StreamFailure::Io)?;
     if sync {
+        sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Flush, destination);
         output.sync_all().map_err(StreamFailure::Io)?;
     }
     Ok(())

@@ -633,6 +633,7 @@ fn classify_symlink_target(
 
 pub fn recreate_symlink(source_path: &Path, dst_path: &Path) -> Result<(), String> {
     if let Some(parent) = dst_path.parent() {
+        sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, parent);
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create parent directory: {e}"))?;
     }
@@ -651,6 +652,7 @@ pub fn recreate_symlink(source_path: &Path, dst_path: &Path) -> Result<(), Strin
     let link_target =
         fs::read_link(source_path).map_err(|e| format!("Failed to read symlink target: {e}"))?;
     let target_kind = classify_symlink_target(source_path, &link_target)?;
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Open, dst_path);
     let result = match target_kind {
         SymlinkTargetKind::Directory => std::os::windows::fs::symlink_dir(&link_target, dst_path),
         SymlinkTargetKind::File => std::os::windows::fs::symlink_file(&link_target, dst_path),

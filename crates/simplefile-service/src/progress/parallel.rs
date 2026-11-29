@@ -270,6 +270,7 @@ pub(crate) struct SelectionResult {
 fn prepare_directory(path: &Path, allow_merge: bool) -> Result<bool, Failure> {
     if !super::execute::is_real_directory(path) {
         sumafile_transfer::ops::record(sumafile_transfer::ops::Op::CreateDir, path);
+        sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, path);
         match fs::create_dir(path) {
             Ok(()) => return Ok(true),
             Err(error) if simplefile_core::path_conflict::is_already_exists_error(&error) => {

@@ -184,6 +184,7 @@ pub fn preallocate_file(file: &fs::File, size: u64) {
         AllocationSize: size as i64,
     };
     unsafe {
+        // crash-point: the caller's, which knows the path
         let _ = SetFileInformationByHandle(
             file.as_raw_handle() as _,
             FileAllocationInfo,
@@ -539,6 +540,7 @@ fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
     };
     // Delete the verified object, never whichever object now occupies `path`.
     if unsafe {
+        crate::ops::crash_point(crate::ops::Op::Delete, path);
         SetFileInformationByHandle(
             handle,
             FileDispositionInfoEx,
@@ -575,6 +577,7 @@ fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
             writable.FileAttributes = FILE_ATTRIBUTE_NORMAL;
         }
         if unsafe {
+            crate::ops::crash_point(crate::ops::Op::Set, path);
             SetFileInformationByHandle(
                 handle,
                 FileBasicInfo,
@@ -592,6 +595,7 @@ fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
     }
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     if unsafe {
+        crate::ops::crash_point(crate::ops::Op::Delete, path);
         SetFileInformationByHandle(
             handle,
             FileDispositionInfo,
@@ -605,6 +609,7 @@ fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
     let error = std::io::Error::last_os_error();
     if readonly {
         unsafe {
+            crate::ops::crash_point(crate::ops::Op::Set, path);
             SetFileInformationByHandle(
                 handle,
                 FileBasicInfo,
@@ -633,15 +638,18 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     #[cfg(not(windows))]
     if expected.is_symlink {
         if lstat.is_dir() {
+            crate::ops::crash_point(crate::ops::Op::Delete, path);
             return fs::remove_dir(path)
                 .map_err(|e| format!("Failed to delete source symlink [{}]: {e}", path.display()));
         }
+        crate::ops::crash_point(crate::ops::Op::Delete, path);
         return fs::remove_file(path)
             .map_err(|e| format!("Failed to delete source symlink [{}]: {e}", path.display()));
     }
 
     #[cfg(not(windows))]
     if expected.is_dir {
+        crate::ops::crash_point(crate::ops::Op::Delete, path);
         return fs::remove_dir(path).map_err(|e| {
             format!(
                 "Source directory retained because new or uncopied items remain in {}: {e}",
@@ -691,6 +699,7 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     }
     #[cfg(not(windows))]
     {
+        crate::ops::crash_point(crate::ops::Op::Delete, path);
         fs::remove_file(path)
             .map_err(|e| format!("Failed to delete source [{}]: {e}", path.display()))
     }
@@ -793,6 +802,7 @@ fn clear_readonly_for_delete(path: &Path) {
         let mut perms = meta.permissions();
         if perms.readonly() {
             perms.set_readonly(false);
+            crate::ops::crash_point(crate::ops::Op::Set, target);
             let _ = fs::set_permissions(target, perms);
         }
     }
@@ -825,29 +835,35 @@ pub fn remove_path(path: &Path, label: &str) -> Result<(), String> {
     let meta =
         fs::symlink_metadata(path).map_err(|error| format!("Failed to stat {label}: {error}"))?;
     crate::ops::record(crate::ops::Op::Delete, path);
+    crate::ops::crash_point(crate::ops::Op::Delete, path);
     if meta.file_type().is_symlink() {
         if meta.is_dir() {
             fs::remove_dir(path)
                 .map_err(|error| format!("Failed to delete {label} symlink: {error}"))
         } else {
+            crate::ops::crash_point(crate::ops::Op::Delete, path);
             fs::remove_file(path)
                 .map_err(|error| format!("Failed to delete {label} symlink: {error}"))
         }
     } else if meta.is_dir() {
+        crate::ops::crash_point(crate::ops::Op::Delete, path);
         match fs::remove_dir_all(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 clear_readonly_for_delete(path);
+                crate::ops::crash_point(crate::ops::Op::Delete, path);
                 fs::remove_dir_all(path)
                     .map_err(|retry| format!("Failed to delete {label} directory: {retry}"))
             }
             Err(error) => Err(format!("Failed to delete {label} directory: {error}")),
         }
     } else {
+        crate::ops::crash_point(crate::ops::Op::Delete, path);
         match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 clear_readonly_for_delete(path);
+                crate::ops::crash_point(crate::ops::Op::Delete, path);
                 fs::remove_file(path)
                     .map_err(|retry| format!("Failed to delete {label} file: {retry}"))
             }
@@ -914,6 +930,7 @@ pub fn clear_hidden(file: &fs::File) -> std::io::Result<()> {
         },
     };
     if unsafe {
+        // crash-point: the caller's, which knows the path
         SetFileInformationByHandle(
             handle,
             FileBasicInfo,
@@ -1189,6 +1206,7 @@ pub fn rename_handle_exclusive(file: &fs::File, destination: &Path) -> std::io::
         );
     }
     let ok = unsafe {
+        crate::ops::crash_point(crate::ops::Op::Rename, destination);
         SetFileInformationByHandle(
             file.as_raw_handle() as _,
             FileRenameInfo,
