@@ -685,6 +685,11 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   it. `windows-sys` replaces `winapi` in SumaFile's own code.
 - Updated the Rust crates `fast_image_resize` from 6.1.0 to 6.2.0, `zip`
   from 9.6.1 to 9.8.2 and `russh` from 0.65.2 to 0.65.4.
+- Updated the Rust crate `curve25519-dalek` from 5.0.0 to 5.1.0 for
+  RUSTSEC-2026-0620, a wrong result in its AVX-512 code. SumaFile uses the
+  crate to check the signature of an update and for SFTP. By the advisory,
+  the worst case for a signature check is that a valid signature is taken
+  for invalid.
 
 ---
 
