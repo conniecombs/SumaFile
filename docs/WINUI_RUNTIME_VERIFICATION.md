@@ -252,8 +252,7 @@ thumbnail, each must be decoded exactly once, the thumbnail cache folder must ho
 (`thumbnailsOnDisk`), and none may be counted as decoded by the graphics card; those are gates.
 The times are for reading. The script builds the video program optimised, as it ships, and points
 the service at it with `SUMAFILE_VIDEO_HELPER`.
-The app and the file service are debug builds, which counts against the new path only: a new path
-that is not slower here is not slower in a release.
+The app and the file service are debug builds here, so the cold time is longer than in a release.
 
 The `thumbnails` scenario opens a folder of 96 camera-like photos (1600x1200
 JPEGs; every other one a portrait stored on its side with Exif orientation 6,

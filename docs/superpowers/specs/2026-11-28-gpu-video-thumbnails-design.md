@@ -169,11 +169,15 @@ kept in the disk thumbnail cache.
 second is made without it, and is tried when the first fails at any step; its reason is then `hardware_failed`. If the
 second fails too, the answer is a `decode` failure and the app falls back to Windows' thumbnail.
 
-**A device that keeps failing is rested** (added after the review, `attempt::Trust`). When the attempt with the
-device fails on three videos in a row and each then decodes without it, the next 16 requests skip the device and
-report `hardware_failed`; then it is tried once more. Another failure doubles the rest, up to 256 requests; one
-success forgets all of it. Without this, every thumbnail of a folder whose videos the device cannot decode would pay
-for two attempts. A video that neither attempt can decode does not count against the device.
+**A device that keeps failing is rested** (added after the review, `attempt::Trust` and `attempt::run`). When the
+attempt with the device fails on three videos in a row and each then decodes without it, the next 16 requests skip
+the device and report `hardware_failed`; then it is tried again, by each of the requests under way at that moment
+(four at most). Another failure doubles the rest, up to 256 requests; one frame from the card forgets all of it.
+Without this, every thumbnail of a folder whose videos the device cannot decode would pay for two attempts. What does
+not count: a video that neither attempt can decode, a frame Windows decoded on the processor although it was given
+the device (it neither clears the failures nor adds one, so a folder that mixes both kinds still rests the device),
+and a failure of an attempt that began before a rest, which that rest already answers. A device made anew after a
+driver reset inherits the count; its first frame clears it.
 
 **Odd decoders.** If a decoder offers none of the pixel formats the video processor takes, the reader's own converter
 is used for that file. That is slower, because every frame stepped over is converted, and it is still correct.
@@ -251,7 +255,10 @@ small request, `get_media_status`. A thumbnail that comes from the disk cache is
 - **Speed, before the old code goes.** The UI smoke's thumbnail scenario times a folder of generated videos through
   the old in-app path and through the new one, on the runner (which is "a PC without a usable hardware decoder").
   Both figures go in the commit that removes the old extractor. If the new path is slower, the old one is not
-  removed and the user decides.
+  removed and the user decides. **What happened:** the figures were mixed. The packaged release build was faster
+  on the new path (32.96 ms a thumbnail against 44.94); the two smokes, whose app and file service are debug
+  builds, were slower (42.39 against 35.16, and 36.22 against 26.20). The user decided on 2026-11-29 to remove the
+  old extractor; the smoke now times the one path, cold and warm.
 
 **On a real PC (the user's check, because CI cannot):**
 
@@ -301,7 +308,8 @@ processor, given the device, also takes a frame that sits in ordinary memory.
 - Two local video thumbnails at a time, and a 30-second timeout.
 - A video's position is part of the disk cache key.
 - Changing the switch does not clear thumbnails already cached.
-- The old in-app extractor is removed, not kept as another fallback, and only if it is not faster (section 5).
+- The old in-app extractor is removed, not kept as another fallback, and only if it is not faster (section 5). It
+  was removed on the user's decision, with mixed figures: see section 5.
 - HDR tone mapping is left for later.
 
 ## Left to the builder

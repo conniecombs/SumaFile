@@ -106,41 +106,32 @@ pub(crate) fn thumbnail(
     } else {
         Device::Missing
     };
-    // An attempt with the device failed for this video.
-    let mut first_step_failed = false;
-    // The device failed on several videos in a row and is not tried now.
-    let mut rested = false;
-    if attempt::first_step(hardware, device) == Step::WithDevice {
-        if trust().may_try() {
-            // SAFETY: Media Foundation is started, and `manager` holds a device.
-            match unsafe { frame(&url, box_side, position_percent, manager.as_ref()) } {
-                Ok(frame) => {
-                    trust().worked();
-                    return answer(frame, box_side, hardware, device, Step::WithDevice, false);
-                }
-                Err(_) => {
-                    first_step_failed = true;
-                    forget_a_lost_device();
-                }
+    // Which attempts are made, and what the device is told, is `attempt::run`'s.
+    let outcome = attempt::run(
+        hardware,
+        device,
+        &TRUST,
+        || {
+            // SAFETY: Media Foundation is started. This attempt is made only
+            // when a device exists, so `manager` holds one.
+            let frame = unsafe { frame(&url, box_side, position_percent, manager.as_ref()) };
+            if frame.is_err() {
+                forget_a_lost_device();
             }
-        } else {
-            rested = true;
-        }
-    }
-    // SAFETY: Media Foundation is started.
-    let frame = unsafe { frame(&url, box_side, position_percent, None) }
-        .map_err(|_| RenderError::Decode("The video could not be decoded.".to_string()))?;
-    if first_step_failed {
-        // The video decodes without the device, so the device was at fault.
-        trust().failed();
-    }
+            frame
+        },
+        // SAFETY: Media Foundation is started.
+        || unsafe { frame(&url, box_side, position_percent, None) },
+        |frame: &Frame| frame.on_graphics_card,
+    )
+    .map_err(|_| RenderError::Decode("The video could not be decoded.".to_string()))?;
     answer(
-        frame,
+        outcome.frame,
         box_side,
         hardware,
         device,
-        Step::WithoutDevice,
-        first_step_failed || rested,
+        outcome.step,
+        outcome.device_failed,
     )
 }
 
@@ -221,11 +212,6 @@ static DEVICE: Mutex<DeviceState> = Mutex::new(DeviceState::Untried);
 
 /// How attempts with the device have gone, for the life of the process.
 static TRUST: Mutex<Trust> = Mutex::new(Trust::new());
-
-/// Held for one call only, never across a decode.
-fn trust() -> std::sync::MutexGuard<'static, Trust> {
-    TRUST.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The device manager, made on the first request that may use it.
 fn device_manager() -> Option<IMFDXGIDeviceManager> {
