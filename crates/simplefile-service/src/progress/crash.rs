@@ -644,7 +644,11 @@ fn folders(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// What the user's next action runs: recovery of the destination folders.
-fn recover(fixture: &Fixture, context: &str) {
+fn recover(fixture: &Fixture, root: &Path, context: &str) {
+    // What the next start does: the folders named by the list of a transfer
+    // that did not end.
+    sumafile_transfer::interrupted::recover_interrupted(&lists_of(root));
+    // What the next transfer into the folders does.
     for folder in folders(&fixture.destination) {
         if let Err(error) = sumafile_transfer::journal::recover_directory(&folder) {
             panic!(
@@ -793,6 +797,12 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], leftovers
         .collect();
     if !left.is_empty() {
         fail(format!("recovery left {left:?}"));
+    }
+    // Nor the list of the transfer that was stopped: every folder it names
+    // was there to be recovered.
+    let lists = lists_left(root);
+    if !lists.is_empty() {
+        fail(format!("recovery at start left the list {lists:?}"));
     }
 }
 
@@ -949,10 +959,10 @@ fn sweep(name: &str) -> u64 {
                     finished = true;
                 }
                 Ended::Stopped(log) => {
-                    recover(&fixture, &context);
+                    recover(&fixture, &root, &context);
                     check(&fixture, &root, &context, &log, true);
                     let before = snapshot(&root);
-                    recover(&fixture, &context);
+                    recover(&fixture, &root, &context);
                     assert!(
                         snapshot(&root) == before,
                         "{context}: a second recovery changed something; the tree is kept at {}",
@@ -995,7 +1005,7 @@ fn after_a_power_loss(scenario: &Scenario, base: &Path, at: u64, round: u32) {
             scenario.name
         );
         lose_unflushed(&log);
-        recover(&fixture, &context);
+        recover(&fixture, &root, &context);
         check(&fixture, &root, &context, &log, false);
         if fixture.rerun {
             rerun(&fixture, &root, &context);

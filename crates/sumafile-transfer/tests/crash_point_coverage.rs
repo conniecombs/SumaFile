@@ -12,9 +12,10 @@
 use std::path::{Path, PathBuf};
 
 /// The engine's files, from this crate's folder.
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
     "src/journal.rs",
     "src/open_list.rs",
+    "src/interrupted.rs",
     "src/staging.rs",
     "src/path_conflict.rs",
     "../simplefile-service/src/progress/execute.rs",

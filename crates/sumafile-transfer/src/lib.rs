@@ -6,6 +6,7 @@
 //! `simplefile-service` (spec §12), so plugin backends can reuse it.
 
 pub mod ids;
+pub mod interrupted;
 pub mod journal;
 pub mod open_list;
 pub mod ops;

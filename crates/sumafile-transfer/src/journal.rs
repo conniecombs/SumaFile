@@ -9,6 +9,7 @@
 //! - A folder record (version 2): one per destination folder of a pass, shared
 //!   by every file the pass copies into that folder, a line per file. See
 //!   [`FolderRecords`].
+use crate::interrupted::Report;
 use crate::path_conflict::{path_collision_key, path_exists_no_follow, rename_exclusive};
 use crate::staging::{cleanup_owned_file, cleanup_owned_path, file_identity, FileIdentity};
 use serde::{Deserialize, Serialize};
@@ -118,7 +119,7 @@ fn reclaim_abandoned(path: &Path, staged: &Path, original: String) -> Result<Fil
     if record.version != OWN_RECORD || !same_path(&record.staged, staged) {
         return Err(original);
     }
-    recover(&record)?;
+    recover(&record, &mut Report::default())?;
     emptied(file, path)
 }
 
@@ -387,7 +388,7 @@ impl StagingLease {
     pub fn abort(self) -> Result<(), String> {
         // A clean-up that fails leaves the lease unsettled, and with it the
         // record, for the next try of this file or the next visit to the folder.
-        clean_up(&self.record)?;
+        clean_up(&self.record, &mut Report::default())?;
         self.finish()
     }
 }
@@ -872,7 +873,7 @@ impl Unsettled {
         let Some((record, _)) = by_staged.get(&key) else {
             return Err(Reclaim::NotOurs);
         };
-        clean_up(record).map_err(Reclaim::Failed)?;
+        clean_up(record, &mut Report::default()).map_err(Reclaim::Failed)?;
         if let Some((_, home)) = by_staged.remove(&key) {
             home.unsettled.fetch_sub(1, Ordering::Relaxed);
         }
@@ -1032,7 +1033,7 @@ fn is_only_copy(record: &Record) -> bool {
 
 /// Gives the only copy of a moved file its final name when it is complete and
 /// the name is free; otherwise keeps it, with its record. Never deletes it.
-fn keep_only_copy(record: &Record) -> Result<(), String> {
+fn keep_only_copy(record: &Record, report: &mut Report) -> Result<(), String> {
     if !matches(&record.staged, &record.staged_id) {
         return Err(format!(
             "Recovery staging identity changed; retained {}",
@@ -1064,10 +1065,12 @@ fn keep_only_copy(record: &Record) -> Result<(), String> {
     }
     rename_exclusive(&record.staged, &record.destination)
         .map_err(|e| format!("Finish interrupted move [{}]: {e}", record.staged.display()))?;
+    report.finished_moves.push(record.destination.clone());
     // The file a Replace had moved aside: the move is now finished.
     if let Some((backup, id)) = &record.backup {
         if matches(backup, id) {
             cleanup_owned_file(backup)?;
+            report.removed.push(backup.clone());
         }
     }
     Ok(())
@@ -1076,11 +1079,11 @@ fn keep_only_copy(record: &Record) -> Result<(), String> {
 /// What recovery does with a recorded file found when a folder is visited,
 /// after a crash or a power loss: the only copy of a moved file is kept,
 /// and anything else is cleaned up.
-fn recover(record: &Record) -> Result<(), String> {
+fn recover(record: &Record, report: &mut Report) -> Result<(), String> {
     if is_only_copy(record) {
-        return keep_only_copy(record);
+        return keep_only_copy(record, report);
     }
-    clean_up(record)
+    clean_up(record, report)
 }
 
 /// What a pass that is still running does with a file it gives up: a file a
@@ -1089,7 +1092,7 @@ fn recover(record: &Record) -> Result<(), String> {
 /// writes it the partial file is never the only copy, whatever the source
 /// looks like by then: a source that grew or shrank while it was copied is
 /// not a source that is gone.
-fn clean_up(record: &Record) -> Result<(), String> {
+fn clean_up(record: &Record, report: &mut Report) -> Result<(), String> {
     if let Some((backup, id)) = &record.backup {
         if matches(backup, id) {
             if !path_exists_no_follow(&record.destination) {
@@ -1099,8 +1102,10 @@ fn clean_up(record: &Record) -> Result<(), String> {
                         backup.display()
                     )
                 })?;
+                report.restored.push(record.destination.clone());
             } else if matches(&record.destination, &record.staged_id) {
                 cleanup_owned_file(backup)?;
+                report.removed.push(backup.clone());
             } else {
                 return Err(format!(
                     "Interrupted replacement needs recovery; original retained at {}",
@@ -1136,6 +1141,7 @@ fn clean_up(record: &Record) -> Result<(), String> {
         } else {
             cleanup_owned_file(&record.staged)?;
         }
+        report.removed.push(record.staged.clone());
     }
     Ok(())
 }
@@ -1248,6 +1254,13 @@ fn record_files_by_pattern(directory: &Path) -> Option<Vec<PathBuf>> {
 /// One scan per destination directory, rather than one scan per copied file.
 /// A live lock, an invalid/torn record, or an unrelated partial is preserved.
 pub fn recover_directory(directory: &Path) -> Result<(), String> {
+    recover_directory_into(directory, &mut Report::default())
+}
+
+/// [`recover_directory`], adding what it did to `report`: files whose move
+/// it finished, what it removed, originals it put back, and what a record it
+/// had to leave names.
+pub fn recover_directory_into(directory: &Path, report: &mut Report) -> Result<(), String> {
     let records = match record_files(directory) {
         Ok(records) => records,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1311,12 +1324,23 @@ pub fn recover_directory(directory: &Path) -> Result<(), String> {
         // of a folder record from being cleaned up.
         let mut retained = false;
         for record in &owned {
-            if let Err(error) = recover(record) {
+            if let Err(error) = recover(record, report) {
                 log::warn!(
                     "Retained unrecoverable transfer record [{}]: {error}",
                     path.display()
                 );
                 retained = true;
+                // What the record names stays where it is: it may be the
+                // only copy, or no longer the file that was recorded.
+                let named = [
+                    Some(&record.staged),
+                    record.backup.as_ref().map(|(path, _)| path),
+                ];
+                for path in named.into_iter().flatten() {
+                    if path != &record.destination && path_exists_no_follow(path) {
+                        report.kept.push(path.clone());
+                    }
+                }
             }
         }
         if retained {
