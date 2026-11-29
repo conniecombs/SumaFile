@@ -129,11 +129,12 @@ public sealed partial class MainWindow
         FrameworkElement to,
         double toAcross,
         double toDown,
-        Func<Task>? beforeRelease = null)
+        Func<Task>? beforeRelease = null,
+        bool slowStart = false)
     {
         var (x, y) = await SmokePointAtAsync(from, fromAcross, fromDown);
         var (toX, toY) = SmokeScreenPoint(to, toAcross, toDown);
-        await SmokeDragBetweenAsync(x, y, toX, toY, beforeRelease);
+        await SmokeDragBetweenAsync(x, y, toX, toY, beforeRelease, slowStart);
     }
 
     /// <summary>Drags <paramref name="element"/> by a distance in view pixels.</summary>
@@ -144,10 +145,25 @@ public sealed partial class MainWindow
         await SmokeDragBetweenAsync(x, y, x + (int)Math.Round(across * scale), y + (int)Math.Round(down * scale));
     }
 
-    private static async Task SmokeDragBetweenAsync(int x, int y, int toX, int toY, Func<Task>? beforeRelease = null)
+    /// <remarks>
+    /// With <paramref name="slowStart"/> the drag begins as a hand begins one: a few moves of two pixels, so that a
+    /// control which decides at a threshold what a press has become sees the pointer cross it, not jump over it.
+    /// </remarks>
+    private static async Task SmokeDragBetweenAsync(int x, int y, int toX, int toY, Func<Task>? beforeRelease = null, bool slowStart = false)
     {
         SmokeMouseButtonEvent(SmokeMouseButton.Left, down: true);
         await Task.Delay(150);
+        if (slowStart)
+        {
+            var (stepX, stepY) = (Math.Sign(toX - x) * 2, Math.Sign(toY - y) * 2);
+            for (var small = 0; small < 6; small++)
+            {
+                (x, y) = (x + stepX, y + stepY);
+                SmokeMouseMove(x, y);
+                await Task.Delay(40);
+            }
+        }
+
         const int steps = 12;
         for (var step = 1; step <= steps; step++)
         {

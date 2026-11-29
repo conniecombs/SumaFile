@@ -18,6 +18,10 @@ namespace SimpleFile.App;
 // Ctrl held when it starts, it reverses them in the selection it started from. The rules are MarqueeSelection's, in
 // Core.
 //
+// A row holds the pointer from the press until the list decides that the press is a drag of the row, and nothing can
+// take the pointer from it before. So a marquee from a row starts at that moment: the list's drag of the row is
+// called off (MarqueeTakesListDrag) and the file area takes the pointer.
+//
 // The rectangle belongs to the list, not to the pane. While it is dragged the list scrolls when the pointer nears
 // the top or bottom edge or passes it, and when the wheel is turned, and the rows the rectangle has passed stay
 // selected. A list keeps only the rows on screen as controls, so the rows touched are worked out from where rows
@@ -41,13 +45,25 @@ public sealed partial class MainWindow
 
         public required Pointer Pointer { get; init; }
 
+        /// <summary>The Details view the list belongs to, when it does: it is told of the selection through it.</summary>
+        public DetailsFileListView? Details { get; init; }
+
         public ScrollViewer? Scroller { get; init; }
 
         /// <summary>Where the rows lie. Null in a list without rows, where a marquee touches nothing.</summary>
-        public MarqueeLayout? Layout { get; init; }
+        public MarqueeLayout? Layout { get; set; }
 
         /// <summary>Where the marquee started, in the list's own space: scrolling does not move it.</summary>
-        public Point Anchor { get; init; }
+        public Point Anchor { get; set; }
+
+        /// <summary>Where the marquee started, in the pane.</summary>
+        public Point Start { get; init; }
+
+        /// <summary>The pointer has moved since the press. Until then nothing scrolls: a press is not a drag.</summary>
+        public bool Moved { get; set; }
+
+        /// <summary>How many times in a row the rows on screen were not where the layout says.</summary>
+        public int Misfits { get; set; }
 
         /// <summary>Where the pointer is, in the pane: a scrolling list moves the rows under it.</summary>
         public Point Position { get; set; }
@@ -86,9 +102,19 @@ public sealed partial class MainWindow
     /// <summary>How far past the pane's edge the rectangle is drawn before the pane's edge cuts it.</summary>
     private const double MarqueeOverdraw = 8;
 
+    /// <summary>
+    /// How many moves in a row may find the rows on screen out of place before the marquee ends. A list reports a
+    /// scroll while it is still laying its rows out; rows that stay out of place have really changed (a pane
+    /// resized in the Tiles view).
+    /// </summary>
+    private const int MarqueeMisfitLimit = 6;
+
     private MarqueeDrag? _marquee;
     private MarqueePress? _marqueePress;
     private DispatcherTimer? _marqueeTimer;
+
+    /// <summary>A marquee is giving the pane's plain list several runs of rows: it tells of the selection once, after them.</summary>
+    private bool _marqueeChangingSelection;
 
     private void OnPrimaryMarqueePressed(object sender, PointerRoutedEventArgs e) => OnMarqueePressed(sender, e, PaneId.Primary);
 
@@ -102,11 +128,17 @@ public sealed partial class MainWindow
     private (ListViewBase List, Canvas Canvas, Rectangle Rect) MarqueeParts(PaneId pane)
     {
         var secondary = pane == PaneId.Secondary;
-        var details = secondary ? SecondaryDetailsFileList : PrimaryDetailsFileList;
-        ListViewBase list = details.Visibility == Visibility.Visible
+        ListViewBase list = MarqueeDetails(pane) is { } details
             ? details.MarqueeList
             : secondary ? SecondaryFileList : PrimaryFileList;
         return (list, secondary ? SecondaryMarqueeCanvas : PrimaryMarqueeCanvas, secondary ? SecondaryMarqueeRect : PrimaryMarqueeRect);
+    }
+
+    /// <summary>The pane's Details view when that is what shows its rows: it keeps them in a list of its own.</summary>
+    private DetailsFileListView? MarqueeDetails(PaneId pane)
+    {
+        var details = pane == PaneId.Secondary ? SecondaryDetailsFileList : PrimaryDetailsFileList;
+        return details.Visibility == Visibility.Visible ? details : null;
     }
 
     /// <summary>A press the list did not handle. On the blank space around the rows, the marquee starts at once.</summary>
@@ -194,16 +226,20 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>The press on a row's empty part has become a drag: the marquee starts where the press was.</summary>
+    /// <summary>
+    /// The press on a row's empty part has become a drag: the marquee starts where the press was. While the row
+    /// still holds the pointer the file area cannot take it, and the press stays remembered: the list calls
+    /// <see cref="MarqueeTakesListDrag"/> a few pixels later, when the row has let the pointer go.
+    /// </summary>
     private bool StartMarqueeFromPress()
     {
-        if (_marqueePress is not { } press)
+        if (_marqueePress is not { } press || !BeginMarquee(press.Pane, press.Container, press.Pointer, press.Start, press.Modifiers))
         {
             return false;
         }
 
         _marqueePress = null;
-        return BeginMarquee(press.Pane, press.Container, press.Pointer, press.Start, press.Modifiers);
+        return true;
     }
 
     /// <summary>
@@ -243,9 +279,11 @@ public sealed partial class MainWindow
             Canvas = canvas,
             Rect = rect,
             Pointer = pointer,
+            Details = MarqueeDetails(pane),
             Scroller = FindDescendant<ScrollViewer>(list),
             Layout = layout,
             Anchor = new Point(start.X - originX, start.Y - originY),
+            Start = start,
             Position = start,
             Toggle = toggle,
             Initial = initial,
@@ -254,6 +292,7 @@ public sealed partial class MainWindow
             LastTick = Environment.TickCount64,
         };
         _marquee = drag;
+        list.Items.VectorChanged += OnMarqueeRowsChanged;
         if (drag.Scroller is { } scroller)
         {
             scroller.ViewChanged += OnMarqueeListScrolled;
@@ -381,30 +420,49 @@ public sealed partial class MainWindow
         }
 
         drag.Position = position;
+        drag.Moved |= MarqueeStart.HasMoved(drag.Start.X, drag.Start.Y, position.X, position.Y);
+        if (!ReferenceEquals(MarqueeParts(drag.Pane).List, drag.List))
+        {
+            // The pane changed its view under the marquee: its rows are in another list now.
+            FinishMarquee(applyPending: false);
+            return;
+        }
+
         var samples = MarqueeSamples(drag.List, drag.Canvas);
+        if (drag.Layout is null && drag.List.Items.Count > 0)
+        {
+            // The rows were not laid out yet when the marquee started. The list cannot have scrolled since.
+            drag.Layout = ReadMarqueeLayout(drag.List, samples);
+            if (drag.Layout is { } late)
+            {
+                var (lateX, lateY) = late.Origin(samples[0]);
+                drag.Anchor = new Point(drag.Start.X - lateX, drag.Start.Y - lateY);
+            }
+        }
+
         var (originX, originY) = (0d, 0d);
         if (drag.Layout is { } layout)
         {
-            if (drag.List.Items.Count != layout.Count || !layout.Fits(samples))
-            {
-                // The rows changed under the marquee: the folder was refreshed, or the pane was resized in the
-                // Tiles view. It ends with what it has selected.
-                FinishMarquee(applyPending: false);
-                return;
-            }
-
             if (samples.Count == 0)
             {
                 // Nothing is laid out at this moment of a scroll; the next move or the next step has rows again.
                 return;
             }
 
+            if (!layout.Fits(samples))
+            {
+                // A scroll is reported while the list is still laying its rows out: wait for the next move. Rows
+                // that stay out of place have changed: the marquee ends with what it has selected.
+                if (++drag.Misfits >= MarqueeMisfitLimit)
+                {
+                    FinishMarquee(applyPending: false);
+                }
+
+                return;
+            }
+
+            drag.Misfits = 0;
             (originX, originY) = layout.Origin(samples[0]);
-        }
-        else if (drag.List.Items.Count > 0)
-        {
-            FinishMarquee(applyPending: false);
-            return;
         }
 
         var (x, y, width, height) = MarqueeSelection.Bounds(drag.Anchor.X, drag.Anchor.Y, position.X - originX, position.Y - originY);
@@ -414,6 +472,14 @@ public sealed partial class MainWindow
         ShowMarqueeRect(drag, x + originX, y + originY, width, height);
         ApplyMarqueeSelection(drag, force: false);
     }
+
+    /// <summary>
+    /// A row was added to the list, taken from it or moved in it while a marquee is dragged: the folder was
+    /// refreshed, sorted or left. The marquee knows its rows by where they are in the list, so it ends here, with
+    /// what it has selected, and selects nothing by a place that is another row's now.
+    /// </summary>
+    private void OnMarqueeRowsChanged(Windows.Foundation.Collections.IObservableVector<object> sender, Windows.Foundation.Collections.IVectorChangedEventArgs e)
+        => FinishMarquee(applyPending: false);
 
     /// <summary>Draws the rectangle, given in the pane's space. The part outside the pane is cut off at its edge.</summary>
     private static void ShowMarqueeRect(MarqueeDrag drag, double x, double y, double width, double height)
@@ -437,9 +503,10 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// Gives the list the selection the marquee should have made by now: only the runs of rows that differ from
-    /// what it was given before, so ten thousand rows passed are not selected again on every move.
+    /// what it was given before, so ten thousand rows passed are not selected again on every move. The rest of the
+    /// window is told once, after the last run, not for each of them.
     /// </summary>
-    private static void ApplyMarqueeSelection(MarqueeDrag drag, bool force)
+    private void ApplyMarqueeSelection(MarqueeDrag drag, bool force)
     {
         var now = Environment.TickCount64;
         if (!force && now - drag.LastApplied < MarqueeSelectionIntervalMilliseconds)
@@ -453,17 +520,64 @@ public sealed partial class MainWindow
             return;
         }
 
+        // A list with no selection scrolls to the first row it is given. After a scroll that row would be where
+        // the marquee started, far from the pointer: the first row given is one that is on screen.
+        var first = drag.Applied.Runs.Count == 0 ? MarqueeFirstRow(drag, select) : null;
         drag.LastApplied = now;
         drag.Applied = drag.Desired;
-        foreach (var run in deselect.Runs)
+        if (drag.Details is { } details)
         {
-            drag.List.DeselectRange(new ItemIndexRange(run.Start, (uint)run.Length));
+            details.ChangeSelection(deselect.Runs, select.Runs, first);
+            return;
         }
 
-        foreach (var run in select.Runs)
+        _marqueeChangingSelection = true;
+        try
         {
-            drag.List.SelectRange(new ItemIndexRange(run.Start, (uint)run.Length));
+            foreach (var run in deselect.Runs)
+            {
+                drag.List.DeselectRange(new ItemIndexRange(run.Start, (uint)run.Length));
+            }
+
+            if (first is { } index)
+            {
+                drag.List.SelectRange(new ItemIndexRange(index, 1));
+            }
+
+            foreach (var run in select.Runs)
+            {
+                drag.List.SelectRange(new ItemIndexRange(run.Start, (uint)run.Length));
+            }
         }
+        finally
+        {
+            _marqueeChangingSelection = false;
+        }
+
+        var ranges = drag.List.SelectedRanges;
+        var newest = ranges.Count > 0 && ranges[^1].LastIndex < drag.List.Items.Count
+            ? drag.List.Items[ranges[^1].LastIndex] as FileRow
+            : null;
+        SelectionChangedTo(drag.Pane, newest, ReferenceEquals(drag.List, ActiveFileList));
+    }
+
+    /// <summary>The row to give a list without a selection first: one of <paramref name="select"/> on screen, nearest the pointer.</summary>
+    private static int? MarqueeFirstRow(MarqueeDrag drag, IndexRanges select)
+    {
+        if (select.Runs.Count == 0)
+        {
+            return null;
+        }
+
+        var samples = MarqueeSamples(drag.List, drag.Canvas);
+        if (samples.Count == 0)
+        {
+            return null;
+        }
+
+        var nearest = samples.MinBy(sample =>
+            Math.Abs(sample.X + sample.Width / 2 - drag.Position.X) + Math.Abs(sample.Y + sample.Height / 2 - drag.Position.Y));
+        return MarqueeSelection.FirstToSelect(select, samples.Select(sample => sample.Index), nearest.Index);
     }
 
     /// <summary>
@@ -481,7 +595,11 @@ public sealed partial class MainWindow
         var now = Environment.TickCount64;
         var seconds = (now - drag.LastTick) / 1000d;
         drag.LastTick = now;
-        ScrollMarqueeList(drag, MarqueeScroll.Step(drag.Position.Y, drag.Canvas.ActualHeight, seconds));
+        if (drag.Moved)
+        {
+            ScrollMarqueeList(drag, MarqueeScroll.Step(drag.Position.Y, drag.Canvas.ActualHeight, seconds));
+        }
+
         ApplyMarqueeSelection(drag, force: false);
     }
 
@@ -513,7 +631,9 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (!e.IsIntermediate)
+        // The list has got where it was last asked to go; an earlier request's report leaves the newer one standing.
+        if (!e.IsIntermediate && drag.RequestedOffset is { } requested
+            && drag.Scroller is { } scroller && Math.Abs(scroller.VerticalOffset - requested) < 0.5)
         {
             drag.RequestedOffset = null;
         }
@@ -530,6 +650,7 @@ public sealed partial class MainWindow
 
         _marquee = null;
         _marqueeTimer?.Stop();
+        drag.List.Items.VectorChanged -= OnMarqueeRowsChanged;
         if (drag.Scroller is { } scroller)
         {
             scroller.ViewChanged -= OnMarqueeListScrolled;

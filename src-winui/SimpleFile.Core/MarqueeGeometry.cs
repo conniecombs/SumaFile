@@ -329,9 +329,48 @@ public enum TextSide
     Right,
 }
 
+/// <summary>A box in a row: its top left corner, its width and its height.</summary>
+public readonly record struct MarqueeBox(double X, double Y, double Width, double Height)
+{
+    public double Right => X + Width;
+
+    public double Bottom => Y + Height;
+}
+
 /// <summary>When a press on a row starts a marquee and not a click or a drag of the row.</summary>
 public static class MarqueeStart
 {
+    /// <summary>How far outside the handle, in pixels, a press still counts as on it.</summary>
+    public const double HandleSlack = 3;
+
+    /// <summary>
+    /// Whether a point of a row is on its handle: the icon and the text of the name, where a press selects the row
+    /// or drags it. They are one handle, with the gap between them. Where the name is beside the icon, as in the
+    /// Details and List views, the handle is as high as the row: nobody grabs a file pixel-exactly. Where the name
+    /// is below the icon, as on a tile, it is the box around the two.
+    /// </summary>
+    public static bool OnHandle(double x, double y, MarqueeBox? icon, MarqueeBox? name, double rowHeight)
+    {
+        if ((icon ?? name) is not { } first)
+        {
+            return false;
+        }
+
+        var second = name ?? first;
+        var left = Math.Min(first.X, second.X);
+        var right = Math.Max(first.Right, second.Right);
+        var top = Math.Min(first.Y, second.Y);
+        var bottom = Math.Max(first.Bottom, second.Bottom);
+        // One above the other only when their heights do not overlap; alone, a box stands for a line.
+        var stacked = icon is { } above && name is { } below && (above.Bottom <= below.Y || below.Bottom <= above.Y);
+        if (!stacked)
+        {
+            (top, bottom) = (Math.Min(top, 0), Math.Max(bottom, rowHeight));
+        }
+
+        return x >= left - HandleSlack && x <= right + HandleSlack && y >= top - HandleSlack && y <= bottom + HandleSlack;
+    }
+
     /// <summary>
     /// The part of a text block's width its text takes up. A name's text block is as wide as its column; the name
     /// is only as wide as its text, and the rest of the column is empty space.

@@ -300,6 +300,26 @@ public static class MarqueeSelection
     /// </summary>
     public static (IndexRanges Select, IndexRanges Deselect) Change(IndexRanges applied, IndexRanges desired) =>
         (desired.Except(applied), applied.Except(desired));
+
+    /// <summary>
+    /// The row to select first when the list has no selection yet. A list scrolls to the first row it is given to
+    /// select; a marquee that has been scrolled starts far from the pointer, and the list must not jump back there.
+    /// So the first row is one of <paramref name="select"/> that is on screen, the one nearest to
+    /// <paramref name="nearest"/> (the row under the pointer). Null when none of them is on screen.
+    /// </summary>
+    public static int? FirstToSelect(IndexRanges select, IEnumerable<int> onScreen, int nearest)
+    {
+        int? best = null;
+        foreach (var index in onScreen)
+        {
+            if (select.Contains(index) && (best is not { } known || Math.Abs(index - nearest) < Math.Abs(known - nearest)))
+            {
+                best = index;
+            }
+        }
+
+        return best;
+    }
 }
 
 public static class FolderTree

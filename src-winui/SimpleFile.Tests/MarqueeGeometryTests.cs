@@ -268,6 +268,70 @@ public class MarqueeGeometryTests
         Assert.False(MarqueeStart.FromRow(mouseOrPen: true, leftButton: true, onIconOrName: false, renaming: true));
     }
 
+    // A list that gets its first selected row scrolls to it. The first row a marquee selects is therefore one that
+    // is on screen: the list was scrolled to where the pointer is, and must not jump back to where the marquee began.
+    [Fact]
+    public void FirstToSelect_IsARowOnScreenNearestThePointer_NotTheFarEndOfTheMarquee()
+    {
+        var select = IndexRanges.Of((10, 500));
+
+        // Rows 480 to 520 are on screen and the pointer is at 505.
+        Assert.Equal(505, MarqueeSelection.FirstToSelect(select, Enumerable.Range(480, 41), nearest: 505));
+        // The pointer is past the last row touched: the nearest touched row on screen.
+        Assert.Equal(509, MarqueeSelection.FirstToSelect(select, Enumerable.Range(480, 41), nearest: 518));
+        Assert.Equal(480, MarqueeSelection.FirstToSelect(select, Enumerable.Range(480, 41), nearest: 3));
+        // Tiles: only some of the rows on screen are touched.
+        Assert.Equal(22, MarqueeSelection.FirstToSelect(IndexRanges.Of((1, 2), (21, 2)), Enumerable.Range(16, 12), nearest: 26));
+        // Nothing touched is on screen: there is no better row to start with.
+        Assert.Null(MarqueeSelection.FirstToSelect(select, Enumerable.Range(600, 20), nearest: 610));
+        Assert.Null(MarqueeSelection.FirstToSelect(IndexRanges.Empty, Enumerable.Range(0, 20), nearest: 5));
+    }
+
+    // In a row the icon and the name are one handle, as high as the row: a file is not grabbed pixel-exactly.
+    [Fact]
+    public void Handle_OfARow_ReachesFromTheIconToTheEndOfTheNameAndIsAsHighAsTheRow()
+    {
+        var icon = new MarqueeBox(10, 9, 16, 16);
+        var name = new MarqueeBox(35, 8, 80, 17);
+
+        // The gap between the icon and the name, and above and below the name's line, belong to the handle.
+        Assert.True(MarqueeStart.OnHandle(30, 17, icon, name, rowHeight: 34));
+        Assert.True(MarqueeStart.OnHandle(60, 2, icon, name, 34));
+        Assert.True(MarqueeStart.OnHandle(60, 32, icon, name, 34));
+        Assert.True(MarqueeStart.OnHandle(12, 30, icon, name, 34));
+        // A little slack beside it, and no more.
+        Assert.True(MarqueeStart.OnHandle(117, 17, icon, name, 34));
+        Assert.False(MarqueeStart.OnHandle(125, 17, icon, name, 34));
+        Assert.False(MarqueeStart.OnHandle(2, 17, icon, name, 34));
+    }
+
+    [Fact]
+    public void Handle_OfATile_IsTheIconAndTheNameBelowIt_NotTheWholeCell()
+    {
+        // A tile 100 by 120: the icon above, the name below it.
+        var icon = new MarqueeBox(26, 6, 48, 48);
+        var name = new MarqueeBox(20, 60, 60, 34);
+
+        Assert.True(MarqueeStart.OnHandle(50, 30, icon, name, rowHeight: 120));
+        Assert.True(MarqueeStart.OnHandle(50, 80, icon, name, 120));
+        // Between the icon and the name.
+        Assert.True(MarqueeStart.OnHandle(50, 57, icon, name, 120));
+        // The cell's corners and its lower part are empty space.
+        Assert.False(MarqueeStart.OnHandle(5, 5, icon, name, 120));
+        Assert.False(MarqueeStart.OnHandle(50, 110, icon, name, 120));
+        Assert.False(MarqueeStart.OnHandle(95, 80, icon, name, 120));
+    }
+
+    [Fact]
+    public void Handle_WithoutAnIconOrWithoutAName()
+    {
+        var name = new MarqueeBox(35, 8, 80, 17);
+
+        Assert.True(MarqueeStart.OnHandle(60, 12, icon: null, name, rowHeight: 34));
+        Assert.False(MarqueeStart.OnHandle(200, 12, null, name, 34));
+        Assert.False(MarqueeStart.OnHandle(60, 12, null, null, 34));
+    }
+
     [Fact]
     public void Start_APressBecomesADragOnlyOnceThePointerHasMoved()
     {

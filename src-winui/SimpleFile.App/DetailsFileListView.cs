@@ -689,8 +689,63 @@ public sealed class DetailsFileListView : UserControl
         SyncSelectedRowsFromList();
     }
 
+    /// <summary>
+    /// Changes the selection by runs of rows and tells of it once, for a drag-select: the list raises a change for
+    /// every run, and reading the whole selection back for each of them is what makes a long marquee slow.
+    /// <paramref name="first"/> is the row to select before the others, when there is one: a list with no
+    /// selection scrolls to the first row it is given.
+    /// </summary>
+    internal void ChangeSelection(IReadOnlyList<IndexRange> deselect, IReadOnlyList<IndexRange> select, int? first)
+    {
+        _changingSelectionByRuns = true;
+        try
+        {
+            foreach (var run in deselect)
+            {
+                _list.DeselectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(run.Start, (uint)run.Length));
+            }
+
+            if (first is { } index)
+            {
+                _list.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(index, 1));
+            }
+
+            foreach (var run in select)
+            {
+                _list.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(run.Start, (uint)run.Length));
+            }
+        }
+        finally
+        {
+            _changingSelectionByRuns = false;
+        }
+
+        // The rows in the order they are listed, read from the runs: no call into the list for each row.
+        _selectedRows.Clear();
+        _selectedPathSet.Clear();
+        _anchorIndex = -1;
+        foreach (var range in _list.SelectedRanges)
+        {
+            for (var index = range.FirstIndex; index <= range.LastIndex && index < _rows.Count; index++)
+            {
+                _selectedRows.Add(_rows[index]);
+                _selectedPathSet.Add(_rows[index].Path);
+                _anchorIndex = index;
+            }
+        }
+
+        SelectionChanged?.Invoke(this, new DetailsFileSelectionChangedEventArgs([], []));
+    }
+
+    private bool _changingSelectionByRuns;
+
     private void OnListSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_changingSelectionByRuns)
+        {
+            return;
+        }
+
         SyncSelectedRowsFromList();
         if (_suppressSelectionChanged)
         {

@@ -32,6 +32,8 @@ public sealed partial class MainWindow
             .ToArray();
         string Range() => Selected() is { Length: > 0 } rows ? $"{rows[0]}..{rows[^1]} ({rows.Length} rows)" : "none";
         static bool Unbroken(int[] rows) => rows.Length > 0 && rows[^1] - rows[0] + 1 == rows.Length;
+        // How far across a row its empty part is pressed: past the name, and well short of the list's scroll bar.
+        const double Empty = 0.85;
         int Top() => PrimaryDetailsFileList.VisibleRange()?.First ?? -1;
 
         workspace.SetFileListView(PaneId.Primary, "details");
@@ -45,18 +47,20 @@ public sealed partial class MainWindow
         SmokeAssert(onScreen.First == 0 && onScreen.Last < count - 60, $"The folder is to be longer than the pane: rows {onScreen.First} to {onScreen.Last} of {count} are on screen");
 
         // 1. A click on the empty part of a row, far from its icon and name, still selects the row.
-        await SmokeClickAsync(RowView(5)!, acrossFraction: 0.97, downFraction: 0.5);
+        await SmokeClickAsync(RowView(5)!, acrossFraction: Empty, downFraction: 0.5);
         await SmokeRemoteWaitAsync(() => Selected() is [5], () => $"a click on the empty part of row 5 to select it, selected: {Range()}");
 
         // 2. A drag from the empty part of row 2 is a marquee. Held just inside the pane's bottom edge, the list
         // scrolls by itself until row 2 is far out of view, and row 2 is still selected.
-        await SmokeDragAsync(RowView(2)!, 0.97, 0.5, PrimaryDetailsFileList, 0.97, 0.985, async () =>
+        // The drag begins slowly, as a hand begins one: the row holds the pointer until the list takes the press for
+        // a drag, and a marquee that only started when the pointer jumped would not start for a person.
+        await SmokeDragAsync(RowView(2)!, Empty, 0.5, PrimaryDetailsFileList, Empty, 0.985, async () =>
         {
             SmokeAssert(PrimaryMarqueeRect.Visibility == Visibility.Visible, "A drag from the empty part of a row did not start a marquee");
             await SmokeRemoteWaitAsync(
                 () => Top() > onScreen.Last + 5,
                 () => $"the list to scroll by itself while the marquee is held at its bottom edge, row {Top()} is at the top");
-        });
+        }, slowStart: true);
         await SmokeRemoteWaitAsync(
             () => Selected() is { Length: > 0 } rows && rows[0] == 2 && Unbroken(rows) && rows.Length > onScreen.Last + 5,
             () => $"the marquee to have selected every row from 2 to where it ended, selected: {Range()}");
@@ -65,7 +69,7 @@ public sealed partial class MainWindow
         // 3. The wheel while a marquee is dragged scrolls the list, and the marquee grows over the rows that come.
         var start = Top() + 3;
         var topBefore = Top();
-        await SmokeDragAsync(RowView(start)!, 0.97, 0.5, PrimaryDetailsFileList, 0.97, 0.5, async () =>
+        await SmokeDragAsync(RowView(start)!, Empty, 0.5, PrimaryDetailsFileList, Empty, 0.5, async () =>
         {
             var before = Selected().Length;
             for (var notch = 0; notch < 6; notch++)
@@ -77,7 +81,7 @@ public sealed partial class MainWindow
             await SmokeRemoteWaitAsync(
                 () => Top() > topBefore + 10 && Selected().Length > before + 10,
                 () => $"the wheel to scroll the list under the marquee, row {Top()} is at the top (was {topBefore}), selected: {Range()}");
-        });
+        }, slowStart: true);
         await SmokeRemoteWaitAsync(
             () => Selected() is { Length: > 0 } rows && rows[0] == start && Unbroken(rows),
             () => $"the marquee to have selected every row from {start}, selected: {Range()}");

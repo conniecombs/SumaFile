@@ -272,16 +272,32 @@ public sealed partial class MainWindow
 
     private void HandleSelectionChanged(ListView list, PaneId pane, SelectionChangedEventArgs e)
     {
-        if (_applyingWorkspace || _workspace is null)
+        // A drag-select changes the selection by several runs of rows and tells of it once, when all are in.
+        if (_applyingWorkspace || _marqueeChangingSelection || _workspace is null)
         {
             return;
         }
 
-        var row = e.AddedItems.OfType<FileRow>().LastOrDefault()
-            ?? list.SelectedItems.OfType<FileRow>().LastOrDefault();
+        SelectionChangedTo(
+            pane,
+            e.AddedItems.OfType<FileRow>().LastOrDefault() ?? list.SelectedItems.OfType<FileRow>().LastOrDefault(),
+            list == ActiveFileList);
+    }
+
+    /// <summary>
+    /// The pane's selection has changed and <paramref name="row"/> is its newest row, or null when nothing is
+    /// selected: the workspace's selected path, the preview and the status bar follow.
+    /// </summary>
+    private void SelectionChangedTo(PaneId pane, FileRow? row, bool activeList)
+    {
+        if (_workspace is null)
+        {
+            return;
+        }
+
         if (row is null)
         {
-            if (list == ActiveFileList)
+            if (activeList)
             {
                 _workspace.SelectPath(null, pane);
                 ClearPreview();

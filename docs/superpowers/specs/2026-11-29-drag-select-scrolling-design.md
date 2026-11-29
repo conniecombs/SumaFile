@@ -48,18 +48,30 @@ the rows it touches have to be worked out without the rows being on screen.
   any one row on screen.
 - **The rows touched** are index arithmetic (`MarqueeLayout.Touched`), and a selection is runs of indexes
   (`IndexRanges`). The list is given only the runs that differ from what it has (`SelectRange`, `DeselectRange`),
-  at most every 50 ms, because each change is told to the rest of the window, which counts the selection.
+  at most every 50 ms. The list reports a change for every run; the rest of the window, which counts the selection,
+  is told once, after the last run.
+- **The first row selected is one on screen.** A list with nothing selected scrolls to the first row it is given.
+  A marquee that begins with nothing selected and has already scrolled would be sent back to where it began, so it
+  selects a touched row that is on screen first (`MarqueeSelection.FirstToSelect`), then the runs.
 - **Scrolling.** A timer runs while a marquee is dragged. Within 24 pixels of the top or bottom edge, and past it,
   the list scrolls: 60 pixels a second at the band's inner edge, 10 more for each pixel further, 6,000 at most
-  (`MarqueeScroll`). The wheel scrolls three rows a notch: the file area holds the pointer during the drag, so the
-  wheel is passed on by hand. However the list scrolled, the marquee follows.
+  (`MarqueeScroll`). Nothing scrolls before the pointer has moved four pixels: a press held still near an edge is
+  not a drag. The wheel scrolls three rows a notch: the file area holds the pointer during the drag, so the wheel
+  is passed on by hand. However the list scrolled, the marquee follows.
 - **Starting on a row.** The file area listens to pointer events the list has handled. A press on a row that is not
-  on its icon or the text of its name (`FileRowView.IsOnIconOrName`: the name is as wide as its text, not as its
-  column) is remembered. Released without moving, it was a click, which the list handled as before. Moved four
-  pixels, it becomes the marquee; if the list sees the move first and starts its own drag of the row, that drag is
-  called off (`MarqueeTakesListDrag`).
-- **When the rows change under it** (the folder refreshed, or the pane was resized in the Tiles view), the marquee
-  ends with what it has selected.
+  on its icon or the text of its name is remembered. The icon and the name are one zone, from the icon's left edge
+  to the end of the name's text (not of its column), as tall as the row (`MarqueeStart.OnHandle`). Released without
+  moving, the press was a click, which the list handled as before. A row holds the pointer from the press until the
+  list takes the press for a drag of the row (about eight pixels), and the pointer cannot be taken from it before
+  that. So the press stays remembered while the file area is refused the pointer, and the marquee starts when the
+  list asks whether to drag the row: that drag is called off (`MarqueeTakesListDrag`), and the file area takes the
+  pointer then. Where the row does not hold the pointer, the marquee starts after four pixels.
+- **When the rows change under it,** the marquee ends with what it has selected: when the list's rows are added,
+  removed or replaced (the folder refreshed), when the pane shows another view, and when the rows on screen stay
+  out of the places the layout gives them (the pane was resized in the Tiles view). Rows out of place for a move or
+  two are a list still laying out, and are waited out.
+- **A marquee that starts before the rows are laid out** (a press on blank space of a list still loading) reads the
+  layout on the first move that finds rows on screen.
 
 ## Calls I made
 
@@ -72,4 +84,13 @@ the rows it touches have to be worked out without the rows being on screen.
 
 The rules are tested in Core (`MarqueeGeometryTests`); source-shape tests hold the wiring
 (`PaneGestureSourceShapeTests`). The gesture itself runs only in the UI smoke's real-mouse steps (`marquee-scroll`,
-with `-PointerInput`), which CI does not pass: it has to be run on a Windows PC, or tried by hand.
+with `-PointerInput`), which CI does not pass: it has to be run on a Windows PC, or tried by hand. The smoke starts
+its drag from a row slowly, two pixels a move, the way a hand does: a fast start would skip the part where the row
+holds the pointer.
+
+## Review
+
+An independent review of the first build read the WinUI sources for how a list handles a press. It found that a
+marquee from a row would not have started on a normal drag (the row holds the pointer, and the press was forgotten
+when the file area was refused it), that the list would jump back to the first selected row, and that every run
+was told to the whole window. The sections above describe the code after those were fixed.

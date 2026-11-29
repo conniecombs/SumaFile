@@ -41,7 +41,7 @@ public class PaneGestureSourceShapeTests
         var marquee = App("MainWindow.Marquee.cs");
         var begin = UiAuditSprint3Tests.Slice(marquee, "private bool BeginMarquee(", "private static List<MarqueeSample> MarqueeSamples(");
         var update = UiAuditSprint3Tests.Slice(marquee, "private void UpdateMarquee(", "private static void ShowMarqueeRect(");
-        var apply = UiAuditSprint3Tests.Slice(marquee, "private static void ApplyMarqueeSelection(", "private void OnMarqueeTick(");
+        var apply = UiAuditSprint3Tests.Slice(marquee, "private void ApplyMarqueeSelection(", "private void OnMarqueeTick(");
 
         // Its start is kept in the list's own space, so scrolling does not move it.
         Assert.Contains("Anchor = new Point(start.X - originX, start.Y - originY),", begin);
@@ -51,7 +51,14 @@ public class PaneGestureSourceShapeTests
         Assert.Contains("MarqueeSelection.Resolve(drag.Initial,", update);
         Assert.DoesNotContain("RealizedContainers", update);
         // Rows that changed under it end it; it does not select by indexes that mean other rows now.
-        Assert.Contains("drag.List.Items.Count != layout.Count || !layout.Fits(samples)", update);
+        Assert.Contains("list.Items.VectorChanged += OnMarqueeRowsChanged;", begin);
+        Assert.Contains("=> FinishMarquee(applyPending: false);", marquee);
+        Assert.Contains("drag.List.Items.VectorChanged -= OnMarqueeRowsChanged;", marquee);
+        // Rows out of place for one move are a list still laying out; rows that stay out of place have changed.
+        Assert.Contains("if (!layout.Fits(samples))", update);
+        Assert.Contains("if (++drag.Misfits >= MarqueeMisfitLimit)", update);
+        // The pane showing another view has its rows in another list.
+        Assert.Contains("if (!ReferenceEquals(MarqueeParts(drag.Pane).List, drag.List))", update);
 
         // The list is given runs of rows, and only those that differ: not ten thousand rows one by one.
         Assert.Contains("MarqueeSelection.Change(drag.Applied, drag.Desired)", apply);
@@ -59,6 +66,39 @@ public class PaneGestureSourceShapeTests
         Assert.Contains("drag.List.SelectRange(new ItemIndexRange(run.Start, (uint)run.Length));", apply);
         Assert.DoesNotContain("SelectedItems.Add(", marquee);
         Assert.Contains("MarqueeSelectionIntervalMilliseconds", apply);
+    }
+
+    [Fact]
+    public void Marquee_TellsOfItsSelectionOnce_AndDoesNotSendTheListBackToWhereItBegan()
+    {
+        var marquee = App("MainWindow.Marquee.cs");
+        var apply = UiAuditSprint3Tests.Slice(marquee, "private void ApplyMarqueeSelection(", "private void OnMarqueeTick(");
+
+        // A list with no selection scrolls to the first row it is given: that row is one on screen.
+        Assert.Contains("var first = drag.Applied.Runs.Count == 0 ? MarqueeFirstRow(drag, select) : null;", apply);
+        Assert.Contains("MarqueeSelection.FirstToSelect(select, samples.Select(sample => sample.Index), nearest.Index)", apply);
+        Assert.True(
+            apply.IndexOf("drag.List.SelectRange(new ItemIndexRange(index, 1));", StringComparison.Ordinal)
+            < apply.IndexOf("foreach (var run in select.Runs)", StringComparison.Ordinal),
+            "the row on screen is selected before the runs");
+
+        // The list raises a change for every run; the window hears of the selection once, after the last.
+        Assert.Contains("details.ChangeSelection(deselect.Runs, select.Runs, first);", apply);
+        Assert.Contains("_marqueeChangingSelection = true;", apply);
+        Assert.Contains("_marqueeChangingSelection = false;", apply);
+        Assert.Contains("SelectionChangedTo(drag.Pane, newest, ReferenceEquals(drag.List, ActiveFileList));", apply);
+        var events = App("MainWindow.FileListEvents.cs");
+        Assert.Contains("if (_applyingWorkspace || _marqueeChangingSelection || _workspace is null)", events);
+
+        var details = App("DetailsFileListView.cs");
+        var change = UiAuditSprint3Tests.Slice(details, "internal void ChangeSelection(", "private bool _changingSelectionByRuns;");
+        Assert.Contains("_changingSelectionByRuns = true;", change);
+        Assert.Contains("foreach (var range in _list.SelectedRanges)", change);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(change, @"SelectionChanged\?\.Invoke\("));
+        var changed = UiAuditSprint3Tests.Slice(details, "private void OnListSelectionChanged(", "private void SyncSelectedRowsFromList()");
+        Assert.True(
+            changed.IndexOf("if (_changingSelectionByRuns)", StringComparison.Ordinal) < changed.IndexOf("SyncSelectedRowsFromList();", StringComparison.Ordinal),
+            "the whole selection is not read back for every run");
     }
 
     [Fact]
@@ -71,6 +111,8 @@ public class PaneGestureSourceShapeTests
         var scrolled = UiAuditSprint3Tests.Slice(marquee, "private void OnMarqueeListScrolled(", "private void FinishMarquee(");
 
         Assert.Contains("MarqueeScroll.Step(drag.Position.Y, drag.Canvas.ActualHeight, seconds)", tick);
+        // A press held still near an edge is not a drag: nothing scrolls until the pointer has moved.
+        Assert.Contains("if (drag.Moved)", tick);
         Assert.Contains("scroller.ChangeView(null, target, null, disableAnimation: true);", scroll);
         Assert.Contains("Math.Clamp(from + step, 0, scroller.ScrollableHeight)", scroll);
         // The file area holds the pointer while the marquee is dragged, so the wheel has to be passed on.
@@ -98,6 +140,19 @@ public class PaneGestureSourceShapeTests
         Assert.DoesNotContain("CapturePointer", pressed);
         Assert.Contains("MarqueeStart.HasMoved(press.Start.X, press.Start.Y, point.Position.X, point.Position.Y) && StartMarqueeFromPress()", moved);
 
+        // A row holds the pointer until the list takes the press for a drag, and it cannot be taken from the row.
+        // So the press stays remembered when the file area is refused the pointer, and the marquee starts when the
+        // list asks whether to drag the row.
+        var fromPress = UiAuditSprint3Tests.Slice(marquee, "private bool StartMarqueeFromPress()", "private bool MarqueeTakesListDrag()");
+        Assert.Contains("if (_marqueePress is not { } press || !BeginMarquee(press.Pane, press.Container, press.Pointer, press.Start, press.Modifiers))", fromPress);
+        Assert.True(
+            fromPress.IndexOf("!BeginMarquee(", StringComparison.Ordinal) < fromPress.IndexOf("_marqueePress = null;", StringComparison.Ordinal),
+            "the press is forgotten only once the marquee has begun");
+        var begin = UiAuditSprint3Tests.Slice(marquee, "private bool BeginMarquee(", "private static List<MarqueeSample> MarqueeSamples(");
+        Assert.True(
+            begin.IndexOf("if (!container.CapturePointer(pointer))", StringComparison.Ordinal) < begin.IndexOf("list.SelectedItems.Clear();", StringComparison.Ordinal),
+            "a marquee that could not take the pointer changes nothing");
+
         // The list handles a press on its rows, so the file area listens to handled events too.
         var pane = App("PaneView.xaml.cs");
         foreach (var routed in new[]
@@ -117,9 +172,9 @@ public class PaneGestureSourceShapeTests
 
         // The name is as wide as its text, not as its column.
         var row = App("FileRowView.xaml.cs");
-        var onName = UiAuditSprint3Tests.Slice(row, "public bool IsOnIconOrName(PointerRoutedEventArgs e)", "private const double NameSlack");
-        Assert.Contains("MarqueeStart.TextSpan(name.ActualWidth, name.DesiredSize.Width, side)", onName);
-        Assert.Contains("e.GetCurrentPoint(icon).Position", onName);
+        var onName = UiAuditSprint3Tests.Slice(row, "public bool IsOnIconOrName(PointerRoutedEventArgs e)", "MarqueeStart.OnHandle(point.X, point.Y, icon, name, RowRoot.ActualHeight);");
+        Assert.Contains("MarqueeStart.TextSpan(text.ActualWidth, text.DesiredSize.Width, side)", onName);
+        Assert.Contains("image.TransformToVisual(RowRoot)", onName);
         Assert.Contains("if (IsRenaming)", onName);
     }
 
