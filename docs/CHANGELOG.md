@@ -8,7 +8,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-### Thumbnails and previews
+Nothing yet. Until 1.2.0 is released, a nightly build holds what is listed
+under 1.2.0 below.
+
+---
+
+## [1.2.0] - 2026-11-29
+
+See the [v1.2.0 release notes](RELEASE_1.2.0.md).
+
+### Thumbnails, previews and properties
 
 - SumaFile makes its own thumbnails and previews for more picture formats,
   whatever codecs Windows has: Photoshop (PSD and PSB), OpenEXR, Radiance
@@ -50,6 +59,127 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
   A thumbnail still queued when its folder is left is not made.
 - A Windows without Media Foundation (the "N" editions) keeps Windows' own
   video thumbnails; the picture formats above are not affected.
+- Quick Look shows a PDF with the same restrictions as the preview pane: no
+  developer tools, context menu or scripting interfaces, and no navigation
+  away from the file.
+- Closing Quick Look, or stepping to the next item, releases the file. A PDF
+  or a video shown there could stay locked for a while, as could a video in
+  the preview pane after a PDF or an HTML file replaced it.
+- Files named only by an extension, such as `.gitignore`, `.env` and
+  `.npmrc`, are previewed as text instead of being reported as unsupported.
+- A PDF title, author or subject stored as UTF-16 is shown correctly. It
+  appeared with a gap between every two letters.
+- Properties of a compressed tar archive (`.tar.gz` and the like) decompress
+  at most 64 MiB to count entries. When that is not the whole archive, the
+  panel says the count covers the start of the archive only. Before, an
+  archive of large files was decompressed almost whole.
+
+### Quick Look, dialogs and accessibility
+
+- Quick Look shows where the item is among the pane's files beside its
+  name ("3 of 12").
+- An image in Quick Look zooms: + and - step in and out up to eight times,
+  0 fits it again, and Ctrl with the mouse wheel zooms as well. The image
+  scrolls while it is zoomed.
+- A text file that can be rendered (Markdown, HTML, CSV, JSON and the like)
+  has the preview pane's Source | Rendered choice in Quick Look. It opens in
+  the mode the pane is set to; changing it there changes that Quick Look
+  only.
+- Left and Right step through the files in Quick Look also while the text
+  of a file has the focus. The text used to take those keys for its caret,
+  so stepping stopped at the first text file.
+- The conflict dialog shows a small picture of each side when the two files
+  are pictures (JPEG, PNG, GIF, WebP, BMP).
+- In the Transfers window, Tab now reaches a row's Cancel before its
+  Details, as the row reads. Each row's buttons name their transfer for a
+  screen reader, and a finished row has a Remove button of its own beside
+  Clear completed for all of them.
+- The sidebar, the preview pane, the divider between the two panes and a
+  docked panel can be resized from the keyboard: eight commands in the
+  command palette, such as "Make the sidebar wider" and "Move the pane
+  divider left", move them one step. They have no keys of their own; give
+  them some in Settings -> Shortcuts.
+- In a Windows High Contrast theme, the parts of the window that are drawn
+  from code (file row marks, the active pane's border, preview details) now
+  use SumaFile's High Contrast colours. They kept the colours of the light
+  or dark theme underneath.
+
+### File lists and keyboard
+
+- **Pack into folder** and **Unpack folder here** no longer delete a folder
+  that still holds something. Undoing a pack deleted the new folder for
+  good, with every file put into it since the pack. Unpacking deleted the
+  folder with any file that could not be moved out of it. The folder is now
+  removed only when it is empty, and stays with what it holds otherwise;
+  Redo then uses the folder that stayed.
+- **A drag-select scrolls the list.** While a selection rectangle is dragged,
+  the list scrolls when the pointer nears the top or bottom edge of the pane
+  or passes it, faster the further it goes, and when the wheel is turned.
+  Every row the rectangle has passed stays selected, on screen or not; Ctrl
+  still reverses the rows it touches. Before, the rectangle selected only the
+  rows on screen and nothing scrolled, so a drag could not reach past the
+  pane.
+- **A drag-select can start on a row.** A drag from the empty part of a row
+  (anywhere but its icon and the text of its name) is a selection rectangle,
+  so one can start in a folder whose rows fill the pane. A click there still
+  selects the row, and the icon and the name still drag the row. Works with
+  a mouse or a pen; a finger on a row scrolls the list as before.
+- Rubber-band selection works in the Details view. Press on the blank space
+  below the rows and drag over the files to select; with Ctrl held, the
+  files the rectangle touches are added to the selection or taken out of
+  it. A click on the blank space clears the selection, as it does in the
+  other views. Details was the one view without it.
+- While files are dragged over a folder's row, that row is marked as where
+  they will go. The pane's border is now highlighted only when the files
+  would go into the pane's own folder; it used to light up either way, so
+  nothing told the two apart but the tooltip.
+- The highlight of a pane's border is cleared when a drag that started in
+  the Details view ends outside the panes.
+- Typing a name in a file list selects the match in that list. The match was
+  looked up in the active pane's folder, so typing into the other pane, or
+  into a pane showing search results, selected nothing or a row that was not
+  shown. With several items selected, typing a name now selects the one
+  match; before, the selection on screen did not change.
+- Alt+P opens the preview pane on a narrow two-pane window, as the preview
+  button does. It used to show only the collapsed strip.
+- Ctrl+1 to Ctrl+9 no longer switch tabs behind an open dialog.
+- After the file service restarts, a pane goes back to reading a large
+  folder in pages. It used to list the whole folder until it navigated away.
+
+### Typing, renaming and columns
+
+- The omnibar suggests as you type. A path gets the folders that complete
+  it, and a bare name the folders of the current folder that start with it;
+  after `>`, or in Command mode, it lists the commands that match, best match
+  first. A search or a filter gets no list, as its results are the file list.
+- The suggestion list works from the keyboard, under the omnibar and under a
+  pane's path box: Down and Up choose a line, Tab takes the chosen line or
+  the first, Enter takes the chosen line, and Esc closes the list and leaves
+  what you typed. With no line chosen, Enter runs what you typed, as before.
+  The list under the path box could only be clicked.
+- F2 renames in place in the List, Tiles and Content views, as it did in
+  Details. In a tile the box sits under the icon, over the name. These views
+  used to open the Rename dialog.
+- A Details column can be moved: drag its header onto another column's, or
+  use Move Column Left and Move Column Right on the header's menu. The Name
+  column stays first. The order is saved with the rest of the column layout.
+
+### Tabs, breadcrumbs and sidebar
+
+- The mouse's side buttons go back and forward, in the pane the pointer is
+  over, or in the active pane when it is elsewhere in the window.
+- A middle-click on a folder opens it in a new tab: on its row in a file
+  list, on a breadcrumb, and on a sidebar entry (Quick Access, drives, the
+  folder tree, bookmarks and recent folders). A middle-click on a tab still
+  closes it.
+- Files can be dropped onto a tab, a breadcrumb or one of those sidebar
+  entries, and go into its folder: moved when dragged from a pane, copied
+  with Ctrl held or when they come from another program, as in a pane. The
+  tab, breadcrumb or entry is marked while the files are over it. The Recycle
+  Bin takes no drop.
+- A tab can be dragged along its strip to another position; it takes the
+  place of the tab it is dropped on. From the keyboard, Ctrl+Shift+PageUp and
+  Ctrl+Shift+PageDown move the focused tab one place left or right.
 
 ### Window
 
@@ -62,6 +192,32 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - The list of results keeps its scroll position and its selection while a
   search is still finding files. Each batch of results used to empty the
   list and fill it again.
+
+### Folders that change while they are shown
+
+- The part of the file service that notices changes in the folders shown
+  was rewritten on Windows' own change notifications; the `notify` library
+  is no longer used. One thread follows both panes, and going to another
+  folder no longer stops and restarts it.
+- A file that is renamed outside SumaFile keeps its selection. The row
+  used to be removed and added again under the new name, which dropped it
+  from the selection.
+- When the folder a pane shows is deleted, renamed or moved elsewhere, or
+  its drive is taken out, the pane goes to the nearest folder above it
+  that still exists and the status bar says the folder is no longer
+  there. It used to keep showing the old rows. A folder that is removed
+  and made again at once, as a build does with its output folder, stays
+  open and shows the new contents. A deletion is noticed at once; a rename
+  or a move within two seconds.
+- When so much changes at once that Windows cannot list every change, the
+  folder is read again. Such a burst used to end the watching of that
+  folder without a word, and the pane then stayed as it was until it was
+  refreshed by hand.
+- A burst of more than 512 changes in one pane's folder reads that folder
+  again once. It used to read both panes' folders, and each of them twice.
+- A changed row shows its new size, dates and attributes without the file
+  being opened again: Windows reports them with the change. On drives
+  that do not (some network and FAT volumes) the file is read as before.
 
 ### Archives
 
@@ -85,8 +241,108 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - A file deleted for good loses its labels. One sent to the Recycle Bin
   keeps them, so restoring it brings them back.
 
+### Git
+
+- The diff preview is coloured: added lines, removed lines, the range line
+  of each hunk and the file's header lines each have their own colour. A
+  diff of more than 4,000 lines is shown plain.
+- The Git panel has a commit message box under the list of changes. With a
+  message in it, Commit (the button beside it, the one in the panel's
+  toolbar, or Ctrl+Enter in the box) commits at once and empties the box.
+  With the box empty, Commit asks in its dialog as before.
+- The commit dialog takes a message of several lines, and its Commit button
+  is enabled once a message is typed.
+
+### FTP/SFTP manager
+
+- A click on a folder selects it, and a double-click or Enter opens it, in
+  the local and in the remote list. A click used to open the folder, so a
+  folder could not be selected with the mouse to download, rename or delete
+  it.
+- The remote folder box takes a typed path: press Enter, or the Go button
+  beside it. A folder the server does not have is reported, and what you
+  typed stays so you can correct it. Esc puts back the folder the list
+  shows, in the local box as well.
+- The two lists have a Size column and a header, and show when a file was
+  modified as a local date and time. They used to show the server's
+  timestamp as it was sent.
+- Keys in the lists: Backspace or Alt+Up goes to the parent folder and F5
+  refreshes. In the remote list F2 renames, Delete deletes after asking, and
+  Ctrl+Shift+N makes a folder.
+- A right-click, or the menu key, opens a menu of the same commands for what
+  is selected.
+- Drag files from the local list onto the remote list to upload them, and
+  from the remote list onto the local list to download them. Files dragged
+  from Explorer or from a SumaFile pane onto the remote list are uploaded as
+  well. A drop goes into the folder the list shows, also when it lands on a
+  folder's row.
+- The gaps between the profiles, the local list and the remote list are
+  splitters. Drag one, or move to it with Tab and press Left or Right; a
+  double-click or Home resets it. The widths last until the window closes.
+
 ### Transfers
 
+- A transfer row no longer looks as if one file were copied at a time. While
+  several files run at once its line names one and counts the rest ("Movie
+  A.mkv and 7 more files").
+- The Details section lists the files being copied under the folder each
+  comes from, in alphabetical order, with the byte figures in one column.
+  Right-click a folder or a file there for **Copy path**.
+- A folder path or a file name too long for its line is shortened with "…"
+  instead of being cut at the end: a path keeps its root and its last
+  folders, a name keeps its start and its end with the extension, and the
+  count on a row's line is never cut. The whole text is in the tooltip.
+- With a bandwidth limit, large files no longer stand still until every small
+  file is done. A large file asks for a whole buffer at a time and never
+  collected that much while small files kept taking the allowance as it
+  appeared. The files being copied now take turns at the limit.
+- A same-drive move no longer reads a file back after renaming it. That cost
+  several requests per file, most of all on a network share, and a file that
+  could be renamed but not opened for reading was reported as failed although
+  it had been moved.
+- A same-drive move of a file that another program holds open no longer
+  copies the whole file and then fails to delete the source, leaving it in
+  both places. The file is reported as busy and is not copied.
+- The Transfers window is no longer sent one tuning update for every file
+  when files are copied one at a time (a hard disk, an optical disc, or a
+  custom limit of one). Updates are at most five a second.
+- After a move that leaves many files behind (skipped, conflicting or
+  failed), deciding which source folders stay no longer takes time in
+  proportion to folders times files. A tree of 8,000 folders with 80,000
+  skipped files took 43 seconds at this step in a test and now takes 0.1.
+- The copy buffer cache no longer fills up with buffers of sizes that are
+  never asked for again. A folder of files that each fit in one buffer left
+  thirty-two of them, after which every later large file allocated its
+  buffers anew for as long as SumaFile ran.
+- A copy no longer opens every source folder to record its identity, which
+  only a move uses, and a move no longer creates and syncs a temporary record
+  file for each selected folder.
+- With "Write directly to the destination" on, Replace no longer destroys
+  the existing file when the source cannot even be opened (held by another
+  program, or not readable). The existing file was emptied and then deleted
+  without one byte having been read; the source is now opened first.
+- A file copied in several streams whose partial file could not be emptied
+  after a failed try is not tried again in that pass. The next try would have
+  taken the partial file's length for bytes already written.
+- The ownership record of a file is written in one piece. Written in two, a
+  stop between them left a record that recovery ignores, and with it a
+  partial file that nothing cleaned up.
+- A transfer starts a copy thread when a file needs one. It used to start
+  thirty-two before the first file, whatever it went on to use.
+- A large file reserves a copy buffer per stream only when it will be copied
+  in several streams. With "Streams per large file" at 2 or more it also did
+  so on drives where several streams are never used (removable drives, cloud
+  folders), which lowered the number of large files copied at once.
+- With a chosen transfer order, a file found by the scan is put at its place
+  in the queue. The whole queue used to be sorted again for every file.
+- The times and the read-only attribute of the folders a transfer created
+  are restored by several threads when there are many folders, which shortens
+  "Finishing" on a network share.
+- **Copy to other pane** and **Move to other pane** act on the pane that was
+  the other one when the command started. If the active pane changed during
+  the transfer, the pane the files came from was sent to the destination.
+  When both panes show the same folder the command is refused, because every
+  item would land on itself.
 - A moved file can no longer be deleted as a leftover. A move deletes its
   source once the file has its final name; when the power failed or the drive
   was pulled out before that rename had reached the disk, the complete file
@@ -283,10 +539,6 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - A task's own transfer settings apply for as long as the task runs. They
   used to lapse 24 hours after they were saved, also while the task was still
   queued or running.
-- A file's finishing stage is reported even when the thread copying it
-  reported another file a moment before. Since 1.2.0 started worker threads
-  only as files needed them, a small file's finishing stage could be dropped
-  with the byte counts it was thinned among.
 - Copying many small files is faster: about 1.8 times the files per second
   in a test on an NVMe SSD with the default settings (3,000 files of 4 KiB
   into one folder: 1,199 a second before, 2,139 now; into 300 folders of ten:
@@ -334,168 +586,6 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `operations.jsonl` goes on being written when the full file cannot be set
   aside as `operations.jsonl.1`, because that file is read-only or in use.
   Every line was dropped from then on.
-
-### File lists
-
-- **Pack into folder** and **Unpack folder here** no longer delete a folder
-  that still holds something. Undoing a pack deleted the new folder for
-  good, with every file put into it since the pack. Unpacking deleted the
-  folder with any file that could not be moved out of it. The folder is now
-  removed only when it is empty, and stays with what it holds otherwise;
-  Redo then uses the folder that stayed.
-- **A drag-select scrolls the list.** While a selection rectangle is dragged,
-  the list scrolls when the pointer nears the top or bottom edge of the pane
-  or passes it, faster the further it goes, and when the wheel is turned.
-  Every row the rectangle has passed stays selected, on screen or not; Ctrl
-  still reverses the rows it touches. Before, the rectangle selected only the
-  rows on screen and nothing scrolled, so a drag could not reach past the
-  pane.
-- **A drag-select can start on a row.** A drag from the empty part of a row
-  (anywhere but its icon and the text of its name) is a selection rectangle,
-  so one can start in a folder whose rows fill the pane. A click there still
-  selects the row, and the icon and the name still drag the row. Works with
-  a mouse or a pen; a finger on a row scrolls the list as before.
-- Rubber-band selection works in the Details view. Press on the blank space
-  below the rows and drag over the files to select; with Ctrl held, the
-  files the rectangle touches are added to the selection or taken out of
-  it. A click on the blank space clears the selection, as it does in the
-  other views. Details was the one view without it.
-- While files are dragged over a folder's row, that row is marked as where
-  they will go. The pane's border is now highlighted only when the files
-  would go into the pane's own folder; it used to light up either way, so
-  nothing told the two apart but the tooltip.
-- The highlight of a pane's border is cleared when a drag that started in
-  the Details view ends outside the panes.
-
-### Folders that change while they are shown
-
-- The part of the file service that notices changes in the folders shown
-  was rewritten on Windows' own change notifications; the `notify` library
-  is no longer used. One thread follows both panes, and going to another
-  folder no longer stops and restarts it.
-- A file that is renamed outside SumaFile keeps its selection. The row
-  used to be removed and added again under the new name, which dropped it
-  from the selection.
-- When the folder a pane shows is deleted, renamed or moved elsewhere, or
-  its drive is taken out, the pane goes to the nearest folder above it
-  that still exists and the status bar says the folder is no longer
-  there. It used to keep showing the old rows. A folder that is removed
-  and made again at once, as a build does with its output folder, stays
-  open and shows the new contents. A deletion is noticed at once; a rename
-  or a move within two seconds.
-- When so much changes at once that Windows cannot list every change, the
-  folder is read again. Such a burst used to end the watching of that
-  folder without a word, and the pane then stayed as it was until it was
-  refreshed by hand.
-- A burst of more than 512 changes in one pane's folder reads that folder
-  again once. It used to read both panes' folders, and each of them twice.
-- A changed row shows its new size, dates and attributes without the file
-  being opened again: Windows reports them with the change. On drives
-  that do not (some network and FAT volumes) the file is read as before.
-
-### Quick Look, dialogs and accessibility
-
-- Quick Look shows where the item is among the pane's files beside its
-  name ("3 of 12").
-- An image in Quick Look zooms: + and - step in and out up to eight times,
-  0 fits it again, and Ctrl with the mouse wheel zooms as well. The image
-  scrolls while it is zoomed.
-- A text file that can be rendered (Markdown, HTML, CSV, JSON and the like)
-  has the preview pane's Source | Rendered choice in Quick Look. It opens in
-  the mode the pane is set to; changing it there changes that Quick Look
-  only.
-- Left and Right step through the files in Quick Look also while the text
-  of a file has the focus. The text used to take those keys for its caret,
-  so stepping stopped at the first text file.
-- The conflict dialog shows a small picture of each side when the two files
-  are pictures (JPEG, PNG, GIF, WebP, BMP).
-- In the Transfers window, Tab now reaches a row's Cancel before its
-  Details, as the row reads. Each row's buttons name their transfer for a
-  screen reader, and a finished row has a Remove button of its own beside
-  Clear completed for all of them.
-- The sidebar, the preview pane, the divider between the two panes and a
-  docked panel can be resized from the keyboard: eight commands in the
-  command palette, such as "Make the sidebar wider" and "Move the pane
-  divider left", move them one step. They have no keys of their own; give
-  them some in Settings -> Shortcuts.
-- In a Windows High Contrast theme, the parts of the window that are drawn
-  from code (file row marks, the active pane's border, preview details) now
-  use SumaFile's High Contrast colours. They kept the colours of the light
-  or dark theme underneath.
-
-### Git
-
-- The diff preview is coloured: added lines, removed lines, the range line
-  of each hunk and the file's header lines each have their own colour. A
-  diff of more than 4,000 lines is shown plain.
-- The Git panel has a commit message box under the list of changes. With a
-  message in it, Commit (the button beside it, the one in the panel's
-  toolbar, or Ctrl+Enter in the box) commits at once and empties the box.
-  With the box empty, Commit asks in its dialog as before.
-- The commit dialog takes a message of several lines, and its Commit button
-  is enabled once a message is typed.
-
-### Typing, renaming and columns
-
-- The omnibar suggests as you type. A path gets the folders that complete
-  it, and a bare name the folders of the current folder that start with it;
-  after `>`, or in Command mode, it lists the commands that match, best match
-  first. A search or a filter gets no list, as its results are the file list.
-- The suggestion list works from the keyboard, under the omnibar and under a
-  pane's path box: Down and Up choose a line, Tab takes the chosen line or
-  the first, Enter takes the chosen line, and Esc closes the list and leaves
-  what you typed. With no line chosen, Enter runs what you typed, as before.
-  The list under the path box could only be clicked.
-- F2 renames in place in the List, Tiles and Content views, as it did in
-  Details. In a tile the box sits under the icon, over the name. These views
-  used to open the Rename dialog.
-- A Details column can be moved: drag its header onto another column's, or
-  use Move Column Left and Move Column Right on the header's menu. The Name
-  column stays first. The order is saved with the rest of the column layout.
-
-### Tabs, breadcrumbs and sidebar
-
-- The mouse's side buttons go back and forward, in the pane the pointer is
-  over, or in the active pane when it is elsewhere in the window.
-- A middle-click on a folder opens it in a new tab: on its row in a file
-  list, on a breadcrumb, and on a sidebar entry (Quick Access, drives, the
-  folder tree, bookmarks and recent folders). A middle-click on a tab still
-  closes it.
-- Files can be dropped onto a tab, a breadcrumb or one of those sidebar
-  entries, and go into its folder: moved when dragged from a pane, copied
-  with Ctrl held or when they come from another program, as in a pane. The
-  tab, breadcrumb or entry is marked while the files are over it. The Recycle
-  Bin takes no drop.
-- A tab can be dragged along its strip to another position; it takes the
-  place of the tab it is dropped on. From the keyboard, Ctrl+Shift+PageUp and
-  Ctrl+Shift+PageDown move the focused tab one place left or right.
-
-### FTP/SFTP manager
-
-- A click on a folder selects it, and a double-click or Enter opens it, in
-  the local and in the remote list. A click used to open the folder, so a
-  folder could not be selected with the mouse to download, rename or delete
-  it.
-- The remote folder box takes a typed path: press Enter, or the Go button
-  beside it. A folder the server does not have is reported, and what you
-  typed stays so you can correct it. Esc puts back the folder the list
-  shows, in the local box as well.
-- The two lists have a Size column and a header, and show when a file was
-  modified as a local date and time. They used to show the server's
-  timestamp as it was sent.
-- Keys in the lists: Backspace or Alt+Up goes to the parent folder and F5
-  refreshes. In the remote list F2 renames, Delete deletes after asking, and
-  Ctrl+Shift+N makes a folder.
-- A right-click, or the menu key, opens a menu of the same commands for what
-  is selected.
-- Drag files from the local list onto the remote list to upload them, and
-  from the remote list onto the local list to download them. Files dragged
-  from Explorer or from a SumaFile pane onto the remote list are uploaded as
-  well. A drop goes into the folder the list shows, also when it lands on a
-  folder's row.
-- The gaps between the profiles, the local list and the remote list are
-  splitters. Drag one, or move to it with Tab and press Left or Right; a
-  double-click or Home resets it. The widths last until the window closes.
 
 ### Plugins
 
@@ -553,109 +643,6 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - In a development checkout the app starts whichever of the debug and
   release builds of the file service was written last, instead of a debug
   build whenever one exists.
-
----
-
-## [1.2.0] - 2026-11-24
-
-See the [v1.2.0 release notes](RELEASE_1.2.0.md).
-
-### Transfers
-
-- A transfer row no longer looks as if one file were copied at a time. While
-  several files run at once its line names one and counts the rest ("Movie
-  A.mkv and 7 more files").
-- The Details section lists the files being copied under the folder each
-  comes from, in alphabetical order, with the byte figures in one column.
-  Right-click a folder or a file there for **Copy path**.
-- A folder path or a file name too long for its line is shortened with "…"
-  instead of being cut at the end: a path keeps its root and its last
-  folders, a name keeps its start and its end with the extension, and the
-  count on a row's line is never cut. The whole text is in the tooltip.
-- With a bandwidth limit, large files no longer stand still until every small
-  file is done. A large file asks for a whole buffer at a time and never
-  collected that much while small files kept taking the allowance as it
-  appeared. The files being copied now take turns at the limit.
-- A same-drive move no longer reads a file back after renaming it. That cost
-  several requests per file, most of all on a network share, and a file that
-  could be renamed but not opened for reading was reported as failed although
-  it had been moved.
-- A same-drive move of a file that another program holds open no longer
-  copies the whole file and then fails to delete the source, leaving it in
-  both places. The file is reported as busy and is not copied.
-- The Transfers window is no longer sent one tuning update for every file
-  when files are copied one at a time (a hard disk, an optical disc, or a
-  custom limit of one). Updates are at most five a second.
-- After a move that leaves many files behind (skipped, conflicting or
-  failed), deciding which source folders stay no longer takes time in
-  proportion to folders times files. A tree of 8,000 folders with 80,000
-  skipped files took 43 seconds at this step in a test and now takes 0.1.
-- The copy buffer cache no longer fills up with buffers of sizes that are
-  never asked for again. A folder of files that each fit in one buffer left
-  thirty-two of them, after which every later large file allocated its
-  buffers anew for as long as SumaFile ran.
-- A copy no longer opens every source folder to record its identity, which
-  only a move uses, and a move no longer creates and syncs a temporary record
-  file for each selected folder.
-- With "Write directly to the destination" on, Replace no longer destroys
-  the existing file when the source cannot even be opened (held by another
-  program, or not readable). The existing file was emptied and then deleted
-  without one byte having been read; the source is now opened first.
-- A file copied in several streams whose partial file could not be emptied
-  after a failed try is not tried again in that pass. The next try would have
-  taken the partial file's length for bytes already written.
-- The ownership record of a file is written in one piece. Written in two, a
-  stop between them left a record that recovery ignores, and with it a
-  partial file that nothing cleaned up.
-- A transfer starts a copy thread when a file needs one. It used to start
-  thirty-two before the first file, whatever it went on to use.
-- A large file reserves a copy buffer per stream only when it will be copied
-  in several streams. With "Streams per large file" at 2 or more it also did
-  so on drives where several streams are never used (removable drives, cloud
-  folders), which lowered the number of large files copied at once.
-- With a chosen transfer order, a file found by the scan is put at its place
-  in the queue. The whole queue used to be sorted again for every file.
-- The times and the read-only attribute of the folders a transfer created
-  are restored by several threads when there are many folders, which shortens
-  "Finishing" on a network share.
-- **Copy to other pane** and **Move to other pane** act on the pane that was
-  the other one when the command started. If the active pane changed during
-  the transfer, the pane the files came from was sent to the destination.
-  When both panes show the same folder the command is refused, because every
-  item would land on itself.
-
-### File list and keyboard
-
-- Typing a name in a file list selects the match in that list. The match was
-  looked up in the active pane's folder, so typing into the other pane, or
-  into a pane showing search results, selected nothing or a row that was not
-  shown. With several items selected, typing a name now selects the one
-  match; before, the selection on screen did not change.
-- Alt+P opens the preview pane on a narrow two-pane window, as the preview
-  button does. It used to show only the collapsed strip.
-- Ctrl+1 to Ctrl+9 no longer switch tabs behind an open dialog.
-- After the file service restarts, a pane goes back to reading a large
-  folder in pages. It used to list the whole folder until it navigated away.
-
-### Previews and properties
-
-- Quick Look shows a PDF with the same restrictions as the preview pane: no
-  developer tools, context menu or scripting interfaces, and no navigation
-  away from the file.
-- Closing Quick Look, or stepping to the next item, releases the file. A PDF
-  or a video shown there could stay locked for a while, as could a video in
-  the preview pane after a PDF or an HTML file replaced it.
-- Files named only by an extension, such as `.gitignore`, `.env` and
-  `.npmrc`, are previewed as text instead of being reported as unsupported.
-- A PDF title, author or subject stored as UTF-16 is shown correctly. It
-  appeared with a gap between every two letters.
-- Properties of a compressed tar archive (`.tar.gz` and the like) decompress
-  at most 64 MiB to count entries. When that is not the whole archive, the
-  panel says the count covers the start of the archive only. Before, an
-  archive of large files was decompressed almost whole.
-
-### Other fixes
-
 - **Open with**: a shortcut with a harmless name can no longer start a
   program on the blocked list; the list is also applied to the program the
   shortcut points to.
@@ -670,7 +657,7 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 - Remote: saved connections no longer fail with "database is locked" when a
   new connections database is opened twice at the same moment.
 
-### Maintenance
+### Maintenance, CI and releases
 
 - Removed code nothing reached: the staged-folder path of the transfer
   engine with its completion manifest, an unused transfer view model, the
@@ -679,9 +666,6 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 - The check for Windows device names (`CON`, `COM1`, ...) and the rule for a
   free "name (n)" each exist once, in the transfer crate. Row decoration keys
   and thumbnail cache keys share one path rule.
-
-### CI, releases and maintenance
-
 - **Nightly builds.** A new workflow builds the development branch
   (`WorkingBranch`) on each night it changed, after that commit passed the
   branch's CI with the installer verification, and publishes the setup, the
@@ -691,6 +675,16 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   `1.2.0-nightly.20261128.gaf2dde9`, does not update itself, is never offered
   by the updater, and offers the stable release once that is newer. See
   [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
+
+### Dependencies
+
+- Added the Rust crates the new picture decoders use: `exr`, `tiff`,
+  `jxl-oxide`, `resvg`, `image_dds`, `zune-jpegxl` and `zune-core`. Video
+  thumbnails use the `windows` crate for Media Foundation and Direct3D.
+- Removed the Rust crate `notify`; SumaFile's own folder watcher replaces
+  it. `windows-sys` replaces `winapi` in SumaFile's own code.
+- Updated the Rust crates `fast_image_resize` from 6.1.0 to 6.2.0, `zip`
+  from 9.6.1 to 9.8.2 and `russh` from 0.65.2 to 0.65.4.
 
 ---
 
