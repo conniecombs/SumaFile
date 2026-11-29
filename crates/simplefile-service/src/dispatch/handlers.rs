@@ -476,6 +476,13 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         // Answered here, from the service's own counts: it must not wait on
         // a media process that is starting, busy or hung.
         METHOD_GET_MEDIA_STATUS => reply_ok(request, crate::media_provider::video_status().reply()),
+        // It reads folders on drives that may be slow or asleep, so it runs
+        // beside the transfers and the session keeps reading.
+        METHOD_RECOVER_INTERRUPTED_TRANSFERS => {
+            reply_blocking(request, BlockingLane::Transfer, || {
+                Ok::<_, String>(crate::interrupted_transfers::at_start())
+            })
+        }
         METHOD_EXTRACT_ARCHIVE => match parse_params::<ExtractArchiveParams>(request) {
             Ok(ExtractArchiveParams {
                 archive_path,

@@ -140,6 +140,8 @@ internal abstract class NullIpc : ISimpleFileIpc
 
     public virtual Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default) => throw NotConfigured();
 
+    public virtual Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default) => throw NotConfigured();
+
     public virtual Task<EncodedImage> RenderImagePreviewAsync(string path, uint maxDimension, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task OpenFileWithAsync(string path, string application, CancellationToken ct = default) => throw NotConfigured();

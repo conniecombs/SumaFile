@@ -111,6 +111,12 @@ public interface ISimpleFileIpc : IAsyncDisposable
     /// Thumbnails that came from the disk cache were not decoded and are not counted.
     /// </summary>
     Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Cleans up what transfers that were cut short left in their destination folders, and answers what was
+    /// done. The service does the work once in its life; every later request answers that nothing was done.
+    /// </summary>
+    Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default);
     Task<ThumbnailResult[]> GenerateThumbnailsAsync(string[] paths, uint size, CancellationToken ct = default);
 
     /// <summary>

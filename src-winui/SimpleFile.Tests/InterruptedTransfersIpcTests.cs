@@ -1,0 +1,89 @@
+using System.Text.Json;
+using SimpleFile.Core;
+using SimpleFile.Ipc;
+using Xunit;
+
+namespace SimpleFile.Tests;
+
+/// <summary>
+/// <c>recover_interrupted_transfers</c>: after a start, the app asks the file service to clean up what a
+/// transfer that was cut short left, and reads what was done.
+/// </summary>
+public class InterruptedTransfersIpcTests
+{
+    [Fact]
+    public async Task TheRequestHasNoParametersAndItsAnswerIsRead()
+    {
+        var (server, client) = await FakeIpcServer.ConnectAsync();
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        var call = client.RecoverInterruptedTransfersAsync();
+        var request = await server.ReadRequestAsync();
+        await server.SendResultAsync(
+            request.Id,
+            new
+            {
+                finishedMoves = 3,
+                removed = 2,
+                restored = 1,
+                kept = new[] { @"D:\dest\.a.txt.0123456789abcdef.sumafile-partial" },
+                keptCount = 25,
+                unreachable = 4,
+            });
+        var result = await call;
+
+        Assert.Equal("recover_interrupted_transfers", request.Method);
+        var parameters = Assert.IsType<JsonElement>(request.Params);
+        Assert.Empty(parameters.EnumerateObject());
+        Assert.Equal(3, result.FinishedMoves);
+        Assert.Equal(2, result.Removed);
+        Assert.Equal(1, result.Restored);
+        Assert.Equal([@"D:\dest\.a.txt.0123456789abcdef.sumafile-partial"], result.Kept);
+        Assert.Equal(25, result.KeptCount);
+        Assert.Equal(4, result.Unreachable);
+    }
+
+    /// <summary>A service with nothing to do answers zeros and an empty list, never a missing one.</summary>
+    [Fact]
+    public async Task AnAnswerWithNothingDoneIsEmpty()
+    {
+        var (server, client) = await FakeIpcServer.ConnectAsync();
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        var call = client.RecoverInterruptedTransfersAsync();
+        var request = await server.ReadRequestAsync();
+        await server.SendResultAsync(
+            request.Id,
+            new { finishedMoves = 0, removed = 0, restored = 0, kept = Array.Empty<string>(), keptCount = 0, unreachable = 0 });
+        var result = await call;
+
+        Assert.Equal(0, result.FinishedMoves + result.Removed + result.Restored + result.KeptCount + result.Unreachable);
+        Assert.Empty(result.Kept);
+    }
+
+    /// <summary>The app's file service passes the request through.</summary>
+    [Fact]
+    public async Task TheFileServicePassesItThrough()
+    {
+        var ipc = new RecoveringIpc();
+        var service = new FileOperationService(ipc);
+
+        var result = await service.RecoverInterruptedTransfersAsync(CancellationToken.None);
+
+        Assert.Equal(1, ipc.Asked);
+        Assert.Equal(2, result.Removed);
+    }
+
+    private sealed class RecoveringIpc : NullIpc
+    {
+        public int Asked { get; private set; }
+
+        public override Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default)
+        {
+            Asked++;
+            return Task.FromResult(new InterruptedTransfers { Removed = 2 });
+        }
+    }
+}

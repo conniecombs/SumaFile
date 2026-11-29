@@ -1191,6 +1191,29 @@ async fn get_media_status_answers_the_counts() {
     );
 }
 
+/// After its first folder is shown the app asks whether an interrupted
+/// transfer left anything, and gets the counts of what was cleaned up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_interrupted_transfers_answers_the_counts() {
+    let (mut client, _server) = serve_test_session().await;
+
+    let reply =
+        call_skipping_notifications(&mut client, "recover_interrupted_transfers", 2, json!({}))
+            .await;
+
+    let result = &reply["result"];
+    for count in [
+        "finishedMoves",
+        "removed",
+        "restored",
+        "keptCount",
+        "unreachable",
+    ] {
+        assert!(result[count].is_u64(), "{count}: {reply}");
+    }
+    assert!(result["kept"].is_array(), "{reply}");
+}
+
 /// A picture for the preview pane comes from the registered media provider,
 /// and its bytes cross as base64 for a client that did not ask for binary
 /// frames.

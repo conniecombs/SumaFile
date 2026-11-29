@@ -838,6 +838,15 @@ public sealed class FileOperationService : ISettingsBackend
         return _ipc.GetMediaStatusAsync(ct);
     }
 
+    /// <summary>
+    /// Asks the file service to clean up what transfers that were cut short left, and answers what it did.
+    /// Nothing was done when every count is zero.
+    /// </summary>
+    public Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default)
+    {
+        return _ipc.RecoverInterruptedTransfersAsync(ct);
+    }
+
     public Task<ThumbnailResult[]> GenerateThumbnailsAsync(string[] paths, uint size = 128, CancellationToken ct = default)
     {
         return _ipc.GenerateThumbnailsAsync(paths, size, ct);

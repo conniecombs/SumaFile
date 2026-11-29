@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 86,
+  "domainMethodCount": 87,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -195,6 +195,11 @@
       "params": null,
       "result": "MediaStatus",
       "notes": "The video thumbnails decoded since the service started, by who decoded them. Answered from the service's own counts, without asking the video process. A thumbnail that came from the disk cache was not decoded and is not counted."
+    },
+    "recover_interrupted_transfers": {
+      "params": null,
+      "result": "InterruptedTransfers",
+      "notes": "Cleans up what transfers that were cut short left in their destination folders, from the lists the service keeps while a transfer runs, and answers what was done. The app asks once, after its first folder is shown. The service does the work once in its life: every later request answers that nothing was done. `kept` names at most twenty files; `keptCount` counts them all."
     },
     "extract_archive": {
       "params": { "archivePath": "string", "destination": "string", "operationId": "string?" },

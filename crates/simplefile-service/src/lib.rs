@@ -2,6 +2,7 @@
 
 mod binary;
 pub mod dispatch;
+pub mod interrupted_transfers;
 pub mod listing_views;
 pub mod logging;
 pub mod media_provider;

@@ -734,6 +734,40 @@ public sealed class MediaStatus
     public string? LastSoftwareReason { get; set; }
 }
 
+/// <summary>
+/// What the file service cleaned up, at its start, from transfers that were cut short: by a crash, a kill or
+/// a power cut. All zero and empty when there was nothing to do, and on every request after the first.
+/// </summary>
+public sealed class InterruptedTransfers
+{
+    /// <summary>Moved files whose last step was lost, now under their final names.</summary>
+    [JsonPropertyName("finishedMoves")]
+    public int FinishedMoves { get; set; }
+
+    /// <summary>Partial files, and files a finished Replace had moved aside, that were deleted.</summary>
+    [JsonPropertyName("removed")]
+    public int Removed { get; set; }
+
+    /// <summary>Files an interrupted Replace had moved aside, put back under their names.</summary>
+    [JsonPropertyName("restored")]
+    public int Restored { get; set; }
+
+    /// <summary>
+    /// The first of the files left where they are because they may be the only copy: at most twenty.
+    /// <see cref="KeptCount"/> counts them all.
+    /// </summary>
+    [JsonPropertyName("kept")]
+    public string[] Kept { get; set; } = [];
+
+    /// <summary>How many files were kept.</summary>
+    [JsonPropertyName("keptCount")]
+    public int KeptCount { get; set; }
+
+    /// <summary>Folders of interrupted transfers that could not be reached now: looked at again at the next start.</summary>
+    [JsonPropertyName("unreachable")]
+    public int Unreachable { get; set; }
+}
+
 public sealed class Checksums
 {
     [JsonPropertyName("md5")]
