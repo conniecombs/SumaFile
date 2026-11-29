@@ -43,6 +43,73 @@ struct Record {
     /// gone, what lies under the partial name is the only copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moved: Option<u64>,
+    /// Set with `backup` on a volume that gives a renamed file a new ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<ReplaceLook>,
+}
+
+/// What the two files of a Replace looked like just before it renamed them.
+///
+/// A record tells its files by their IDs. FAT and exFAT give a file a new ID
+/// when it is renamed, so there the IDs in the record are those of names the
+/// files have left: recovery knew neither the original under its backup
+/// name nor the new file under the final name, and left the original hidden
+/// and the name empty. On such a volume the record says this as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ReplaceLook {
+    /// The file that is moved aside: its length, and its modification time
+    /// in nanoseconds since 1970. The backup name is SumaFile's own and is
+    /// in the record; a file under it of this length and time is the
+    /// original.
+    backup_size: u64,
+    backup_modified: i64,
+    /// The length of the file that takes the name. Once the name it came
+    /// from is free, a file of this length under the final name is it.
+    placed_size: u64,
+}
+
+impl ReplaceLook {
+    fn of(original: crate::staging::Look, placed_size: u64) -> Option<Self> {
+        Some(Self {
+            backup_size: original.size,
+            backup_modified: original.modified?,
+            placed_size,
+        })
+    }
+}
+
+impl Record {
+    /// Whether the file a Replace moved aside lies under its backup name.
+    fn backup_is_there(&self) -> bool {
+        let Some((backup, id)) = &self.backup else {
+            return false;
+        };
+        matches(backup, id)
+            || self.look.is_some_and(|look| {
+                crate::staging::looks_like(backup, look.backup_size, look.backup_modified)
+            })
+    }
+
+    /// Whether the file under the final name is the one the Replace put
+    /// there: only then may the original go.
+    fn is_placed(&self) -> bool {
+        if matches(&self.destination, &self.staged_id) {
+            return true;
+        }
+        let Some(look) = self.look else {
+            return false;
+        };
+        // The name the file had before: its partial name, or, in a swap,
+        // which has no partial file, the source.
+        let came_from = if self.staged == self.destination {
+            Path::new(&self.source)
+        } else {
+            self.staged.as_path()
+        };
+        !path_exists_no_follow(came_from)
+            && fs::symlink_metadata(&self.destination)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == look.placed_size)
+    }
 }
 
 pub struct StagingLease {
@@ -247,6 +314,7 @@ impl StagingLease {
                 backup: None,
                 committed: false,
                 moved,
+                look: None,
             },
             staged_file,
             home: Home::Own { path, file },
@@ -308,13 +376,25 @@ impl StagingLease {
     /// moved. This is written to disk whichever kind of record the lease has:
     /// it is what brings the original back after an interrupted Replace.
     pub fn backup_intent(&mut self, path: &Path, original: &Path) -> Result<(), String> {
-        let backup = (path.into(), file_identity(original)?);
-        if self.record.backup.as_ref() == Some(&backup) {
+        let (id, look) = crate::staging::identity_and_look(original)?;
+        let backup = (path.into(), id);
+        // Where a rename gives a file a new ID, the record also says what
+        // the original and the file that takes its name look like. The
+        // partial file is complete by now.
+        let look = look.and_then(|original| {
+            crate::ops::record(crate::ops::Op::Stat, &self.record.staged);
+            let placed = fs::symlink_metadata(&self.record.staged).ok()?;
+            ReplaceLook::of(original, placed.len())
+        });
+        if self.record.backup.as_ref() == Some(&backup) && self.record.look == look {
             return Ok(());
         }
-        let previous = self.record.backup.replace(backup);
+        let previous = (
+            self.record.backup.replace(backup),
+            std::mem::replace(&mut self.record.look, look),
+        );
         if let Err(error) = self.persist() {
-            self.record.backup = previous;
+            (self.record.backup, self.record.look) = previous;
             return Err(error);
         }
         Ok(())
@@ -615,6 +695,7 @@ impl FolderRecords {
                 backup: None,
                 committed: false,
                 moved,
+                look: None,
             };
             let home = self.record_for(directory)?;
             home.append(&record, false)?;
@@ -908,6 +989,8 @@ impl SwapRecord {
                 destination.display()
             )
         })?;
+        let (source_id, source_look) = crate::staging::identity_and_look(source)?;
+        let (destination_id, destination_look) = crate::staging::identity_and_look(destination)?;
         let record = Record {
             version: OWN_RECORD,
             source: source.to_string_lossy().into_owned(),
@@ -916,11 +999,15 @@ impl SwapRecord {
             // the start: with `committed`, recovery never removes it.
             staged: destination.into(),
             // What the destination is once the swap is done: the source,
-            // which keeps its identity under its new name.
-            staged_id: file_identity(source)?,
-            backup: Some((backup.into(), file_identity(destination)?)),
+            // which keeps its identity under its new name where a volume
+            // lets it. Where not, the record says what both files look like.
+            staged_id: source_id,
+            backup: Some((backup.into(), destination_id)),
             committed: true,
             moved: None,
+            look: destination_look
+                .zip(source_look)
+                .and_then(|(original, placed)| ReplaceLook::of(original, placed.size)),
         };
         let mut file = match open_locked(&path, true) {
             Ok(file) => file,
@@ -1060,8 +1147,8 @@ fn keep_only_copy(record: &Record, report: &mut Report) -> Result<(), String> {
         .map_err(|e| format!("Finish interrupted move [{}]: {e}", record.staged.display()))?;
     report.finished_moves.push(record.destination.clone());
     // The file a Replace had moved aside: the move is now finished.
-    if let Some((backup, id)) = &record.backup {
-        if matches(backup, id) {
+    if let Some((backup, _)) = &record.backup {
+        if record.backup_is_there() {
             cleanup_owned_file(backup)?;
             report.removed.push(backup.clone());
         }
@@ -1086,8 +1173,8 @@ fn recover(record: &Record, report: &mut Report) -> Result<(), String> {
 /// looks like by then: a source that grew or shrank while it was copied is
 /// not a source that is gone.
 fn clean_up(record: &Record, report: &mut Report) -> Result<(), String> {
-    if let Some((backup, id)) = &record.backup {
-        if matches(backup, id) {
+    if let Some((backup, _)) = &record.backup {
+        if record.backup_is_there() {
             if !path_exists_no_follow(&record.destination) {
                 rename_exclusive(backup, &record.destination).map_err(|e| {
                     format!(
@@ -1096,7 +1183,7 @@ fn clean_up(record: &Record, report: &mut Report) -> Result<(), String> {
                     )
                 })?;
                 report.restored.push(record.destination.clone());
-            } else if matches(&record.destination, &record.staged_id) {
+            } else if record.is_placed() {
                 cleanup_owned_file(backup)?;
                 report.removed.push(backup.clone());
             } else {
@@ -1836,6 +1923,14 @@ mod tests {
     /// of the two, as a crash would, and returns (root, source, destination,
     /// backup).
     fn stopped_swap(renames: u32) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        stopped_swap_by(renames, |from, to| fs::rename(from, to).unwrap())
+    }
+
+    /// [`stopped_swap`], with the renames made by `rename`.
+    fn stopped_swap_by(
+        renames: u32,
+        rename: fn(&Path, &Path),
+    ) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         let root = root();
         let elsewhere = root.join("elsewhere");
         let folder = root.join("folder");
@@ -1848,10 +1943,10 @@ mod tests {
         fs::write(&destination, b"old").unwrap();
         let record = SwapRecord::begin(&source, &destination, &backup).unwrap();
         if renames >= 1 {
-            fs::rename(&destination, &backup).unwrap();
+            rename(&destination, &backup);
         }
         if renames >= 2 {
-            fs::rename(&source, &destination).unwrap();
+            rename(&source, &destination);
         }
         // The process stops here: the record is closed and stays on disk.
         drop(record);
@@ -2008,7 +2103,15 @@ mod tests {
         let record = record_path(&destination).unwrap();
         // A second name for the record shows what it held when it was removed.
         let as_finished = root.join("record-as-finished");
-        fs::hard_link(&record, &as_finished).unwrap();
+        if let Err(error) = fs::hard_link(&record, &as_finished) {
+            // FAT and exFAT have no hard links, and nothing else shows what
+            // a record held when it was removed. What is checked here does
+            // not depend on the volume; anywhere else the failure stands.
+            assert!(crate::staging::ids_change_on_rename(&root), "{error}");
+            drop(lease);
+            fs::remove_dir_all(root).unwrap();
+            return;
+        }
 
         lease.finish().unwrap();
 
@@ -2099,6 +2202,7 @@ mod tests {
             backup: None,
             committed: false,
             moved: None,
+            look: None,
         };
         // A name of the 1.1.5 form whose hash is not this version's.
         let old_name = root.join(".report.txt.0123456789abcdef.sumafile-partial.state");
@@ -2131,6 +2235,7 @@ mod tests {
             backup: None,
             committed: false,
             moved: None,
+            look: None,
         };
         let other_name = root.join(".notes.txt.0123456789abcdef.sumafile-partial.state");
         let mut line = serde_json::to_vec(&record).unwrap();
@@ -3009,6 +3114,7 @@ mod tests {
             backup: None,
             committed: false,
             moved: None,
+            look: None,
         };
         let mut name = crate::staging::staging_path_for(&folder, "ownership")
             .unwrap()
@@ -3039,6 +3145,7 @@ mod tests {
                 backup: None,
                 committed: false,
                 moved: None,
+                look: None,
             };
             plant_record(
                 &root.join(".x.0000000000000000.sumafile-partial.state"),
@@ -3221,5 +3328,269 @@ mod tests {
         assert_eq!(fs::read(&stage).unwrap(), b"half");
         assert!(planted.exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // FAT and exFAT give a file a new ID when it is renamed. Recovery told
+    // the files of an interrupted Replace by their IDs alone, so on such a
+    // volume it knew neither the original under its backup name nor the new
+    // file under the final name: the original stayed hidden and the name
+    // stayed empty. There a record also notes what the two files look like.
+
+    /// For the rest of the test, every volume counts as one where a rename
+    /// gives a file a new ID.
+    struct IdsChange;
+
+    impl IdsChange {
+        fn pretend() -> Self {
+            crate::staging::pretend_ids_change_on_rename(true);
+            Self
+        }
+    }
+
+    impl Drop for IdsChange {
+        fn drop(&mut self) {
+            crate::staging::pretend_ids_change_on_rename(false);
+        }
+    }
+
+    /// Renames as FAT and exFAT do: the same bytes, length and time under
+    /// the new name, and another ID.
+    fn rename_to_a_new_id(from: &Path, to: &Path) {
+        let modified = fs::metadata(from).unwrap().modified().unwrap();
+        fs::copy(from, to).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(to)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        fs::remove_file(from).unwrap();
+    }
+
+    fn set_modified_earlier(path: &Path, seconds: u64) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(modified - std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    /// A Replace through a partial file, stopped as a crash would stop it:
+    /// after the original was moved aside, and, with `placed`, after the new
+    /// file took its name. Returns (root, destination, stage, backup).
+    fn stopped_replace(placed: bool) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let root = root();
+        let destination = root.join("file");
+        let stage = crate::staging::staging_path_for(&destination, "crash").unwrap();
+        let backup = root.join(".file.original.sumafile-replace-backup");
+        fs::write(&destination, b"the old file").unwrap();
+        set_modified_earlier(&destination, 86_400);
+        let mut lease = StagingLease::begin("source", &destination, &stage, false).unwrap();
+        fs::write(&stage, b"new").unwrap();
+        lease.backup_intent(&backup, &destination).unwrap();
+        rename_to_a_new_id(&destination, &backup);
+        if placed {
+            rename_to_a_new_id(&stage, &destination);
+        }
+        drop(lease);
+        (root, destination, stage, backup)
+    }
+
+    #[test]
+    fn where_a_rename_changes_a_files_id_recovery_puts_back_a_replaced_file() {
+        let _volume = IdsChange::pretend();
+        let (root, destination, stage, backup) = stopped_replace(false);
+
+        recover_directory(&root).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"the old file");
+        assert!(!backup.exists());
+        assert!(!stage.exists());
+        assert_eq!(record_count(&root), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn where_a_rename_changes_a_files_id_recovery_removes_the_backup_of_a_finished_replace() {
+        let _volume = IdsChange::pretend();
+        let (root, destination, stage, backup) = stopped_replace(true);
+
+        recover_directory(&root).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"new");
+        assert!(!backup.exists());
+        assert!(!stage.exists());
+        assert_eq!(record_count(&root), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The backup name is the record's word alone. A file under it of another
+    /// length, or of another time, is not the file that was moved aside, and
+    /// is neither put back nor deleted.
+    #[test]
+    fn where_a_rename_changes_a_files_id_a_file_that_looks_different_is_not_the_backup() {
+        let _volume = IdsChange::pretend();
+        for change in ["length", "time"] {
+            let (root, destination, _, backup) = stopped_replace(false);
+            if change == "length" {
+                // Another file with the time of the original: only its
+                // length says so.
+                let modified = fs::metadata(&backup).unwrap().modified().unwrap();
+                fs::write(&backup, b"something else").unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(&backup)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+            } else {
+                set_modified_earlier(&backup, 3_600);
+            }
+            let before = fs::read(&backup).unwrap();
+
+            recover_directory(&root).unwrap();
+
+            assert!(!destination.exists(), "{change}");
+            assert_eq!(fs::read(&backup).unwrap(), before, "{change}");
+            assert_eq!(record_count(&root), 1, "{change}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// The backup is the original, and it goes only when the new file is in
+    /// its place. A file under the final name of another length, or one that
+    /// is there while the partial file still is, was not put there by the
+    /// Replace: the original is kept.
+    #[test]
+    fn where_a_rename_changes_a_files_id_another_file_under_the_final_name_keeps_the_backup() {
+        let _volume = IdsChange::pretend();
+        for case in ["another length", "the partial file is still there"] {
+            let (root, destination, stage, backup) = stopped_replace(false);
+            if case == "another length" {
+                // Written before the partial file goes: a new file can be
+                // given the ID of one just deleted, and would then be the
+                // partial file by its ID.
+                fs::write(&destination, b"somebody else's file").unwrap();
+                fs::remove_file(&stage).unwrap();
+            } else {
+                fs::write(&destination, b"new").unwrap();
+            }
+
+            recover_directory(&root).unwrap();
+
+            assert_eq!(fs::read(&backup).unwrap(), b"the old file", "{case}");
+            assert_eq!(record_count(&root), 1, "{case}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn where_a_rename_changes_a_files_id_a_stopped_swap_is_recovered() {
+        let _volume = IdsChange::pretend();
+        for renames in [1, 2] {
+            let (root, source, destination, backup) = stopped_swap_by(renames, rename_to_a_new_id);
+            let folder = destination.parent().unwrap();
+
+            recover_directory(folder).unwrap();
+
+            if renames == 1 {
+                assert_eq!(fs::read(&destination).unwrap(), b"old");
+                assert_eq!(fs::read(&source).unwrap(), b"new");
+            } else {
+                assert_eq!(fs::read(&destination).unwrap(), b"new");
+                assert!(!source.exists());
+            }
+            assert!(!backup.exists(), "{renames}");
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 1, "{renames}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// After both renames of a swap the source's name is free. While a file
+    /// is still under it, the file under the final name is not the source.
+    #[test]
+    fn where_a_rename_changes_a_files_id_a_swap_whose_source_is_still_there_keeps_the_backup() {
+        let _volume = IdsChange::pretend();
+        let (root, source, destination, backup) = stopped_swap_by(1, rename_to_a_new_id);
+        fs::write(&destination, b"new").unwrap();
+        let folder = destination.parent().unwrap();
+
+        recover_directory(folder).unwrap();
+
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        assert_eq!(fs::read(&source).unwrap(), b"new");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn where_a_rename_changes_a_files_id_recovery_finishes_a_replacing_move() {
+        let _volume = IdsChange::pretend();
+        let root = root();
+        let records = FolderRecords::new("pass");
+        let destination = root.join("file");
+        fs::write(&destination, b"old").unwrap();
+        let (mut lease, stage, _) =
+            begin_moved(&records, &root, &root.join("gone-source"), 3, b"new");
+        let backup = root.join(".file.original.sumafile-replace-backup");
+        lease.backup_intent(&backup, &destination).unwrap();
+        rename_to_a_new_id(&destination, &backup);
+        drop(lease);
+        drop(records);
+
+        recover_directory(&root).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"new");
+        assert!(!backup.exists());
+        assert!(!stage.exists());
+        assert_eq!(record_count(&root), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Where a file keeps its ID, the ID is all a record goes by, as before:
+    /// it notes nothing more, and a file that only looks like the original
+    /// is not taken for it.
+    #[test]
+    fn where_a_file_keeps_its_id_a_record_goes_by_the_id_alone() {
+        let root = root();
+        if crate::staging::ids_change_on_rename(&root) {
+            // The FAT and exFAT disks of CI: the tests above are for them.
+            fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        let destination = root.join("file");
+        let stage = crate::staging::staging_path_for(&destination, "crash").unwrap();
+        let backup = root.join(".file.original.sumafile-replace-backup");
+        fs::write(&destination, b"old").unwrap();
+        let mut lease = StagingLease::begin("source", &destination, &stage, false).unwrap();
+        fs::write(&stage, b"new").unwrap();
+        lease.backup_intent(&backup, &destination).unwrap();
+        let record = fs::read_to_string(record_path(&stage).unwrap()).unwrap();
+        assert!(!record.contains("backup_size"), "{record}");
+        assert!(!record.contains("placed_size"), "{record}");
+        rename_to_a_new_id(&destination, &backup);
+        drop(lease);
+
+        recover_directory(&root).unwrap();
+
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The times of a FAT volume are whole pairs of seconds, and one read
+    /// while a file is open can be finer than the one read back later.
+    #[test]
+    fn a_files_look_allows_for_the_two_seconds_of_a_fat_volume() {
+        let _volume = IdsChange::pretend();
+        // Ten seconds, not three: on a FAT disk three would be rounded to
+        // two or to four.
+        for (seconds, the_backup) in [(2, true), (10, false)] {
+            let (root, destination, _, backup) = stopped_replace(false);
+            set_modified_earlier(&backup, seconds);
+
+            recover_directory(&root).unwrap();
+
+            assert_eq!(destination.exists(), the_backup, "{seconds}");
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }

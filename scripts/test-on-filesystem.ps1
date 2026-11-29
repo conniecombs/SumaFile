@@ -4,21 +4,23 @@
 Runs the transfer engine's recovery and crash tests on a disk of another file system.
 
 .DESCRIPTION
-Recovery tells the files a transfer left by their file IDs. NTFS keeps a file's ID for its life; FAT and exFAT may
-give a file another ID when it is renamed. This makes a small virtual disk, formats it, runs the tests with their
-folders on it (SUMAFILE_TEST_ROOT), and takes the disk away again.
+Recovery tells the files a transfer left by their file IDs. NTFS keeps a file's ID for its life; FAT and exFAT give
+a file another ID when it is renamed, and there the records of a Replace also say what its files look like. This
+makes a small virtual disk, formats it, runs the tests with their folders on it (SUMAFILE_TEST_ROOT), and takes the
+disk away again.
 
-Needs an administrator, as the CI runners are. With -ReportOnly a disk that cannot be made, or tests that fail, are
-written to the log and the run summary and do not fail the step: for the first runs, while nobody knows whether the
-runner can make the disk or what a file's ID does there.
+Needs an administrator, as the CI runners are. A disk that cannot be made, or a test that fails, fails the script;
+what happened is in the log and in the run summary.
+
+The tests are run as CI's test step runs them, with the names of the tests added, so that cargo builds nothing a
+second time.
 
 .EXAMPLE
 ./scripts/test-on-filesystem.ps1 -FileSystem exfat
 #>
 param(
     [Parameter(Mandatory)][ValidateSet('exfat', 'fat32')][string]$FileSystem,
-    [ValidatePattern('^[A-Z]$')][string]$Letter = 'T',
-    [switch]$ReportOnly
+    [ValidatePattern('^[A-Z]$')][string]$Letter = 'T'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,7 +67,7 @@ try {
         $env:SUMAFILE_TEST_ROOT = "${Letter}:\"
         Push-Location -LiteralPath $root
         try {
-            & cargo test --locked --all-features --no-fail-fast -p sumafile-transfer -p simplefile-service -- journal crash
+            & cargo test --locked --all-features --no-fail-fast -- journal crash
             $code = $LASTEXITCODE
         } finally {
             Pop-Location
@@ -90,6 +92,5 @@ try {
 
 if ($failure) {
     Write-Outcome $failure
-    if (-not $ReportOnly) { throw $failure }
-    Write-Host "::warning title=Recovery tests on $FileSystem::$failure"
+    throw $failure
 }

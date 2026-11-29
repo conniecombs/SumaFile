@@ -8,7 +8,9 @@ import { parseWorkflow } from '../lib/workflow-policy.mjs';
 // The crash tests of the transfer engine (crates/simplefile-service/src/progress/crash.rs) stop a transfer before
 // each change it makes to the disk and check what recovery makes of the result. Where the engine uses a second
 // thread a sweep is a sample of the orders, so CI repeats it. And recovery tells its files by their IDs, which FAT
-// and exFAT may not keep across a rename: CI runs the recovery and crash tests on a disk of each.
+// and exFAT do not keep across a rename: CI runs the recovery and crash tests on a disk of each. Their first run
+// there (CI run 46290929952) failed ten tests on each, and found that an interrupted Replace left the original
+// hidden under its backup name; since that was fixed, a failure on either disk fails the run.
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const read = relative => readFileSync(path.join(root, relative), 'utf8');
 const quality = () => parseWorkflow(read('.github/workflows/ci.yml')).jobs.quality;
@@ -23,8 +25,8 @@ test('CI runs the recovery and crash tests on an exFAT disk and on a FAT32 disk'
   const runs = quality().steps.map(step => step.run ?? '');
   for (const fileSystem of ['exfat', 'fat32']) {
     assert.ok(
-      runs.some(run => new RegExp(`scripts/test-on-filesystem\\.ps1 -FileSystem ${fileSystem}\\b`, 'u').test(run)),
-      `a step runs the tests on ${fileSystem}`,
+      runs.some(run => new RegExp(`scripts/test-on-filesystem\\.ps1 -FileSystem ${fileSystem}$`, 'u').test(run.trim())),
+      `a step runs the tests on ${fileSystem}, and nothing lets it pass when they fail`,
     );
   }
 });
@@ -35,12 +37,19 @@ test('the script makes the disk, points the tests at it, and takes it away again
   assert.match(script, /format fs=\$FileSystem quick/u);
   assert.match(script, /assign letter=\$Letter/u);
   assert.match(script, /\$env:SUMAFILE_TEST_ROOT = /u, 'the tests are told where the disk is');
-  assert.match(script, /cargo test --locked --all-features --no-fail-fast -p sumafile-transfer -p simplefile-service -- journal crash/u);
   assert.match(script, /detach vdisk/u, 'the disk is detached whatever the tests did');
-  // Until the first result is known the step reports and does not fail the run: nobody knows yet whether the
-  // runner can make the disk, or what a file's ID does there. -ReportOnly goes once that is known.
-  assert.match(script, /\[switch\]\$ReportOnly/u);
   assert.match(script, /GITHUB_STEP_SUMMARY/u, 'what happened is in the run summary');
+  assert.match(script, /throw \$failure/u, 'a disk that cannot be made, or a failing test, fails the step');
+  assert.doesNotMatch(script, /ReportOnly/u);
+});
+
+test('the tests on the disk are the build of the test step before, with the names of the tests added', () => {
+  // The same packages and features: cargo builds nothing again. Naming two packages built them a second time,
+  // with other features, which cost each run a minute and a half.
+  const before = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? '')).run.trim();
+  const script = read('scripts/test-on-filesystem.ps1');
+  const onDisk = /&\s+(cargo test [^\n]*)/u.exec(script)?.[1].trim();
+  assert.equal(onDisk, `${before} -- journal crash`);
 });
 
 test('the recovery and crash tests take their folders from SUMAFILE_TEST_ROOT when it is set', () => {

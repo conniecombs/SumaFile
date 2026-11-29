@@ -71,6 +71,156 @@ pub fn file_identity(path: &Path) -> Result<FileIdentity, String> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static IDS_CHANGE_ON_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a test, on its thread: every volume counts as one where a rename
+/// gives a file a new ID.
+#[cfg(test)]
+pub(crate) fn pretend_ids_change_on_rename(pretend: bool) {
+    IDS_CHANGE_ON_RENAME.with(|cell| cell.set(pretend));
+}
+
+fn pretended_ids_change() -> bool {
+    #[cfg(test)]
+    {
+        IDS_CHANGE_ON_RENAME.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Whether the volume of `path` gives a file a new ID when the file is
+/// renamed. FAT and exFAT do: a file's ID there is the place of its entry in
+/// its folder, and a rename writes a new entry. An ownership record that
+/// tells a file by its ID alone loses it there with the first rename.
+///
+/// A record asks this of a file it has open ([`identity_and_look`]); by path
+/// it is asked by the tests, which behave otherwise on such a volume.
+#[cfg(test)]
+pub(crate) fn ids_change_on_rename(path: &Path) -> bool {
+    if pretended_ids_change() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        open_for_identity(path).is_ok_and(|file| is_on_a_volume_that_changes_ids(&file))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(windows)]
+fn is_on_a_volume_that_changes_ids(file: &fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    let mut name = [0u16; 32];
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle() as _,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let length = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(name.len());
+    is_fat_family(&String::from_utf16_lossy(&name[..length]))
+}
+
+/// Windows names the file system of a volume: `FAT` (for FAT12 and FAT16),
+/// `FAT32` and `exFAT` are the ones without lasting file IDs.
+#[cfg(any(windows, test))]
+fn is_fat_family(file_system: &str) -> bool {
+    let name = file_system.to_ascii_uppercase();
+    name == "EXFAT" || name.starts_with("FAT")
+}
+
+/// What a file looks like, for a record that cannot go by the file's ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Look {
+    pub size: u64,
+    /// The modification time in nanoseconds since 1970, when it can be
+    /// read and written as such.
+    pub modified: Option<i64>,
+}
+
+impl Look {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            size: meta.len(),
+            modified: modified_nanos(meta),
+        }
+    }
+}
+
+fn modified_nanos(meta: &fs::Metadata) -> Option<i64> {
+    let modified = meta.modified().ok()?;
+    match modified.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_nanos()).ok(),
+        Err(before) => i64::try_from(before.duration().as_nanos())
+            .ok()
+            .map(|nanos| -nanos),
+    }
+}
+
+/// The identity of the file at `path`, and, on a volume that gives a renamed
+/// file a new ID ([`ids_change_on_rename`]), also what the file looks like.
+/// The file is opened once for both.
+pub(crate) fn identity_and_look(path: &Path) -> Result<(FileIdentity, Option<Look>), String> {
+    crate::ops::record(crate::ops::Op::Stat, path);
+    #[cfg(windows)]
+    {
+        let file = open_for_identity(path)?;
+        let identity = file_id_from_handle(&file)
+            .ok_or_else(|| format!("Cannot establish file identity [{}]", path.display()))?;
+        let look = (pretended_ids_change() || is_on_a_volume_that_changes_ids(&file))
+            .then(|| file.metadata().ok())
+            .flatten()
+            .map(|meta| Look::of(&meta));
+        Ok((identity, look))
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        let identity = FileIdentity(meta.dev(), u128::from(meta.ino()));
+        Ok((identity, pretended_ids_change().then(|| Look::of(&meta))))
+    }
+}
+
+/// Whether a file of this length and this modification time is at `path`.
+///
+/// Two seconds either way count as the same time. FAT keeps times in steps
+/// of two seconds, and a time read while a file was open can be finer than
+/// the one the volume gives back later.
+pub(crate) fn looks_like(path: &Path, size: u64, modified: i64) -> bool {
+    const STEP_OF_A_FAT_TIME: u64 = 2_000_000_000;
+    crate::ops::record(crate::ops::Op::Stat, path);
+    fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_file()
+            && meta.len() == size
+            && modified_nanos(&meta).is_some_and(|now| now.abs_diff(modified) <= STEP_OF_A_FAT_TIME)
+    })
+}
+
 /// Whether the file at `path` is the one an ownership record names as
 /// `recorded`.
 ///
@@ -2010,6 +2160,16 @@ mod tests {
         )
         .unwrap());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fat_and_exfat_are_the_file_systems_without_lasting_file_ids() {
+        for name in ["FAT", "FAT32", "exFAT", "fat32", "EXFAT"] {
+            assert!(super::is_fat_family(name), "{name}");
+        }
+        for name in ["NTFS", "ReFS", "UDF", "CDFS", "", "NFS"] {
+            assert!(!super::is_fat_family(name), "{name}");
+        }
     }
 
     #[test]

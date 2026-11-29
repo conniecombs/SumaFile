@@ -75,19 +75,18 @@ jobs:
           SUMAFILE_CRASH_SWEEPS: 3
         run: cargo test --locked --all-features --no-fail-fast
 
-      # Recovery tells a transfer's leftovers by their file IDs, which FAT and exFAT may not keep across a rename.
-      # The recovery and crash tests run once more with their folders on a small virtual disk of each.
-      # Report only, for now: whether the runner can make the disk, and what a file's ID does there, is not known
-      # yet. The outcome is in the run summary. -ReportOnly goes once it is.
-      - name: Recovery and crash tests on exFAT (report only)
+      # Recovery tells a transfer's leftovers by their file IDs, which FAT and exFAT do not keep across a rename:
+      # there a record of a Replace also says what its files look like. The recovery and crash tests run once more
+      # with their folders on a small virtual disk of each, from the build of the step before.
+      - name: Recovery and crash tests on exFAT
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         timeout-minutes: 20
-        run: ./scripts/test-on-filesystem.ps1 -FileSystem exfat -ReportOnly
+        run: ./scripts/test-on-filesystem.ps1 -FileSystem exfat
 
-      - name: Recovery and crash tests on FAT32 (report only)
+      - name: Recovery and crash tests on FAT32
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         timeout-minutes: 20
-        run: ./scripts/test-on-filesystem.ps1 -FileSystem fat32 -ReportOnly
+        run: ./scripts/test-on-filesystem.ps1 -FileSystem fat32
 
       # A dry run: both crates are packaged from the clean checkout and built from their packaged sources against a
       # temporary local registry. Nothing is published. `npm run pack:crates` is the local form (with --allow-dirty).
