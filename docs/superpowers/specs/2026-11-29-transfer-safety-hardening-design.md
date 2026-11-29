@@ -41,7 +41,8 @@ Described in full in [TRANSFER_TUNING.md](../../TRANSFER_TUNING.md), sections "H
 - Making a move all-or-nothing.
 - A model of FAT or exFAT after a power loss: those file systems promise no order at all. F4 tests recovery on
   them after a crash, not after a power loss.
-- FTP/SFTP transfers: the plugin has its own code; its downloads use the same records and benefit from B and F1.
+- FTP/SFTP transfers. The plugin runs in a process of its own and writes one record per downloaded file, never a
+  folder's record or a list. Its leftovers are recovered as today, by the next download into the folder.
 
 ## Anti-goals
 
@@ -66,9 +67,8 @@ Described in full in [TRANSFER_TUNING.md](../../TRANSFER_TUNING.md), sections "H
 **A, how to interrupt.**
 - *In-process panic at operation N.* Simple, but unwinding runs the engine's own clean-up (it deletes partial
   files and releases records), which a real crash does not.
-- *A child process that aborts before operation N (chosen).* The test starts itself again as a child with the
-  number N; the operation counter's hook (`sumafile_transfer::ops::record`, called before every file-system
-  operation of the engine) aborts the process when it has counted N. No clean-up runs, exactly as in a kill.
+- *A child process that aborts at crash point N (chosen).* The test starts itself again as a child with the
+  number N; the process aborts when it reaches its Nth crash point. No clean-up runs, exactly as in a kill.
   The parent then runs recovery and checks the result.
 - *A file-system layer that records and replays every write.* It could model a power loss exactly. It is a
   project of its own, and the engine would have to do all its I/O through it.
@@ -88,14 +88,22 @@ replaying layer. It is an approximation and is labelled as one.
 
 ### A1. Crash at every operation
 
-- **The hook.** Under `test-support`, `ops` gains a crash point: when the environment names a folder and a number
-  N, the Nth counted operation on a path under that folder first appends its kind and path to a log file (and, for
-  a Flush, the file's length at that moment), then aborts the process. Operations before it are logged the same
-  way. Without `test-support` nothing is compiled in.
-- **The runner** (service crate, test code). For one scenario: build the fixture tree; run the scenario once
-  without a crash to count its operations T; then for N = 1..T: rebuild the fixture, start the child with N, wait
-  for it to abort, run recovery in the parent, check the invariants. One file at a time (`manual_concurrency: 1`),
-  so a run is repeatable.
+- **Crash points.** A marker of its own, `ops::crash_point(kind, path)`, before every call that changes the file
+  system: create, write, flush, set (times, attributes, length), rename, delete, create folder, lock. Calls that
+  only read need none: a crash before a read is the state after the change before it. It is not the operation
+  counter, which today counts some operations after the call (alternate data streams), leaves some out (four
+  deletes in `journal.rs`, the link in `execute.rs`), and is pinned by the benchmark's test; the counter is left
+  as it is. Under `test-support`, when the environment names a folder and a number N, each crash point on a path
+  under that folder appends its kind and path to a log file (for a flush, also the file's length at that moment),
+  and the Nth aborts the process. Without `test-support` a crash point compiles to nothing.
+- **The runner** (service crate, test code). For one scenario: build the fixture tree; then for N = 1, 2, 3, ...:
+  rebuild the fixture, start the child with N, and stop at the first N the child finishes without aborting. After
+  each abort the parent runs recovery and checks the invariants.
+- **What "every" means.** The engine is not single-threaded even with one file at a time: a file larger than one
+  buffer is read on a second thread, and folders are scanned beside the copy. So the Nth crash point is not the
+  same point in every run. For a file that fits in one buffer in a flat folder the order is fixed and the sweep is
+  exhaustive. Elsewhere each N is a real crash state, the sweep is a sample of the orders, and CI runs it three
+  times. The engine is not changed to run in a fixed order for the tests.
 - **Recovery in the parent** is what a user's next action would run: `recover_directory` on each destination
   folder, and, once B exists, start-up recovery.
 - **Scenarios** (each small: one to three files, one of them larger than a copy buffer):
@@ -106,29 +114,36 @@ replaying layer. It is an approximation and is labelled as one.
 - **Invariants**, checked after recovery, and again after a second recovery (which must change nothing):
   1. *Copy:* every source file is intact.
   2. *Move:* every file exists complete in at least one place, the source or the destination.
-  3. No file under a final destination name has content other than the complete source content. (Write directly:
-     the half-written file is gone after recovery.)
+  3. No file under a final destination name has content other than the complete source content, an empty file
+     included.
   4. *Replace:* the destination name holds the complete old file or the complete new file.
-  5. Nothing of SumaFile's is left (partial file, backup, record) except what recovery reports as kept, and a
-     kept file is complete or its source is intact.
-  6. The scenario, run again after recovery, succeeds and ends in the same state as an uninterrupted run.
-- **Coverage of the hook.** A source-shape test lists the file-system calls in `execute.rs`, `parallel.rs`,
-  `staging.rs`, `journal.rs` and `path_conflict.rs` and fails for one with no counted operation beside it, so a new
-  call cannot slip past the crash points.
+  5. Nothing of SumaFile's is left (partial file, backup, record, list) except what recovery reports as kept, and
+     a kept file is complete or its source is intact.
+  6. *The job can be finished.* The same request is made again, answering Replace where the scenario replaced.
+     Afterwards every fixture file is complete at its destination and a copy's sources are intact. An item whose
+     source is already gone because it was moved may be reported as failed; nothing else fails. Scenarios where
+     a second run means something else (Keep both would make a second copy) check 1 to 5 only.
+- **Coverage of the crash points.** A source-shape test lists the calls that change the file system in
+  `execute.rs`, `parallel.rs`, `staging.rs`, `journal.rs`, `path_conflict.rs` and the functions of
+  `simplefile-core::file_ops` the engine calls, and fails for one with no crash point before it.
 
 ### A2. The power-loss model
 
 Stated assumptions (NTFS and other journaling file systems): metadata operations (create, rename, delete,
-attributes) on one volume survive in order, so a loss takes a suffix of them; a Flush of any file makes the
-metadata operations before it on that volume durable; a file's data survives only up to its last Flush.
+attributes) on one volume survive in order, so a loss takes a suffix of them; a flush of any file makes the
+metadata operations before it on that volume durable; a file's data survives only up to its last flush.
 
-From each crash run and its log the runner derives two more states and checks the same invariants:
+From one crash run and its own log the runner derives two more states and checks invariants 1 to 4 and 6:
 
-1. *Unflushed tails are lost:* every file written since its last Flush is cut to the length it had at that Flush
-   (to nothing if it was never flushed). This applies to data files and to records.
-2. *The destination volume is behind the source volume* (moves between two roots): the destination is as it was
-   at an earlier crash point M, not before its last Flush, while the source deletes up to N have happened. This
-   is "the rename was lost and the source is gone", for every file and every such pair.
+1. *Unflushed tails are lost:* every file written since its last flush is cut to the length it had at that flush
+   (to nothing if it was never flushed). This applies to data files, to records and to B's lists.
+2. *The rename was lost and the source is gone* (moves between two roots): for each moved file whose partial
+   file had been flushed and not yet renamed at the crash point, the parent deletes its source. On disk that is
+   the state after the rename and the source's delete, with the rename lost. Recovery must give the file its name.
+
+Invariant 5 is weaker here, and says how: after a power loss during a **copy**, a folder the task entered in its
+last second may be missing from the list, and what is left in it waits for the next transfer into that folder, as
+today. Nothing is lost by that. During a **move** no folder may be missing (see B).
 
 With "Flush to disk before finishing each file" turned off, a copy promises less (TRANSFER_TUNING says so); the
 power-loss states are checked with the setting on, and for moves, which always flush.
@@ -136,10 +151,15 @@ power-loss states are checked with the setting on, and for moves, which always f
 ### B. Recovery at start
 
 - **The list.** One file per running task in the app-data folder (`transfers/<task id>.open`). Its first line,
-  written and flushed when the task starts: the task's ID (the pass ID that partial names are derived from),
-  whether it is a copy or a move, and the destination root. Then one line for each destination folder, appended
-  when the pass creates that folder's record, flushed at most once a second. The file is deleted when the task
-  ends, however it ends (done, failed, cancelled): a task that ends has cleaned up after itself.
+  written and flushed when the task starts: the task's ID (the ID that partial names are derived from), whether
+  it is a copy or a move, and the destination root. Then one line for each destination folder, appended **before
+  the first partial file is created in it**. In a copy the lines are flushed at most once a second. In a move a
+  folder's line is flushed before the first source of a file in that folder is deleted: a move flushes every file
+  already, so this adds one flush for a folder, and every folder that can hold an only copy is on disk in the list.
+- **When the list goes.** When the task ends and left nothing behind. A task that could not remove something it
+  made (a partial file another program held open, a record it could not delete, an original left under its backup
+  name by a failed Replace: the places that write a warning to `service.log` today) keeps its list, and the next
+  start recovers those folders.
 - **At start.** The app asks once, after the first folder is shown: a new request, `recover_interrupted_transfers`.
   The service answers when it is done. For each list file whose task is not running: run `recover_directory` on
   every folder listed that can be reached, then F1's orphan check there; delete the list when every folder was
@@ -154,16 +174,29 @@ power-loss states are checked with the setting on, and for moves, which always f
 - **Two instances.** Records are locked by the pass that owns them, so recovery by another instance skips a
   running pass's files, as today. A list file is likewise held open and locked by its task.
 
-### F1. Partial files that no record names
+### F1. Files that no record names
 
-After a power loss a partial file can exist whose line never reached its record. Its name is
-`.<name>.<16 hex>.sumafile-partial`, where the hex digits are a hash of the final path and the task's ID
-(`staging_path_for`). Start-up recovery knows the IDs of the tasks that did not end. In each folder of such a
-task it recomputes the name for every partial file that no record names; a match proves the task made it.
+A file is created before its line is written, because the line names the file's identity. So a kill between the
+two, not only a power loss, leaves a file that no record names, and an empty record beside it. There are two
+shapes.
+
+**A partial file** (`.<name>.<16 hex>.sumafile-partial`). The hex digits are a hash of the final path and the
+task's ID (`staging_path_for`). Start-up recovery knows the IDs of the tasks that did not end. In each folder of
+such a task it recomputes the name for every partial file that no record names; a match proves the task made it.
 
 - Made by a **copy**: deleted. A copy never deletes a source.
-- Made by a **move**: kept and reported. Without its line nothing says whether the source was deleted.
+- Made by a **move**, and empty: deleted. Data is written only after the line, so an empty partial file was
+  never more than created.
+- Made by a **move**, with data: kept and reported. A move's line is on disk before its data, so this can only
+  be a file whose record was removed by something else, and it may be the only copy.
 - No match, or a name that was shortened (the `~` form, whose final name cannot be rebuilt): left alone, as today.
+
+**A file under its final name** ("Write directly", which never applies to an existing file). Its own record is
+created first and is named after it (`.<name>.<16 hex>.sumafile-partial.state`). A record of that kind without a
+line, beside an **empty** file of the name it stands for, means the file was created and never written: both are
+removed. A file with content is never removed by this rule.
+
+An empty record proven to be a dead task's is removed at once; otherwise once it is a day old, as today.
 
 ### F2. An interrupted move of a hidden file
 
@@ -189,9 +222,10 @@ administrators), and runs the recovery tests and the crash scenarios of A1 with 
 environment variable. What that shows decides the rest:
 
 - If a file keeps its ID across a rename there, nothing changes.
-- If it does not, a recorded file on a file system without stable IDs is recognised by its recorded name, size
-  and modification time. The names are SumaFile's own and unique, so this is safe there; the record gains those
-  two facts.
+- If it does not, a recorded file on a file system without stable IDs is recognised without its ID: a partial
+  file by its name alone, which is SumaFile's own and unique to the task (its size and time change while it is
+  written); the original that a Replace moved aside by its name, size and modification time, which the record
+  gains.
 
 If the runner cannot make the disk, F4 stays a manual check on the user's PC, and the roadmap says so.
 
@@ -214,8 +248,14 @@ needs a change of design (a record format, the copy steps) is brought to the use
 ## Calls I made
 
 - The power-loss model is an approximation built on crash runs, not a replaying file-system layer.
+- The crash sweep is exhaustive only where the engine runs in one order; elsewhere it is a sample, run three
+  times in CI. The engine is not made single-threaded for the tests.
+- Crash points are their own marker; the operation counter and the benchmark's pinned counts are not touched.
 - One file at a time in the crash scenarios. Several files at once multiply the crash states; a small sample
   with two files at once is left to the builder.
+- FTP/SFTP downloads are left out of B and F1.
+- A move flushes a folder's line in the list; a copy does not.
+- An empty file that "Write directly" created and never wrote is removed with its empty record.
 - Start-up recovery is asked for by the app, once per start, and reports in the message bar.
 - 30 days for a list whose folders stay unreachable; one second between flushes of the list.
 - F3 by a one-step replace, not by refusing.
@@ -227,6 +267,13 @@ needs a change of design (a record format, the copy steps) is brought to the use
 - How the child process is started from the test binary, and how long a crash run may take before it is given up.
 - Which scenarios also run with two files at once.
 - Whether F4's disk is made in `ci.yml`'s Rust job or in a job of its own.
+
+## What the review of this design changed
+
+A reviewer read the first draft against the code and found it wrong in five places, corrected above: the crash
+runs are not repeatable (a second thread reads large files); a file without a record line needs no power loss,
+only a kill between two steps; FTP/SFTP downloads never touch the service's records; a task that ends can leave
+things behind; and the operation counter is not before every operation.
 
 ## Verification
 
