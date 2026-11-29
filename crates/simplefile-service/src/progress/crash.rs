@@ -646,8 +646,12 @@ fn folders(folder: &Path) -> Vec<PathBuf> {
 /// What the user's next action runs: recovery of the destination folders.
 fn recover(fixture: &Fixture, root: &Path, context: &str) {
     // What the next start does: the folders named by the list of a transfer
-    // that did not end.
-    sumafile_transfer::interrupted::recover_interrupted(&lists_of(root));
+    // that did not end. A minute on: an empty record is left alone for its
+    // first ten seconds, in case a running transfer is making it just then.
+    sumafile_transfer::interrupted::recover_interrupted_as_of(
+        &lists_of(root),
+        std::time::SystemTime::now() + Duration::from_secs(60),
+    );
     // What the next transfer into the folders does.
     for folder in folders(&fixture.destination) {
         if let Err(error) = sumafile_transfer::journal::recover_directory(&folder) {
@@ -688,32 +692,6 @@ fn leftovers(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether a leftover is one of the two known kinds that recovery does not
-/// deal with yet: a partial file that no record names, left by a stop
-/// between creating the file and writing its line, and a record without one
-/// complete line, which recovery removes only once it is a day old. Recovery
-/// at start removes both (plan Tasks 9 and 10); this allowance goes then.
-fn known_gap(root: &Path, leftover: &Path) -> bool {
-    let name = leftover.file_name().unwrap().to_string_lossy();
-    let path = root.join(leftover);
-    if name.ends_with(RECORD) {
-        return !fs::read(&path).unwrap_or_default().contains(&b'\n');
-    }
-    if !name.ends_with(PARTIAL) {
-        return false;
-    }
-    let folder = path.parent().unwrap();
-    !fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| {
-            entry.file_name().to_string_lossy().ends_with(RECORD)
-                && String::from_utf8_lossy(&fs::read(entry.path()).unwrap_or_default())
-                    .contains(name.as_ref())
-        })
-}
-
 fn last_crash_points(log: &[Entry]) -> String {
     log.iter()
         .rev()
@@ -746,11 +724,6 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], leftovers
         match &at_destination {
             Some(found) if found == &file.content => {}
             Some(found) if old.is_some_and(|old| found == old) => {}
-            // A known gap: "Write directly" creates the file under its
-            // final name and records it a step later, so a stop between the
-            // two leaves an empty file that nothing names. Recovery at start
-            // removes it (plan Task 10); this allowance goes then.
-            Some(found) if found.is_empty() && fixture.policy.inplace => {}
             Some(found) => fail(format!(
                 "{} holds {} bytes that are neither the file ({} bytes) nor what was there before",
                 file.destination.display(),
@@ -791,10 +764,7 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], leftovers
         return;
     }
     // 5: nothing of SumaFile's is left.
-    let left: Vec<PathBuf> = leftovers(root)
-        .into_iter()
-        .filter(|leftover| !known_gap(root, leftover))
-        .collect();
+    let left = leftovers(root);
     if !left.is_empty() {
         fail(format!("recovery left {left:?}"));
     }
@@ -842,7 +812,7 @@ fn check_finished(fixture: &Fixture, root: &Path, context: &str) {
 /// Invariant 6: the job can be finished. What is still at the source is
 /// transferred again, answering Replace for what is already there, and then
 /// every file is complete at its destination.
-fn rerun(fixture: &Fixture, root: &Path, context: &str) {
+fn rerun(fixture: &Fixture, root: &Path, context: &str, leftovers_matter: bool) {
     let still_there: Vec<PathBuf> = fixture
         .sources
         .iter()
@@ -886,10 +856,10 @@ fn rerun(fixture: &Fixture, root: &Path, context: &str) {
             );
         }
     }
-    let left: Vec<PathBuf> = leftovers(root)
-        .into_iter()
-        .filter(|leftover| !known_gap(root, leftover))
-        .collect();
+    if !leftovers_matter {
+        return;
+    }
+    let left = leftovers(root);
     assert!(
         left.is_empty(),
         "{context}: a second run left {left:?}; the tree is kept at {}",
@@ -969,7 +939,7 @@ fn sweep(name: &str) -> u64 {
                         root.display()
                     );
                     if fixture.rerun {
-                        rerun(&fixture, &root, &context);
+                        rerun(&fixture, &root, &context, true);
                     }
                     after_a_power_loss(scenario, &base, at, round);
                 }
@@ -986,9 +956,11 @@ fn sweep(name: &str) -> u64 {
 }
 
 /// The same stop once more, and then the data that was never flushed is
-/// taken away before recovery runs. Leftovers are not counted here: a record
-/// cut to nothing names nothing, and what it named waits for recovery at
-/// start.
+/// taken away before recovery runs. Leftovers are not counted here: the
+/// list's line for a folder is flushed at most once a second, so a folder
+/// below the destination can be missing from the list, and what is left in
+/// it waits for the next transfer into that folder. The destination itself
+/// is always looked into.
 fn after_a_power_loss(scenario: &Scenario, base: &Path, at: u64, round: u32) {
     let root = base.join(format!("n{at}p"));
     let fixture = (scenario.describe)(&root);
@@ -1008,7 +980,7 @@ fn after_a_power_loss(scenario: &Scenario, base: &Path, at: u64, round: u32) {
         recover(&fixture, &root, &context);
         check(&fixture, &root, &context, &log, false);
         if fixture.rerun {
-            rerun(&fixture, &root, &context);
+            rerun(&fixture, &root, &context, false);
         }
     }
     let _ = fs::remove_dir_all(&root);

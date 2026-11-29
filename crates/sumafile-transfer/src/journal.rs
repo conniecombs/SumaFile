@@ -726,18 +726,11 @@ impl FolderRecord {
     fn create(directory: &Path, operation: &str) -> Result<Arc<Self>, String> {
         #[cfg(test)]
         pause::at(pause::Point::Create, directory);
-        let key = crate::staging::fnv1a_64(&[
-            path_collision_key(directory).as_bytes(),
-            &[0xff],
-            operation.as_bytes(),
-        ]);
         let mut refused = None;
         // The number tells apart the records one pass has in a folder: a full
         // one and its successor, or one an earlier pass of the task left.
         for number in 0..1000u32 {
-            let path = directory.join(format!(
-                "{FOLDER_RECORD_PREFIX}{key:016x}.{number}{RECORD_SUFFIX}"
-            ));
+            let path = folder_record_path(directory, operation, number);
             match open_locked(&path, true) {
                 Ok(file) => {
                     return Ok(Arc::new(Self {
@@ -1156,12 +1149,46 @@ fn same_path(left: &Path, right: &Path) -> bool {
 }
 
 /// The end of an ownership record's file name.
-const RECORD_SUFFIX: &str = ".sumafile-partial.state";
+pub(crate) const RECORD_SUFFIX: &str = ".sumafile-partial.state";
 /// The end of a partial file's name.
-const PARTIAL_SUFFIX: &str = ".sumafile-partial";
+pub(crate) const PARTIAL_SUFFIX: &str = ".sumafile-partial";
 /// The start of a folder record's file name. A file's own record starts with
 /// the name of the file it describes.
-const FOLDER_RECORD_PREFIX: &str = ".sumafile-transfer.";
+pub(crate) const FOLDER_RECORD_PREFIX: &str = ".sumafile-transfer.";
+
+/// What the record that the pass `operation` keeps in `directory` is called.
+/// The number tells apart the records one pass has in a folder.
+pub(crate) fn folder_record_path(directory: &Path, operation: &str, number: u32) -> PathBuf {
+    let key = crate::staging::fnv1a_64(&[
+        path_collision_key(directory).as_bytes(),
+        &[0xff],
+        operation.as_bytes(),
+    ]);
+    directory.join(format!(
+        "{FOLDER_RECORD_PREFIX}{key:016x}.{number}{RECORD_SUFFIX}"
+    ))
+}
+
+/// Where the own record of a file lies: see [`record_path`].
+pub(crate) fn own_record_path(staged: &Path) -> Option<PathBuf> {
+    record_path(staged)
+}
+
+/// A record nobody holds, held from now until the handle is dropped. `None`
+/// for one that a running transfer holds, or that cannot be opened.
+pub(crate) fn hold_record(path: &Path) -> Option<File> {
+    open_locked(path, false).ok()
+}
+
+/// Whether a record's text has one complete line. A record without one
+/// names nothing.
+pub(crate) fn names_something(record: &mut File) -> bool {
+    let mut bytes = Vec::new();
+    record
+        .take(RECORD_LIMIT)
+        .read_to_end(&mut bytes)
+        .is_ok_and(|_| bytes.contains(&b'\n'))
+}
 
 fn is_record_name(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().ends_with(RECORD_SUFFIX)

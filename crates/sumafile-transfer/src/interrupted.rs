@@ -7,6 +7,7 @@
 //! each of its folders, as the next transfer into that folder would have, and
 //! says what it did.
 
+use crate::journal::{FOLDER_RECORD_PREFIX, PARTIAL_SUFFIX, RECORD_SUFFIX};
 use crate::open_list::{TaskKind, LIST_EXTENSION};
 use crate::ops::{crash_point, Op};
 use serde::Deserialize;
@@ -19,6 +20,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const KEEP_A_LIST_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// No list is this large; a file that is, is not read.
 const LIST_LIMIT: u64 = 64 * 1024 * 1024;
+/// An empty record of a file's own that is younger than this may be one a
+/// running transfer is creating this moment, between making it and taking
+/// hold of it.
+const A_RECORD_BEING_MADE: Duration = Duration::from_secs(10);
 
 /// What recovery did, by the paths it acted on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -202,7 +207,16 @@ pub(crate) fn recover_with(
             continue;
         }
         let mut waiting = 0;
+        // The destination first, whether or not a line names it: the first
+        // line is on disk before anything is created, where the lines for
+        // the folders can be lost with the last second before a power loss.
+        let mut folders = vec![list.destination.clone()];
         for folder in &list.folders {
+            if !folders.contains(folder) {
+                folders.push(folder.clone());
+            }
+        }
+        for folder in &folders {
             match reach(folder) {
                 Reach::Gone => {}
                 Reach::Unreachable => waiting += 1,
@@ -214,6 +228,8 @@ pub(crate) fn recover_with(
                             folder.display()
                         );
                         waiting += 1;
+                    } else {
+                        unnamed(folder, &list, now, &mut report);
                     }
                 }
             }
@@ -224,6 +240,226 @@ pub(crate) fn recover_with(
         }
     }
     report
+}
+
+/// [`recover_interrupted`] as it would be at another time. A test that
+/// stops a transfer and recovers at once would otherwise have to wait out
+/// the seconds an empty record is left alone.
+#[cfg(any(test, feature = "test-support"))]
+pub fn recover_interrupted_as_of(directory: &Path, now: SystemTime) -> Report {
+    recover_with(directory, now, &reach)
+}
+
+/// The final name of the file that the partial file `partial_name` in
+/// `folder` is for, when `task` made it.
+///
+/// A partial file is `.<name>.<16 hex>.sumafile-partial`, and the digits are
+/// a hash of the final path and the task. Making the name again from the
+/// folder as it is spelled here, and getting the same, proves the task made
+/// the file. A name that was cut to fit (it ends with `~`) cannot be made
+/// again, and under another spelling of the folder the name comes out
+/// otherwise: both are `None`, and the file is nobody's to delete.
+pub(crate) fn final_name_of(folder: &Path, partial_name: &str, task: &str) -> Option<String> {
+    let inner = partial_name
+        .strip_prefix('.')?
+        .strip_suffix(PARTIAL_SUFFIX)?;
+    let (name, hash) = inner.rsplit_once('.')?;
+    if name.is_empty()
+        || name.ends_with('~')
+        || hash.len() != 16
+        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let made = crate::staging::staging_path_for(&folder.join(name), task).ok()?;
+    (made.file_name()?.to_str()? == partial_name).then(|| name.to_string())
+}
+
+/// The source of the file that goes to `final_path`, by what the task was
+/// asked to transfer. A list of exact items names it. A selection gives it
+/// when the first folder or file below the destination is one of the
+/// selected items by name: the rest of the path lies below that item.
+pub(crate) fn source_of(list: &ParsedList, final_path: &Path) -> Option<PathBuf> {
+    if let Some((source, _)) = list
+        .pairs
+        .iter()
+        .find(|(_, destination)| Path::new(destination) == final_path)
+    {
+        return Some(PathBuf::from(source));
+    }
+    let below = final_path.strip_prefix(&list.destination).ok()?;
+    let mut parts = below.components();
+    let first = parts.next()?;
+    let source = list
+        .sources
+        .iter()
+        .map(Path::new)
+        .find(|source| source.file_name() == Some(first.as_os_str()))?;
+    Some(source.join(parts.as_path()))
+}
+
+/// Whether `source` is a file that begins with exactly what `partial` holds.
+/// Then nothing would be lost with the partial file.
+fn holds(source: &Path, partial: &Path) -> bool {
+    let files = (fs::File::open(source), fs::File::open(partial));
+    let (Ok(mut source), Ok(mut partial)) = files else {
+        return false;
+    };
+    let lengths = (source.metadata(), partial.metadata());
+    let (Ok(whole), Ok(part)) = lengths else {
+        return false;
+    };
+    if !whole.is_file() || whole.len() < part.len() {
+        return false;
+    }
+    let mut left = part.len();
+    let (mut ours, mut theirs) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    while left > 0 {
+        let step = left.min(ours.len() as u64) as usize;
+        if partial.read_exact(&mut ours[..step]).is_err()
+            || source.read_exact(&mut theirs[..step]).is_err()
+            || ours[..step] != theirs[..step]
+        {
+            return false;
+        }
+        left -= step as u64;
+    }
+    true
+}
+
+/// What a dead task left in `folder` that no record names, after recovery
+/// has dealt with what the records name.
+///
+/// A file is created a step before its line is written, because the line
+/// carries the file's identity. A stop between the two, or a power loss that
+/// takes the line, leaves a file nothing names, and beside it often a record
+/// with no line.
+fn unnamed(folder: &Path, list: &ParsedList, now: u64, report: &mut Report) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let entries: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| Some((entry.file_name().to_str()?.to_string(), entry.path())))
+        .collect();
+    let remove = |path: &Path| -> bool {
+        match crate::staging::cleanup_owned_file(path) {
+            Ok(()) => true,
+            Err(error) => {
+                log::warn!("{error}");
+                false
+            }
+        }
+    };
+
+    // What the records still here name stays theirs: recovery left it, for
+    // a reason it logged.
+    let mut named = String::new();
+    for (name, path) in &entries {
+        if name.ends_with(RECORD_SUFFIX) {
+            if let Ok(file) = fs::File::open(path) {
+                let _ = file.take(4 * 1024 * 1024).read_to_string(&mut named);
+            }
+        }
+    }
+    let is_named = |name: &str| {
+        serde_json::to_string(name).is_ok_and(|quoted| named.contains(quoted.trim_matches('"')))
+    };
+
+    for (name, path) in &entries {
+        if !name.ends_with(PARTIAL_SUFFIX) || is_named(name) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        let Some(final_name) = final_name_of(folder, name, &list.task) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let redundant = match list.kind {
+            // A copy never deletes a source.
+            TaskKind::Copy => true,
+            // A move writes a file's line before its data, so an empty file
+            // was never more than created. One with data is no loss only
+            // when the file it came from still holds all of it.
+            TaskKind::Move => {
+                meta.len() == 0
+                    || source_of(list, &folder.join(&final_name))
+                        .is_some_and(|source| holds(&source, path))
+            }
+        };
+        if !redundant {
+            log::warn!(
+                "A file an interrupted move left may be the only copy and was kept [{}]",
+                path.display()
+            );
+            report.kept.push(path.clone());
+        } else if remove(path) {
+            report.removed.push(path.clone());
+        }
+    }
+
+    for (name, path) in &entries {
+        if !name.ends_with(RECORD_SUFFIX) {
+            continue;
+        }
+        let of_a_folder = name.starts_with(FOLDER_RECORD_PREFIX);
+        // A pass has a few records in a folder at most: a full one and its
+        // successor, or one an earlier pass of the task left.
+        let of_this_task = of_a_folder
+            && (0..16u32).any(|number| {
+                crate::journal::folder_record_path(folder, &list.task, number) == *path
+            });
+        let Some(mut record) = crate::journal::hold_record(path) else {
+            continue;
+        };
+        if crate::journal::names_something(&mut record) {
+            continue;
+        }
+        if of_this_task {
+            // Provably the dead task's, and it names nothing.
+            drop(record);
+            crash_point(Op::Delete, path);
+            let _ = fs::remove_file(path);
+            continue;
+        }
+        if of_a_folder {
+            // Another task's: recovery removes it once it is a day old.
+            continue;
+        }
+        // A file's own record. Nobody holds it and it names nothing; unless
+        // it was made this moment, the transfer that made it is gone.
+        let made = record
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+            .map_or(now, |at| at.as_secs());
+        if now.saturating_sub(made) < A_RECORD_BEING_MADE.as_secs() {
+            continue;
+        }
+        // The file it stands for, when that was created and never written:
+        // "Write directly" creates a file under its final name, and only
+        // where no file had that name.
+        let stands_for = name
+            .strip_suffix(".state")
+            .and_then(|partial| final_name_of(folder, partial, "ownership"))
+            .map(|final_name| folder.join(final_name))
+            .filter(|file| crate::journal::own_record_path(file).as_deref() == Some(path));
+        if let Some(file) = stands_for {
+            let empty =
+                fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
+            if empty && remove(&file) {
+                report.removed.push(file);
+            }
+        }
+        drop(record);
+        crash_point(Op::Delete, path);
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -383,7 +619,8 @@ mod tests {
         let day = Duration::from_secs(24 * 60 * 60);
 
         let soon = recover_with(&lists(&root), SystemTime::now() + day * 29, &unreachable);
-        assert_eq!(soon.unreachable, 1);
+        // The destination and the folder below it.
+        assert_eq!(soon.unreachable, 2);
         assert!(list.exists(), "29 days: kept");
 
         let later = recover_with(&lists(&root), SystemTime::now() + day * 31, &unreachable);
@@ -511,6 +748,421 @@ mod tests {
         assert!(parse("not a list").is_none());
         assert!(parse("").is_none());
         list.end();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Recovery as it is some time after the stop: an empty record is left
+    /// alone while it is younger than ten seconds.
+    fn recover_later(root: &Path) -> Report {
+        recover_with(
+            &lists(root),
+            SystemTime::now() + Duration::from_secs(60),
+            &reach,
+        )
+    }
+
+    /// The list of a transfer of `task` that was cut short, which was asked
+    /// to transfer `sources` into `destination`.
+    fn dead_list_of(
+        root: &Path,
+        task: &str,
+        kind: TaskKind,
+        destination: &Path,
+        sources: &[&Path],
+        folders: &[&Path],
+    ) -> PathBuf {
+        let origin = Origin::of_selection(
+            &sources
+                .iter()
+                .map(|source| source.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+        );
+        let list = OpenList::begin(&lists(root), task, kind, destination, &origin).unwrap();
+        for folder in folders {
+            list.enter(folder);
+        }
+        list.left_behind();
+        list.end();
+        list.path().to_path_buf()
+    }
+
+    /// A partial file for `name` in `folder` that `task` made, with no record
+    /// that names it: what a stop between creating it and writing its line
+    /// leaves, or a power loss that took the line.
+    fn unnamed_partial(folder: &Path, name: &str, task: &str, content: &[u8]) -> PathBuf {
+        let partial = crate::staging::staging_path_for(&folder.join(name), task).unwrap();
+        fs::write(&partial, content).unwrap();
+        partial
+    }
+
+    #[test]
+    fn a_copys_partial_file_without_a_line_is_removed() {
+        let root = root("copy_orphan");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let partial = unnamed_partial(&folder, "a.txt", "orphan", b"half of it");
+        dead_list(&root, "orphan", TaskKind::Copy, &[&folder]);
+
+        let report = recover_later(&root);
+
+        assert!(!partial.exists());
+        assert_eq!(report.removed, vec![partial]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A move's line is written before its data: an empty partial file was
+    /// never more than created.
+    #[test]
+    fn a_moves_empty_partial_file_is_removed() {
+        let root = root("move_empty");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let partial = unnamed_partial(&folder, "a.txt", "empty", b"");
+        dead_list(&root, "empty", TaskKind::Move, &[&folder]);
+
+        let report = recover_later(&root);
+
+        assert!(!partial.exists());
+        assert_eq!(report.removed, vec![partial]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_moves_partial_file_whose_source_still_holds_its_bytes_is_removed() {
+        let root = root("move_redundant");
+        let source = root.join("src").join("album");
+        let destination = root.join("dest");
+        let folder = destination.join("album");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(source.join("a.txt"), b"the whole file").unwrap();
+        let partial = unnamed_partial(&folder, "a.txt", "redundant", b"the whole");
+        dead_list_of(
+            &root,
+            "redundant",
+            TaskKind::Move,
+            &destination,
+            &[&source],
+            &[&folder],
+        );
+
+        let report = recover_later(&root);
+
+        assert!(!partial.exists());
+        assert_eq!(report.removed, vec![partial]);
+        assert_eq!(fs::read(source.join("a.txt")).unwrap(), b"the whole file");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A drive that does not honour a flush can leave a complete moved file
+    /// under its partial name with its source gone and no line that says so.
+    /// It is the only copy: never deleted, and reported.
+    #[test]
+    fn a_moves_partial_file_whose_source_is_gone_is_kept_and_reported() {
+        let root = root("move_only_copy");
+        let source = root.join("src").join("album");
+        let destination = root.join("dest");
+        let folder = destination.join("album");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let partial = unnamed_partial(&folder, "a.txt", "only", b"the whole file");
+        dead_list_of(
+            &root,
+            "only",
+            TaskKind::Move,
+            &destination,
+            &[&source],
+            &[&folder],
+        );
+
+        let report = recover_later(&root);
+
+        assert_eq!(fs::read(&partial).unwrap(), b"the whole file");
+        assert_eq!(report.kept, vec![partial]);
+        assert!(report.removed.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Another file has taken the source's name since: the partial file is
+    /// not a copy of it.
+    #[test]
+    fn a_moves_partial_file_that_differs_from_its_source_is_kept() {
+        let root = root("move_differs");
+        let source = root.join("src").join("album");
+        let destination = root.join("dest");
+        let folder = destination.join("album");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(source.join("a.txt"), b"another file of this name, longer").unwrap();
+        let partial = unnamed_partial(&folder, "a.txt", "differs", b"the whole file");
+        dead_list_of(
+            &root,
+            "differs",
+            TaskKind::Move,
+            &destination,
+            &[&source],
+            &[&folder],
+        );
+
+        let report = recover_later(&root);
+
+        assert!(partial.exists());
+        assert_eq!(report.kept, vec![partial]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A source shorter than the partial file cannot be what it was copied
+    /// from, and a move of more than two hundred items names no sources.
+    #[test]
+    fn a_moves_partial_file_that_cannot_be_placed_is_kept() {
+        let root = root("move_unplaced");
+        let source = root.join("src").join("album");
+        let destination = root.join("dest");
+        let folder = destination.join("album");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(source.join("short.txt"), b"the").unwrap();
+        let shorter = unnamed_partial(&folder, "short.txt", "unplaced", b"the whole file");
+        dead_list_of(
+            &root,
+            "unplaced",
+            TaskKind::Move,
+            &destination,
+            &[&source],
+            &[&folder],
+        );
+        // And a list that names no sources at all.
+        let other = root.join("other");
+        fs::create_dir_all(&other).unwrap();
+        let unplaced = unnamed_partial(&other, "b.txt", "nameless", b"data");
+        dead_list(&root, "nameless", TaskKind::Move, &[&other]);
+
+        let report = recover_later(&root);
+
+        assert!(shorter.exists() && unplaced.exists());
+        let mut kept = report.kept.clone();
+        kept.sort();
+        let mut expected = vec![shorter, unplaced];
+        expected.sort();
+        assert_eq!(kept, expected);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_partial_file_of_another_task_is_left_alone() {
+        let root = root("other_task");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let theirs = unnamed_partial(&folder, "a.txt", "somebody-else", b"theirs");
+        dead_list(&root, "mine", TaskKind::Copy, &[&folder]);
+
+        let report = recover_later(&root);
+
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+        assert_eq!(report, Report::default());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A partial file's name is a hash of its final path as the transfer
+    /// spelled it. Under another spelling of the folder the name does not
+    /// come out the same, and a file whose owner cannot be proven is not
+    /// deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_file_under_another_spelling_of_its_folder_is_left_alone() {
+        let root = root("spelling");
+        let folder = root.join("dest");
+        let alias = root.join("alias");
+        fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, &alias).unwrap();
+        // The transfer wrote into `dest`; the list names the same folder as
+        // `alias`.
+        let partial = unnamed_partial(&folder, "a.txt", "spelled", b"data");
+        dead_list(&root, "spelled", TaskKind::Copy, &[&alias]);
+
+        let report = recover_later(&root);
+
+        assert_eq!(fs::read(&partial).unwrap(), b"data");
+        assert_eq!(report, Report::default());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_name_of_a_partial_file_proves_its_task_only_under_the_spelling_it_was_made_with() {
+        let folder = Path::new("/Dest/Photos");
+        let partial = crate::staging::staging_path_for(&folder.join("a.txt"), "task").unwrap();
+        let name = partial.file_name().unwrap().to_string_lossy().into_owned();
+
+        assert_eq!(
+            final_name_of(folder, &name, "task").as_deref(),
+            Some("a.txt")
+        );
+        assert_eq!(
+            final_name_of(Path::new("/dest/photos"), &name, "task"),
+            None
+        );
+        assert_eq!(final_name_of(folder, &name, "another-task"), None);
+        assert_eq!(final_name_of(folder, "a.txt", "task"), None);
+        assert_eq!(
+            final_name_of(folder, ".a.txt.sumafile-partial", "task"),
+            None
+        );
+    }
+
+    /// A name too long to carry the hash is cut and marked with `~`: the
+    /// final name cannot be rebuilt from it.
+    #[test]
+    fn a_shortened_partial_name_is_left_alone() {
+        let root = root("shortened");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let long = "n".repeat(240);
+        let partial = unnamed_partial(&folder, &long, "long", b"data");
+        assert!(partial.file_name().unwrap().to_string_lossy().contains('~'));
+        dead_list(&root, "long", TaskKind::Copy, &[&folder]);
+
+        let report = recover_later(&root);
+
+        assert!(partial.exists());
+        assert_eq!(report, Report::default());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// "Write directly" creates the file under its final name and records it
+    /// a step later. A stop between the two leaves an empty file and an
+    /// empty record named after it.
+    #[test]
+    fn an_empty_file_that_write_directly_never_wrote_is_removed_with_its_record() {
+        let root = root("direct_empty");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("report.txt");
+        let record = crate::journal::own_record_path(&file).unwrap();
+        fs::write(&file, b"").unwrap();
+        fs::write(&record, b"").unwrap();
+        dead_list(&root, "direct", TaskKind::Copy, &[&folder]);
+
+        // Seconds after the stop the record could be one a running transfer
+        // is creating this moment: it waits.
+        let at_once = recover_with(&lists(&root), SystemTime::now(), &reach);
+        assert!(file.exists() && record.exists(), "{at_once:?}");
+        dead_list(&root, "direct", TaskKind::Copy, &[&folder]);
+
+        let report = recover_later(&root);
+
+        assert!(!file.exists() && !record.exists());
+        assert_eq!(report.removed, vec![file]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_content_beside_an_empty_record_is_never_removed() {
+        let root = root("direct_content");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("report.txt");
+        let record = crate::journal::own_record_path(&file).unwrap();
+        fs::write(&file, b"somebody's report").unwrap();
+        fs::write(&record, b"").unwrap();
+        dead_list(&root, "direct", TaskKind::Copy, &[&folder]);
+
+        let report = recover_later(&root);
+
+        assert_eq!(fs::read(&file).unwrap(), b"somebody's report");
+        assert!(
+            !record.exists(),
+            "the record names nothing and nobody holds it"
+        );
+        assert_eq!(report, Report::default());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A stop right after a folder's record was created leaves it empty.
+    /// Recovery removes such a record only once it is a day old; one that is
+    /// provably the dead task's goes at once.
+    #[test]
+    fn an_empty_folder_record_of_the_dead_task_is_removed_at_once() {
+        let root = root("empty_record");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let mine = crate::journal::folder_record_path(&folder, "mine", 0);
+        let theirs = crate::journal::folder_record_path(&folder, "somebody-else", 0);
+        fs::write(&mine, b"").unwrap();
+        fs::write(&theirs, b"").unwrap();
+        dead_list(&root, "mine", TaskKind::Copy, &[&folder]);
+
+        let report = recover_with(&lists(&root), SystemTime::now(), &reach);
+
+        assert!(!mine.exists());
+        assert!(
+            theirs.exists(),
+            "another task's record waits for the day rule"
+        );
+        assert_eq!(
+            report,
+            Report::default(),
+            "a record is not a file worth reporting"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_of_maps_a_selection_and_a_list_of_pairs() {
+        let selection = ParsedList {
+            task: "task".into(),
+            kind: TaskKind::Move,
+            destination: PathBuf::from("/dest"),
+            sources: vec!["/src/album".into(), "/other/file.txt".into()],
+            pairs: Vec::new(),
+            started: 0,
+            folders: Vec::new(),
+        };
+        assert_eq!(
+            source_of(&selection, Path::new("/dest/album/2025/a.jpg")),
+            Some(PathBuf::from("/src/album/2025/a.jpg"))
+        );
+        assert_eq!(
+            source_of(&selection, Path::new("/dest/file.txt")),
+            Some(PathBuf::from("/other/file.txt"))
+        );
+        assert_eq!(
+            source_of(&selection, Path::new("/dest/unknown/a.jpg")),
+            None
+        );
+        assert_eq!(
+            source_of(&selection, Path::new("/elsewhere/album/a.jpg")),
+            None
+        );
+
+        let pairs = ParsedList {
+            sources: Vec::new(),
+            pairs: vec![("/src/a.txt".into(), "/dest/renamed.txt".into())],
+            ..selection
+        };
+        assert_eq!(
+            source_of(&pairs, Path::new("/dest/renamed.txt")),
+            Some(PathBuf::from("/src/a.txt"))
+        );
+        assert_eq!(source_of(&pairs, Path::new("/dest/a.txt")), None);
+    }
+
+    /// The lines for the folders are flushed at most once a second, so a
+    /// power loss can take them. The first line is on disk before anything
+    /// is created, and it names the destination: that folder is always
+    /// looked into, which is the whole of a transfer into one folder.
+    #[test]
+    fn the_destination_is_recovered_even_when_no_folder_line_reached_the_disk() {
+        let root = root("no_lines");
+        let destination = root.join("dest");
+        fs::create_dir_all(&destination).unwrap();
+        let partial = unnamed_partial(&destination, "a.txt", "no-lines", b"half");
+        // Only the first line: no folder was entered as far as the disk knows.
+        dead_list_of(&root, "no-lines", TaskKind::Copy, &destination, &[], &[]);
+
+        let report = recover_later(&root);
+
+        assert!(!partial.exists());
+        assert_eq!(report.removed, vec![partial]);
         fs::remove_dir_all(root).unwrap();
     }
 
