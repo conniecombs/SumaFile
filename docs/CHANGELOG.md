@@ -32,7 +32,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Video thumbnails are decoded by the graphics card, where Windows has a
   hardware decoder for the video's format, and scaled there. They are made
   in a separate program, `sumafile-video.exe`, so a video that hangs a
-  decoder or crashes a graphics driver costs only its own thumbnail.
+  decoder or crashes a graphics driver costs only its own thumbnail. The app
+  no longer decodes video for thumbnails in its own process.
 - Video thumbnails are kept in the thumbnail cache. They used to be made
   again after every restart.
 - Settings, Storage & Cache: **Use the graphics card for video thumbnails**,

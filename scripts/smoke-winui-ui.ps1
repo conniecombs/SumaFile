@@ -341,9 +341,8 @@ if (-not $SkipBuild) {
         # which looks for it next to its own executable.
         & cargo build --locked -p sumafile-media --bin sumafile-media
         if ($LASTEXITCODE -ne 0) { throw 'Media process build failed.' }
-        # The service's video process, built optimised, as it ships. The video thumbnail scenario times it against
-        # the app's old path, which runs in Windows' own optimised code: an unoptimised build would lose that
-        # comparison for a reason no user would ever meet. The service is pointed at it below.
+        # The service's video process, built optimised, as it ships. The video thumbnail scenario times it, and
+        # an unoptimised build would give a time no user would ever meet. The service is pointed at it below.
         & cargo build --locked --release -p sumafile-video --bin sumafile-video
         if ($LASTEXITCODE -ne 0) { throw 'Video process build failed.' }
         # The tool that writes the test videos for that scenario.
@@ -625,7 +624,7 @@ try {
     Write-Host 'UI runtime smoke scenarios passed.'
     $report.results | Where-Object { $_.scenario -eq 'large-folder' } | Format-Table -AutoSize | Out-Host
     $report.results | Where-Object { $_.scenario -eq 'thumbnails' } | Format-Table -AutoSize | Out-Host
-    # Video thumbnails through the new path (the service's video process) and the old one (in the app).
+    # Video thumbnails through the service's video process: cold, and again from the cache.
     $report.results | Where-Object { $_.scenario -eq 'video-thumbnails' } | Format-List | Out-Host
     Write-Host ("Completed scenarios: " + (($report.results | ForEach-Object { $_.scenario } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))
     $report.uiHeartbeat | Format-List | Out-Host

@@ -775,10 +775,10 @@ public class WinUiSourceShapeTests
         Assert.Contains("TryRenderVideoPosterPreview", presenter);
         Assert.Contains("PreviewCapabilities.ShouldRenderHtml", presenter);
         Assert.Contains("PreviewCapabilities.ShouldPreviewVideo", presenter);
-        Assert.Contains("VideoThumbnailExtractor", presenter);
+        Assert.Contains("MediaFolder.IsVideo(path)", presenter);
         Assert.Contains("SetVideoFramePreference", presenter);
         Assert.Contains("MetadataSections", presenter);
-        Assert.Contains("VideoThumbnailExtractor", thumbnailHost);
+        Assert.Contains("MediaFolder.IsVideo(extension)", thumbnailHost);
         // Which files get Windows' thumbnail is ThumbnailRouting's rule; the host asks it.
         var thumbnailRouting = File.ReadAllText(Path.Combine(coreRoot, "ThumbnailRouting.cs"));
         Assert.Contains("ThumbnailRouting.CanUseWindowsThumbnail(extension)", thumbnailHost);

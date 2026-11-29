@@ -144,9 +144,10 @@ kept in the disk thumbnail cache.
 3. **Read what the file says:** frame size, rotation, pixel aspect ratio and duration, and which part of the frame
    is the picture. A decoder pads a frame to its block size (1080 rows are decoded into 1088) and states the picture's
    area; only that area is converted, and the thumbnail has its shape.
-4. **Seek** to the position and **read frames** until one is at or past it. The position rule is today's
-   `VideoThumbnailFrame.PositionFor`: the percent of the duration, at most 250 ms before the end, and the start when
-   the duration is unknown. A seek lands on the key frame before the position, so frames are decoded forward from
+4. **Seek** to the position and **read frames** until one is at or past it. The position rule is the one the app
+   had (`VideoThumbnailFrame.PositionFor`, removed with the in-app extractor; now `rules::position_for` in
+   `sumafile-video`): the percent of the duration, at most 250 ms before the end, and the start when the duration is
+   unknown. A seek lands on the key frame before the position, so frames are decoded forward from
    there and dropped. **The one allowance:** stepping forward stops after 3 seconds of real time, and the last frame
    decoded is used. On a file with key frames far apart, on a slow PC, the thumbnail is then earlier than asked. It is
    cached like any other.
@@ -215,8 +216,8 @@ small request, `get_media_status`. A thumbnail that comes from the disk cache is
 
 **On Linux (development and CI):**
 
-- The position rule equals `VideoThumbnailFrame.PositionFor` for the same inputs, including a zero duration and a
-  position near the end.
+- The position rule gives what the app's `VideoThumbnailFrame.PositionFor` gave for the same inputs, including a
+  zero duration and a position near the end.
 - The frame-size rule: rotation swaps the sides, non-square pixels change the shape, the result is never larger than
   the frame, and the box is honoured.
 - Pixel rows become the right picture: bottom-up and top-down rows, a row stride wider than the frame, and each

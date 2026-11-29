@@ -28,9 +28,8 @@ enumeration, sorting and filtering, file operations, transfers, archives, search
 watcher, thumbnails, metadata, tags, the settings database and the updater. The C# side owns what
 is on screen and the state behind it: panes, tabs, selection, commands, menus, dialogs, preview
 rendering and the plugin host; its settings go through the service. The app keeps a few jobs that
-need the UI process or WinRT: shell icons (`ShellIconLoader`), video thumbnail frames
-(`VideoThumbnailExtractor`), the Windows Search index (`WindowsSearchService`), Open With
-discovery, the Windows clipboard and the folder picker.
+need the UI process or WinRT: shell icons (`ShellIconLoader`), the Windows Search index
+(`WindowsSearchService`), Open With discovery, the Windows clipboard and the folder picker.
 
 The split and the transport come from the August 2026 design,
 [winui-migration/architecture.md](winui-migration/architecture.md), kept as history; it no longer

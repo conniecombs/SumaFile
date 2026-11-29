@@ -247,13 +247,11 @@ both CI workflows retain it even when a final report could not be written.
 
 The `video-thumbnails` scenario makes thumbnails of 24 small videos the script writes itself
 (uncompressed, so they need no codec). It makes each through the file service's video process
-with a fresh cache (`newMs`), then through the app's old in-app extractor (`oldMs`, and
-`oldPictures`, the number it produced), then through the service again from the cache (`warmMs`).
-Every video must get a thumbnail on the new path, each must be decoded exactly once, the thumbnail
-cache folder must hold a file for each (`thumbnailsOnDisk`), and none may be counted as decoded by
-the graphics card; those are gates. The two per-thumbnail times are how the new path is compared
-with the old one on a machine without a hardware decoder. For that comparison the script builds the
-video program optimised, as it ships, and points the service at it with `SUMAFILE_VIDEO_HELPER`.
+with a fresh cache (`coldMs`), then again from the cache (`warmMs`). Every video must get a
+thumbnail, each must be decoded exactly once, the thumbnail cache folder must hold a file for each
+(`thumbnailsOnDisk`), and none may be counted as decoded by the graphics card; those are gates.
+The times are for reading. The script builds the video program optimised, as it ships, and points
+the service at it with `SUMAFILE_VIDEO_HELPER`.
 The app and the file service are debug builds, which counts against the new path only: a new path
 that is not slower here is not slower in a release.
 

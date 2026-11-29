@@ -32,13 +32,13 @@ test('the video program is a crate of its own and is not published', () => {
 });
 
 // The UI smoke proves the whole chain on Windows (app, file service, video process, Media Foundation) and times
-// the new path against the old one, with videos it writes itself.
+// it, with videos it writes itself.
 const read = relative => readFileSync(path.join(root, relative), 'utf8');
 
 test('the UI smoke builds the video program and the tool that writes its test videos', () => {
   const smoke = read('scripts/smoke-winui-ui.ps1');
-  // The video program is built optimised, as it ships: the smoke times it against Windows' own optimised code,
-  // and an unoptimised build would lose that comparison for a reason no user would ever meet.
+  // The video program is built optimised, as it ships: the smoke times it, and an unoptimised build would give
+  // a time no user would ever meet.
   assert.match(smoke, /cargo build --locked --release -p sumafile-video --bin sumafile-video/u);
   assert.match(smoke, /\$video = Join-Path \$root 'target\\release\\sumafile-video\.exe'/u);
   assert.match(smoke, /EnvironmentVariables\['SUMAFILE_VIDEO_HELPER'\] = \$video/u, 'the service is pointed at it');
@@ -55,7 +55,8 @@ test('the app runs the video thumbnail scenario in the UI smoke', () => {
   assert.match(smoke, /CheckpointAsync\("video-thumbnails"\)/u);
   const scenario = read('src-winui/SimpleFile.App/MainWindow.UiSmoke.VideoThumbnails.cs');
   assert.match(scenario, /scenario = "video-thumbnails"/u);
-  assert.match(scenario, /GenerateVideoThumbnailAsync\(/u, 'the new path');
+  assert.match(scenario, /GenerateVideoThumbnailAsync\(/u, 'asked of the file service');
+  assert.doesNotMatch(scenario, /VideoThumbnailExtractor/u, 'the in-app extractor is gone');
   assert.match(scenario, /GetMediaStatusAsync\(/u, 'what was decoded is read back');
   assert.match(scenario, /Directory\.EnumerateFiles\(cacheFolder, "\*\.jpg", SearchOption\.AllDirectories\)/u,
     'the thumbnails are looked for on disk: the cache must survive a restart');

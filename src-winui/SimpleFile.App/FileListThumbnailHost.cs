@@ -372,7 +372,7 @@ internal static class FileListThumbnailHost
         ThumbnailRouting.CanUseAppThumbnail(extension);
 
     private static bool IsVideoThumbnail(string extension) =>
-        VideoThumbnailExtractor.CanUseVideoThumbnail(extension);
+        MediaFolder.IsVideo(extension);
 
     private static bool CanUseWindowsThumbnail(string extension) =>
         ThumbnailRouting.CanUseWindowsThumbnail(extension);

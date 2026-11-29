@@ -12,7 +12,7 @@ internal sealed partial class PreviewPresenter
 
     private bool TryRenderVideoPosterPreview(string path, int token, CancellationToken cancellationToken)
     {
-        if (!VideoThumbnailExtractor.CanUseVideoThumbnail(path) || !IsCurrent(path, token, cancellationToken))
+        if (!MediaFolder.IsVideo(path) || !IsCurrent(path, token, cancellationToken))
         {
             return false;
         }
@@ -25,7 +25,7 @@ internal sealed partial class PreviewPresenter
 
     private void ShowVideoFrameControls(string path, int token, CancellationToken cancellationToken)
     {
-        if (!VideoThumbnailExtractor.CanUseVideoThumbnail(path) || !IsCurrent(path, token, cancellationToken))
+        if (!MediaFolder.IsVideo(path) || !IsCurrent(path, token, cancellationToken))
         {
             HideVideoFrameControls();
             return;
@@ -95,7 +95,7 @@ internal sealed partial class PreviewPresenter
             return;
         }
 
-        if (!TrySelectedVideoFrame(out var frame) || !VideoThumbnailExtractor.CanUseVideoThumbnail(path))
+        if (!TrySelectedVideoFrame(out var frame) || !MediaFolder.IsVideo(path))
         {
             return;
         }

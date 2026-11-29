@@ -77,4 +77,32 @@ public class VideoThumbnailRequestTests
         Assert.Contains("fileOps.GenerateVideoFramePictureAsync(path, 144, frame.Percent, cancellationToken)", frame);
         Assert.DoesNotContain("GenerateVideoThumbnailAsync(", frame);
     }
+
+    /// <summary>
+    /// The app once made video thumbnails itself, with Windows' video-editing classes, in its own process. The
+    /// file service's video program does it now, and the old code is gone, not kept as a second way.
+    /// </summary>
+    [Fact]
+    public void TheInAppVideoExtractorIsGone()
+    {
+        var named = Directory
+            .EnumerateFiles(AppRoot(), "*.cs", SearchOption.AllDirectories)
+            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                && !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            .Where(file =>
+            {
+                var text = File.ReadAllText(file);
+                return text.Contains("VideoThumbnailExtractor", StringComparison.Ordinal)
+                    || text.Contains("MediaComposition", StringComparison.Ordinal)
+                    || text.Contains("MediaClip", StringComparison.Ordinal)
+                    || text.Contains("Windows.Media.Editing", StringComparison.Ordinal);
+            })
+            .Select(file => Path.GetRelativePath(AppRoot(), file))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Empty(named);
+        // The position in the video is worked out by the video program (sumafile-video, rules::position_for).
+        Assert.DoesNotContain("PositionFor", Read("VideoThumbnailFrame.cs"));
+    }
 }
