@@ -702,9 +702,30 @@ fn last_crash_points(log: &[Entry]) -> String {
         .join("\n")
 }
 
+/// Where nothing of SumaFile's may be left after recovery (invariant 5).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clean {
+    /// After a kill: anywhere, and the task's list is gone too.
+    Everywhere,
+    /// After a power loss: in the destination folder itself, which recovery
+    /// at start always looks into. A folder below it can be missing from
+    /// the list, whose last lines were not on disk; what is left there is
+    /// the next transfer's to clean up.
+    TheDestinationFolder,
+}
+
+/// What of SumaFile's is left where `clean` says nothing may be.
+fn left_where_it_matters(fixture: &Fixture, root: &Path, clean: Clean) -> Vec<PathBuf> {
+    leftovers(root)
+        .into_iter()
+        .filter(|path| {
+            clean == Clean::Everywhere || path.parent() == Some(fixture.destination.as_path())
+        })
+        .collect()
+}
+
 /// The invariants after a stop and recovery. `root` is the scenario's root.
-/// `leftovers_matter`: invariant 5 is checked too.
-fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], leftovers_matter: bool) {
+fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], clean: Clean) {
     let fail = |what: String| -> ! {
         panic!(
             "{context}: {what}\nthe last crash points:\n{}\nthe tree is kept at {}",
@@ -760,13 +781,13 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], leftovers
             ));
         }
     }
-    if !leftovers_matter {
-        return;
-    }
     // 5: nothing of SumaFile's is left.
-    let left = leftovers(root);
+    let left = left_where_it_matters(fixture, root, clean);
     if !left.is_empty() {
         fail(format!("recovery left {left:?}"));
+    }
+    if clean != Clean::Everywhere {
+        return;
     }
     // Nor the list of the transfer that was stopped: every folder it names
     // was there to be recovered.
@@ -812,7 +833,7 @@ fn check_finished(fixture: &Fixture, root: &Path, context: &str) {
 /// Invariant 6: the job can be finished. What is still at the source is
 /// transferred again, answering Replace for what is already there, and then
 /// every file is complete at its destination.
-fn rerun(fixture: &Fixture, root: &Path, context: &str, leftovers_matter: bool) {
+fn rerun(fixture: &Fixture, root: &Path, context: &str, clean: Clean) {
     let still_there: Vec<PathBuf> = fixture
         .sources
         .iter()
@@ -856,10 +877,7 @@ fn rerun(fixture: &Fixture, root: &Path, context: &str, leftovers_matter: bool) 
             );
         }
     }
-    if !leftovers_matter {
-        return;
-    }
-    let left = leftovers(root);
+    let left = left_where_it_matters(fixture, root, clean);
     assert!(
         left.is_empty(),
         "{context}: a second run left {left:?}; the tree is kept at {}",
@@ -930,7 +948,7 @@ fn sweep(name: &str) -> u64 {
                 }
                 Ended::Stopped(log) => {
                     recover(&fixture, &root, &context);
-                    check(&fixture, &root, &context, &log, true);
+                    check(&fixture, &root, &context, &log, Clean::Everywhere);
                     let before = snapshot(&root);
                     recover(&fixture, &root, &context);
                     assert!(
@@ -939,7 +957,7 @@ fn sweep(name: &str) -> u64 {
                         root.display()
                     );
                     if fixture.rerun {
-                        rerun(&fixture, &root, &context, true);
+                        rerun(&fixture, &root, &context, Clean::Everywhere);
                     }
                     after_a_power_loss(scenario, &base, at, round);
                 }
@@ -978,9 +996,9 @@ fn after_a_power_loss(scenario: &Scenario, base: &Path, at: u64, round: u32) {
         );
         lose_unflushed(&log);
         recover(&fixture, &root, &context);
-        check(&fixture, &root, &context, &log, false);
+        check(&fixture, &root, &context, &log, Clean::TheDestinationFolder);
         if fixture.rerun {
-            rerun(&fixture, &root, &context, false);
+            rerun(&fixture, &root, &context, Clean::TheDestinationFolder);
         }
     }
     let _ = fs::remove_dir_all(&root);
@@ -1087,31 +1105,151 @@ fn uninterrupted(name: &str) -> (PathBuf, Fixture, Vec<Entry>) {
 #[test]
 fn a_move_deletes_a_source_only_after_its_copy_is_durable_under_its_name() {
     use sumafile_transfer::ops::Op;
-    let (root, fixture, log) = uninterrupted("files_moved_to_another_volume");
+    // With Replace the copy is renamed by path, and is opened again for
+    // this flush.
+    for name in [
+        "files_moved_to_another_volume",
+        "a_move_to_another_volume_with_replace",
+    ] {
+        let (root, fixture, log) = uninterrupted(name);
 
-    for file in &fixture.files {
-        let deleted = log
-            .iter()
-            .position(|entry| entry.op == Op::Delete && entry.path == file.source)
-            .unwrap_or_else(|| panic!("the source {} was never deleted", file.source.display()));
-        let renamed = log[..deleted]
-            .iter()
-            .rposition(|entry| entry.op == Op::Rename && entry.path == file.destination)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{} was deleted before its copy had its name",
-                    file.source.display()
-                )
-            });
-        assert!(
-            log[renamed + 1..deleted]
+        for file in &fixture.files {
+            let deleted = log
                 .iter()
-                .any(|entry| entry.op == Op::Flush && entry.path.starts_with(&fixture.destination)),
-            "{} was deleted with no flush after its copy was renamed to {}",
-            file.source.display(),
-            file.destination.display()
+                .position(|entry| entry.op == Op::Delete && entry.path == file.source)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}: the source {} was never deleted",
+                        file.source.display()
+                    )
+                });
+            let renamed = log[..deleted]
+                .iter()
+                .rposition(|entry| entry.op == Op::Rename && entry.path == file.destination)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}: {} was deleted before its copy had its name",
+                        file.source.display()
+                    )
+                });
+            assert!(
+                log[renamed + 1..deleted]
+                    .iter()
+                    .any(|entry| entry.op == Op::Flush && entry.path == file.destination),
+                "{name}: {} was deleted with no flush of {} after it was renamed",
+                file.source.display(),
+                file.destination.display()
+            );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// Once a source is deleted its copy may be the only one, and recovery at
+/// start looks only into the folders a task's list names on disk. A
+/// folder's line waits up to a second for its flush, so a move forces the
+/// list to disk before it deletes a source. Without that, a power loss an
+/// hour into a move could still take the line of the one folder it works in.
+#[test]
+fn a_move_deletes_a_source_only_after_its_folder_is_in_the_list_on_disk() {
+    use sumafile_transfer::ops::Op;
+    for name in [
+        "files_moved_to_another_volume",
+        "a_move_to_another_volume_with_replace",
+    ] {
+        let (root, fixture, log) = uninterrupted(name);
+        let lists = lists_of(&root);
+        let of_the_list = |entry: &Entry| entry.path.starts_with(&lists);
+
+        for file in &fixture.files {
+            let deleted = log
+                .iter()
+                .position(|entry| entry.op == Op::Delete && entry.path == file.source)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}: the source {} was never deleted",
+                        file.source.display()
+                    )
+                });
+            let written = log[..deleted]
+                .iter()
+                .rposition(|entry| entry.op == Op::Write && of_the_list(entry))
+                .unwrap_or_else(|| panic!("{name}: the move kept no list"));
+            assert!(
+                log[written + 1..deleted]
+                    .iter()
+                    .any(|entry| entry.op == Op::Flush && of_the_list(entry)),
+                "{name}: {} was deleted while a line of the list was not on disk",
+                file.source.display()
+            );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// A same-drive Replace leaves the original under its backup name between
+/// its two renames. The folder must be in the list on disk before the
+/// first, or recovery at start would not look there after a power loss.
+#[test]
+fn a_swap_moves_the_original_aside_only_after_its_folder_is_in_the_list_on_disk() {
+    use sumafile_transfer::ops::Op;
+    let name = "a_move_on_the_same_volume_with_replace";
+    let (root, _fixture, log) = uninterrupted(name);
+    let lists = lists_of(&root);
+    let of_the_list = |entry: &Entry| entry.path.starts_with(&lists);
+    let moved_aside: Vec<usize> = (0..log.len())
+        .filter(|index| {
+            log[*index].op == Op::Rename && log[*index].path.to_string_lossy().contains(BACKUP)
+        })
+        .collect();
+    assert!(!moved_aside.is_empty(), "no file was moved aside");
+
+    for index in moved_aside {
+        let written = log[..index]
+            .iter()
+            .rposition(|entry| entry.op == Op::Write && of_the_list(entry))
+            .expect("the move kept a list");
+        assert!(
+            log[written + 1..index]
+                .iter()
+                .any(|entry| entry.op == Op::Flush && of_the_list(entry)),
+            "{} was moved aside while a line of the list was not on disk",
+            log[index].path.display()
         );
     }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The last flush of a moved file is what lets its source go. A file that
+/// was renamed by path is opened again for it, and a file that cannot be
+/// opened used to lose its source all the same, with a line in the log: a
+/// file that is gone, a file another program holds. Only a read-only file,
+/// which Windows lets nobody flush, goes without.
+#[test]
+fn a_moved_file_that_cannot_be_opened_for_its_last_flush_keeps_its_source() {
+    let root = test_root("flush_refused");
+    fs::create_dir_all(&root).unwrap();
+    let gone = root.join("gone.bin");
+    let refused = super::execute::flush_under_final_name(None, &gone);
+    assert!(refused.is_err(), "a file that is not there was not flushed");
+
+    let folder = root.join("a-folder");
+    fs::create_dir(&folder).unwrap();
+    assert!(super::execute::flush_under_final_name(None, &folder).is_err());
+
+    let whole = root.join("whole.bin");
+    fs::write(&whole, b"moved").unwrap();
+    assert!(super::execute::flush_under_final_name(None, &whole).is_ok());
+
+    let read_only = root.join("read-only.bin");
+    fs::write(&read_only, b"moved").unwrap();
+    let mut permissions = fs::metadata(&read_only).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&read_only, permissions.clone()).unwrap();
+    assert!(super::execute::flush_under_final_name(None, &read_only).is_ok());
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&read_only, permissions).unwrap();
     let _ = fs::remove_dir_all(root);
 }
 

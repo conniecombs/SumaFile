@@ -1476,6 +1476,14 @@ pub(crate) fn copy_file_with_progress_versioned(
                     not_durable = flush_under_final_name(renamed, dst).err();
                 }
             }
+            if moving {
+                // The source goes next, and this copy may then be the only
+                // one: the folder it is in must be in the task's list on
+                // disk, where recovery at start looks.
+                if let Some(list) = ctx.records.list() {
+                    list.settle();
+                }
+            }
             drop(written_file);
             if let Some(owner) = lease.take() {
                 // `finish` fails only for a file written under its final name
@@ -1539,43 +1547,52 @@ pub(crate) fn copy_file_with_progress_versioned(
 /// after the rename puts the rename on disk first.
 ///
 /// `renamed` is the handle the file was renamed through, when it was. A file
-/// renamed by path is opened again; one that cannot be opened for that (a
-/// read-only file) is left as it was before this flush existed, with a
-/// warning. Only a flush that is refused is an error.
-fn flush_under_final_name(renamed: Option<fs::File>, dst: &Path) -> std::io::Result<()> {
+/// renamed by path (every Replace, and wherever the rename through the
+/// handle is refused) is opened again. A file that cannot be opened, or a
+/// flush that is refused, keeps the source: only a read-only file, which
+/// Windows lets nobody open to write and so nobody flush, goes without the
+/// flush, with a warning.
+pub(super) fn flush_under_final_name(renamed: Option<fs::File>, dst: &Path) -> Result<(), Failure> {
     let file = match renamed {
         Some(file) => file,
-        None => {
-            count(Op::Open, dst);
-            let opened = fs::OpenOptions::new()
-                .write(true)
-                .open(dst)
-                .or_else(|_| fs::File::open(dst));
-            match opened {
-                Ok(file) => file,
-                Err(error) => {
-                    log::warn!(
-                        "A moved file could not be opened to force its name to disk [{}]: {error}",
-                        dst.display()
-                    );
-                    return Ok(());
-                }
-            }
-        }
+        None => match open_to_flush(dst)? {
+            Some(file) => file,
+            None => return Ok(()),
+        },
     };
     count(Op::Flush, dst);
     crash_point(Op::Flush, dst);
-    match file.sync_all() {
-        // A handle that can only read cannot flush on Windows: the file was
-        // read-only and renamed by path. As above, not an error.
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+    file.sync_all()
+        .map_err(|error| Failure::io("Force the moved file to disk", dst, error))
+}
+
+/// Opens a moved file to flush it. `None` for a read-only file. A file that
+/// another program holds for a moment (a scanner, the indexer) is tried five
+/// times in about 0.4 seconds.
+fn open_to_flush(dst: &Path) -> Result<Option<fs::File>, Failure> {
+    const TRIES: u32 = 5;
+    let mut tried = 0;
+    loop {
+        tried += 1;
+        count(Op::Open, dst);
+        let error = match fs::OpenOptions::new().write(true).open(dst) {
+            Ok(file) => return Ok(Some(file)),
+            Err(error) => error,
+        };
+        let read_only = fs::symlink_metadata(dst)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().readonly());
+        if read_only {
             log::warn!(
-                "A moved file's name could not be forced to disk [{}]: {error}",
+                "A read-only moved file cannot be opened to force its name to disk [{}]: {error}",
                 dst.display()
             );
-            Ok(())
+            return Ok(None);
         }
-        result => result,
+        let failure = Failure::io("Open the moved file to force it to disk", dst, error);
+        if failure.kind != FailureKind::Busy || tried == TRIES {
+            return Err(failure);
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -1831,6 +1848,12 @@ fn swap_source_into_place(
             record.finish();
         }
     };
+    // Between the two renames the original lies under its backup name:
+    // the folder must be in the task's list on disk before the first, or
+    // recovery at start would not look here after a power loss.
+    if let Some(list) = records.list() {
+        list.settle();
+    }
     if let Err(error) = rename_exclusive(dst, &backup) {
         over(record);
         return Err(Failure::io("Prepare destination replacement", dst, error));

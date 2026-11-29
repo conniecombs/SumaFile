@@ -148,10 +148,13 @@ is on, every file is copied in these steps:
    of step 4 puts the file's data on disk; this one puts the rename there
    too. Without it a power loss could keep the delete and lose the rename:
    the complete file back under its hidden partial name, and its source
-   gone. A file that was renamed by path is opened again for this flush; when
-   it cannot be opened to write (a read-only file), the flush is left out and
-   `service.log` says so. A flush the drive refuses fails the file with
-   "Copied, but the copy could not be forced to disk; the source was kept".
+   gone. A file that was renamed by path (every Replace, and wherever the
+   destination refuses the rename through the handle) is opened again for
+   this flush, with five tries in about 0.4 seconds while another program
+   holds it. A read-only file cannot be opened to write, so its flush is left
+   out and `service.log` says so. Any other file that cannot be opened, and a
+   flush the drive refuses, fail the file with "Copied, but the copy could
+   not be forced to disk; the source was kept".
    A file that is moved by one rename on the same drive is not copied and has
    none of these steps.
 
@@ -164,9 +167,12 @@ application data folder (see [Where settings and learned values are
 stored](#where-settings-and-learned-values-are-stored)), not in the
 destination. Its first line says whether the task copies or moves, where to,
 and what was selected (up to 200 items), and is on disk before the task
-creates anything. Then comes one line for each folder, forced to disk at most
-once a second. The list is deleted when the task ends and has left nothing
-behind. A list that is still there when SumaFile next starts names the folders
+creates anything. Then comes one line for each folder. In a copy a line is
+forced to disk at most once a second, by the next file the task begins after
+that second. A move forces the lines that wait to disk before it deletes a
+source, and a same-drive Replace before it moves the original aside: the
+folder of a file that may be the only copy is always in the list on disk. The
+list is deleted when the task ends and has left nothing behind. A list that is still there when SumaFile next starts names the folders
 [recovery](#recovery) looks into. A list that cannot be written is a warning in
 `service.log` and never fails a transfer.
 
@@ -498,20 +504,22 @@ then looks there for what no record names:
   file is; a partial file under another spelling of the folder, or one whose
   name was cut to fit, is nobody's and stays. When the task was a copy the
   file is deleted: a copy never deletes a source. When the task was a move
-  it is deleted when it is empty, or when the file it was copied from still
-  begins with exactly its bytes. Otherwise it may be the only copy: it is
-  kept and reported. The source is known from what was selected, which the
-  list holds for up to 200 items; beyond that, a move's partial file with
-  data in it is kept.
-* A record of this task that is empty: a folder's record at once, and a
-  file's own record once it is ten seconds old and nobody holds it, together
-  with the empty file it stood for.
+  it is deleted only when the file it was copied from is still there and
+  begins with exactly its bytes. That goes for an empty partial file too:
+  the copy of an empty file is complete with nothing in it. Otherwise it may
+  be the only copy: it is kept and reported. The source is known from what
+  was selected, which the list holds for up to 200 items; beyond that, a
+  move's partial file is kept.
+* An empty record: a folder's record of this task at once; and any file's
+  own record in the folder that is empty, at least ten seconds old and held
+  by nobody, together with the empty file it stood for.
 
 A list is deleted when all its folders have been dealt with. A folder that
 was deleted since counts as dealt with. A folder that cannot be reached now (a
 drive that is not plugged in, a share that is offline) keeps the list for the
-next start. A list older than 30 days is deleted without looking, and so is
-one that cannot be read.
+next start, and the folders below it are not asked about: an offline share
+answers each question only after a time-out. A list older than 30 days is
+deleted without looking, and so is one that cannot be read.
 
 When something was done, the message bar says so once: how many moved files
 were finished, leftovers removed and originals put back, how many folders
@@ -519,10 +527,12 @@ cannot be reached, and which files were kept because they may be the only
 copy (the first three, then a count). `service.log` has the same with every
 kept file named. Nothing is shown when there was nothing to do.
 
-After a power loss, the folders a task reached in its last second can be
-missing from its list. The destination folder is always looked into; what is
-left in such a subfolder is recovered by the next transfer into it. Nothing in
-it is deleted or lost meanwhile.
+After a power loss, folders a copy reached in its last second can be missing
+from its list, and more when the copy then spent long on a single file. The
+destination folder is always looked into; what is left in such a subfolder is
+recovered by the next transfer into it. Nothing in it is deleted or lost
+meanwhile. A move's folders are in the list on disk before a source in them is
+deleted.
 
 #### FAT and exFAT
 
@@ -543,7 +553,9 @@ like just before they are renamed:
   because FAT keeps times in steps of two seconds.
 * The new file: its length. Once the name it came from (its partial name, or
   the source of a same-drive move) is free, a file of that length under the
-  final name is the new file, and only then is the original deleted.
+  final name is the new file, and only then is the original deleted. The
+  new file's ID is not looked at there: on these file systems an ID is the
+  place of an entry in its folder, which another file can be given later.
 
 A FAT32 volume keeps local time. If the clock's offset changes between the
 interruption and the next start (daylight saving time begins or ends, the

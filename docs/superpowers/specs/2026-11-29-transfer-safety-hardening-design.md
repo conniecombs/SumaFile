@@ -339,18 +339,22 @@ covered and then recovers, and two checks of the order of operations read from a
 move deletes a source only after its copy is durable under its name; an existing file is moved aside only after
 its record is on disk).
 
-**B, recovery at start.** As designed, with these differences. A folder's line in the list is flushed at most
-once a second in a move as well as in a copy; the destination from the first line is always recovered, and a
-subfolder missing from the list after a power loss is found by the next transfer into it. The answer of
-`recover_interrupted_transfers` has a count of the kept files beside the twenty it names. The window asks when
-its start-up navigation ended in any way but a cancel.
+**B, recovery at start.** As designed, with these differences. In a copy a folder's line is flushed by the next
+file the task begins a second or more after the last flush; a move flushes what waits before it deletes a source,
+and a same-drive Replace before it moves the original aside. The destination from the first line is always
+recovered, and a subfolder of a copy that is missing from the list after a power loss is found by the next
+transfer into it. A task's ID must be a plain name to get a list. Folders below one that cannot be reached are
+not asked about. The answer of `recover_interrupted_transfers` has a count of the kept files beside the twenty
+it names. The window asks when its start-up navigation ended in any way but a cancel.
 
-**F1, files that no record names.** As designed. An empty own record is removed once it is ten seconds old and
-nobody holds it, whether or not an empty file stands beside it.
+**F1, files that no record names.** As designed, except that a move's empty partial file is also removed only
+while its source is there: the copy of an empty file is complete with nothing in it. An empty own record is
+removed once it is ten seconds old and nobody holds it, whether or not an empty file stands beside it.
 
 **F2, a moved file that is flushed twice.** A move flushes each copied file again after the rename, through the
-handle it was renamed through, before it deletes the source. A read-only file that cannot be opened for that
-flush is moved as before, with a warning.
+handle it was renamed through, before it deletes the source. A file renamed by path (every Replace) is opened
+again for it. Only a read-only file, which cannot be opened to write, is moved without that flush, with a
+warning; any other file that cannot be opened or flushed keeps its source.
 
 **F3, a same-drive Replace without a record.** One rename that replaces (`MoveFileExW` with
 `MOVEFILE_REPLACE_EXISTING`), so no backup name exists at any point.
@@ -370,6 +374,19 @@ the name it came from is free. The disk steps fail the run since.
 2. In this work itself: with the list's folder lines unflushed, recovery at start looked nowhere after a power
    loss. The destination is now always recovered.
 3. The Replace on FAT and exFAT, above.
+4. In this work itself: the source of a file that was selected itself (not inside a selected folder) was looked
+   for under a path that ended in a separator, so it always counted as gone, and recovery at start kept a move's
+   partial file of such a file for nothing. Found when the power-loss variant began to check the destination
+   folder for leftovers.
+
+**What the review of the finished work found.** One fault that made recovery at start do nothing on Windows: the
+list was opened to append only, and Windows locks no file through such a handle, so no transfer kept a list
+there. It could not show on Linux, and CI had not run since the list was built. Also: seven new tests read a
+locked file through a second handle, which Windows refuses; a folder's line could wait for its flush for as long
+as the task stayed in that folder; the last flush of a move was left out, and the source deleted, for any file
+that could not be opened again; reading a list back compared every folder with every other; an offline share was
+asked about once for each folder; and on FAT the ID was still trusted for the new file. All fixed, each with a
+test that failed first, except the lock, whose failing tests can only run on Windows.
 
 **What is not proven.** A real power cut; a drive that reports a flush it did not make; the second flush's cost
 on a hard disk or a USB drive; the Windows judgement of a folder on a drive that is not plugged in (tested

@@ -356,7 +356,7 @@ No manual import is needed for normal SimpleFile-to-SumaFile use. SumaFile keeps
   the UI smoke, not on a real PC after a real crash; manual case 15 is that
   run. The recovery of a Replace on FAT32 and exFAT has run on a virtual disk
   of each in CI, not on a USB stick.
-- After a power loss, what a transfer left in a subfolder it reached in its
+- After a power loss, what a copy left in a subfolder it reached in its
   last second is cleaned up by the next transfer into that folder, not at the
   next start. On a FAT32 drive, an original that an interrupted Replace moved
   aside stays under its backup name when the clock's offset changed in

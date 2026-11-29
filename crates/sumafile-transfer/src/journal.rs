@@ -93,12 +93,12 @@ impl Record {
     /// Whether the file under the final name is the one the Replace put
     /// there: only then may the original go.
     fn is_placed(&self) -> bool {
-        if matches(&self.destination, &self.staged_id) {
-            return true;
-        }
         let Some(look) = self.look else {
-            return false;
+            return matches(&self.destination, &self.staged_id);
         };
+        // Where a look was noted, the ID says nothing: the file was renamed
+        // and has another, and the ID it had is the place of an entry in
+        // its folder, which a stranger's new file can be given.
         // The name the file had before: its partial name, or, in a swap,
         // which has no partial file, the source.
         let came_from = if self.staged == self.destination {
@@ -1749,8 +1749,10 @@ mod tests {
             .position(|entry| entry.op == Op::Open && entry.path == stage)
             .expect("the partial file was created");
         assert!(listed < created, "{entries:?}");
-        assert!(fs::read_to_string(list.path())
-            .unwrap()
+        // Through the list's own handle: it is locked, and on Windows a
+        // locked file can be read by nobody else.
+        assert!(list
+            .text()
             .contains(&serde_json::to_string(&folder.to_string_lossy()).unwrap()));
         drop(lease.take_staged_file());
         lease.abort().unwrap();
@@ -3483,6 +3485,28 @@ mod tests {
         }
     }
 
+    /// On FAT and exFAT a file's ID is the place of its entry in the folder,
+    /// and a new file can get the place a deleted one had. So where a record
+    /// notes what its files look like, the ID is no evidence for the file
+    /// under the final name: a stranger's file there with the partial file's
+    /// old ID must not cost the original.
+    #[test]
+    fn where_a_rename_changes_a_files_id_the_id_alone_does_not_make_a_file_the_new_one() {
+        let _volume = IdsChange::pretend();
+        let (root, destination, stage, backup) = stopped_replace(false);
+        // Another file, of another length, with the very ID the partial file
+        // had: here by giving the partial file other contents and renaming it.
+        fs::write(&stage, b"somebody else's file").unwrap();
+        fs::rename(&stage, &destination).unwrap();
+
+        recover_directory(&root).unwrap();
+
+        assert_eq!(fs::read(&backup).unwrap(), b"the old file");
+        assert_eq!(fs::read(&destination).unwrap(), b"somebody else's file");
+        assert_eq!(record_count(&root), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn where_a_rename_changes_a_files_id_a_stopped_swap_is_recovered() {
         let _volume = IdsChange::pretend();
@@ -3563,11 +3587,13 @@ mod tests {
         let mut lease = StagingLease::begin("source", &destination, &stage, false).unwrap();
         fs::write(&stage, b"new").unwrap();
         lease.backup_intent(&backup, &destination).unwrap();
+        rename_to_a_new_id(&destination, &backup);
+        // The lease locks its record, and on Windows a locked file cannot be
+        // read by anyone else. A lease that ends unsettled leaves the record.
+        drop(lease);
         let record = fs::read_to_string(record_path(&stage).unwrap()).unwrap();
         assert!(!record.contains("backup_size"), "{record}");
         assert!(!record.contains("placed_size"), "{record}");
-        rename_to_a_new_id(&destination, &backup);
-        drop(lease);
 
         recover_directory(&root).unwrap();
 

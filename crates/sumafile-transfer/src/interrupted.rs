@@ -11,6 +11,7 @@ use crate::journal::{FOLDER_RECORD_PREFIX, PARTIAL_SUFFIX, RECORD_SUFFIX};
 use crate::open_list::{TaskKind, LIST_EXTENSION};
 use crate::ops::{crash_point, Op};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -87,13 +88,17 @@ struct FolderLine {
 pub(crate) fn parse(text: &str) -> Option<ParsedList> {
     let mut lines = text.lines();
     let first: FirstLine = serde_json::from_str(lines.next()?).ok()?;
+    // A set beside the list, for the order: a list can name tens of
+    // thousands of folders, and looking each up in the list itself took
+    // minutes.
     let mut folders: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     for line in lines {
         let Ok(line) = serde_json::from_str::<FolderLine>(line) else {
             continue;
         };
         let folder = PathBuf::from(line.folder);
-        if !folders.contains(&folder) {
+        if seen.insert(folder.clone()) {
             folders.push(folder);
         }
     }
@@ -210,16 +215,26 @@ pub(crate) fn recover_with(
         // The destination first, whether or not a line names it: the first
         // line is on disk before anything is created, where the lines for
         // the folders can be lost with the last second before a power loss.
-        let mut folders = vec![list.destination.clone()];
-        for folder in &list.folders {
-            if !folders.contains(folder) {
-                folders.push(folder.clone());
+        let folders = std::iter::once(&list.destination).chain(
+            list.folders
+                .iter()
+                .filter(|folder| **folder != list.destination),
+        );
+        // What lies below a folder that cannot be reached is not asked
+        // about: an offline share answers each question after a time-out,
+        // and a list can name thousands of folders on it.
+        let mut out_of_reach: Vec<&Path> = Vec::new();
+        for folder in folders {
+            if out_of_reach.iter().any(|above| folder.starts_with(above)) {
+                waiting += 1;
+                continue;
             }
-        }
-        for folder in &folders {
             match reach(folder) {
                 Reach::Gone => {}
-                Reach::Unreachable => waiting += 1,
+                Reach::Unreachable => {
+                    waiting += 1;
+                    out_of_reach.push(folder);
+                }
                 Reach::There => {
                     if let Err(error) = crate::journal::recover_directory_into(folder, &mut report)
                     {
@@ -295,7 +310,14 @@ pub(crate) fn source_of(list: &ParsedList, final_path: &Path) -> Option<PathBuf>
         .iter()
         .map(Path::new)
         .find(|source| source.file_name() == Some(first.as_os_str()))?;
-    Some(source.join(parts.as_path()))
+    // A selected file is its own source. Joined with nothing, its path
+    // would end in a separator, and no file opens under such a path.
+    let below = parts.as_path();
+    Some(if below.as_os_str().is_empty() {
+        source.to_path_buf()
+    } else {
+        source.join(below)
+    })
 }
 
 /// Whether `source` is a file that begins with exactly what `partial` holds.
@@ -382,14 +404,12 @@ fn unnamed(folder: &Path, list: &ParsedList, now: u64, report: &mut Report) {
         let redundant = match list.kind {
             // A copy never deletes a source.
             TaskKind::Copy => true,
-            // A move writes a file's line before its data, so an empty file
-            // was never more than created. One with data is no loss only
-            // when the file it came from still holds all of it.
-            TaskKind::Move => {
-                meta.len() == 0
-                    || source_of(list, &folder.join(&final_name))
-                        .is_some_and(|source| holds(&source, path))
-            }
+            // No loss only when the file it came from is still there and
+            // begins with all of it. That goes for an empty one too: the
+            // copy of an empty file is complete with nothing in it, and
+            // with its source gone it is that file.
+            TaskKind::Move => source_of(list, &folder.join(&final_name))
+                .is_some_and(|source| holds(&source, path)),
         };
         if !redundant {
             log::warn!(
@@ -728,7 +748,8 @@ mod tests {
         .unwrap();
         list.enter(Path::new("/dest/root/a"));
         list.enter(Path::new("/dest/root/a/b"));
-        let text = fs::read_to_string(list.path()).unwrap();
+        // Through the list's own handle: the task locks its list.
+        let text = list.text();
 
         let parsed = parse(&text).unwrap();
 
@@ -812,18 +833,177 @@ mod tests {
 
     /// A move's line is written before its data: an empty partial file was
     /// never more than created.
+    /// A selected file goes straight into the destination: its source is
+    /// the selected file itself. Joined with the nothing that is below it,
+    /// the path got a separator at its end, which no file opens under, so
+    /// the source of every selected file counted as gone and its partial
+    /// file was kept for nothing.
     #[test]
-    fn a_moves_empty_partial_file_is_removed() {
-        let root = root("move_empty");
-        let folder = root.join("dest");
-        fs::create_dir_all(&folder).unwrap();
-        let partial = unnamed_partial(&folder, "a.txt", "empty", b"");
-        dead_list(&root, "empty", TaskKind::Move, &[&folder]);
+    fn the_source_of_a_selected_file_is_the_file_itself() {
+        let list = parse(
+            r#"{"version":1,"task":"t","kind":"move","destination":"/dest","sources":["/src/a.txt","/src/album"],"pairs":[],"started":1}"#,
+        )
+        .unwrap();
+
+        let file = source_of(&list, Path::new("/dest/a.txt")).unwrap();
+        let below = source_of(&list, Path::new("/dest/album/2025/b.txt")).unwrap();
+
+        assert_eq!(file.as_os_str(), "/src/a.txt");
+        assert_eq!(below, PathBuf::from("/src/album/2025/b.txt"));
+        assert!(source_of(&list, Path::new("/dest/other.txt")).is_none());
+        assert!(source_of(&list, Path::new("/elsewhere/a.txt")).is_none());
+    }
+
+    #[test]
+    fn a_moves_partial_file_of_a_selected_file_is_removed_while_the_file_is_there() {
+        let root = root("move_selected_file");
+        let source = root.join("src").join("a.txt");
+        let destination = root.join("dest");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(&source, b"the whole file").unwrap();
+        let partial = unnamed_partial(&destination, "a.txt", "selected", b"the whole");
+        dead_list_of(
+            &root,
+            "selected",
+            TaskKind::Move,
+            &destination,
+            &[&source],
+            &[&destination],
+        );
 
         let report = recover_later(&root);
 
         assert!(!partial.exists());
         assert_eq!(report.removed, vec![partial]);
+        assert_eq!(fs::read(&source).unwrap(), b"the whole file");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_moves_empty_partial_file_is_removed_while_its_source_is_there() {
+        let root = root("move_empty");
+        let source = root.join("src").join("album");
+        let destination = root.join("dest");
+        let folder = destination.join("album");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(source.join("a.txt"), b"not copied yet").unwrap();
+        let partial = unnamed_partial(&folder, "a.txt", "empty", b"");
+        dead_list_of(
+            &root,
+            "empty",
+            TaskKind::Move,
+            &destination,
+            &[&source],
+            &[&folder],
+        );
+
+        let report = recover_later(&root);
+
+        assert!(!partial.exists());
+        assert_eq!(report.removed, vec![partial]);
+        assert!(source.join("a.txt").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// An empty file is complete when its source was empty. With the source
+    /// gone (the move deleted it, and a drive that reports flushes it does
+    /// not make lost the rename), an empty partial file is all there is of
+    /// that file. It was deleted, because "an empty partial file was never
+    /// more than created".
+    #[test]
+    fn a_moves_empty_partial_file_whose_source_is_gone_is_kept() {
+        let root = root("move_empty_only_copy");
+        let source = root.join("src").join("album");
+        let destination = root.join("dest");
+        let folder = destination.join("album");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let partial = unnamed_partial(&folder, "empty.txt", "gone", b"");
+        dead_list_of(
+            &root,
+            "gone",
+            TaskKind::Move,
+            &destination,
+            &[&source],
+            &[&folder],
+        );
+
+        let report = recover_later(&root);
+
+        assert!(partial.exists());
+        assert_eq!(report.kept, vec![partial]);
+        assert!(report.removed.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A share that is offline answers after a time-out, and a list can
+    /// name thousands of folders on it. What lies below a folder that
+    /// cannot be reached is not asked about.
+    #[test]
+    fn the_folders_below_one_that_cannot_be_reached_are_not_asked_about() {
+        let root = root("offline");
+        let destination = Path::new("/offline/share/dest");
+        let list = OpenList::begin(
+            &lists(&root),
+            "offline",
+            TaskKind::Copy,
+            destination,
+            &Origin::default(),
+        )
+        .unwrap();
+        for below in ["a", "a/b", "a/b/c", "d"] {
+            list.enter(&destination.join(below));
+        }
+        list.left_behind();
+        list.end();
+        let asked = std::cell::RefCell::new(Vec::new());
+
+        let report = recover_with(&lists(&root), SystemTime::now(), &|folder| {
+            asked.borrow_mut().push(folder.to_path_buf());
+            Reach::Unreachable
+        });
+
+        assert_eq!(*asked.borrow(), vec![destination.to_path_buf()]);
+        assert_eq!(
+            report.unreachable, 5,
+            "the destination and its four folders"
+        );
+        assert!(list.path().exists(), "the list waits for the share");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Reading a list back compared every folder with every other: for a
+    /// tree of ten thousand folders that was tens of seconds of a
+    /// processor, at start, on the transfer lane.
+    #[test]
+    fn a_list_of_thousands_of_folders_is_read_in_a_moment() {
+        let root = root("long_list");
+        let list = OpenList::begin(
+            &lists(&root),
+            "long",
+            TaskKind::Copy,
+            Path::new("/gone/dest"),
+            &Origin::default(),
+        )
+        .unwrap();
+        for index in 0..8_000 {
+            list.enter(Path::new(&format!("/gone/dest/folder-{index}/below")));
+        }
+        list.left_behind();
+        list.end();
+        let started = std::time::Instant::now();
+
+        let report = recover_with(&lists(&root), SystemTime::now(), &|_| Reach::Gone);
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?} for a list of 8,000 folders",
+            started.elapsed()
+        );
+        assert_eq!(report, Report::default());
+        assert!(!list.path().exists());
         fs::remove_dir_all(root).unwrap();
     }
 

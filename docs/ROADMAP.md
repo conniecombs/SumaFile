@@ -137,11 +137,13 @@ on-demand column values have shipped. What remains:
   under its partial name with its source gone, and recovery keeps and reports
   it. Where the engine uses a second thread, a sweep of crash points is a
   sample of the orders its steps can take.
-- After a power loss, a subfolder a transfer reached in its last second can
-  be missing from the transfer's list of folders. What is left there is found
-  by the next transfer into that folder, not at the next start. Forcing a
-  folder's line to disk before the first file is created in it would close
-  this for one flush per folder.
+- After a power loss, a subfolder a copy reached in its last second can be
+  missing from the copy's list of folders, and more when the copy then spent
+  long on a single file. What is left there is found by the next transfer
+  into that folder, not at the next start. A move does not have this gap: it
+  forces the list to disk before it deletes a source. Forcing a folder's line
+  to disk before the first file is created in it would close it for copies,
+  for one flush per folder.
 - Recovery at start keeps a move's partial file that has data in it when it
   cannot tell which source it came from: a selection of more than 200 items
   is not written into the transfer's list.
@@ -149,6 +151,15 @@ on-demand column values have shipped. What remains:
   before the source is deleted. What that costs on a hard disk, a USB drive
   and a share was not measured
   (see [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer)).
+- Recovery at start deletes an empty file together with the empty record
+  that stood for it. A same-drive Replace that is stopped between creating
+  its record and writing it leaves such a record beside the existing file;
+  if that file is empty, it is deleted at the next start (the file that was
+  to replace it is still at its source). Telling the two apart needs the
+  record to say what made it.
+- A Replace within one drive that cannot write its record renames in one
+  step, which Windows refuses over a read-only file; the two-step Replace
+  could replace one.
 - Recovery at start runs once for as long as the file service runs. A task
   that ends later and leaves something it could not remove is cleaned up at
   the next start of SumaFile, or by the next transfer into its folder.

@@ -10,9 +10,13 @@
 //!
 //! The first line is on disk before the transfer creates anything. Folder
 //! lines are written as the transfer reaches each folder and flushed at most
-//! once a second, so a power loss can lose the folders of the last second.
-//! Nothing is lost by that: what is left in such a folder is recovered by
-//! the next transfer into it, as it always was.
+//! once a second: by the next folder's line, or by the next file that is
+//! begun, a second after the last flush. A move flushes what waits before it
+//! deletes a source ([`OpenList::settle`]), so the folder of a file that may
+//! be the only copy is always in the list on disk. A copy can lose the lines
+//! of its last second to a power loss, and more when it then spends long on
+//! one file; what is left in such a folder is recovered by the next transfer
+//! into it, as it always was.
 
 use crate::ops::{crash_point, Op};
 use serde::Serialize;
@@ -135,6 +139,13 @@ impl OpenList {
         destination: &Path,
         origin: &Origin,
     ) -> Result<Arc<Self>, String> {
+        // The ID names the list's file, and it comes from whoever asked
+        // for the transfer.
+        if !is_plain_name(task) {
+            return Err(format!(
+                "A transfer's ID that is no plain name gets no list of folders: {task:?}"
+            ));
+        }
         let path = directory.join(format!("{task}.{LIST_EXTENSION}"));
         let refused = |what: &str, error: std::io::Error| {
             format!(
@@ -145,9 +156,12 @@ impl OpenList {
         // crash-point: not a transfer's file
         fs::create_dir_all(directory).map_err(|error| refused("Create the folder of", error))?;
         crash_point(Op::Open, &path);
+        // Opened to read as well: Windows locks no file through a handle
+        // that can only append, and the lock is what says the task runs.
         let mut file = OpenOptions::new()
-            .create(true)
+            .read(true)
             .append(true)
+            .create(true)
             .open(&path)
             .map_err(|error| refused("Open", error))?;
         file.try_lock().map_err(|error| {
@@ -196,13 +210,79 @@ impl OpenList {
         &self.path
     }
 
+    /// What the list holds, read through the task's own handle: nobody else
+    /// can read a file that is locked like this on Windows.
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut text = String::new();
+        match open.file.as_mut() {
+            Some(file) => {
+                file.seek(SeekFrom::Start(0)).unwrap();
+                file.read_to_string(&mut text).unwrap();
+            }
+            None => text = fs::read_to_string(&self.path).unwrap(),
+        }
+        text
+    }
+
+    /// For a test: the last flush was a second ago.
+    #[cfg(test)]
+    pub(crate) fn a_second_has_passed(&self) {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.flushed = Instant::now()
+            .checked_sub(FLUSH_EVERY)
+            .expect("the machine has been up for a second");
+    }
+
+    /// Forces the lines that wait to disk, whenever the last flush was. A
+    /// move calls this before it deletes a source: the copy may then be the
+    /// only one, and the folder it is in must be in the list on disk. It
+    /// costs a flush only when a folder was entered since the last one.
+    pub fn settle(&self) {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if !open.broken && open.unflushed {
+            self.flush(&mut open);
+        }
+    }
+
+    fn flush(&self, open: &mut Open) {
+        let Some(file) = open.file.as_ref() else {
+            return;
+        };
+        crash_point(Op::Flush, &self.path);
+        match file.sync_all() {
+            Ok(()) => {
+                open.unflushed = false;
+                open.flushed = Instant::now();
+            }
+            Err(error) => {
+                open.broken = true;
+                log::warn!(
+                    "The list of a transfer's folders could not be written [{}]: {error}",
+                    self.path.display()
+                );
+            }
+        }
+    }
+
     /// Says that the transfer is about to create something in `folder`. A
     /// folder is written once, spelled as it is given. A list that cannot be
     /// written is a warning, never a failed transfer.
     pub fn enter(&self, folder: &Path) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let name = folder.to_string_lossy().into_owned();
-        if open.broken || open.entered.contains(&name) {
+        if open.broken {
+            return;
+        }
+        if open.entered.contains(&name) {
+            // Every file of a transfer comes through here. A line that
+            // waits for its flush gets it from the first file that comes a
+            // second after the last flush, in whichever folder.
+            if open.unflushed && open.flushed.elapsed() >= FLUSH_EVERY {
+                self.flush(&mut open);
+            }
             return;
         }
         let Ok(mut line) = serde_json::to_vec(&FolderLine {
@@ -277,6 +357,18 @@ impl OpenList {
             );
         }
     }
+}
+
+/// Whether a task's ID can be the name of its list: letters, digits, `-`,
+/// `_` and `.`, not beginning with a dot. The IDs the app and the service
+/// make are of this kind (`op_<seconds>_<number>`).
+fn is_plain_name(task: &str) -> bool {
+    !task.is_empty()
+        && task.len() <= 128
+        && !task.starts_with('.')
+        && task
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 static DIRECTORY: RwLock<Option<PathBuf>> = RwLock::new(None);
@@ -366,12 +458,180 @@ mod tests {
         folder
     }
 
+    /// The lines of a list nobody holds any more.
     fn lines(path: &Path) -> Vec<serde_json::Value> {
-        fs::read_to_string(path)
-            .unwrap()
-            .lines()
+        parsed(&fs::read_to_string(path).unwrap())
+    }
+
+    /// The lines of a list its task still holds. The task locks its list,
+    /// and on Windows a locked file can be read by nobody else, so this
+    /// reads through the task's own handle.
+    fn live_lines(list: &OpenList) -> Vec<serde_json::Value> {
+        parsed(&list.text())
+    }
+
+    fn parsed(text: &str) -> Vec<serde_json::Value> {
+        text.lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    fn flushes(log: &Path) -> usize {
+        crash::read_log(log)
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.op == Op::Flush)
+            .count()
+    }
+
+    /// The list is what tells a second SumaFile, and recovery at start,
+    /// that its task is running: they try to lock it. A handle that can only
+    /// append cannot be locked on Windows, and a list opened that way was
+    /// never kept there at all.
+    #[test]
+    fn a_running_tasks_list_is_locked_and_an_ended_one_is_not() {
+        let root = folder("locked");
+        let list = OpenList::begin(
+            &root,
+            "task-lock",
+            TaskKind::Copy,
+            Path::new("/dest"),
+            &Origin::default(),
+        )
+        .unwrap();
+        let other = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(root.join("task-lock.open"))
+                .unwrap()
+        };
+
+        assert!(other().try_lock().is_err(), "held by its task");
+
+        list.left_behind();
+        list.end();
+        assert!(other().try_lock().is_ok(), "free once the task has ended");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder's line waits for its flush when one was made within the
+    /// last second. It used to wait for the next new folder, which for a
+    /// task that stays in one folder never came: after an hour of copying,
+    /// a power loss could still take the line.
+    #[test]
+    fn a_line_that_waited_is_flushed_when_the_folder_is_entered_a_second_later() {
+        let _turn = crash::one_test_at_a_time();
+        let root = folder("waited");
+        let log = root.join("crash.log");
+        crash::arm(&root, None, &log);
+        let list = OpenList::begin(
+            &root,
+            "task-wait",
+            TaskKind::Copy,
+            Path::new("/dest"),
+            &Origin::default(),
+        )
+        .unwrap();
+        list.enter(Path::new("/dest/photos"));
+        list.enter(Path::new("/dest/photos"));
+        assert_eq!(
+            flushes(&log),
+            1,
+            "the first line only: no second has passed"
+        );
+
+        list.a_second_has_passed();
+        list.enter(Path::new("/dest/photos"));
+        assert_eq!(
+            flushes(&log),
+            2,
+            "the next file in the folder flushes the line"
+        );
+
+        list.a_second_has_passed();
+        list.enter(Path::new("/dest/photos"));
+        assert_eq!(flushes(&log), 2, "nothing waits any more");
+        crash::disarm();
+        list.end();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Before a move deletes a source, the folder its copy is in must be in
+    /// the list on disk: that file may become the only copy.
+    #[test]
+    fn settling_flushes_the_lines_that_wait_and_costs_nothing_otherwise() {
+        let _turn = crash::one_test_at_a_time();
+        let root = folder("settle");
+        let log = root.join("crash.log");
+        crash::arm(&root, None, &log);
+        let list = OpenList::begin(
+            &root,
+            "task-settle",
+            TaskKind::Move,
+            Path::new("/dest"),
+            &Origin::default(),
+        )
+        .unwrap();
+        list.enter(Path::new("/dest/a"));
+        list.enter(Path::new("/dest/b"));
+        assert_eq!(flushes(&log), 1);
+
+        list.settle();
+        assert_eq!(flushes(&log), 2, "both lines, in one flush");
+        list.settle();
+        list.settle();
+        assert_eq!(flushes(&log), 2);
+        crash::disarm();
+        list.end();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The task's ID names the list's file, and the ID comes from whoever
+    /// asked for the transfer. One that is no plain name gets no list; it
+    /// must not put a file somewhere else.
+    #[test]
+    fn a_task_whose_id_is_no_plain_name_gets_no_list() {
+        let root = folder("names");
+        let lists = root.join("lists");
+        for task in [
+            "../outside",
+            "sub/task",
+            "sub\\task",
+            "..",
+            ".hidden",
+            "",
+            "a:b",
+        ] {
+            let refused = OpenList::begin(
+                &lists,
+                task,
+                TaskKind::Copy,
+                Path::new("/dest"),
+                &Origin::default(),
+            );
+            assert!(refused.is_err(), "{task:?}");
+        }
+        assert!(!root.join("outside.open").exists());
+        let count = fs::read_dir(&lists).map_or(0, |entries| entries.count());
+        assert_eq!(count, 0, "nothing was created");
+        // The IDs the app and the service make.
+        for task in [
+            "op_1795974891_0",
+            "0f8fad5bd9cb469fa16570867728950e",
+            "retry-2.1",
+        ] {
+            let list = OpenList::begin(
+                &lists,
+                task,
+                TaskKind::Copy,
+                Path::new("/dest"),
+                &Origin::default(),
+            )
+            .unwrap();
+            list.end();
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn selection(sources: &[&str]) -> Origin {
@@ -397,8 +657,7 @@ mod tests {
         crash::disarm();
         let path = root.join("lists").join("task-1.open");
         assert_eq!(list.path(), path);
-        // Read through a second handle while the task holds the list.
-        let first = &lines(&path)[0];
+        let first = &live_lines(&list)[0];
         assert_eq!(first["version"], 1);
         assert_eq!(first["task"], "task-1");
         assert_eq!(first["kind"], "move");
@@ -434,7 +693,7 @@ mod tests {
         }
         list.enter(Path::new("/dest/photos/2025"));
 
-        let folders: Vec<String> = lines(list.path())[1..]
+        let folders: Vec<String> = live_lines(&list)[1..]
             .iter()
             .map(|line| line["folder"].as_str().unwrap().to_string())
             .collect();
@@ -471,7 +730,7 @@ mod tests {
         let writes = entries.iter().filter(|entry| entry.op == Op::Write).count();
         assert_eq!(writes, 10_001, "the first line and a line for each folder");
         assert!(flushes <= 3, "{flushes} flushes for 10,000 folders");
-        assert_eq!(lines(list.path()).len(), 10_001);
+        assert_eq!(live_lines(&list).len(), 10_001);
         list.end();
         fs::remove_dir_all(root).unwrap();
     }
@@ -593,7 +852,7 @@ mod tests {
         .unwrap();
         second.enter(Path::new("/dest/two"));
 
-        let folders: Vec<String> = lines(second.path())
+        let folders: Vec<String> = live_lines(&second)
             .iter()
             .filter_map(|line| line["folder"].as_str().map(str::to_string))
             .collect();
