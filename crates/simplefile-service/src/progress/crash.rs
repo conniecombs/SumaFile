@@ -1160,3 +1160,55 @@ fn a_moved_file_is_flushed_twice_and_a_copied_file_once() {
         (1, 1)
     );
 }
+
+/// The crash points of this process are armed by one test at a time.
+static ARMED_HERE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A move within one volume that replaces a file renames the existing file
+/// aside, renames the source into its place and deletes the file moved
+/// aside, and a record says how to undo the first rename. When the record
+/// cannot be written (a full drive) the two renames used to be made without
+/// one: a stop between them left the original under a hidden backup name
+/// with nothing to put it back. Now the file is replaced by one rename, and
+/// there is no state in between.
+#[test]
+fn a_replace_without_a_record_leaves_no_backup_name_at_any_point() {
+    let _turn = ARMED_HERE.lock().unwrap_or_else(|e| e.into_inner());
+    let root = unique_root("crash_swap_without_record");
+    let source = root.join("src").join("a.txt");
+    let destination = root.join("dst");
+    let existing = destination.join("a.txt");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    fs::write(&source, bytes(91, SMALL)).unwrap();
+    fs::write(&existing, bytes(92, 300)).unwrap();
+    // The swap's record cannot be made: a folder has its name.
+    let mut record = sumafile_transfer::staging::staging_path_for(&existing, "ownership")
+        .unwrap()
+        .into_os_string();
+    record.push(".state");
+    fs::create_dir(&record).unwrap();
+    let log = root.join("crash.log");
+
+    crash::arm(&root, None, &log);
+    let moved = transfer(
+        "move",
+        vec![source.clone()],
+        &destination,
+        "replace",
+        one_at_a_time(),
+    );
+    crash::disarm();
+
+    moved.map(|_| ()).map_err(|error| error.message).unwrap();
+    assert!(fs::read(&existing).unwrap() == bytes(91, SMALL));
+    assert!(!source.exists());
+    let entries = crash::read_log(&log).unwrap();
+    assert!(!entries.is_empty(), "the move was logged");
+    let backups: Vec<&Entry> = entries
+        .iter()
+        .filter(|entry| entry.path.to_string_lossy().contains(BACKUP))
+        .collect();
+    assert!(backups.is_empty(), "a backup name was used: {backups:?}");
+    let _ = fs::remove_dir_all(root);
+}

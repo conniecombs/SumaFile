@@ -161,6 +161,46 @@ pub fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()
     fs::rename(source, destination)
 }
 
+/// Gives `source` the name `destination`, in place of a file that has it.
+///
+/// One step: there is no moment at which the name holds neither file, and
+/// nothing to undo after a stop. A folder under the name is refused; it is
+/// never what a file replaces.
+pub fn rename_replacing(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(destination).is_ok_and(|meta| meta.is_dir()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "the destination is a folder",
+        ));
+    }
+    crate::ops::record(crate::ops::Op::Rename, destination);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+        let src_wide = wide_path(source);
+        let dst_wide = wide_path(destination);
+        crate::ops::crash_point(crate::ops::Op::Rename, destination);
+        // SAFETY: both are nul-terminated wide strings that outlive the call.
+        let ok = unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING,
+            )
+        };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        crate::ops::crash_point(crate::ops::Op::Rename, destination);
+        fs::rename(source, destination)
+    }
+}
+
 pub fn create_dir_exclusive(path: &Path) -> Result<(), String> {
     crate::ops::record(crate::ops::Op::CreateDir, path);
     crate::ops::crash_point(crate::ops::Op::CreateDir, path);
@@ -187,6 +227,53 @@ mod tests {
             .expect("system time")
             .as_nanos();
         std::env::temp_dir().join(format!("sumafile-path-conflict-{name}-{nanos}"))
+    }
+
+    #[test]
+    fn a_replacing_rename_puts_the_file_in_place_of_the_other() {
+        let root = temp_path("replacing");
+        fs::create_dir_all(&root).unwrap();
+        let new = root.join("new.txt");
+        let old = root.join("old.txt");
+        fs::write(&new, b"new").unwrap();
+        fs::write(&old, b"old").unwrap();
+
+        rename_replacing(&new, &old).unwrap();
+
+        assert_eq!(fs::read(&old).unwrap(), b"new");
+        assert!(!new.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_replacing_rename_to_a_free_name_is_a_rename() {
+        let root = temp_path("replacing-free");
+        fs::create_dir_all(&root).unwrap();
+        let new = root.join("new.txt");
+        fs::write(&new, b"new").unwrap();
+
+        rename_replacing(&new, &root.join("free.txt")).unwrap();
+
+        assert_eq!(fs::read(root.join("free.txt")).unwrap(), b"new");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder under the name is somebody's data, never what a file replaces.
+    #[test]
+    fn a_replacing_rename_refuses_a_folder() {
+        let root = temp_path("replacing-folder");
+        fs::create_dir_all(&root).unwrap();
+        let new = root.join("new.txt");
+        let folder = root.join("taken");
+        fs::write(&new, b"new").unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("kept.txt"), b"kept").unwrap();
+
+        rename_replacing(&new, &folder).expect_err("a folder is not replaced");
+
+        assert_eq!(fs::read(&new).unwrap(), b"new");
+        assert_eq!(fs::read(folder.join("kept.txt")).unwrap(), b"kept");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

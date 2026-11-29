@@ -1777,16 +1777,28 @@ fn swap_source_into_place(source: &Path, dst: &Path) -> Result<Swapped, Failure>
     use simplefile_core::path_conflict::rename_exclusive;
 
     let backup = crate::transfer_staging::unique_backup_path(dst).map_err(Failure::from)?;
-    // A record that cannot be written does not stop the swap: the renames
-    // need no free space, and a full drive is when they are wanted most.
     let record = match SwapRecord::begin(source, dst, &backup) {
         Ok(record) => Some(record),
+        // A record that cannot be written does not stop the Replace: the
+        // renames need no free space, and a full drive is when they are
+        // wanted most. But the two renames of the swap are made only with
+        // their record: a stop between them would leave the original under
+        // its backup name with nothing to put it back. Without a record the
+        // file is replaced by one rename, which has no state in between.
         Err(error) => {
             log::warn!(
-                "Replacing [{}] without a recovery record: {error}",
+                "Replacing [{}] in one step, without a recovery record: {error}",
                 dst.display()
             );
-            None
+            return match simplefile_core::path_conflict::rename_replacing(source, dst) {
+                Ok(()) => Ok(Swapped::Yes),
+                Err(error) if crosses_volumes(&error) => Ok(Swapped::OtherVolume),
+                Err(_) if is_real_directory(dst) => Err(Failure::conflict(format!(
+                    "destination exists with a different type: {}",
+                    dst.display()
+                ))),
+                Err(error) => Err(Failure::io("Replace destination", dst, error)),
+            };
         }
     };
     let over = |record: Option<SwapRecord>| {
