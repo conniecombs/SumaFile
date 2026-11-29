@@ -1445,7 +1445,11 @@ mod pause {
 mod tests {
     use super::*;
     fn root() -> PathBuf {
-        let root = std::env::temp_dir().join(crate::ids::generate_transfer_operation_id());
+        // CI runs these tests once more with SUMAFILE_TEST_ROOT on a FAT and
+        // on an exFAT disk, where a file may not keep its ID when renamed.
+        let base =
+            std::env::var_os("SUMAFILE_TEST_ROOT").map_or_else(std::env::temp_dir, PathBuf::from);
+        let root = base.join(crate::ids::generate_transfer_operation_id());
         fs::create_dir(&root).unwrap();
         root
     }

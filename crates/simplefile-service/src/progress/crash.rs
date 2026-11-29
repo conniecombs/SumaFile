@@ -54,6 +54,21 @@ const PARTIAL: &str = ".sumafile-partial";
 const RECORD: &str = ".sumafile-partial.state";
 const BACKUP: &str = ".sumafile-replace-backup";
 
+/// Where the tests build their trees, when it is not the temp folder: CI
+/// runs them once more on a FAT and on an exFAT disk.
+const TEST_ROOT: &str = "SUMAFILE_TEST_ROOT";
+
+/// A new folder name for one test's trees.
+fn test_root(name: &str) -> PathBuf {
+    match std::env::var_os(TEST_ROOT) {
+        Some(base) => PathBuf::from(base).join(format!(
+            "sumafile_{name}_{}",
+            super::generate_transfer_operation_id()
+        )),
+        None => unique_root(name),
+    }
+}
+
 static OTHER_VOLUMES: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
 
 /// From now on `folder` counts as a volume of its own in this process.
@@ -892,7 +907,7 @@ fn sweep(name: &str) -> u64 {
         .max(1);
     let mut crash_points = 0;
     for round in 1..=rounds {
-        let base = unique_root(&format!("crash_{name}"));
+        let base = test_root(&format!("crash_{name}"));
         let mut finished = false;
         for at in 1..=MOST_CRASH_POINTS {
             let root = base.join(format!("n{at}"));
@@ -1041,7 +1056,7 @@ fn two_files_at_once() {
 /// A scenario run to its end, with every crash point it passed logged.
 fn uninterrupted(name: &str) -> (PathBuf, Fixture, Vec<Entry>) {
     let scenario = scenario(name);
-    let root = unique_root(&format!("crash_order_{name}"));
+    let root = test_root(&format!("crash_order_{name}"));
     let fixture = (scenario.describe)(&root);
     if let Some(volume) = &fixture.other_volume {
         declare_other_volume(volume);
@@ -1174,7 +1189,7 @@ static ARMED_HERE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 fn a_replace_without_a_record_leaves_no_backup_name_at_any_point() {
     let _turn = ARMED_HERE.lock().unwrap_or_else(|e| e.into_inner());
-    let root = unique_root("crash_swap_without_record");
+    let root = test_root("crash_swap_without_record");
     let source = root.join("src").join("a.txt");
     let destination = root.join("dst");
     let existing = destination.join("a.txt");

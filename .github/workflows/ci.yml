@@ -69,7 +69,25 @@ jobs:
       # --no-fail-fast: every test binary runs even after one has failed, so one run shows every failure.
       - name: Run tests
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        env:
+          # The crash tests stop a transfer before each change to the disk. Where the engine uses a second thread a
+          # sweep is a sample of the orders, so it is made three times here.
+          SUMAFILE_CRASH_SWEEPS: 3
         run: cargo test --locked --all-features --no-fail-fast
+
+      # Recovery tells a transfer's leftovers by their file IDs, which FAT and exFAT may not keep across a rename.
+      # The recovery and crash tests run once more with their folders on a small virtual disk of each.
+      # Report only, for now: whether the runner can make the disk, and what a file's ID does there, is not known
+      # yet. The outcome is in the run summary. -ReportOnly goes once it is.
+      - name: Recovery and crash tests on exFAT (report only)
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        timeout-minutes: 20
+        run: ./scripts/test-on-filesystem.ps1 -FileSystem exfat -ReportOnly
+
+      - name: Recovery and crash tests on FAT32 (report only)
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        timeout-minutes: 20
+        run: ./scripts/test-on-filesystem.ps1 -FileSystem fat32 -ReportOnly
 
       # A dry run: both crates are packaged from the clean checkout and built from their packaged sources against a
       # temporary local registry. Nothing is published. `npm run pack:crates` is the local form (with --allow-dirty).
