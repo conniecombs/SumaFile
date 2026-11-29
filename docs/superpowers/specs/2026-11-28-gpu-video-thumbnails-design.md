@@ -169,6 +169,12 @@ kept in the disk thumbnail cache.
 second is made without it, and is tried when the first fails at any step; its reason is then `hardware_failed`. If the
 second fails too, the answer is a `decode` failure and the app falls back to Windows' thumbnail.
 
+**A device that keeps failing is rested** (added after the review, `attempt::Trust`). When the attempt with the
+device fails on three videos in a row and each then decodes without it, the next 16 requests skip the device and
+report `hardware_failed`; then it is tried once more. Another failure doubles the rest, up to 256 requests; one
+success forgets all of it. Without this, every thumbnail of a folder whose videos the device cannot decode would pay
+for two attempts. A video that neither attempt can decode does not count against the device.
+
 **Odd decoders.** If a decoder offers none of the pixel formats the video processor takes, the reader's own converter
 is used for that file. That is slower, because every frame stepped over is converted, and it is still correct.
 

@@ -48,14 +48,79 @@ pub fn first_step(hardware: bool, device: Device) -> Step {
     }
 }
 
+/// How attempts with the device have gone lately. A device that fails on
+/// one video after another (a broken driver, a decoder that takes no file
+/// of the folder's kind) is rested: the next videos are decoded without it,
+/// and then it is tried once more. Without this every thumbnail of such a
+/// folder would pay for two attempts.
+///
+/// A failure counts only when the attempt without the device then worked:
+/// a video nothing can decode says nothing about the device.
+#[derive(Debug, Default)]
+pub struct Trust {
+    /// Failures since the last attempt that worked.
+    failures: u32,
+    /// Requests still to be answered without the device.
+    resting: u32,
+    /// How long the last rest was; none yet when zero.
+    last_rest: u32,
+}
+
+impl Trust {
+    /// This many failures in a row rest the device.
+    pub const FAILURES_BEFORE_A_REST: u32 = 3;
+    /// The first rest, in requests.
+    pub const FIRST_REST: u32 = 16;
+    /// Each failure after a rest doubles the next one, up to this.
+    pub const LONGEST_REST: u32 = 256;
+
+    pub const fn new() -> Self {
+        Self {
+            failures: 0,
+            resting: 0,
+            last_rest: 0,
+        }
+    }
+
+    /// Whether this request may try the device. A request told no is one of
+    /// the rest.
+    pub fn may_try(&mut self) -> bool {
+        if self.resting == 0 {
+            return true;
+        }
+        self.resting -= 1;
+        false
+    }
+
+    /// An attempt with the device made a frame.
+    pub fn worked(&mut self) {
+        *self = Self::new();
+    }
+
+    /// An attempt with the device failed, and the one without it worked.
+    pub fn failed(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+        // Videos are decoded several at once: failures that arrive during a
+        // rest began before it, and do not make it longer.
+        if self.failures >= Self::FAILURES_BEFORE_A_REST && self.resting == 0 {
+            self.last_rest = match self.last_rest {
+                0 => Self::FIRST_REST,
+                last => last.saturating_mul(2).min(Self::LONGEST_REST),
+            };
+            self.resting = self.last_rest;
+        }
+    }
+}
+
 /// What the thumbnail an attempt made reports. `step` is the attempt that
-/// made it; `first_step_failed`: an attempt with the device came before and
-/// failed; `frame_on_graphics_card`: the decoded frame arrived as a texture.
+/// made it; `device_failed`: an attempt with the device came before and
+/// failed, or the device is rested after failing on several videos in a
+/// row; `frame_on_graphics_card`: the decoded frame arrived as a texture.
 pub fn report(
     hardware: bool,
     device: Device,
     step: Step,
-    first_step_failed: bool,
+    device_failed: bool,
     frame_on_graphics_card: bool,
 ) -> (Decoder, Option<SoftwareReason>) {
     if step == Step::WithDevice && frame_on_graphics_card {
@@ -65,7 +130,7 @@ pub fn report(
         SoftwareReason::TurnedOff
     } else if device == Device::Missing {
         SoftwareReason::NoDevice
-    } else if first_step_failed {
+    } else if device_failed {
         SoftwareReason::HardwareFailed
     } else {
         SoftwareReason::NoHardwareDecoder
@@ -161,6 +226,109 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn fail(trust: &mut Trust, times: u32) {
+        for _ in 0..times {
+            assert!(trust.may_try());
+            trust.failed();
+        }
+    }
+
+    fn rest(trust: &mut Trust) -> u32 {
+        let mut rested = 0;
+        while !trust.may_try() {
+            rested += 1;
+            assert!(rested <= Trust::LONGEST_REST, "the rest never ends");
+        }
+        rested
+    }
+
+    /// A device whose driver fails on every video would cost every
+    /// thumbnail two attempts.
+    #[test]
+    fn a_device_that_keeps_failing_is_rested_and_then_tried_again() {
+        let mut trust = Trust::new();
+
+        fail(&mut trust, Trust::FAILURES_BEFORE_A_REST);
+
+        assert_eq!(rest(&mut trust), Trust::FIRST_REST);
+        // `rest` ended on the request that may try it again.
+    }
+
+    #[test]
+    fn fewer_failures_in_a_row_do_not_rest_the_device() {
+        let mut trust = Trust::new();
+
+        fail(&mut trust, Trust::FAILURES_BEFORE_A_REST - 1);
+
+        assert!(trust.may_try());
+    }
+
+    #[test]
+    fn a_success_forgets_the_failures() {
+        let mut trust = Trust::new();
+        fail(&mut trust, Trust::FAILURES_BEFORE_A_REST - 1);
+
+        trust.worked();
+        fail(&mut trust, Trust::FAILURES_BEFORE_A_REST - 1);
+
+        assert!(trust.may_try(), "the failures were not in a row");
+    }
+
+    #[test]
+    fn a_failure_after_a_rest_makes_the_next_rest_twice_as_long_up_to_a_limit() {
+        let mut trust = Trust::new();
+        fail(&mut trust, Trust::FAILURES_BEFORE_A_REST);
+        let mut expected = Trust::FIRST_REST;
+
+        for _ in 0..8 {
+            assert_eq!(rest(&mut trust), expected);
+            // The one attempt after the rest fails too.
+            trust.failed();
+            expected = (expected * 2).min(Trust::LONGEST_REST);
+        }
+        assert_eq!(expected, Trust::LONGEST_REST);
+    }
+
+    #[test]
+    fn a_success_after_a_rest_starts_over() {
+        let mut trust = Trust::new();
+        fail(&mut trust, Trust::FAILURES_BEFORE_A_REST);
+        rest(&mut trust);
+        trust.failed();
+        rest(&mut trust);
+
+        trust.worked();
+        fail(&mut trust, Trust::FAILURES_BEFORE_A_REST);
+
+        assert_eq!(rest(&mut trust), Trust::FIRST_REST);
+    }
+
+    /// Several videos are decoded at once, so more attempts than the limit
+    /// can fail before any of them is counted: the rest is not made longer
+    /// by failures that began before it.
+    #[test]
+    fn failures_that_come_in_together_count_as_one_run() {
+        let mut trust = Trust::new();
+        for _ in 0..Trust::FAILURES_BEFORE_A_REST + 2 {
+            assert!(trust.may_try());
+        }
+
+        for _ in 0..Trust::FAILURES_BEFORE_A_REST + 2 {
+            trust.failed();
+        }
+
+        assert_eq!(rest(&mut trust), Trust::FIRST_REST);
+    }
+
+    /// A rested device is why the processor decoded, as a failed attempt is.
+    #[test]
+    fn a_rested_device_reports_that_hardware_failed() {
+        assert_eq!(
+            report(true, Device::Ready, Step::WithoutDevice, true, false),
+            (Decoder::Software, Some(SoftwareReason::HardwareFailed))
+        );
     }
 
     /// Without the device no frame is on the card. Should one claim to be,

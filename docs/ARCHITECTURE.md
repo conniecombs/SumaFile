@@ -480,7 +480,9 @@ The service turns Windows' error boxes off for itself and the programs it starts
 **The request.** `{ id, method: "video_thumbnail", path, size, positionPercent, hardware }` is
 answered with `{ id, ok: true, format: "jpeg", width, height, decoder, reason }` and the JPEG.
 `decoder` is `hardware` or `software`. `reason`, present with `software`, is `turned_off`,
-`no_device`, `no_hardware_decoder` or `hardware_failed`.
+`no_device`, `no_hardware_decoder` or `hardware_failed`. A device that fails on three videos in a
+row is rested for the next 16 requests, and for longer when it fails again (`attempt::Trust`), so
+a folder of videos it cannot decode does not pay for two attempts a thumbnail.
 
 **One thumbnail** (`mf.rs`, Windows only). The file is opened with Media Foundation's source
 reader. The reader is asked for frames in the decoder's own pixel format, with its converters off,

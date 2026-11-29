@@ -42,6 +42,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
   processor was last used. An old AVI, or a format Windows has no hardware
   decoder for, is counted under the processor even on a PC with a good
   graphics card.
+- A graphics card that fails on several videos in a row is left out for the
+  next ones, and tried again later, so a folder of videos it cannot decode is
+  not slowed by a failed attempt for each.
 - Videos on a network drive load their thumbnails one at a time, in a queue
   of their own, so a slow share does not hold up the videos on local drives.
   A thumbnail still queued when its folder is left is not made.
