@@ -899,6 +899,7 @@ public sealed partial class MainWindow
             HasFolderSelection = selected.Any(row => row.IsDir),
             FolderSelectionCount = selected.Count(row => row.IsDir),
             AllSelectedAreFiles = selected.Count > 0 && selected.All(row => !row.IsDir),
+            SelectionInsideArchive = ArchivePaths.IsInsideArchivePath(selected.Count > 0 ? selected[0].Path : null),
             SelectedIsArchive = selected.Count == 1 && !selected[0].IsDir && ArchivePaths.IsArchiveFile(selected[0].Path),
             ArchiveExtractFolderName = selected.Count == 1 ? ArchivePaths.ExtractFolderName(selected[0].Name) : null,
             SelectedExtension = selectedFile?.Extension,
@@ -1055,7 +1056,7 @@ public sealed partial class MainWindow
                 await PromptPackIntoFolderAsync();
                 break;
             case "ctx-unpack":
-                await UnpackSelectedFolderAsync();
+                await UnpackSelectedFoldersAsync();
                 break;
             case "ctx-extract":
             case "ctx-extract-folder":

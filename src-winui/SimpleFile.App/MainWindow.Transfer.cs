@@ -1192,35 +1192,100 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task UnpackSelectedFolderAsync()
+    /// <summary>
+    /// "Unpack folder here" for every selected folder: one action with one Undo step. A question is asked first
+    /// when names collide, and what stayed behind is said in the message bar.
+    /// </summary>
+    private async Task UnpackSelectedFoldersAsync()
     {
         var workspace = _workspace;
-        if (workspace is null || ActiveSelectedRow is not { IsDir: true } row)
+        var rows = ActiveSelectedRows;
+        if (workspace is null || rows.Count == 0 || rows.Any(row => !row.IsDir))
         {
             return;
         }
 
-        var utilityCts = BeginUtilityOperation("UnpackSelectedFolderAsync");
+        // In the pane's order, not the order of the clicks: with "Keep both, numbered" the folder that comes
+        // first keeps the plain name.
+        var files = workspace.ActivePane == PaneId.Secondary ? SecondaryFiles : PrimaryFiles;
+        var folders = rows.OrderBy(row => files.IndexOf(row)).Select(row => row.Path).ToArray();
+        var utilityCts = BeginUtilityOperation("UnpackSelectedFoldersAsync");
         try
         {
-            // Names that are taken are numbered, as they always were here; the question comes with the menu
-            // entry for several folders.
-            await workspace.UnpackFoldersAsync(
-                [row.Path],
-                _ => Task.FromResult<UnpackCollisionAnswer?>(UnpackCollisionAnswer.KeepBothNumbered),
+            // The unpack lists the folders off this thread; the question is shown on it.
+            var outcome = await workspace.UnpackFoldersAsync(
+                folders,
+                collisions => PluginUiDispatch.RunAsync(
+                    DispatcherQueue,
+                    () => AskAboutUnpackCollisionsAsync(folders.Length, collisions)),
                 utilityCts.Token);
+            if (UnpackText.Result(outcome) is { } text && ReferenceEquals(_workspace, workspace))
+            {
+                // A warning when an item could not be moved; what else stayed, the user chose.
+                ShowMessage("Unpack", text, outcome.NotMoved > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Informational);
+            }
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception exception)
         {
-            ShowMessage("Unpack folder", exception.Message, InfoBarSeverity.Error);
+            ShowMessage("Unpack", exception.Message, InfoBarSeverity.Error);
         }
         finally
         {
             FinishUtilityOperation(utilityCts);
         }
+    }
+
+    /// <summary>
+    /// Asks what to do with the items whose names are taken: the folder's name in front, a number, or leaving
+    /// them where they are. Null when the dialog is closed any other way than with Unpack.
+    /// </summary>
+    private async Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions)
+    {
+        var answers = Enum.GetValues<UnpackCollisionAnswer>();
+        var options = new RadioButtons();
+        foreach (var answer in answers)
+        {
+            var option = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            option.Children.Add(new TextBlock { Text = UnpackText.OptionLabel(answer) });
+            var example = UnpackText.OptionExample(answer, collisions);
+            if (example.Length > 0)
+            {
+                option.Children.Add(new TextBlock
+                {
+                    Text = example,
+                    Opacity = 0.7,
+                    MaxWidth = 280,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
+            }
+
+            options.Items.Add(option);
+        }
+
+        // The first answer, the folder's name in front, is the one the question exists for.
+        options.SelectedIndex = 0;
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(new TextBlock { Text = UnpackText.Question(collisions), TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(options);
+        var dialog = new ContentDialog
+        {
+            Title = UnpackText.Title(folders),
+            Content = content,
+            PrimaryButtonText = "Unpack",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot,
+        };
+        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary)
+        {
+            return null;
+        }
+
+        var chosen = options.SelectedIndex;
+        return chosen >= 0 && chosen < answers.Length ? answers[chosen] : null;
     }
 
     private async Task ExtractSelectedArchiveAsync(string mode)

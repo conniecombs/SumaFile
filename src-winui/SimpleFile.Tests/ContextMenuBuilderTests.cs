@@ -74,8 +74,9 @@ public class ContextMenuBuilderTests
         Assert.True(Assert.Single(Flatten(multi), entry => entry.Id == "ctx-compare").Disabled);
         Assert.True(Assert.Single(Flatten(multi), entry => entry.Id == "ctx-copy-to-pane").Disabled);
 
-        var folder = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 2, FolderSelectionCount = 2 });
-        Assert.True(Assert.Single(Flatten(folder), entry => entry.Id == "ctx-unpack").Disabled);
+        // A file among the selected items: there is nothing to unpack in a file.
+        var mixed = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 2, FolderSelectionCount = 1, HasFolderSelection = true });
+        Assert.True(Assert.Single(Flatten(mixed), entry => entry.Id == "ctx-unpack").Disabled);
 
         var visible = ContextMenuBuilder.VisibleEntries(
         [
@@ -609,6 +610,41 @@ public class ContextMenuBuilderTests
 
         Assert.Contains(overflowed, entry => entry.Id == "overflow-copy-to-pane" && entry.Label == @"Copy to right pane: D:\Sorted");
         Assert.Contains(overflowed, entry => entry.Id == "overflow-move-to-pane" && entry.Label == @"Move to right pane: D:\Sorted");
+    }
+
+    /// <summary>
+    /// "Unpack folder here" is offered when every selected item is a folder, and says how many it unpacks.
+    /// Inside an archive only one folder can be unpacked at a time.
+    /// </summary>
+    [Theory]
+    [InlineData(1, false, false, "Unpack folder here")]
+    [InlineData(2, false, false, "Unpack 2 folders here")]
+    [InlineData(12, false, false, "Unpack 12 folders here")]
+    [InlineData(1, true, false, "Unpack folder here")]
+    [InlineData(2, true, true, "Unpack 2 folders here")]
+    public void Unpack_IsOfferedForAnyNumberOfFolders(int folders, bool insideArchive, bool disabled, string label)
+    {
+        var menu = ContextMenuBuilder.Build(new ContextMenuRequest
+        {
+            SelectionCount = folders,
+            FolderSelectionCount = folders,
+            HasFolderSelection = true,
+            SelectedIsDirectory = folders == 1,
+            SelectionInsideArchive = insideArchive,
+        });
+
+        var unpack = Assert.Single(Flatten(menu), entry => entry.Id == "ctx-unpack");
+        Assert.Equal(disabled, unpack.Disabled);
+        Assert.Equal(label, unpack.Label);
+    }
+
+    /// <summary>With nothing selected the menu is the one of the empty part of a pane, which has no such entry.</summary>
+    [Fact]
+    public void Unpack_IsNotOfferedWithNothingSelected()
+    {
+        var menu = ContextMenuBuilder.Build(new ContextMenuRequest());
+
+        Assert.DoesNotContain(Flatten(menu), entry => entry.Id == "ctx-unpack" && !entry.Disabled);
     }
 
     private static IReadOnlyList<ContextMenuEntry> Flatten(IReadOnlyList<ContextMenuEntry> entries)

@@ -36,6 +36,9 @@ public sealed class ContextMenuRequest
     public bool HasFolderSelection { get; init; }
     public int FolderSelectionCount { get; init; }
     public bool AllSelectedAreFiles { get; init; }
+
+    /// <summary>The selected items are inside an archive, where only one folder can be unpacked at a time.</summary>
+    public bool SelectionInsideArchive { get; init; }
     public bool SelectedIsArchive { get; init; }
     public string? ArchiveExtractFolderName { get; init; }
     public string? SelectedExtension { get; init; }
@@ -63,7 +66,10 @@ public static class ContextMenuBuilder
         var hasOtherPane = request.DualPaneEnabled && request.OtherPaneHasPath;
         var canCompare = request.SelectionCount == 2 && request.AllSelectedAreFiles;
         var canCompareFolders = request.FolderSelectionCount > 1;
-        var canUnpack = request.SelectionCount == 1 && request.SelectedIsDirectory;
+        // Every selected item is a folder. Inside an archive, one folder at a time.
+        var canUnpack = request.SelectionCount >= 1
+            && request.FolderSelectionCount == request.SelectionCount
+            && (request.SelectionCount == 1 || !request.SelectionInsideArchive);
         var extractFolder = string.IsNullOrEmpty(request.ArchiveExtractFolderName)
             ? "Extract to folder"
             : $"Extract to {request.ArchiveExtractFolderName}/";
@@ -488,7 +494,7 @@ public static class ContextMenuBuilder
             Children =
             [
                 Item("ctx-pack", "Pack into folder...", request.SelectionCount == 0, showIcon: false),
-                Item("ctx-unpack", "Unpack folder here", !canUnpack, showIcon: false),
+                Item("ctx-unpack", UnpackText.MenuLabel(Math.Max(1, request.FolderSelectionCount)), !canUnpack, showIcon: false),
                 Item("ctx-compress", "Create archive...", request.SelectionCount == 0, showIcon: false),
                 Divider(),
                 Item("ctx-extract-folder", extractFolder, showIcon: false, hidden: !request.SelectedIsArchive),
