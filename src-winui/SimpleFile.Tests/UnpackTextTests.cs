@@ -46,6 +46,23 @@ public class UnpackTextTests
     }
 
     [Fact]
+    public void TheQuestionSaysHowManyOfTheItemsAreHidden()
+    {
+        Assert.Equal(
+            "12 items have names that are already taken (3 of them hidden), for example cover.jpg (in Album 1 and Album 2).",
+            UnpackText.Question(new UnpackCollisions(12, "cover.jpg", ["Album 1", "Album 2"], 3)));
+        Assert.Equal(
+            "2 items have names that are already taken (both hidden), for example desktop.ini (hidden, in Album 1 and Album 2).",
+            UnpackText.Question(new UnpackCollisions(2, "desktop.ini", ["Album 1", "Album 2"], 2, true)));
+        Assert.Equal(
+            "5 items have names that are already taken (all hidden), for example desktop.ini (hidden, in Album 1, Album 2 and Album 3).",
+            UnpackText.Question(new UnpackCollisions(5, "desktop.ini", ["Album 1", "Album 2", "Album 3"], 5, true)));
+        Assert.Equal(
+            "1 hidden item has a name that is already taken: desktop.ini (in Album 1).",
+            UnpackText.Question(new UnpackCollisions(1, "desktop.ini", ["Album 1"], 1, true)));
+    }
+
+    [Fact]
     public void TheThreeAnswers()
     {
         Assert.Equal("Put the folder's name in front", UnpackText.OptionLabel(UnpackCollisionAnswer.FolderNameInFront));
@@ -148,6 +165,22 @@ public class UnpackTextTests
         Assert.Equal(
             "5 items were unpacked. 1 of 6 folders could not be removed: Album 1.",
             UnpackText.Result(new UnpackOutcome(6, Albums(1), 5, 0, 0, false)));
+    }
+
+    /// <summary>Why an item could not be moved is said, with its name: the service's own words.</summary>
+    [Fact]
+    public void TheReasonAnItemCouldNotBeMovedIsSaid()
+    {
+        Assert.Equal(
+            "2 items were unpacked. stuck.mp3 could not be moved: in use. 1 of 2 folders is still there: Album 1.",
+            UnpackText.Result(new UnpackOutcome(2, Albums(1), 2, 0, 1, false, "stuck.mp3", "in use")));
+        Assert.Equal(
+            "1 item was unpacked. 2 items could not be moved, among them stuck.mp3: in use. 1 of 2 folders is still there: Album 1.",
+            UnpackText.Result(new UnpackOutcome(2, Albums(1), 1, 0, 2, false, "stuck.mp3", "in use.")));
+        // The file service stopped answering: no item is to blame.
+        Assert.Equal(
+            "3 items could not be moved: the file service stopped. The folder is still there.",
+            UnpackText.Result(new UnpackOutcome(1, Albums(1), 0, 0, 3, false, null, "the file service stopped")));
     }
 
     [Fact]

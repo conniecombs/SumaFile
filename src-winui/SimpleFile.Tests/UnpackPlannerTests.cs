@@ -194,6 +194,47 @@ public class UnpackPlannerTests
         Assert.Equal([new UnpackMove(In("Album", "Album"), Up(becomes)), M("Album", "x.txt", "x.txt")], plan.Moves);
     }
 
+    /// <summary>
+    /// Album folders often hold hidden files of the same name (desktop.ini, Folder.jpg). They collide like any
+    /// other, and are counted apart; the example is one the user can see, when there is one.
+    /// </summary>
+    [Fact]
+    public void AVisibleNameIsTheExampleBeforeAHiddenOne()
+    {
+        var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "desktop.ini" };
+        UnpackFolderListing[] folders =
+        [
+            new(Parent + @"\Album 1", ["desktop.ini", "cover.jpg"], hidden),
+            new(Parent + @"\Album 2", ["desktop.ini", "cover.jpg"], hidden),
+        ];
+
+        var found = UnpackPlanner.Collisions(folders, Beside)!;
+
+        Assert.Equal(4, found.ItemCount);
+        Assert.Equal(2, found.HiddenCount);
+        Assert.Equal("cover.jpg", found.ExampleName);
+        Assert.False(found.ExampleHidden);
+    }
+
+    [Fact]
+    public void WhenOnlyHiddenNamesCollideTheExampleSaysSo()
+    {
+        var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "desktop.ini" };
+        UnpackFolderListing[] folders =
+        [
+            new(Parent + @"\Album 1", ["desktop.ini", "a.mp3"], hidden),
+            new(Parent + @"\Album 2", ["desktop.ini", "b.mp3"], hidden),
+        ];
+
+        var found = UnpackPlanner.Collisions(folders, Beside)!;
+
+        Assert.Equal(2, found.ItemCount);
+        Assert.Equal(2, found.HiddenCount);
+        Assert.Equal("desktop.ini", found.ExampleName);
+        Assert.True(found.ExampleHidden);
+        Assert.Equal(["Album 1", "Album 2"], found.ExampleFolders);
+    }
+
     [Fact]
     public void AnEmptyFolderHasNothingToMove()
     {

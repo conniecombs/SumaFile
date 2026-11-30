@@ -9,13 +9,17 @@ namespace SimpleFile.Core;
 /// <param name="LeftForNames">Items that were not moved because their names are taken.</param>
 /// <param name="NotMoved">Items that should have moved and could not.</param>
 /// <param name="Cancelled">The question was cancelled, or the move was stopped.</param>
+/// <param name="NotMovedName">The name of one item that could not be moved; null when none is to blame.</param>
+/// <param name="NotMovedReason">Why it could not, in the file service's words.</param>
 public sealed record UnpackOutcome(
     int Folders,
     IReadOnlyList<string> Remaining,
     int Moved,
     int LeftForNames,
     int NotMoved,
-    bool Cancelled);
+    bool Cancelled,
+    string? NotMovedName = null,
+    string? NotMovedReason = null);
 
 /// <summary>
 /// What "Unpack folder here" says: in the menu, in the question about names that are taken, and in the message
@@ -47,10 +51,28 @@ public static class UnpackText
             3 => $"{holders[0]}, {holders[1]} and {holders[2]}",
             _ => $"{holders[0]}, {holders[1]} and {holders.Count - 2} more folders",
         };
-        var example = where.Length == 0 ? collisions.ExampleName : $"{collisions.ExampleName} (in {where})";
-        return collisions.ItemCount == 1
-            ? $"1 item has a name that is already taken: {example}."
-            : $"{collisions.ItemCount} items have names that are already taken, for example {example}.";
+        if (collisions.ItemCount == 1)
+        {
+            var only = where.Length == 0 ? collisions.ExampleName : $"{collisions.ExampleName} (in {where})";
+            return collisions.HiddenCount == 1
+                ? $"1 hidden item has a name that is already taken: {only}."
+                : $"1 item has a name that is already taken: {only}.";
+        }
+
+        var hidden = collisions.HiddenCount switch
+        {
+            0 => "",
+            _ when collisions.HiddenCount == collisions.ItemCount => collisions.ItemCount == 2 ? " (both hidden)" : " (all hidden)",
+            _ => $" ({collisions.HiddenCount} of them hidden)",
+        };
+        var inside = (collisions.ExampleHidden, where.Length) switch
+        {
+            (true, 0) => " (hidden)",
+            (true, _) => $" (hidden, in {where})",
+            (false, 0) => "",
+            (false, _) => $" (in {where})",
+        };
+        return $"{collisions.ItemCount} items have names that are already taken{hidden}, for example {collisions.ExampleName}{inside}.";
     }
 
     /// <summary>The words of an answer.</summary>
@@ -110,7 +132,7 @@ public static class UnpackText
 
         if (outcome.NotMoved > 0)
         {
-            sentences.Add(outcome.NotMoved == 1 ? "1 item could not be moved." : $"{outcome.NotMoved} items could not be moved.");
+            sentences.Add(NotMoved(outcome));
         }
 
         if (outcome.Cancelled)
@@ -127,6 +149,21 @@ public static class UnpackText
         }
 
         return string.Join(" ", sentences);
+    }
+
+    /// <summary>How many items could not be moved, and why one of them could not, in the file service's words.</summary>
+    private static string NotMoved(UnpackOutcome outcome)
+    {
+        var reason = outcome.NotMovedReason?.Trim().TrimEnd('.');
+        var count = outcome.NotMoved == 1 ? "1 item could not be moved" : $"{outcome.NotMoved} items could not be moved";
+        return (outcome.NotMovedName, string.IsNullOrEmpty(reason)) switch
+        {
+            (_, true) => count + ".",
+            // No item is to blame: the move as a whole failed.
+            (null, false) => $"{count}: {reason}.",
+            ({ } name, false) when outcome.NotMoved == 1 => $"{name} could not be moved: {reason}.",
+            ({ } name, false) => $"{count}, among them {name}: {reason}.",
+        };
     }
 
     /// <summary>

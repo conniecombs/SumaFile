@@ -166,6 +166,8 @@ public sealed class UnpackFoldersTests : IDisposable
         var outcome = await workspace.UnpackFoldersAsync(folders, NotAsked);
 
         Assert.Equal(new UnpackOutcome(2, [folders[0]], 2, 0, 1, false), outcome, SameOutcome);
+        Assert.Equal("stuck.mp3", outcome.NotMovedName);
+        Assert.Equal("in use", outcome.NotMovedReason);
         Assert.Equal(["Album 1", "a.mp3", "b.mp3"], Names(_root));
         Assert.Equal(["stuck.mp3"], Names(folders[0]));
         Assert.Equal(0, service.Deletes);
@@ -174,6 +176,72 @@ public sealed class UnpackFoldersTests : IDisposable
 
         Assert.Equal(["a.mp3", "stuck.mp3"], Names(folders[0]));
         Assert.Equal(["b.mp3"], Names(folders[1]));
+    }
+
+    /// <summary>
+    /// The file service can stop answering in the middle of a move (it crashed, its pipe broke): then it says
+    /// nothing of what moved. What did move is found on disk and is in the Undo step all the same.
+    /// </summary>
+    [Fact]
+    public async Task WhenTheServiceStopsAnsweringWhatMovedIsStillOneUndo()
+    {
+        var folders = new[] { Folder("Album 1", "a.mp3", "b.mp3"), Folder("Album 2", "c.mp3") };
+        var service = RealService();
+        service.BreakAfter = 1;
+        var workspace = await WorkspaceAsync(service);
+
+        var outcome = await workspace.UnpackFoldersAsync(folders, NotAsked);
+
+        Assert.Equal(new UnpackOutcome(2, [.. folders], 1, 0, 2, false), outcome, SameOutcome);
+        Assert.Equal("the file service stopped", outcome.NotMovedReason);
+        Assert.Null(outcome.NotMovedName);
+        Assert.Equal(["Album 1", "Album 2", "a.mp3"], Names(_root));
+
+        await workspace.Undo.UndoAsync();
+
+        Assert.Equal(["Album 1", "Album 2"], Names(_root));
+        Assert.Equal(["a.mp3", "b.mp3"], Names(folders[0]));
+    }
+
+    /// <summary>
+    /// Undo is run from the window's thread. Asking the file system about each item there would hold the
+    /// window up on a slow share, so it is asked elsewhere.
+    /// </summary>
+    [Fact]
+    public async Task UndoAsksTheFileSystemOffTheCallersThread()
+    {
+        var folders = new[] { Folder("Album 1", "a.mp3"), Folder("Album 2", "b.mp3") };
+        var window = new SynchronizationContext();
+        var recording = false;
+        var seen = new List<SynchronizationContext?>();
+        var undo = new UndoStack
+        {
+            Existence = path =>
+            {
+                if (recording) lock (seen) seen.Add(SynchronizationContext.Current);
+                return NativePath.Existence(path);
+            },
+        };
+        var workspace = await WorkspaceAsync(RealService(), undo);
+        await workspace.UnpackFoldersAsync(folders, NotAsked);
+        recording = true;
+        var before = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(window);
+        Task undoing;
+        try
+        {
+            undoing = workspace.Undo.UndoAsync();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(before);
+        }
+
+        await undoing;
+
+        Assert.NotEmpty(seen);
+        Assert.DoesNotContain(window, seen);
+        Assert.Equal(["Album 1", "Album 2"], Names(_root));
     }
 
     [Fact]
@@ -583,6 +651,12 @@ public sealed class UnpackFoldersTests : IDisposable
             var failed = new List<TransferFailure>();
             foreach (var item in items)
             {
+                if (service.BreakAfter is { } broken && committed.Count == broken)
+                {
+                    service.BreakAfter = null;
+                    throw new IOException("the file service stopped");
+                }
+
                 if (service.StopAfter is { } stop && committed.Count == stop)
                 {
                     service.StopAfter = null;
@@ -638,5 +712,8 @@ public sealed class UnpackFoldersTests : IDisposable
 
         /// <summary>The next move is stopped after this many items.</summary>
         public int? StopAfter { get; set; }
+
+        /// <summary>The next move stops answering after this many items, with nothing said of what moved.</summary>
+        public int? BreakAfter { get; set; }
     }
 }

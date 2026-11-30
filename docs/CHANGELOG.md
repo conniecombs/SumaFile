@@ -117,10 +117,13 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   what to do with them: put the folder's name in front (`Album 3 -
   cover.jpg`), keep both with a number (`cover (1).jpg`), or leave those
   items in their folders. A single folder is asked as well; until now a taken
-  name was numbered without a word.
+  name was numbered without a word. The question says how many of those items
+  are hidden (album folders often hold a hidden `desktop.ini` or `Folder.jpg`)
+  and gives one the pane shows as its example when there is one.
 - After an unpack that left something where it was, the message bar says how
-  many items were unpacked, how many stayed and why, and which folders are
-  still there. An unpack in which one item could not be moved, or that was
+  many items were unpacked, how many stayed and why (for an item that could
+  not be moved, in the file service's own words), and which folders are still
+  there. An unpack in which one item could not be moved, or that was
   stopped, used to leave the items that had moved with no Undo step.
 - An unpack never replaces or merges into what is beside the folders: an item
   whose name was taken by the time it moved stays in its folder and is

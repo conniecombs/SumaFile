@@ -27,7 +27,11 @@ public class UnpackFoldersShapeTests
     {
         var commands = Read("MainWindow.Commands.cs");
 
-        Assert.Contains("SelectionInsideArchive = ArchivePaths.IsInsideArchivePath(", commands);
+        // Asked only when it matters, several folders: it looks at the disk, and the menu is built on the
+        // window's thread.
+        Assert.Contains(
+            "SelectionInsideArchive = selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(",
+            commands);
     }
 
     /// <summary>Search results can hold folders of different places: the menu is told, and does not offer it.</summary>
@@ -47,8 +51,10 @@ public class UnpackFoldersShapeTests
         // Nothing is unpacked when a file is among the selected items.
         Assert.Contains("rows.Any(row => !row.IsDir)", unpack);
         // "Keep both, numbered" gives the plain name to the folder that comes first in the pane, not to the one
-        // that was clicked first.
-        Assert.Contains(".OrderBy(row => files.IndexOf(row))", unpack);
+        // that was clicked first. The pane's rows are walked once: an IndexOf for each selected row is a walk
+        // of a large folder for each of them.
+        Assert.Contains("ReferenceEqualityComparer.Instance", unpack);
+        Assert.DoesNotContain("IndexOf(", unpack);
         Assert.Contains("await workspace.UnpackFoldersAsync(", unpack);
         Assert.Contains("AskAboutUnpackCollisionsAsync", unpack);
     }
@@ -67,9 +73,13 @@ public class UnpackFoldersShapeTests
     [Fact]
     public void TheQuestionIsADialogWithTheThreeAnswers()
     {
-        var ask = Method(
-            Read("MainWindow.Transfer.cs"),
-            "private async Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions)");
+        var transfer = Read("MainWindow.Transfer.cs");
+        var ask = Method(transfer, "private async Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions)")
+            + Method(transfer, "private (ContentDialog Dialog, RadioButtons Answers) BuildUnpackQuestion(int folders, UnpackCollisions collisions)")
+            + Method(transfer, "private static UnpackCollisionAnswer? UnpackAnswerOf(RadioButtons answers)");
+        // The UI smoke asks through the same method, and so shows the same dialog.
+        Assert.Contains("AskAboutUnpackCollisionsAsync(", Read("MainWindow.UiSmoke.UnpackFolders.cs"));
+        Assert.Contains("var (dialog, answers) = BuildUnpackQuestion(folders, collisions);", ask);
 
         Assert.Contains("Title = UnpackText.Title(folders)", ask);
         Assert.Contains("UnpackText.Question(collisions)", ask);
@@ -87,5 +97,6 @@ public class UnpackFoldersShapeTests
         Assert.Contains("PrimaryButtonText = \"Unpack\"", ask);
         Assert.Contains("CloseButtonText = \"Cancel\"", ask);
         Assert.Contains("await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary", ask);
+        Assert.Contains("return UnpackAnswerOf(answers);", ask);
     }
 }

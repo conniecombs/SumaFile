@@ -165,6 +165,13 @@ section differs from the text above, this section is right.
 - **A folder that is a link** (a junction, a symbolic link) is removed only when the folder it points to is
   empty (`EmptyFolder.Remove`), for every caller: removing a link does not need the folder to be empty.
 - **Folders in different places** (search results) are not offered, and are refused with a message if asked.
+- **Hidden items** (the Hidden or System attribute) collide and move like the others; the question says how
+  many of the colliding items are hidden, and gives a visible one as its example when there is one.
+- **When the file service stops answering** in the middle of a move, what moved is found on disk (at its new
+  place and no longer at its old one) and is in the Undo step; the message gives the service's words. The
+  checks Undo and Redo make of each item run off the window's thread.
+- **The UI smoke** (`unpack-folders`) shows the window's own question, checks its answers and their names for a
+  screen reader, presses Unpack, and unpacks, undoes and redoes two folders through the real file service.
 - **Inside an archive** nothing is on disk and the move of exact pairs does not apply: one folder is unpacked as
   before, without the question, and the menu does not offer several.
 - **The window** passes the folders in the pane's order, shows the question on its own thread, and says in the

@@ -43,7 +43,7 @@ rendering performance measurement.
 
 The plugin switches select one of three modes. Every mode runs the common
 scenarios: `large-folder` and `navigate-during-loading` for each folder size,
-`interrupted-transfer`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
+`interrupted-transfer`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`
@@ -185,6 +185,13 @@ run folder by hand.
   the partial file and the list are gone, and the folder's other file is
   untouched. It runs before any scenario that transfers files, because the
   service does this once in its life.
+- Two folders that both hold `cover.txt` are unpacked through the window's own
+  question and the real file service (the `unpack-folders` scenario): the
+  question opens with three answers, the first selected, each with its name
+  for a screen reader; pressing Unpack gives `Album 1 - cover.txt` and
+  `Album 2 - cover.txt` beside the other file, and the folders go. Undo puts
+  every file back into its folder under its own name, and Redo unpacks again.
+  The run captures `unpack-question.png`.
 - The conflict dialog's cards show a thumbnail for a picture and none for a
   text file, and "Make the sidebar wider" and "narrower" move the sidebar by
   one step.

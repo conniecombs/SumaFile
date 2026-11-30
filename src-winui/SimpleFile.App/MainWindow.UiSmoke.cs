@@ -137,6 +137,10 @@ public sealed partial class MainWindow
             await CheckpointAsync("interrupted-transfer");
             await SmokeInterruptedTransferAsync(workspace, root, results);
 
+            // Several folders unpacked as one step, through the window's question and the file service.
+            await CheckpointAsync("unpack-folders");
+            await SmokeUnpackFoldersAsync(workspace, root, results);
+
             await CheckpointAsync("typing-and-columns");
             await SmokeTypingAndColumnsAsync(results, root);
 

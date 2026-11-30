@@ -1209,7 +1209,17 @@ public sealed partial class MainWindow
         // In the pane's order, not the order of the clicks: with "Keep both, numbered" the folder that comes
         // first keeps the plain name.
         var files = workspace.ActivePane == PaneId.Secondary ? SecondaryFiles : PrimaryFiles;
-        var folders = rows.OrderBy(row => files.IndexOf(row)).Select(row => row.Path).ToArray();
+        var selected = rows.ToHashSet(ReferenceEqualityComparer.Instance);
+        var place = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
+        for (var index = 0; index < files.Count && place.Count < selected.Count; index++)
+        {
+            if (selected.Contains(files[index]))
+            {
+                place[files[index]] = index;
+            }
+        }
+
+        var folders = rows.OrderBy(row => place.GetValueOrDefault(row, int.MaxValue)).Select(row => row.Path).ToArray();
         var utilityCts = BeginUtilityOperation("UnpackSelectedFoldersAsync");
         try
         {
@@ -1245,14 +1255,26 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions)
     {
-        var answers = Enum.GetValues<UnpackCollisionAnswer>();
+        var (dialog, answers) = BuildUnpackQuestion(folders, collisions);
+        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary)
+        {
+            return null;
+        }
+
+        return UnpackAnswerOf(answers);
+    }
+
+    /// <summary>The question, with the three answers and the first of them selected. The UI smoke shows it too.</summary>
+    private (ContentDialog Dialog, RadioButtons Answers) BuildUnpackQuestion(int folders, UnpackCollisions collisions)
+    {
         var options = new RadioButtons();
         // The group is read with the question, and each answer with its words and its example: a radio button
         // whose content is a panel has no name of its own for a screen reader.
         AutomationProperties.SetName(options, UnpackText.Question(collisions));
-        foreach (var answer in answers)
+        foreach (var answer in Enum.GetValues<UnpackCollisionAnswer>())
         {
-            var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            // The example goes below the words, so a long name is cut at the dialog's edge, not pushed past it.
+            var label = new StackPanel { Orientation = Orientation.Vertical, Spacing = 2 };
             label.Children.Add(new TextBlock { Text = UnpackText.OptionLabel(answer) });
             var example = UnpackText.OptionExample(answer, collisions);
             if (example.Length > 0)
@@ -1261,7 +1283,7 @@ public sealed partial class MainWindow
                 {
                     Text = example,
                     Opacity = 0.7,
-                    MaxWidth = 280,
+                    TextWrapping = TextWrapping.NoWrap,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                 });
             }
@@ -1286,13 +1308,15 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = Content.XamlRoot,
         };
-        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary)
-        {
-            return null;
-        }
+        return (dialog, options);
+    }
 
-        var chosen = options.SelectedIndex;
-        return chosen >= 0 && chosen < answers.Length ? answers[chosen] : null;
+    /// <summary>The answer that is selected, in the order the answers are shown.</summary>
+    private static UnpackCollisionAnswer? UnpackAnswerOf(RadioButtons answers)
+    {
+        var all = Enum.GetValues<UnpackCollisionAnswer>();
+        var chosen = answers.SelectedIndex;
+        return chosen >= 0 && chosen < all.Length ? all[chosen] : null;
     }
 
     private async Task ExtractSelectedArchiveAsync(string mode)

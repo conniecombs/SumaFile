@@ -899,7 +899,8 @@ public sealed partial class MainWindow
             HasFolderSelection = selected.Any(row => row.IsDir),
             FolderSelectionCount = selected.Count(row => row.IsDir),
             AllSelectedAreFiles = selected.Count > 0 && selected.All(row => !row.IsDir),
-            SelectionInsideArchive = ArchivePaths.IsInsideArchivePath(selected.Count > 0 ? selected[0].Path : null),
+            // Only several folders are refused inside an archive, and the check looks at the disk: asked then only.
+            SelectionInsideArchive = selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(selected[0].Path),
             // Search results can hold items of different folders.
             SelectionInSeveralFolders = selected
                 .Select(row => PathRules.GetParentPath(row.Path) ?? "")

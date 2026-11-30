@@ -659,7 +659,7 @@ public class ContextMenuBuilderTests
     {
         var menu = ContextMenuBuilder.Build(new ContextMenuRequest());
 
-        Assert.DoesNotContain(Flatten(menu), entry => entry.Id == "ctx-unpack" && !entry.Disabled);
+        Assert.DoesNotContain(Flatten(menu), entry => entry.Id == "ctx-unpack");
     }
 
     private static IReadOnlyList<ContextMenuEntry> Flatten(IReadOnlyList<ContextMenuEntry> entries)

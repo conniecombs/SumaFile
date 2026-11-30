@@ -281,7 +281,11 @@ internal sealed class WorkspaceFileOpsController
         foreach (var folder in folders)
         {
             var inside = await workspace.Backend.ListDirectoryAsync(folder, cancellationToken: cancellationToken).ConfigureAwait(false);
-            listings.Add(new UnpackFolderListing(folder, [.. inside.Entries.Select(entry => PathRules.Basename(entry.Path))]));
+            listings.Add(new UnpackFolderListing(
+                folder,
+                [.. inside.Entries.Select(entry => PathRules.Basename(entry.Path))],
+                inside.Entries.Where(entry => entry.IsHidden).Select(entry => PathRules.Basename(entry.Path))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase)));
         }
 
         var beside = await workspace.Backend.ListDirectoryAsync(parent, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -303,7 +307,8 @@ internal sealed class WorkspaceFileOpsController
 
         var plan = UnpackPlanner.Plan(parent, listings, namesBeside, answer);
         var planned = plan.Moves.Select(move => new UnpackedItem(move.Source, move.Destination)).ToArray();
-        var first = await MoveExactlyAsync(ops, planned, out_: true, parent, cancellationToken).ConfigureAwait(false);
+        var existence = workspace.Undo.Existence;
+        var first = await MoveExactlyAsync(ops, planned, out_: true, parent, existence, cancellationToken).ConfigureAwait(false);
 
         // A folder goes only when nothing is left in it: an item that stayed, for whatever reason, keeps it.
         var removed = new List<string>();
@@ -323,7 +328,9 @@ internal sealed class WorkspaceFileOpsController
             plan.Left.Count,
             // Stopped is not failed: what a cancelled move never reached is not counted as refused.
             first.Cancelled ? first.Failed.Count : planned.Length - whole,
-            first.Cancelled);
+            first.Cancelled,
+            first.FailedName,
+            first.FailedReason);
 
         // The step holds each item that moved, even in part, and keeps, item by item, which side it is on. An Undo
         // or a Redo is all or nothing: when one item fails, what moved in that run is moved back, so the step
@@ -331,18 +338,22 @@ internal sealed class WorkspaceFileOpsController
         var recorded = planned.Where(item => item.Out).ToArray();
         if (recorded.Length > 0 || removed.Count > 0)
         {
-            var existence = workspace.Undo.Existence;
             UndoEntry? entry = null;
             entry = new UndoEntry
             {
                 Description = UnpackText.Title(folders.Count),
                 Undo = async ct =>
                 {
+                    // Undo is run from the window's thread: the file system is asked elsewhere, as a slow share
+                    // would hold the window up.
+                    var (missing, gone) = await Task.Run(() => (
+                        removed.Where(folder => existence(folder) == PathExistence.Missing).ToArray(),
+                        MarkGone(recorded.Where(item => item.Out), item => item.Destination, existence))).ConfigureAwait(false);
                     var created = new List<string>();
                     foreach (var folder in removed.ToArray())
                     {
                         // A folder of that name that is there again is used as it is.
-                        if (existence(folder) == PathExistence.Missing)
+                        if (missing.Contains(folder))
                         {
                             await ops.CreateFolderAsync(parent, PathRules.Basename(folder), ct).ConfigureAwait(false);
                             created.Add(folder);
@@ -351,12 +362,11 @@ internal sealed class WorkspaceFileOpsController
                         removed.Remove(folder);
                     }
 
-                    var gone = MarkGone(recorded.Where(item => item.Out), item => item.Destination, existence);
                     var moving = recorded.Where(item => item.Out && !item.Gone).ToArray();
-                    var back = await MoveExactlyAsync(ops, moving, out_: false, parent, ct).ConfigureAwait(false);
+                    var back = await MoveExactlyAsync(ops, moving, out_: false, parent, existence, ct).ConfigureAwait(false);
                     if (back.Failure is not null)
                     {
-                        await MoveExactlyAsync(ops, moving.Where(item => !item.Out), out_: true, parent, CancellationToken.None).ConfigureAwait(false);
+                        await RollBackAsync(ops, moving.Where(item => !item.Out), out_: true, parent, existence).ConfigureAwait(false);
                         foreach (var folder in created)
                         {
                             if (await RemoveFolderIfEmptyAsync(workspace, ops, folder, CancellationToken.None).ConfigureAwait(false))
@@ -377,12 +387,12 @@ internal sealed class WorkspaceFileOpsController
                 },
                 Redo = async ct =>
                 {
-                    var gone = MarkGone(recorded.Where(item => !item.Out), item => item.Source, existence);
+                    var gone = await Task.Run(() => MarkGone(recorded.Where(item => !item.Out), item => item.Source, existence)).ConfigureAwait(false);
                     var moving = recorded.Where(item => !item.Out && !item.Gone).ToArray();
-                    var again = await MoveExactlyAsync(ops, moving, out_: true, parent, ct).ConfigureAwait(false);
+                    var again = await MoveExactlyAsync(ops, moving, out_: true, parent, existence, ct).ConfigureAwait(false);
                     if (again.Failure is not null)
                     {
-                        await MoveExactlyAsync(ops, moving.Where(item => item.Out), out_: false, parent, CancellationToken.None).ConfigureAwait(false);
+                        await RollBackAsync(ops, moving.Where(item => item.Out), out_: false, parent, existence).ConfigureAwait(false);
                         again.ThrowIfIncomplete();
                     }
 
@@ -406,7 +416,17 @@ internal sealed class WorkspaceFileOpsController
             workspace.Undo.Push(entry);
         }
 
-        await workspace.RefreshAffectedPanesAsync([parent, .. folders], CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            await workspace.RefreshAffectedPanesAsync([parent, .. folders], CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // The unpack is done and in the Undo history; a pane that could not be refreshed is refreshed by the
+            // watcher, and must not hide what the unpack did.
+            System.Diagnostics.Debug.WriteLine($"Unpack: refresh after the move: {exception.Message}");
+        }
+
         return outcome;
     }
 
@@ -448,7 +468,12 @@ internal sealed class WorkspaceFileOpsController
     }
 
     /// <summary>What a move of exact pairs did: the sources it refused, whether it was stopped, and why it is incomplete.</summary>
-    private sealed record ExactMove(IReadOnlySet<string> Failed, bool Cancelled, Exception? Failure)
+    private sealed record ExactMove(
+        IReadOnlySet<string> Failed,
+        bool Cancelled,
+        Exception? Failure,
+        string? FailedName = null,
+        string? FailedReason = null)
     {
         /// <summary>Throws what made the move incomplete, for Undo and Redo, which report it and keep their step.</summary>
         public void ThrowIfIncomplete()
@@ -472,6 +497,7 @@ internal sealed class WorkspaceFileOpsController
         IEnumerable<UnpackedItem> items,
         bool out_,
         string folder,
+        Func<string, PathExistence> existence,
         CancellationToken cancellationToken)
     {
         var moving = items.Where(item => !item.Gone).ToArray();
@@ -504,6 +530,21 @@ internal sealed class WorkspaceFileOpsController
         {
             (committed, cancelled, failure) = (exception.Committed, true, exception);
         }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // The service stopped answering (it crashed, its pipe broke) and said nothing of what moved: what did
+            // is found on disk, where it is at its new place and no longer at its old one.
+            foreach (var item in moving)
+            {
+                var (to, from) = out_ ? (item.Destination, item.Source) : (item.Source, item.Destination);
+                if (existence(to) == PathExistence.Exists && existence(from) == PathExistence.Missing)
+                {
+                    item.Out = out_;
+                }
+            }
+
+            return new ExactMove(new HashSet<string>(), false, exception, null, exception.Message);
+        }
 
         var moved = committed.Select(result => result.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var item in moving)
@@ -515,7 +556,31 @@ internal sealed class WorkspaceFileOpsController
         }
 
         var refused = failed.Select(item => item.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return new ExactMove(refused, cancelled, failure);
+        return failed.Length == 0
+            ? new ExactMove(refused, cancelled, failure)
+            : new ExactMove(refused, cancelled, failure, PathRules.Basename(failed[0].Source), failed[0].Error);
+    }
+
+    /// <summary>
+    /// Moves back what an Undo or a Redo moved before one of its items failed, so that the step changes nothing.
+    /// What cannot be moved back stays where it is, and the record says so: the failure that is reported is the
+    /// one of the Undo or Redo itself.
+    /// </summary>
+    private static async Task RollBackAsync(
+        FileOperationService ops,
+        IEnumerable<UnpackedItem> items,
+        bool out_,
+        string folder,
+        Func<string, PathExistence> existence)
+    {
+        try
+        {
+            await MoveExactlyAsync(ops, items, out_, folder, existence, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            System.Diagnostics.Debug.WriteLine($"Unpack: moving back after a failed step: {exception.Message}");
+        }
     }
 
     /// <summary>

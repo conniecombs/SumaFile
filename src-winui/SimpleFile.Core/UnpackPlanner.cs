@@ -13,17 +13,26 @@ public enum UnpackCollisionAnswer
     LeaveInFolders,
 }
 
-/// <summary>A selected folder and the names of what is directly inside it, in the order of its listing.</summary>
-public sealed record UnpackFolderListing(string Path, IReadOnlyList<string> ItemNames);
+/// <summary>
+/// A selected folder and the names of what is directly inside it, in the order of its listing, with the names of
+/// the items that are hidden (the Hidden or System attribute), which the pane may not show.
+/// </summary>
+public sealed record UnpackFolderListing(string Path, IReadOnlyList<string> ItemNames, IReadOnlySet<string>? HiddenNames = null);
 
 /// <summary>One item of an unpack: where it is, and the exact path it is moved to.</summary>
 public sealed record UnpackMove(string Source, string Destination);
 
 /// <summary>
-/// What the question about collisions shows: how many items have a name that is taken, the first such name, and
-/// the selected folders that hold an item of that name.
+/// What the question about collisions shows: how many items have a name that is taken and how many of those are
+/// hidden, one such name (one the user can see, when there is one) and whether it is hidden, and the selected
+/// folders that hold an item of that name.
 /// </summary>
-public sealed record UnpackCollisions(int ItemCount, string ExampleName, IReadOnlyList<string> ExampleFolders);
+public sealed record UnpackCollisions(
+    int ItemCount,
+    string ExampleName,
+    IReadOnlyList<string> ExampleFolders,
+    int HiddenCount = 0,
+    bool ExampleHidden = false);
 
 /// <summary>
 /// The moves of an unpack, in the order of the folders and then of their listings, and the items that stay where
@@ -58,18 +67,22 @@ public static class UnpackPlanner
         IReadOnlyCollection<string> namesBeside)
     {
         var collides = CollisionTest(folders, namesBeside);
-        var colliding = folders.SelectMany(folder => folder.ItemNames).Where(collides).ToArray();
+        var colliding = folders
+            .SelectMany(folder => folder.ItemNames.Where(collides).Select(name => (Name: name, Hidden: folder.HiddenNames?.Contains(name) == true)))
+            .ToArray();
         if (colliding.Length == 0)
         {
             return null;
         }
 
-        var example = colliding[0];
+        // One the user can see, when there is one: album folders often hold hidden files of one name.
+        var example = colliding.FirstOrDefault(item => !item.Hidden) is { Name: not null } visible ? visible : colliding[0];
         var holders = folders
-            .Where(folder => folder.ItemNames.Contains(example, Names))
+            .Where(folder => folder.ItemNames.Contains(example.Name, Names))
             .Select(folder => PathRules.Basename(folder.Path))
             .ToArray();
-        return new UnpackCollisions(colliding.Length, example, holders);
+        return new UnpackCollisions(
+            colliding.Length, example.Name, holders, colliding.Count(item => item.Hidden), example.Hidden);
     }
 
     /// <summary>The moves for <paramref name="answer"/>. Items whose names do not collide keep them whatever it is.</summary>
