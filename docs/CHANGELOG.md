@@ -119,9 +119,17 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   items in their folders. A single folder is asked as well; until now a taken
   name was numbered without a word.
 - After an unpack that left something where it was, the message bar says how
-  many folders were unpacked, how many items stayed and why, and which
-  folders are still there. An unpack in which one item could not be moved, or
-  that was stopped, used to leave the items that had moved with no Undo step.
+  many items were unpacked, how many stayed and why, and which folders are
+  still there. An unpack in which one item could not be moved, or that was
+  stopped, used to leave the items that had moved with no Undo step.
+- An unpack never replaces or merges into what is beside the folders: an item
+  whose name was taken by the time it moved stays in its folder and is
+  counted. Its Undo and Redo do the same, and are all or nothing: when one
+  item cannot go back, the others that did are moved out again, nothing
+  changes, and the step can be run again. An item whose drive cannot be
+  reached is not taken for gone.
+- A folder that is a link (a junction, a symbolic link) is not removed while
+  the folder it points to still holds something.
 - **Pack into folder** and **Unpack folder here** no longer delete a folder
   that still holds something. Undoing a pack deleted the new folder for
   good, with every file put into it since the pack. Unpacking deleted the

@@ -39,6 +39,9 @@ public sealed class ContextMenuRequest
 
     /// <summary>The selected items are inside an archive, where only one folder can be unpacked at a time.</summary>
     public bool SelectionInsideArchive { get; init; }
+
+    /// <summary>The selected items lie in different folders (search results), which are not unpacked together.</summary>
+    public bool SelectionInSeveralFolders { get; init; }
     public bool SelectedIsArchive { get; init; }
     public string? ArchiveExtractFolderName { get; init; }
     public string? SelectedExtension { get; init; }
@@ -66,9 +69,10 @@ public static class ContextMenuBuilder
         var hasOtherPane = request.DualPaneEnabled && request.OtherPaneHasPath;
         var canCompare = request.SelectionCount == 2 && request.AllSelectedAreFiles;
         var canCompareFolders = request.FolderSelectionCount > 1;
-        // Every selected item is a folder. Inside an archive, one folder at a time.
+        // Every selected item is a folder, all in one place. Inside an archive, one folder at a time.
         var canUnpack = request.SelectionCount >= 1
             && request.FolderSelectionCount == request.SelectionCount
+            && !request.SelectionInSeveralFolders
             && (request.SelectionCount == 1 || !request.SelectionInsideArchive);
         var extractFolder = string.IsNullOrEmpty(request.ArchiveExtractFolderName)
             ? "Extract to folder"

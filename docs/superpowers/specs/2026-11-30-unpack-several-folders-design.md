@@ -151,11 +151,25 @@ section differs from the text above, this section is right.
   which never replaces what is there. A move that fails for some items, or is stopped, still gives one Undo step
   for what moved; what a stopped move never reached is not counted as "could not be moved". Until this work a
   failed or stopped unpack left no Undo step at all.
+- **Every move is "create-only"**, the first one, Undo and Redo: a path that is taken is never replaced, merged
+  into, or taken for the item (the file service would merge a folder into one that is there, and finish a file
+  whose bytes are there by deleting its source, for any other action). An item whose name was taken meanwhile
+  stays where it is and is counted.
 - **Undo** makes again the folders that were removed, or uses one that is there again, and moves back each item
   that is still where the unpack put it. **Redo** repeats the recorded moves; it no longer lists the folder
-  again, so what was put into a folder after the Undo stays there.
+  again, so what was put into a folder after the Undo stays there. The step records, item by item, which side
+  each item is on, and an Undo or a Redo is all or nothing: when one item fails, the items that moved in that
+  run are moved back (and a folder made for them goes again), so the step stays on its side of the stack with
+  nothing changed. An item counts as gone only when the file system says it is missing; one whose check failed
+  is moved, or fails, with the rest. What was gone is said in the status line.
+- **A folder that is a link** (a junction, a symbolic link) is removed only when the folder it points to is
+  empty (`EmptyFolder.Remove`), for every caller: removing a link does not need the folder to be empty.
+- **Folders in different places** (search results) are not offered, and are refused with a message if asked.
 - **Inside an archive** nothing is on disk and the move of exact pairs does not apply: one folder is unpacked as
   before, without the question, and the menu does not offer several.
 - **The window** passes the folders in the pane's order, shows the question on its own thread, and says in the
-  message bar what stayed. Nothing is said when every folder was unpacked, or when the unpack was stopped
-  before it changed anything. For a single folder the message does not name the folder again.
+  message bar what stayed: how many items were unpacked, how many were left and why, and which folders are
+  still there (or could not be removed, when no item stayed). Nothing is said when everything was unpacked, or
+  when the unpack was stopped before it changed anything. For a single folder the message does not name the
+  folder again. Each answer of the question is a radio button with a name a screen reader reads (its words
+  and its example), and the group is named by the question; that has not been heard on Windows yet.

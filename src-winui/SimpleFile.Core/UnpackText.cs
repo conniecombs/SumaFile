@@ -5,12 +5,14 @@ namespace SimpleFile.Core;
 /// </summary>
 /// <param name="Folders">How many folders were to be unpacked.</param>
 /// <param name="Remaining">The selected folders that are still there, in the order they were given.</param>
+/// <param name="Moved">Items that were moved out of their folders.</param>
 /// <param name="LeftForNames">Items that were not moved because their names are taken.</param>
 /// <param name="NotMoved">Items that should have moved and could not.</param>
 /// <param name="Cancelled">The question was cancelled, or the move was stopped.</param>
 public sealed record UnpackOutcome(
     int Folders,
     IReadOnlyList<string> Remaining,
+    int Moved,
     int LeftForNames,
     int NotMoved,
     bool Cancelled);
@@ -23,6 +25,9 @@ public static class UnpackText
 {
     /// <summary>How many folders the result message names before it counts the rest.</summary>
     private const int MostFoldersNamed = 3;
+
+    /// <summary>Why folders from a search, in different places, are not unpacked together.</summary>
+    public const string NotInOnePlace = "Only folders that are in the same folder can be unpacked together.";
 
     /// <summary>The menu entry: "Unpack folder here", "Unpack 5 folders here".</summary>
     public static string MenuLabel(int folders) => folders == 1 ? "Unpack folder here" : $"Unpack {folders} folders here";
@@ -66,31 +71,41 @@ public static class UnpackText
         _ => "",
     };
 
+    /// <summary>An answer as a screen reader reads it: its words, and the example when there is one.</summary>
+    public static string OptionSpoken(UnpackCollisionAnswer answer, UnpackCollisions collisions)
+    {
+        var example = OptionExample(answer, collisions);
+        return example.Length == 0 ? OptionLabel(answer) : $"{OptionLabel(answer)}, for example {example}";
+    }
+
     /// <summary>
-    /// The message after an unpack, or null when there is nothing to say: every folder was unpacked, or the
-    /// unpack was stopped before it changed anything.
+    /// The message after an unpack, or null when there is nothing to say: everything was unpacked, or the unpack
+    /// was stopped before it changed anything.
     /// </summary>
     public static string? Result(UnpackOutcome outcome)
     {
         var remaining = outcome.Remaining.Count;
+        var allDone = remaining == 0 && outcome.LeftForNames == 0 && outcome.NotMoved == 0;
         var nothingDone = outcome.Cancelled && remaining == outcome.Folders
-            && outcome.LeftForNames == 0 && outcome.NotMoved == 0;
-        if (remaining == 0 || nothingDone)
+            && outcome.Moved == 0 && outcome.LeftForNames == 0 && outcome.NotMoved == 0;
+        if (allDone || nothingDone)
         {
             return null;
         }
 
-        var sentences = new List<string>(5)
+        var one = outcome.Folders == 1;
+        var sentences = new List<string>(5);
+        if (outcome.Moved > 0)
         {
-            outcome.Folders == 1
-                ? "The folder was not unpacked."
-                : $"{outcome.Folders - remaining} of {outcome.Folders} folders were unpacked.",
-        };
+            sentences.Add(outcome.Moved == 1 ? "1 item was unpacked." : $"{outcome.Moved} items were unpacked.");
+        }
+
         if (outcome.LeftForNames > 0)
         {
+            var where = one ? "the folder" : outcome.LeftForNames == 1 ? "its folder" : "their folders";
             sentences.Add(outcome.LeftForNames == 1
-                ? "1 item was left in its folder because its name is taken."
-                : $"{outcome.LeftForNames} items were left in their folders because their names are taken.");
+                ? $"1 item was left in {where} because its name is taken."
+                : $"{outcome.LeftForNames} items were left in {where} because their names are taken.");
         }
 
         if (outcome.NotMoved > 0)
@@ -103,14 +118,32 @@ public static class UnpackText
             sentences.Add("The unpack was stopped.");
         }
 
-        // One folder was named by the user a moment ago; several are told apart here.
-        if (outcome.Folders > 1)
+        if (remaining > 0)
         {
-            var named = outcome.Remaining.Take(MostFoldersNamed).Select(PathRules.Basename);
-            var more = remaining > MostFoldersNamed ? $" and {remaining - MostFoldersNamed} more" : "";
-            sentences.Add($"Still there: {string.Join(", ", named)}{more}.");
+            // Without a reason above, every item moved and the folder still could not go: something was put
+            // into it meanwhile, or the system refused.
+            var reasonGiven = outcome.LeftForNames > 0 || outcome.NotMoved > 0 || outcome.Cancelled;
+            sentences.Add(one ? (reasonGiven ? "The folder is still there." : "The folder could not be removed.") : Folders(outcome, reasonGiven));
         }
 
         return string.Join(" ", sentences);
+    }
+
+    /// <summary>
+    /// The sentence about the folders that stay, when there were several: how many, and the first three by name.
+    /// One folder was named by the user a moment ago, and is not named again.
+    /// </summary>
+    private static string Folders(UnpackOutcome outcome, bool reasonGiven)
+    {
+        var remaining = outcome.Remaining.Count;
+        var which = remaining == outcome.Folders
+            ? (outcome.Folders == 2 ? "Both folders" : $"All {outcome.Folders} folders")
+            : $"{remaining} of {outcome.Folders} folders";
+        var verb = !reasonGiven ? "could not be removed"
+            : remaining == 1 && remaining != outcome.Folders ? "is still there"
+            : "are still there";
+        var named = outcome.Remaining.Take(MostFoldersNamed).Select(PathRules.Basename);
+        var more = remaining > MostFoldersNamed ? $" and {remaining - MostFoldersNamed} more" : "";
+        return $"{which} {verb}: {string.Join(", ", named)}{more}.";
     }
 }

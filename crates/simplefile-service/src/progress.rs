@@ -3088,6 +3088,77 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// "create-only" is the exact move of a step the app undoes or redoes, and
+    /// of an unpack: a folder whose destination is already there is not merged
+    /// into it, as a retry's would be, and nothing on either side changes.
+    #[test]
+    fn create_only_refuses_a_folder_whose_destination_is_there() {
+        let root = unique_temp_path("create_only_folder");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(source.join("Scans")).unwrap();
+        fs::create_dir_all(destination.join("Scans")).unwrap();
+        fs::write(source.join("Scans").join("front.png"), b"front").unwrap();
+        fs::write(destination.join("Scans").join("back.png"), b"back").unwrap();
+
+        let error = retry_items(
+            "move",
+            vec![retry_item_with(
+                &source.join("Scans"),
+                &destination.join("Scans"),
+                "create-only",
+            )],
+            &destination,
+        )
+        .expect_err("a folder that is there already is not merged into");
+
+        assert_eq!(error.outcome.failed.len(), 1);
+        assert!(error.outcome.failed[0].is_conflict());
+        assert!(error.outcome.committed.is_empty());
+        assert_eq!(
+            fs::read(source.join("Scans").join("front.png")).unwrap(),
+            b"front"
+        );
+        assert!(!destination.join("Scans").join("front.png").exists());
+        assert_eq!(
+            fs::read(destination.join("Scans").join("back.png")).unwrap(),
+            b"back"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Nor is a file "finished" by deleting its source when the same bytes are
+    /// at its destination: under "create-only" that is somebody's file.
+    #[test]
+    fn create_only_refuses_a_file_whose_destination_holds_the_same_bytes() {
+        let root = unique_temp_path("create_only_identical");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        let file = source.join("file.bin");
+        fs::write(&file, vec![5u8; 4096]).unwrap();
+        let copied = destination.join("file.bin");
+        fs::copy(&file, &copied).unwrap();
+        simplefile_core::file_ops::preserve_basic_metadata(&file, &copied).unwrap();
+
+        let error = retry_items(
+            "move",
+            vec![retry_item_with(&file, &copied, "create-only")],
+            &destination,
+        )
+        .expect_err("a file that is there already is not taken for the moved one");
+
+        assert_eq!(error.outcome.failed.len(), 1);
+        assert!(error.outcome.failed[0].is_conflict());
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            vec![5u8; 4096],
+            "the source is kept"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn retry_still_reports_a_conflict_for_a_different_destination() {
         let root = unique_temp_path("retry_conflict");

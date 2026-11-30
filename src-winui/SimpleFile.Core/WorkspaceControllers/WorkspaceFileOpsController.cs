@@ -253,17 +253,16 @@ internal sealed class WorkspaceFileOpsController
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(folders);
         ArgumentNullException.ThrowIfNull(askAboutCollisions);
-        var nothing = new UnpackOutcome(0, [], 0, 0, false);
-        if (workspace.FileOps is not { } ops || folders.Count == 0)
+        var nothing = new UnpackOutcome(0, [], 0, 0, 0, false);
+        if (workspace.FileOps is not { } ops || folders.Count == 0 || PathRules.GetParentPath(folders[0]) is not { } parent)
         {
             return nothing;
         }
 
-        var parent = PathRules.GetParentPath(folders[0]);
-        if (parent is null
-            || folders.Any(folder => PathRules.GetParentPath(folder) is not { } other || !PathRules.PathsEqual(other, parent)))
+        // Folders from a search can lie in different places; their items would have no one place to go.
+        if (folders.Any(folder => PathRules.GetParentPath(folder) is not { } other || !PathRules.PathsEqual(other, parent)))
         {
-            return nothing;
+            throw new InvalidOperationException(UnpackText.NotInOnePlace);
         }
 
         if (ArchivePaths.IsInsideArchivePath(folders[0]))
@@ -275,7 +274,7 @@ internal sealed class WorkspaceFileOpsController
             }
 
             await UnpackFolderInsideArchiveAsync(workspace, ops, folders[0], cancellationToken).ConfigureAwait(false);
-            return new UnpackOutcome(1, [], 0, 0, false);
+            return new UnpackOutcome(1, [], 0, 0, 0, false);
         }
 
         var listings = new List<UnpackFolderListing>(folders.Count);
@@ -295,7 +294,7 @@ internal sealed class WorkspaceFileOpsController
         {
             if (await askAboutCollisions(collisions).ConfigureAwait(false) is not { } chosen)
             {
-                return new UnpackOutcome(folders.Count, [.. folders], 0, 0, true);
+                return new UnpackOutcome(folders.Count, [.. folders], 0, 0, 0, true);
             }
 
             answer = chosen;
@@ -303,8 +302,8 @@ internal sealed class WorkspaceFileOpsController
         }
 
         var plan = UnpackPlanner.Plan(parent, listings, namesBeside, answer);
-        var (moved, cancelled) = await MoveExactlyAsync(
-            ops, plan.Moves.Select(move => (move.Source, move.Destination)), parent, cancellationToken).ConfigureAwait(false);
+        var planned = plan.Moves.Select(move => new UnpackedItem(move.Source, move.Destination)).ToArray();
+        var first = await MoveExactlyAsync(ops, planned, out_: true, parent, cancellationToken).ConfigureAwait(false);
 
         // A folder goes only when nothing is left in it: an item that stayed, for whatever reason, keeps it.
         var removed = new List<string>();
@@ -316,41 +315,77 @@ internal sealed class WorkspaceFileOpsController
             }
         }
 
-        if (moved.Length > 0 || removed.Count > 0)
+        var whole = planned.Count(item => item.Out && !first.Failed.Contains(item.Source));
+        var outcome = new UnpackOutcome(
+            folders.Count,
+            [.. folders.Where(folder => !removed.Contains(folder))],
+            whole,
+            plan.Left.Count,
+            // Stopped is not failed: what a cancelled move never reached is not counted as refused.
+            first.Cancelled ? first.Failed.Count : planned.Length - whole,
+            first.Cancelled);
+
+        // The step holds each item that moved, even in part, and keeps, item by item, which side it is on. An Undo
+        // or a Redo is all or nothing: when one item fails, what moved in that run is moved back, so the step
+        // stays where it is on the stack with nothing changed, and can be run again.
+        var recorded = planned.Where(item => item.Out).ToArray();
+        if (recorded.Length > 0 || removed.Count > 0)
         {
-            // Out of their folders now: where each item came from, and where it is.
-            var outside = moved;
-            var inside = Array.Empty<TransferResult>();
-            workspace.Undo.Push(new UndoEntry
+            var existence = workspace.Undo.Existence;
+            UndoEntry? entry = null;
+            entry = new UndoEntry
             {
                 Description = UnpackText.Title(folders.Count),
                 Undo = async ct =>
                 {
+                    var created = new List<string>();
                     foreach (var folder in removed.ToArray())
                     {
                         // A folder of that name that is there again is used as it is.
-                        if (NativePath.Existence(folder) == PathExistence.Missing)
+                        if (existence(folder) == PathExistence.Missing)
                         {
                             await ops.CreateFolderAsync(parent, PathRules.Basename(folder), ct).ConfigureAwait(false);
+                            created.Add(folder);
                         }
 
                         removed.Remove(folder);
                     }
 
-                    // An item that is no longer where the unpack put it counts as undone.
-                    var there = outside.Where(item => NativePath.ExistsNoFollow(item.Destination)).ToArray();
-                    var (back, _) = await MoveExactlyAsync(
-                        ops, there.Select(item => (item.Destination, item.Source)), parent, ct, rethrow: true).ConfigureAwait(false);
-                    inside = [.. back.Select(item => new TransferResult { Source = item.Destination, Destination = item.Source })];
-                    outside = [];
+                    var gone = MarkGone(recorded.Where(item => item.Out), item => item.Destination, existence);
+                    var moving = recorded.Where(item => item.Out && !item.Gone).ToArray();
+                    var back = await MoveExactlyAsync(ops, moving, out_: false, parent, ct).ConfigureAwait(false);
+                    if (back.Failure is not null)
+                    {
+                        await MoveExactlyAsync(ops, moving.Where(item => !item.Out), out_: true, parent, CancellationToken.None).ConfigureAwait(false);
+                        foreach (var folder in created)
+                        {
+                            if (await RemoveFolderIfEmptyAsync(workspace, ops, folder, CancellationToken.None).ConfigureAwait(false))
+                            {
+                                removed.Add(folder);
+                            }
+                        }
+
+                        back.ThrowIfIncomplete();
+                    }
+
+                    entry!.Notice = gone switch
+                    {
+                        0 => null,
+                        1 => "1 item was no longer where the unpack put it.",
+                        _ => $"{gone} items were no longer where the unpack put them.",
+                    };
                 },
                 Redo = async ct =>
                 {
-                    var there = inside.Where(item => NativePath.ExistsNoFollow(item.Source)).ToArray();
-                    var (again, _) = await MoveExactlyAsync(
-                        ops, there.Select(item => (item.Source, item.Destination)), parent, ct, rethrow: true).ConfigureAwait(false);
-                    outside = again;
-                    inside = [];
+                    var gone = MarkGone(recorded.Where(item => !item.Out), item => item.Source, existence);
+                    var moving = recorded.Where(item => !item.Out && !item.Gone).ToArray();
+                    var again = await MoveExactlyAsync(ops, moving, out_: true, parent, ct).ConfigureAwait(false);
+                    if (again.Failure is not null)
+                    {
+                        await MoveExactlyAsync(ops, moving.Where(item => item.Out), out_: false, parent, CancellationToken.None).ConfigureAwait(false);
+                        again.ThrowIfIncomplete();
+                    }
+
                     foreach (var folder in folders)
                     {
                         if (!removed.Contains(folder)
@@ -359,53 +394,128 @@ internal sealed class WorkspaceFileOpsController
                             removed.Add(folder);
                         }
                     }
+
+                    entry!.Notice = gone switch
+                    {
+                        0 => null,
+                        1 => "1 item was no longer in its folder.",
+                        _ => $"{gone} items were no longer in their folders.",
+                    };
                 },
-            });
+            };
+            workspace.Undo.Push(entry);
         }
 
         await workspace.RefreshAffectedPanesAsync([parent, .. folders], CancellationToken.None).ConfigureAwait(false);
-        return new UnpackOutcome(
-            folders.Count,
-            [.. folders.Where(folder => !removed.Contains(folder))],
-            plan.Left.Count,
-            // Stopped is not failed: what a cancelled move never reached is not counted as refused.
-            cancelled ? 0 : plan.Moves.Count - moved.Length,
-            cancelled);
+        return outcome;
+    }
+
+    /// <summary>One item of an unpack: where it lives in its folder, where it lives outside, and where it is now.</summary>
+    private sealed class UnpackedItem(string source, string destination)
+    {
+        public string Source { get; } = source;
+
+        public string Destination { get; } = destination;
+
+        /// <summary>The item is out of its folder, at <see cref="Destination"/>.</summary>
+        public bool Out { get; set; }
+
+        /// <summary>The item is no longer at either place: an Undo or Redo leaves it alone.</summary>
+        public bool Gone { get; set; }
     }
 
     /// <summary>
-    /// Moves each item to exactly the path given, in one request, and answers what moved. An existing
-    /// destination is never replaced: that item fails by itself. A transfer that failed for some items, or was
-    /// stopped, still answers the ones that moved; with <paramref name="rethrow"/> any other outcome than
-    /// "all moved" is thrown, for Undo and Redo, which report a failure.
+    /// Marks the items that are no longer at the place they would move from, and answers how many. Only what the
+    /// file system says is missing counts: an item whose check failed (a drive that is not ready, a share that is
+    /// offline) may still be there, and is moved, or fails, with the rest.
     /// </summary>
-    private static async Task<(TransferResult[] Moved, bool Cancelled)> MoveExactlyAsync(
-        FileOperationService ops,
-        IEnumerable<(string From, string To)> moves,
-        string folder,
-        CancellationToken cancellationToken,
-        bool rethrow = false)
+    private static int MarkGone(
+        IEnumerable<UnpackedItem> items,
+        Func<UnpackedItem, string> from,
+        Func<string, PathExistence> existence)
     {
-        var items = moves
-            .Select(move => new TransferItemRequest { Source = move.From, Destination = move.To, Action = "error" })
-            .ToArray();
-        if (items.Length == 0)
+        var gone = 0;
+        foreach (var item in items.Where(item => !item.Gone))
         {
-            return ([], false);
+            if (existence(from(item)) == PathExistence.Missing)
+            {
+                item.Gone = true;
+                gone++;
+            }
         }
 
+        return gone;
+    }
+
+    /// <summary>What a move of exact pairs did: the sources it refused, whether it was stopped, and why it is incomplete.</summary>
+    private sealed record ExactMove(IReadOnlySet<string> Failed, bool Cancelled, Exception? Failure)
+    {
+        /// <summary>Throws what made the move incomplete, for Undo and Redo, which report it and keep their step.</summary>
+        public void ThrowIfIncomplete()
+        {
+            if (Failure is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(Failure).Throw();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Moves the items to the other side in one request: out of their folders to their destinations with
+    /// <paramref name="out_"/>, back into them otherwise. Each item goes to exactly the path given, with
+    /// "create-only": a path that is taken is never replaced, merged into or taken for the item, and that item
+    /// fails by itself. Items that are gone are left out. Each item that moved, even in part, is marked on its
+    /// new side; a transfer that failed for some items or was stopped still marks the ones that moved.
+    /// </summary>
+    private static async Task<ExactMove> MoveExactlyAsync(
+        FileOperationService ops,
+        IEnumerable<UnpackedItem> items,
+        bool out_,
+        string folder,
+        CancellationToken cancellationToken)
+    {
+        var moving = items.Where(item => !item.Gone).ToArray();
+        if (moving.Length == 0)
+        {
+            return new ExactMove(new HashSet<string>(), false, null);
+        }
+
+        var requests = moving
+            .Select(item => new TransferItemRequest
+            {
+                Source = out_ ? item.Source : item.Destination,
+                Destination = out_ ? item.Destination : item.Source,
+                Action = "create-only",
+            })
+            .ToArray();
+        TransferResult[] committed;
+        TransferFailure[] failed = [];
+        var cancelled = false;
+        Exception? failure = null;
         try
         {
-            return (await ops.MoveItemsAsync(items, folder, ct: cancellationToken).ConfigureAwait(false), false);
+            committed = await ops.MoveItemsAsync(requests, folder, ct: cancellationToken).ConfigureAwait(false);
         }
-        catch (TransferOperationException exception) when (!rethrow)
+        catch (TransferOperationException exception)
         {
-            return (exception.Outcome.Committed, false);
+            (committed, failed, failure) = (exception.Outcome.Committed, exception.Outcome.Failed, exception);
         }
-        catch (TransferCanceledException exception) when (!rethrow)
+        catch (TransferCanceledException exception)
         {
-            return (exception.Committed, true);
+            (committed, cancelled, failure) = (exception.Committed, true, exception);
         }
+
+        var moved = committed.Select(result => result.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in moving)
+        {
+            if (moved.Contains(out_ ? item.Source : item.Destination))
+            {
+                item.Out = out_;
+            }
+        }
+
+        var refused = failed.Select(item => item.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return new ExactMove(refused, cancelled, failure);
     }
 
     /// <summary>

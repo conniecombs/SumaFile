@@ -90,6 +90,37 @@ public sealed class PackFolderRemovalTests : IDisposable
         Assert.True(EmptyFolder.Remove(Path.Combine(_root, "missing")));
     }
 
+    /// <summary>
+    /// A link to a folder (a junction, a symbolic link) is removed as a link, whatever the folder it points to
+    /// holds: it stays while that folder holds something, because it is how the user reaches what is in it.
+    /// </summary>
+    [Fact]
+    public void EmptyFolder_Remove_KeepsALinkWhoseFolderHoldsSomething()
+    {
+        var target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
+        File.WriteAllText(Path.Combine(target, "keep.txt"), "keep");
+        var link = Path.Combine(_root, "link");
+        Directory.CreateSymbolicLink(link, target);
+
+        Assert.False(EmptyFolder.Remove(link));
+
+        Assert.True(Directory.Exists(link));
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(link, "keep.txt")));
+    }
+
+    [Fact]
+    public void EmptyFolder_Remove_RemovesALinkWhoseFolderIsEmpty_AndNotTheFolder()
+    {
+        var target = Directory.CreateDirectory(Path.Combine(_root, "target")).FullName;
+        var link = Path.Combine(_root, "link");
+        Directory.CreateSymbolicLink(link, target);
+
+        Assert.True(EmptyFolder.Remove(link));
+
+        Assert.False(Directory.Exists(link));
+        Assert.True(Directory.Exists(target));
+    }
+
     [Fact]
     public void EmptyFolder_Remove_NeverRemovesAFile()
     {

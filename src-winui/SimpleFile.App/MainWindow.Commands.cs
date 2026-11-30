@@ -900,6 +900,12 @@ public sealed partial class MainWindow
             FolderSelectionCount = selected.Count(row => row.IsDir),
             AllSelectedAreFiles = selected.Count > 0 && selected.All(row => !row.IsDir),
             SelectionInsideArchive = ArchivePaths.IsInsideArchivePath(selected.Count > 0 ? selected[0].Path : null),
+            // Search results can hold items of different folders.
+            SelectionInSeveralFolders = selected
+                .Select(row => PathRules.GetParentPath(row.Path) ?? "")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Skip(1)
+                .Any(),
             SelectedIsArchive = selected.Count == 1 && !selected[0].IsDir && ArchivePaths.IsArchiveFile(selected[0].Path),
             ArchiveExtractFolderName = selected.Count == 1 ? ArchivePaths.ExtractFolderName(selected[0].Name) : null,
             SelectedExtension = selectedFile?.Extension,

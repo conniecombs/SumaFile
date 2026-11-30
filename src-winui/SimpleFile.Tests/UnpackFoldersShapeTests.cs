@@ -30,6 +30,15 @@ public class UnpackFoldersShapeTests
         Assert.Contains("SelectionInsideArchive = ArchivePaths.IsInsideArchivePath(", commands);
     }
 
+    /// <summary>Search results can hold folders of different places: the menu is told, and does not offer it.</summary>
+    [Fact]
+    public void TheMenuIsToldWhetherTheSelectionLiesInSeveralFolders()
+    {
+        var commands = Read("MainWindow.Commands.cs");
+
+        Assert.Contains("SelectionInSeveralFolders = ", commands);
+    }
+
     [Fact]
     public void EverySelectedFolderIsUnpackedInThePanesOrder()
     {
@@ -66,6 +75,11 @@ public class UnpackFoldersShapeTests
         Assert.Contains("UnpackText.Question(collisions)", ask);
         Assert.Contains("new RadioButtons", ask);
         Assert.Contains("Enum.GetValues<UnpackCollisionAnswer>()", ask);
+        // Each answer is a radio button of its own, with a name a screen reader reads, and the group is named by
+        // the question: content made of panels gives a radio button no name.
+        Assert.Contains("new RadioButton", ask);
+        Assert.Contains("AutomationProperties.SetName(option, UnpackText.OptionSpoken(answer, collisions))", ask);
+        Assert.Contains("AutomationProperties.SetName(options, UnpackText.Question(collisions))", ask);
         Assert.Contains("UnpackText.OptionLabel(answer)", ask);
         Assert.Contains("UnpackText.OptionExample(answer, collisions)", ask);
         // The first answer, the folder's name in front, is the one that is selected.

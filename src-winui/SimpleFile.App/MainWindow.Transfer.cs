@@ -1,5 +1,6 @@
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -1246,14 +1247,17 @@ public sealed partial class MainWindow
     {
         var answers = Enum.GetValues<UnpackCollisionAnswer>();
         var options = new RadioButtons();
+        // The group is read with the question, and each answer with its words and its example: a radio button
+        // whose content is a panel has no name of its own for a screen reader.
+        AutomationProperties.SetName(options, UnpackText.Question(collisions));
         foreach (var answer in answers)
         {
-            var option = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-            option.Children.Add(new TextBlock { Text = UnpackText.OptionLabel(answer) });
+            var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            label.Children.Add(new TextBlock { Text = UnpackText.OptionLabel(answer) });
             var example = UnpackText.OptionExample(answer, collisions);
             if (example.Length > 0)
             {
-                option.Children.Add(new TextBlock
+                label.Children.Add(new TextBlock
                 {
                     Text = example,
                     Opacity = 0.7,
@@ -1262,6 +1266,9 @@ public sealed partial class MainWindow
                 });
             }
 
+            var option = new RadioButton { Content = label };
+            AutomationProperties.SetName(option, UnpackText.OptionSpoken(answer, collisions));
+            ToolTipService.SetToolTip(option, UnpackText.OptionSpoken(answer, collisions));
             options.Items.Add(option);
         }
 

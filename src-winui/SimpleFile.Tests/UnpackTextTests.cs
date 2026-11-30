@@ -64,28 +64,51 @@ public class UnpackTextTests
         Assert.Equal("", UnpackText.OptionExample(UnpackCollisionAnswer.LeaveInFolders, collisions));
     }
 
+    /// <summary>A screen reader reads an answer as one name: its words, and the example when there is one.</summary>
+    [Fact]
+    public void AnAnswerIsReadAsItsWordsAndItsExample()
+    {
+        var collisions = new UnpackCollisions(3, "cover.jpg", ["Album 1"]);
+
+        Assert.Equal(
+            "Put the folder's name in front, for example Album 1 - cover.jpg",
+            UnpackText.OptionSpoken(UnpackCollisionAnswer.FolderNameInFront, collisions));
+        Assert.Equal("Leave them in their folders", UnpackText.OptionSpoken(UnpackCollisionAnswer.LeaveInFolders, collisions));
+    }
+
     [Fact]
     public void NothingIsSaidWhenEverythingWasUnpacked()
     {
-        Assert.Null(UnpackText.Result(new UnpackOutcome(5, [], 0, 0, false)));
-        Assert.Null(UnpackText.Result(new UnpackOutcome(1, [], 0, 0, false)));
+        Assert.Null(UnpackText.Result(new UnpackOutcome(5, [], 40, 0, 0, false)));
+        Assert.Null(UnpackText.Result(new UnpackOutcome(1, [], 3, 0, 0, false)));
+        // Stopped after the last item: nothing was left undone.
+        Assert.Null(UnpackText.Result(new UnpackOutcome(2, [], 6, 0, 0, true)));
     }
 
-    /// <summary>The question was cancelled, or the move before it moved anything: nothing changed, nothing to say.</summary>
+    /// <summary>The question was cancelled, or the move stopped before its first item: nothing changed.</summary>
     [Fact]
     public void NothingIsSaidWhenTheUnpackWasStoppedBeforeItDidAnything()
     {
-        Assert.Null(UnpackText.Result(new UnpackOutcome(3, Albums(1, 2, 3), 0, 0, true)));
+        Assert.Null(UnpackText.Result(new UnpackOutcome(3, Albums(1, 2, 3), 0, 0, 0, true)));
+    }
+
+    /// <summary>A move stopped half-way has unpacked some of the items: that is said, though no folder was emptied.</summary>
+    [Fact]
+    public void AStopAfterSomeItemsIsSaid()
+    {
+        Assert.Equal(
+            "500 items were unpacked. The unpack was stopped. Both folders are still there: Album 1, Album 2.",
+            UnpackText.Result(new UnpackOutcome(2, Albums(1, 2), 500, 0, 0, true)));
     }
 
     [Fact]
     public void TheResultSaysWhatStayedAndWhy()
     {
-        var text = UnpackText.Result(new UnpackOutcome(5, Albums(2, 4, 5), 4, 1, true));
+        var text = UnpackText.Result(new UnpackOutcome(5, Albums(2, 4, 5), 97, 4, 1, true));
 
         Assert.Equal(
-            "2 of 5 folders were unpacked. 4 items were left in their folders because their names are taken. "
-            + "1 item could not be moved. The unpack was stopped. Still there: Album 2, Album 4, Album 5.",
+            "97 items were unpacked. 4 items were left in their folders because their names are taken. "
+            + "1 item could not be moved. The unpack was stopped. 3 of 5 folders are still there: Album 2, Album 4, Album 5.",
             text);
     }
 
@@ -93,26 +116,54 @@ public class UnpackTextTests
     public void TheResultForOneItemOfEachKind()
     {
         Assert.Equal(
-            "3 of 4 folders were unpacked. 1 item was left in its folder because its name is taken. Still there: Album 2.",
-            UnpackText.Result(new UnpackOutcome(4, Albums(2), 1, 0, false)));
+            "1 item was unpacked. 1 item was left in its folder because its name is taken. 1 of 4 folders is still there: Album 2.",
+            UnpackText.Result(new UnpackOutcome(4, Albums(2), 1, 1, 0, false)));
         Assert.Equal(
-            "0 of 2 folders were unpacked. 2 items could not be moved. Still there: Album 1, Album 2.",
-            UnpackText.Result(new UnpackOutcome(2, Albums(1, 2), 0, 2, false)));
+            "2 items could not be moved. Both folders are still there: Album 1, Album 2.",
+            UnpackText.Result(new UnpackOutcome(2, Albums(1, 2), 0, 0, 2, false)));
     }
 
+    /// <summary>One folder is not named again; it was clicked a moment ago. Nor is it said to be "not unpacked".</summary>
     [Fact]
-    public void TheResultForASingleFolderDoesNotNameItAgain()
+    public void TheResultForASingleFolder()
     {
         Assert.Equal(
-            "The folder was not unpacked. 1 item could not be moved.",
-            UnpackText.Result(new UnpackOutcome(1, Albums(1), 0, 1, false)));
+            "99 items were unpacked. 1 item was left in the folder because its name is taken. The folder is still there.",
+            UnpackText.Result(new UnpackOutcome(1, Albums(1), 99, 1, 0, false)));
+        Assert.Equal(
+            "2 items were left in the folder because their names are taken. The folder is still there.",
+            UnpackText.Result(new UnpackOutcome(1, Albums(1), 0, 2, 0, false)));
+    }
+
+    /// <summary>
+    /// Every item moved and still a folder stayed: something was put into it meanwhile, or the system did not let
+    /// it be removed. That is what is said.
+    /// </summary>
+    [Fact]
+    public void AFolderThatStayedForNoReasonOfTheUnpackCouldNotBeRemoved()
+    {
+        Assert.Equal(
+            "3 items were unpacked. The folder could not be removed.",
+            UnpackText.Result(new UnpackOutcome(1, Albums(1), 3, 0, 0, false)));
+        Assert.Equal(
+            "5 items were unpacked. 1 of 6 folders could not be removed: Album 1.",
+            UnpackText.Result(new UnpackOutcome(6, Albums(1), 5, 0, 0, false)));
     }
 
     [Fact]
     public void MoreThanThreeFoldersThatStayAreCounted()
     {
         Assert.Equal(
-            "1 of 6 folders were unpacked. 5 items could not be moved. Still there: Album 1, Album 2, Album 3 and 2 more.",
-            UnpackText.Result(new UnpackOutcome(6, Albums(1, 2, 3, 4, 5), 0, 5, false)));
+            "1 item was unpacked. 5 items could not be moved. 5 of 6 folders are still there: Album 1, Album 2, Album 3 and 2 more.",
+            UnpackText.Result(new UnpackOutcome(6, Albums(1, 2, 3, 4, 5), 1, 0, 5, false)));
+        Assert.Equal(
+            "4 items could not be moved. All 4 folders are still there: Album 1, Album 2, Album 3 and 1 more.",
+            UnpackText.Result(new UnpackOutcome(4, Albums(1, 2, 3, 4), 0, 0, 4, false)));
+    }
+
+    [Fact]
+    public void FoldersInDifferentPlacesAreRefusedInWords()
+    {
+        Assert.Equal("Only folders that are in the same folder can be unpacked together.", UnpackText.NotInOnePlace);
     }
 }

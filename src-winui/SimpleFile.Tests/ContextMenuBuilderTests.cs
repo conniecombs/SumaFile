@@ -638,6 +638,21 @@ public class ContextMenuBuilderTests
         Assert.Equal(label, unpack.Label);
     }
 
+    /// <summary>Folders from a search can lie in different places; they are unpacked only from one place.</summary>
+    [Fact]
+    public void Unpack_IsNotOfferedForFoldersInDifferentPlaces()
+    {
+        var menu = ContextMenuBuilder.Build(new ContextMenuRequest
+        {
+            SelectionCount = 3,
+            FolderSelectionCount = 3,
+            HasFolderSelection = true,
+            SelectionInSeveralFolders = true,
+        });
+
+        Assert.True(Assert.Single(Flatten(menu), entry => entry.Id == "ctx-unpack").Disabled);
+    }
+
     /// <summary>With nothing selected the menu is the one of the empty part of a pane, which has no such entry.</summary>
     [Fact]
     public void Unpack_IsNotOfferedWithNothingSelected()

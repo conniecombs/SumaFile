@@ -32,7 +32,8 @@ public sealed partial class ExplorerWorkspace
     public ExplorerWorkspace(
         IExplorerBackend backend,
         FileOperationService? fileOps = null,
-        RowDecorationCoordinator? rowDecorations = null)
+        RowDecorationCoordinator? rowDecorations = null,
+        UndoStack? undo = null)
     {
         _backend = backend;
         RowDecorations = rowDecorations ?? new RowDecorationCoordinator();
@@ -58,7 +59,7 @@ public sealed partial class ExplorerWorkspace
             CaptureChromeLayout,
             profileId => ActiveProfileId = profileId);
         Clipboard = new ClipboardState();
-        Undo = new UndoStack();
+        Undo = undo ?? new UndoStack();
         PrimaryColumns = new ColumnLayout();
         SecondaryColumns = new ColumnLayout();
         Settings = UiSettings.CreateDefault();

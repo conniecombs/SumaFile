@@ -7,16 +7,20 @@ namespace SimpleFile.Tests;
 /// <summary>
 /// "Unpack folder here" for one or several folders: one move, one Undo step, a question when names collide, and
 /// folders that stay when something is left in them. The tests work on real folders; the fake service moves real
-/// files to the exact paths it is given.
+/// files to the exact paths it is given, as the file service does (see <see cref="MoveLikeTheService"/>).
 /// </summary>
 public sealed class UnpackFoldersTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("sumafile-unpack-").FullName;
+    private readonly string _elsewhere = Directory.CreateTempSubdirectory("sumafile-unpack-elsewhere-").FullName;
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); }
-        catch (IOException) { }
+        foreach (var folder in new[] { _root, _elsewhere })
+        {
+            try { Directory.Delete(folder, recursive: true); }
+            catch (IOException) { }
+        }
     }
 
     private static Task<UnpackCollisionAnswer?> NotAsked(UnpackCollisions collisions) =>
@@ -36,7 +40,7 @@ public sealed class UnpackFoldersTests : IDisposable
 
         Assert.Single(service.Moves);
         Assert.Equal(["a.mp3", "b.mp3", "c.mp3", "d.mp3"], Names(_root));
-        Assert.Equal(new UnpackOutcome(3, [], 0, 0, false), outcome, SameOutcome);
+        Assert.Equal(new UnpackOutcome(3, [], 4, 0, 0, false), outcome, SameOutcome);
         Assert.Equal(0, service.Deletes);
         Assert.Equal("Unpack 3 folders", Assert.Single(workspace.Undo.Entries).Description);
     }
@@ -94,13 +98,13 @@ public sealed class UnpackFoldersTests : IDisposable
         Assert.Equal(expected.Split('|'), Names(_root));
         if (answer == UnpackCollisionAnswer.LeaveInFolders)
         {
-            Assert.Equal(new UnpackOutcome(2, folders, 2, 0, false), outcome, SameOutcome);
+            Assert.Equal(new UnpackOutcome(2, folders, 1, 2, 0, false), outcome, SameOutcome);
             Assert.Equal(["cover.jpg"], Names(folders[0]));
             Assert.Equal(["cover.jpg"], Names(folders[1]));
         }
         else
         {
-            Assert.Equal(new UnpackOutcome(2, [], 0, 0, false), outcome, SameOutcome);
+            Assert.Equal(new UnpackOutcome(2, [], 3, 0, 0, false), outcome, SameOutcome);
         }
     }
 
@@ -128,7 +132,7 @@ public sealed class UnpackFoldersTests : IDisposable
 
         var outcome = await workspace.UnpackFoldersAsync(folders, Answer(null));
 
-        Assert.Equal(new UnpackOutcome(2, folders, 0, 0, true), outcome, SameOutcome);
+        Assert.Equal(new UnpackOutcome(2, folders, 0, 0, 0, true), outcome, SameOutcome);
         Assert.Empty(service.Moves);
         Assert.Equal(["Album 1", "Album 2"], Names(_root));
         Assert.False(workspace.Undo.CanUndo);
@@ -156,27 +160,12 @@ public sealed class UnpackFoldersTests : IDisposable
     {
         var folders = new[] { Folder("Album 1", "a.mp3", "stuck.mp3"), Folder("Album 2", "b.mp3") };
         var service = RealService();
-        // As the file service fails a transfer in which one item could not be moved.
-        service.Instead = items =>
-        {
-            service.Instead = null;
-            var moved = items.Where(item => Path.GetFileName(item.Source) != "stuck.mp3").Select(MoveReal).ToArray();
-            var stuck = items.Single(item => Path.GetFileName(item.Source) == "stuck.mp3");
-            throw new TransferOperationException(
-                "1 item could not be moved",
-                new TransferBatchOutcome
-                {
-                    Status = "failed",
-                    Committed = moved,
-                    Failed = [new TransferFailure { Source = stuck.Source, Destination = stuck.Destination, Error = "in use" }],
-                },
-                new IOException("in use"));
-        };
+        service.Refuse = item => Path.GetFileName(item.Source) == "stuck.mp3" ? "in use" : null;
         var workspace = await WorkspaceAsync(service);
 
         var outcome = await workspace.UnpackFoldersAsync(folders, NotAsked);
 
-        Assert.Equal(new UnpackOutcome(2, [folders[0]], 0, 1, false), outcome, SameOutcome);
+        Assert.Equal(new UnpackOutcome(2, [folders[0]], 2, 0, 1, false), outcome, SameOutcome);
         Assert.Equal(["Album 1", "a.mp3", "b.mp3"], Names(_root));
         Assert.Equal(["stuck.mp3"], Names(folders[0]));
         Assert.Equal(0, service.Deletes);
@@ -192,18 +181,13 @@ public sealed class UnpackFoldersTests : IDisposable
     {
         var folders = new[] { Folder("Album 1", "a1.mp3", "a2.mp3"), Folder("Album 2", "b.mp3") };
         var service = RealService();
-        service.Instead = items =>
-        {
-            service.Instead = null;
-            var moved = items.Take(2).Select(MoveReal).ToArray();
-            throw new TransferCanceledException("op", moved, [items[2].Source], CancellationToken.None);
-        };
+        service.StopAfter = 2;
         var workspace = await WorkspaceAsync(service);
 
         var outcome = await workspace.UnpackFoldersAsync(folders, NotAsked);
 
         // Stopped is not failed: the item that never moved is not counted as one that could not be.
-        Assert.Equal(new UnpackOutcome(2, [folders[1]], 0, 0, true), outcome, SameOutcome);
+        Assert.Equal(new UnpackOutcome(2, [folders[1]], 2, 0, 0, true), outcome, SameOutcome);
         Assert.Equal(["Album 2", "a1.mp3", "a2.mp3"], Names(_root));
 
         await workspace.Undo.UndoAsync();
@@ -214,7 +198,8 @@ public sealed class UnpackFoldersTests : IDisposable
 
     /// <summary>
     /// Between an unpack and its Undo the user deleted one of the items and made a folder with the name of one
-    /// that was removed. The rest goes back, into the folder that is there.
+    /// that was removed. The rest goes back, into the folder that is there, and the status line says what was
+    /// no longer there.
     /// </summary>
     [Fact]
     public async Task UndoSkipsAnItemThatIsGoneAndUsesAFolderThatIsThereAgain()
@@ -231,6 +216,172 @@ public sealed class UnpackFoldersTests : IDisposable
         Assert.Equal(["Album 1", "Album 2"], Names(_root));
         Assert.Equal(["a2.mp3"], Names(folders[0]));
         Assert.Equal(["b.mp3", "new.txt"], Names(folders[1]));
+        Assert.Equal("1 item was no longer where the unpack put it.", workspace.Undo.LastNotice);
+    }
+
+    /// <summary>
+    /// An item Undo could not check (its drive is not ready, a share is offline) may still be there: it is not
+    /// taken for gone and dropped from the step. The Undo fails and changes nothing, and works once the item can
+    /// be reached again.
+    /// </summary>
+    [Fact]
+    public async Task UndoDoesNotTakeAnItemItCouldNotCheckForGone()
+    {
+        var album = Folder("Album", "a.mp3", "b.mp3");
+        var offline = false;
+        var unpacked = Path.Combine(_root, "a.mp3");
+        var away = Path.Combine(_elsewhere, "a.mp3");
+        var undo = new UndoStack
+        {
+            Existence = path => offline && PathRules.PathsEqual(path, unpacked) ? PathExistence.Unknown : NativePath.Existence(path),
+        };
+        var workspace = await WorkspaceAsync(RealService(), undo);
+        await workspace.UnpackFoldersAsync([album], NotAsked);
+        // Its drive is not ready: the file cannot be reached, and asking about it gives no answer.
+        File.Move(unpacked, away);
+        offline = true;
+
+        await Assert.ThrowsAnyAsync<Exception>(() => workspace.Undo.UndoAsync());
+
+        Assert.True(workspace.Undo.CanUndo, "the step is kept");
+        Assert.Equal(["b.mp3"], Names(_root));
+        File.Move(away, unpacked);
+        offline = false;
+
+        await workspace.Undo.UndoAsync();
+
+        Assert.Equal(["a.mp3", "b.mp3"], Names(album));
+        Assert.Equal(["Album"], Names(_root));
+    }
+
+    /// <summary>
+    /// A Redo that fails for one item changes nothing: the items that moved out again go back, so none is left
+    /// outside its folder while the step waits on the Redo side. Run again once the name is free, it unpacks all.
+    /// </summary>
+    [Fact]
+    public async Task ARedoThatFailsForOneItemChangesNothing_AndCanBeRunAgain()
+    {
+        var folders = new[] { Folder("Album 1", "a.mp3", "b.mp3"), Folder("Album 2", "c.mp3") };
+        var workspace = await WorkspaceAsync(RealService());
+        await workspace.UnpackFoldersAsync(folders, NotAsked);
+        await workspace.Undo.UndoAsync();
+        // Another b.mp3 appears beside the folders.
+        var theirs = Path.Combine(_root, "b.mp3");
+        File.WriteAllText(theirs, "somebody else's b");
+
+        await Assert.ThrowsAnyAsync<Exception>(() => workspace.Undo.RedoAsync());
+
+        Assert.Equal(["Album 1", "Album 2", "b.mp3"], Names(_root));
+        Assert.Equal(["a.mp3", "b.mp3"], Names(folders[0]));
+        Assert.Equal(["c.mp3"], Names(folders[1]));
+        Assert.Equal("somebody else's b", File.ReadAllText(theirs));
+        Assert.True(workspace.Undo.CanRedo);
+        File.Delete(theirs);
+
+        await workspace.Undo.RedoAsync();
+
+        Assert.Equal(["a.mp3", "b.mp3", "c.mp3"], Names(_root));
+
+        await workspace.Undo.UndoAsync();
+
+        Assert.Equal(["Album 1", "Album 2"], Names(_root));
+    }
+
+    /// <summary>
+    /// An Undo that fails for one item changes nothing either: the items that went back go out again, and the
+    /// folder made for them goes again. Run again, it puts back everything; a Redo then unpacks every item.
+    /// </summary>
+    [Fact]
+    public async Task AnUndoThatFailsForOneItemChangesNothing_AndRedoThenUnpacksEverything()
+    {
+        var folders = new[] { Folder("Album 1", "a.mp3", "b.mp3"), Folder("Album 2", "c.mp3") };
+        var workspace = await WorkspaceAsync(RealService());
+        await workspace.UnpackFoldersAsync(folders, NotAsked);
+        // Album 1 is made again by hand, with a file of one of the names that go back into it.
+        Directory.CreateDirectory(folders[0]);
+        File.WriteAllText(Path.Combine(folders[0], "a.mp3"), "a new a");
+
+        await Assert.ThrowsAnyAsync<Exception>(() => workspace.Undo.UndoAsync());
+
+        Assert.Equal(["Album 1", "a.mp3", "b.mp3", "c.mp3"], Names(_root));
+        Assert.Equal("a new a", File.ReadAllText(Path.Combine(folders[0], "a.mp3")));
+        File.Delete(Path.Combine(folders[0], "a.mp3"));
+
+        await workspace.Undo.UndoAsync();
+
+        Assert.Equal(["a.mp3", "b.mp3"], Names(folders[0]));
+        Assert.Equal(["c.mp3"], Names(folders[1]));
+
+        await workspace.Undo.RedoAsync();
+
+        Assert.Equal(["a.mp3", "b.mp3", "c.mp3"], Names(_root));
+    }
+
+    /// <summary>
+    /// The file service merges a folder into one that is there when it is asked to with "error", as a retry
+    /// does. A Redo must not: the folder there is the user's, and the next Undo would take all of it.
+    /// </summary>
+    [Fact]
+    public async Task RedoNeverMergesIntoAFolderTheUserMade()
+    {
+        var album = Folder("Album", "x.txt");
+        Directory.CreateDirectory(Path.Combine(album, "Scans"));
+        File.WriteAllText(Path.Combine(album, "Scans", "front.png"), "front");
+        var workspace = await WorkspaceAsync(RealService());
+        await workspace.UnpackFoldersAsync([album], NotAsked);
+        await workspace.Undo.UndoAsync();
+        Directory.CreateDirectory(Path.Combine(_root, "Scans"));
+        File.WriteAllText(Path.Combine(_root, "Scans", "back.png"), "back");
+
+        await Assert.ThrowsAnyAsync<Exception>(() => workspace.Undo.RedoAsync());
+
+        Assert.Equal(["back.png"], Names(Path.Combine(_root, "Scans")));
+        Assert.Equal(["front.png"], Names(Path.Combine(album, "Scans")));
+    }
+
+    /// <summary>Something that appears beside the folders while the question is open is not merged into either.</summary>
+    [Fact]
+    public async Task TheMoveNeverMergesIntoAFolderThatAppearedWhileTheQuestionWasOpen()
+    {
+        var folders = new[] { Folder("Album 1", "cover.jpg"), Folder("Album 2", "cover.jpg") };
+        Directory.CreateDirectory(Path.Combine(folders[0], "Scans"));
+        File.WriteAllText(Path.Combine(folders[0], "Scans", "front.png"), "front");
+        var workspace = await WorkspaceAsync(RealService());
+
+        var outcome = await workspace.UnpackFoldersAsync(folders, _ =>
+        {
+            Directory.CreateDirectory(Path.Combine(_root, "Scans"));
+            File.WriteAllText(Path.Combine(_root, "Scans", "back.png"), "back");
+            return Task.FromResult<UnpackCollisionAnswer?>(UnpackCollisionAnswer.FolderNameInFront);
+        });
+
+        Assert.Equal(["back.png"], Names(Path.Combine(_root, "Scans")));
+        Assert.Equal(["front.png"], Names(Path.Combine(folders[0], "Scans")));
+        Assert.Equal(1, outcome.NotMoved);
+        Assert.Equal([folders[0]], outcome.Remaining);
+    }
+
+    /// <summary>
+    /// A link to a folder (a junction, a symbolic link) is removed as a link whatever the folder it points to
+    /// holds. With an item left in that folder, the link stays: it is how the user finds that item.
+    /// </summary>
+    [Fact]
+    public async Task AFolderThatIsALinkStaysWhileTheFolderItPointsToHoldsWhatWasLeft()
+    {
+        var target = Directory.CreateDirectory(Path.Combine(_elsewhere, "Live")).FullName;
+        File.WriteAllText(Path.Combine(target, "cover.jpg"), "the live cover");
+        File.WriteAllText(Path.Combine(target, "a.flac"), "a");
+        File.WriteAllText(Path.Combine(_root, "cover.jpg"), "another cover");
+        var link = Path.Combine(_root, "Live");
+        Directory.CreateSymbolicLink(link, target);
+        var workspace = await WorkspaceAsync(RealService());
+
+        var outcome = await workspace.UnpackFoldersAsync([link], Answer(UnpackCollisionAnswer.LeaveInFolders));
+
+        Assert.True(Directory.Exists(link), "the link is still there");
+        Assert.Equal(["cover.jpg"], Names(link));
+        Assert.Equal([link], outcome.Remaining);
+        Assert.Equal("another cover", File.ReadAllText(Path.Combine(_root, "cover.jpg")));
     }
 
     [Fact]
@@ -250,17 +401,19 @@ public sealed class UnpackFoldersTests : IDisposable
         Assert.Equal(["Album", "Empty"], Names(_root));
     }
 
+    /// <summary>Folders from a search can lie in different places: that is said, and nothing moves.</summary>
     [Fact]
-    public async Task FoldersWithDifferentParentsAreRefused()
+    public async Task FoldersInDifferentPlacesAreRefused()
     {
         var here = Folder("Album", "a.mp3");
         var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "Other", "Album 2")).FullName;
         var service = RealService();
         var workspace = await WorkspaceAsync(service);
 
-        var outcome = await workspace.UnpackFoldersAsync([here, elsewhere], NotAsked);
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => workspace.UnpackFoldersAsync([here, elsewhere], NotAsked));
 
-        Assert.Equal(new UnpackOutcome(0, [], 0, 0, false), outcome, SameOutcome);
+        Assert.Equal(UnpackText.NotInOnePlace, refused.Message);
         Assert.Empty(service.Moves);
         Assert.True(File.Exists(Path.Combine(here, "a.mp3")));
     }
@@ -316,7 +469,8 @@ public sealed class UnpackFoldersTests : IDisposable
 
     private static readonly IEqualityComparer<UnpackOutcome> SameOutcome = EqualityComparer<UnpackOutcome>.Create(
         (a, b) => a is not null && b is not null && a.Folders == b.Folders && a.Remaining.SequenceEqual(b.Remaining)
-            && a.LeftForNames == b.LeftForNames && a.NotMoved == b.NotMoved && a.Cancelled == b.Cancelled);
+            && a.Moved == b.Moved && a.LeftForNames == b.LeftForNames && a.NotMoved == b.NotMoved
+            && a.Cancelled == b.Cancelled);
 
     /// <summary>A folder under the root with these files, each holding its own name.</summary>
     private string Folder(string name, params string[] files)
@@ -333,14 +487,14 @@ public sealed class UnpackFoldersTests : IDisposable
     private static string[] Names(string folder) =>
         [.. Directory.EnumerateFileSystemEntries(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal)!];
 
-    private async Task<ExplorerWorkspace> WorkspaceAsync(Service service)
+    private async Task<ExplorerWorkspace> WorkspaceAsync(Service service, UndoStack? undo = null)
     {
         var backend = new FakeExplorerBackend
         {
             Home = _root,
             ListDirectoryHandler = (path, _) => Task.FromResult(ListRealFolder(path)),
         };
-        var workspace = new ExplorerWorkspace(backend, new FileOperationService(service.Ipc));
+        var workspace = new ExplorerWorkspace(backend, new FileOperationService(service.Ipc), undo: undo);
         await workspace.InitializeAsync();
         return workspace;
     }
@@ -360,16 +514,50 @@ public sealed class UnpackFoldersTests : IDisposable
         ],
     };
 
-    /// <summary>Moves one item to the exact path it is given. A path that is taken is a fault of the plan.</summary>
-    private static TransferResult MoveReal(TransferItemRequest item)
+    /// <summary>
+    /// One item as the file service moves an exact pair (crates/simplefile-service/src/progress.rs). A free
+    /// destination: the item is renamed there. A taken one: "create-only" refuses it
+    /// (<c>create_only_refuses_a_folder_whose_destination_is_there</c>,
+    /// <c>create_only_refuses_a_file_whose_destination_holds_the_same_bytes</c>); "error", the action of a
+    /// retry, merges a folder into the folder there and finishes a file whose bytes are there by deleting its
+    /// source (<c>retry_accepts_a_directory_and_copies_only_what_is_missing</c>,
+    /// <c>retry_finishes_a_move_whose_destination_already_holds_the_file</c>). Null: refused.
+    /// </summary>
+    private static TransferResult? MoveLikeTheService(TransferItemRequest item)
     {
-        if (File.Exists(item.Destination) || Directory.Exists(item.Destination))
+        var taken = File.Exists(item.Destination) || Directory.Exists(item.Destination);
+        if (!File.Exists(item.Source) && !Directory.Exists(item.Source))
         {
-            throw new InvalidOperationException($"{item.Destination} is taken");
+            return null;
         }
 
-        Assert.Equal("error", item.Action);
-        Directory.Move(item.Source, item.Destination);
+        if (!taken)
+        {
+            Directory.Move(item.Source, item.Destination);
+        }
+        else if (item.Action == "create-only")
+        {
+            return null;
+        }
+        else if (Directory.Exists(item.Source) && Directory.Exists(item.Destination))
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(item.Source).ToArray())
+            {
+                Directory.Move(entry, Path.Combine(item.Destination, Path.GetFileName(entry)));
+            }
+
+            Directory.Delete(item.Source);
+        }
+        else if (File.Exists(item.Source) && File.Exists(item.Destination)
+            && File.ReadAllBytes(item.Source).SequenceEqual(File.ReadAllBytes(item.Destination)))
+        {
+            File.Delete(item.Source);
+        }
+        else
+        {
+            return null;
+        }
+
         return new TransferResult { Source = item.Source, Destination = item.Destination };
     }
 
@@ -391,7 +579,45 @@ public sealed class UnpackFoldersTests : IDisposable
         service.Ipc.MoveItemsWithProgressHandler = (items, _, _, _) =>
         {
             service.Moves.Add(items);
-            return Task.FromResult(service.Instead is { } instead ? instead(items) : items.Select(MoveReal).ToArray());
+            var committed = new List<TransferResult>();
+            var failed = new List<TransferFailure>();
+            foreach (var item in items)
+            {
+                if (service.StopAfter is { } stop && committed.Count == stop)
+                {
+                    service.StopAfter = null;
+                    throw new TransferCanceledException(
+                        "op", [.. committed], [.. items.Skip(committed.Count + failed.Count).Select(rest => rest.Source)], CancellationToken.None);
+                }
+
+                var reason = service.Refuse?.Invoke(item);
+                var moved = reason is null ? MoveLikeTheService(item) : null;
+                if (moved is null)
+                {
+                    failed.Add(new TransferFailure
+                    {
+                        Source = item.Source,
+                        Destination = item.Destination,
+                        Kind = reason is null ? "conflict" : "error",
+                        Error = reason ?? "destination exists",
+                    });
+                }
+                else
+                {
+                    committed.Add(moved);
+                }
+            }
+
+            if (failed.Count > 0)
+            {
+                // As the file service fails a transfer in which some items could not be moved.
+                throw new TransferOperationException(
+                    $"{failed.Count} item(s) could not be moved",
+                    new TransferBatchOutcome { Status = "failed", Committed = [.. committed], Failed = [.. failed] },
+                    new IOException(failed[0].Error));
+            }
+
+            return Task.FromResult(committed.ToArray());
         };
         service.Ipc.DeleteEntryHandler = (_, _) =>
         {
@@ -407,7 +633,10 @@ public sealed class UnpackFoldersTests : IDisposable
         public List<TransferItemRequest[]> Moves { get; } = [];
         public int Deletes { get; set; }
 
-        /// <summary>What the next move does in place of moving everything; a test fails or stops a move with it.</summary>
-        public Func<TransferItemRequest[], TransferResult[]>? Instead { get; set; }
+        /// <summary>Why an item is refused, or null: the move then goes as the file service's would.</summary>
+        public Func<TransferItemRequest, string?>? Refuse { get; set; }
+
+        /// <summary>The next move is stopped after this many items.</summary>
+        public int? StopAfter { get; set; }
     }
 }
