@@ -1015,13 +1015,12 @@ mod tests {
         let path = root.join("big.open");
         fs::write(&path, b"first\nsecond\nthird line").unwrap();
 
-        let mut file = fs::File::open(&path).unwrap();
-        assert_eq!(read_list(&mut file, 16).as_deref(), Some("first\nsecond\n"));
-        let mut file = fs::File::open(&path).unwrap();
-        assert_eq!(
-            read_list(&mut file, 64).as_deref(),
-            Some("first\nsecond\nthird line")
-        );
+        let read = |limit| read_list(&mut fs::File::open(&path).unwrap(), limit);
+
+        assert_eq!(read(16).as_deref(), Some("first\nsecond\n"));
+        assert_eq!(read(64).as_deref(), Some("first\nsecond\nthird line"));
+        // Every handle is closed by now: FAT and exFAT delete no folder that
+        // holds a file still open.
         fs::remove_dir_all(root).unwrap();
     }
 
