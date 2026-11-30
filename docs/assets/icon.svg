@@ -1,0 +1,32 @@
+<svg viewBox="0 0 128 128" width="128" height="128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="sf-sp1" x1="16" y1="16" x2="104" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD"/>
+      <stop offset="45%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="sf-sp2" x1="24" y1="66" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="50%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="sf-spa" x1="34" y1="56" x2="94" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDBA74"/>
+      <stop offset="48%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#C2410C"/>
+    </linearGradient>
+    <filter id="sf-pane-shadow" x="-14%" y="-12%" width="128%" height="132%">
+      <feDropShadow dx="0" dy="3.5" stdDeviation="3.5" flood-color="#080C16" flood-opacity="0.28"/>
+    </filter>
+    <filter id="sf-bar-shadow" x="-20%" y="-30%" width="140%" height="180%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="2.8" flood-color="#080C16" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+  <g filter="url(#sf-pane-shadow)">
+    <path d="M38 16H95C102.18 16 108 21.82 108 29V37C108 44.18 102.18 50 95 50H46C41.58 50 38 53.58 38 58C38 59.1 37.1 60 36 60H22C17.58 60 14 56.42 14 52V40C14 26.75 24.75 16 38 16Z" fill="url(#sf-sp1)"/>
+    <path d="M90 112H33C25.82 112 20 106.18 20 99V91C20 83.82 25.82 78 33 78H82C86.42 78 90 74.42 90 70C90 68.9 90.9 68 92 68H106C110.42 68 114 71.58 114 76V88C114 101.25 103.25 112 90 112Z" fill="url(#sf-sp2)"/>
+  </g>
+  <g filter="url(#sf-bar-shadow)">
+    <rect x="34" y="56" width="60" height="16" rx="8" fill="url(#sf-spa)"/>
+  </g>
+</svg>
