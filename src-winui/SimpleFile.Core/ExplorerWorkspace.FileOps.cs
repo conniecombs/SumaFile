@@ -64,8 +64,15 @@ public sealed partial class ExplorerWorkspace
     public Task PackIntoFolderAsync(string[] sources, string folderName, CancellationToken cancellationToken = default) =>
         _fileOpsController.PackIntoFolderAsync(this, sources, folderName, cancellationToken);
 
-    public Task UnpackFolderAsync(string folderPath, CancellationToken cancellationToken = default) =>
-        _fileOpsController.UnpackFolderAsync(this, folderPath, cancellationToken);
+    /// <summary>
+    /// Unpacks the folders, which lie beside each other, as one action with one Undo step. A null answer of
+    /// <paramref name="askAboutCollisions"/> stops it with nothing changed.
+    /// </summary>
+    public Task<UnpackOutcome> UnpackFoldersAsync(
+        IReadOnlyList<string> folders,
+        Func<UnpackCollisions, Task<UnpackCollisionAnswer?>> askAboutCollisions,
+        CancellationToken cancellationToken = default) =>
+        _fileOpsController.UnpackFoldersAsync(this, folders, askAboutCollisions, cancellationToken);
 
     public void RememberClipboard() =>
         _operationLog.RememberClipboard(Clipboard);

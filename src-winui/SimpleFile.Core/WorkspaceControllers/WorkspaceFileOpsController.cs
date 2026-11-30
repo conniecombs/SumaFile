@@ -238,17 +238,186 @@ internal sealed class WorkspaceFileOpsController
         await workspace.RefreshAffectedPanesAsync([parentDir, created, .. sources], cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task UnpackFolderAsync(
+    /// <summary>
+    /// "Unpack folder here" for one or several folders that lie beside each other: what is directly inside them
+    /// moves up one level in one move, each folder that is then empty is removed, and all of it is one Undo
+    /// step. When names collide, <paramref name="askAboutCollisions"/> is asked once, before anything moves; a
+    /// null answer stops the unpack with nothing changed.
+    /// </summary>
+    public async Task<UnpackOutcome> UnpackFoldersAsync(
         ExplorerWorkspace workspace,
-        string folderPath,
+        IReadOnlyList<string> folders,
+        Func<UnpackCollisions, Task<UnpackCollisionAnswer?>> askAboutCollisions,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workspace);
-        if (workspace.FileOps is not { } ops || string.IsNullOrWhiteSpace(folderPath))
+        ArgumentNullException.ThrowIfNull(folders);
+        ArgumentNullException.ThrowIfNull(askAboutCollisions);
+        var nothing = new UnpackOutcome(0, [], 0, 0, false);
+        if (workspace.FileOps is not { } ops || folders.Count == 0)
         {
-            return;
+            return nothing;
         }
 
+        var parent = PathRules.GetParentPath(folders[0]);
+        if (parent is null
+            || folders.Any(folder => PathRules.GetParentPath(folder) is not { } other || !PathRules.PathsEqual(other, parent)))
+        {
+            return nothing;
+        }
+
+        if (ArchivePaths.IsInsideArchivePath(folders[0]))
+        {
+            // Nothing inside an archive is on disk, and the move of exact pairs works on disk only.
+            if (folders.Count > 1)
+            {
+                throw new InvalidOperationException("Several folders inside an archive cannot be unpacked at once.");
+            }
+
+            await UnpackFolderInsideArchiveAsync(workspace, ops, folders[0], cancellationToken).ConfigureAwait(false);
+            return new UnpackOutcome(1, [], 0, 0, false);
+        }
+
+        var listings = new List<UnpackFolderListing>(folders.Count);
+        foreach (var folder in folders)
+        {
+            var inside = await workspace.Backend.ListDirectoryAsync(folder, cancellationToken: cancellationToken).ConfigureAwait(false);
+            listings.Add(new UnpackFolderListing(folder, [.. inside.Entries.Select(entry => PathRules.Basename(entry.Path))]));
+        }
+
+        var beside = await workspace.Backend.ListDirectoryAsync(parent, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var namesBeside = beside.Entries.Select(entry => PathRules.Basename(entry.Path)).ToArray();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Without a collision no name is made up, and the answer is never looked at.
+        var answer = UnpackCollisionAnswer.KeepBothNumbered;
+        if (UnpackPlanner.Collisions(listings, namesBeside) is { } collisions)
+        {
+            if (await askAboutCollisions(collisions).ConfigureAwait(false) is not { } chosen)
+            {
+                return new UnpackOutcome(folders.Count, [.. folders], 0, 0, true);
+            }
+
+            answer = chosen;
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        var plan = UnpackPlanner.Plan(parent, listings, namesBeside, answer);
+        var (moved, cancelled) = await MoveExactlyAsync(
+            ops, plan.Moves.Select(move => (move.Source, move.Destination)), parent, cancellationToken).ConfigureAwait(false);
+
+        // A folder goes only when nothing is left in it: an item that stayed, for whatever reason, keeps it.
+        var removed = new List<string>();
+        foreach (var folder in folders)
+        {
+            if (await RemoveFolderIfEmptyAsync(workspace, ops, folder, CancellationToken.None).ConfigureAwait(false))
+            {
+                removed.Add(folder);
+            }
+        }
+
+        if (moved.Length > 0 || removed.Count > 0)
+        {
+            // Out of their folders now: where each item came from, and where it is.
+            var outside = moved;
+            var inside = Array.Empty<TransferResult>();
+            workspace.Undo.Push(new UndoEntry
+            {
+                Description = UnpackText.Title(folders.Count),
+                Undo = async ct =>
+                {
+                    foreach (var folder in removed.ToArray())
+                    {
+                        // A folder of that name that is there again is used as it is.
+                        if (NativePath.Existence(folder) == PathExistence.Missing)
+                        {
+                            await ops.CreateFolderAsync(parent, PathRules.Basename(folder), ct).ConfigureAwait(false);
+                        }
+
+                        removed.Remove(folder);
+                    }
+
+                    // An item that is no longer where the unpack put it counts as undone.
+                    var there = outside.Where(item => NativePath.ExistsNoFollow(item.Destination)).ToArray();
+                    var (back, _) = await MoveExactlyAsync(
+                        ops, there.Select(item => (item.Destination, item.Source)), parent, ct, rethrow: true).ConfigureAwait(false);
+                    inside = [.. back.Select(item => new TransferResult { Source = item.Destination, Destination = item.Source })];
+                    outside = [];
+                },
+                Redo = async ct =>
+                {
+                    var there = inside.Where(item => NativePath.ExistsNoFollow(item.Source)).ToArray();
+                    var (again, _) = await MoveExactlyAsync(
+                        ops, there.Select(item => (item.Source, item.Destination)), parent, ct, rethrow: true).ConfigureAwait(false);
+                    outside = again;
+                    inside = [];
+                    foreach (var folder in folders)
+                    {
+                        if (!removed.Contains(folder)
+                            && await RemoveFolderIfEmptyAsync(workspace, ops, folder, ct).ConfigureAwait(false))
+                        {
+                            removed.Add(folder);
+                        }
+                    }
+                },
+            });
+        }
+
+        await workspace.RefreshAffectedPanesAsync([parent, .. folders], CancellationToken.None).ConfigureAwait(false);
+        return new UnpackOutcome(
+            folders.Count,
+            [.. folders.Where(folder => !removed.Contains(folder))],
+            plan.Left.Count,
+            // Stopped is not failed: what a cancelled move never reached is not counted as refused.
+            cancelled ? 0 : plan.Moves.Count - moved.Length,
+            cancelled);
+    }
+
+    /// <summary>
+    /// Moves each item to exactly the path given, in one request, and answers what moved. An existing
+    /// destination is never replaced: that item fails by itself. A transfer that failed for some items, or was
+    /// stopped, still answers the ones that moved; with <paramref name="rethrow"/> any other outcome than
+    /// "all moved" is thrown, for Undo and Redo, which report a failure.
+    /// </summary>
+    private static async Task<(TransferResult[] Moved, bool Cancelled)> MoveExactlyAsync(
+        FileOperationService ops,
+        IEnumerable<(string From, string To)> moves,
+        string folder,
+        CancellationToken cancellationToken,
+        bool rethrow = false)
+    {
+        var items = moves
+            .Select(move => new TransferItemRequest { Source = move.From, Destination = move.To, Action = "error" })
+            .ToArray();
+        if (items.Length == 0)
+        {
+            return ([], false);
+        }
+
+        try
+        {
+            return (await ops.MoveItemsAsync(items, folder, ct: cancellationToken).ConfigureAwait(false), false);
+        }
+        catch (TransferOperationException exception) when (!rethrow)
+        {
+            return (exception.Outcome.Committed, false);
+        }
+        catch (TransferCanceledException exception) when (!rethrow)
+        {
+            return (exception.Committed, true);
+        }
+    }
+
+    /// <summary>
+    /// The unpack of one folder inside an archive, as it was before several folders could be unpacked: the items
+    /// move with "keep both", nobody is asked, and Redo lists the folder again.
+    /// </summary>
+    private async Task UnpackFolderInsideArchiveAsync(
+        ExplorerWorkspace workspace,
+        FileOperationService ops,
+        string folderPath,
+        CancellationToken cancellationToken)
+    {
         var listing = await workspace.Backend.ListDirectoryAsync(folderPath, cancellationToken: cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         var parent = PathRules.GetParentPath(folderPath);
@@ -275,7 +444,7 @@ internal sealed class WorkspaceFileOpsController
         var currentMoved = moved.ToArray();
         workspace.Undo.Push(new UndoEntry
         {
-            Description = "Flatten folder",
+            Description = UnpackText.Title(1),
             Undo = async ct =>
             {
                 if (folderRemoved)

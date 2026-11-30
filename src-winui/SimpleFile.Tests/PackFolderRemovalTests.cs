@@ -166,7 +166,7 @@ public sealed class PackFolderRemovalTests : IDisposable
         var ipc = RealFileIpc(leaveBehind: "stuck.txt");
         var workspace = await WorkspaceAtRootAsync(ipc);
 
-        await workspace.UnpackFolderAsync(folder);
+        await workspace.UnpackFoldersAsync([folder], NotAsked);
 
         Assert.Equal("a", File.ReadAllText(Path.Combine(_root, "a.txt")));
         Assert.Equal("stuck", File.ReadAllText(stuck));
@@ -180,7 +180,7 @@ public sealed class PackFolderRemovalTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "a.txt"), "a");
         var workspace = await WorkspaceAtRootAsync(RealFileIpc());
 
-        await workspace.UnpackFolderAsync(folder);
+        await workspace.UnpackFoldersAsync([folder], NotAsked);
 
         Assert.Equal("a", File.ReadAllText(Path.Combine(_root, "a.txt")));
         Assert.False(Directory.Exists(folder));
@@ -194,7 +194,7 @@ public sealed class PackFolderRemovalTests : IDisposable
         var stuck = Path.Combine(folder, "stuck.txt");
         File.WriteAllText(stuck, "stuck");
         var workspace = await WorkspaceAtRootAsync(RealFileIpc(leaveBehind: "stuck.txt"));
-        await workspace.UnpackFolderAsync(folder);
+        await workspace.UnpackFoldersAsync([folder], NotAsked);
 
         await workspace.Undo.UndoAsync();
 
@@ -210,7 +210,7 @@ public sealed class PackFolderRemovalTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "a.txt"), "a");
         var ipc = RealFileIpc();
         var workspace = await WorkspaceAtRootAsync(ipc);
-        await workspace.UnpackFolderAsync(folder);
+        await workspace.UnpackFoldersAsync([folder], NotAsked);
         await workspace.Undo.UndoAsync();
         var stuck = Path.Combine(folder, "stuck.txt");
         File.WriteAllText(stuck, "stuck");
@@ -348,8 +348,29 @@ public sealed class PackFolderRemovalTests : IDisposable
             Directory.Move(source, target);
             return Task.FromResult(target);
         };
+        // Unpack moves each item to an exact path.
+        ipc.Ipc.MoveItemsWithProgressHandler = (items, _, _, _) =>
+        {
+            var results = new List<TransferResult>();
+            foreach (var item in items)
+            {
+                if (Path.GetFileName(item.Source) == ipc.LeaveBehind)
+                {
+                    continue;
+                }
+
+                Directory.Move(item.Source, item.Destination);
+                results.Add(new TransferResult { Source = item.Source, Destination = item.Destination });
+            }
+
+            return Task.FromResult(results.ToArray());
+        };
         return ipc;
     }
+
+    /// <summary>None of these folders holds a name that is taken: nobody is asked what to do about one.</summary>
+    private static Task<UnpackCollisionAnswer?> NotAsked(UnpackCollisions collisions) =>
+        throw new InvalidOperationException($"Nobody should be asked: {collisions.ExampleName}");
 
     /// <summary>The fake service of a test, with the deletes it was asked for.</summary>
     private sealed class FakeService

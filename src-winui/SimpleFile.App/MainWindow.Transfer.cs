@@ -1203,7 +1203,12 @@ public sealed partial class MainWindow
         var utilityCts = BeginUtilityOperation("UnpackSelectedFolderAsync");
         try
         {
-            await workspace.UnpackFolderAsync(row.Path, utilityCts.Token);
+            // Names that are taken are numbered, as they always were here; the question comes with the menu
+            // entry for several folders.
+            await workspace.UnpackFoldersAsync(
+                [row.Path],
+                _ => Task.FromResult<UnpackCollisionAnswer?>(UnpackCollisionAnswer.KeepBothNumbered),
+                utilityCts.Token);
         }
         catch (OperationCanceledException)
         {
