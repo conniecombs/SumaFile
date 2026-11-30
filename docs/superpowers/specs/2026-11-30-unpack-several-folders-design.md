@@ -1,0 +1,138 @@
+# Unpack several folders at once: design
+
+Status: waiting for approval. Nothing is built yet.
+
+## What is wanted, and why
+
+**Unpack folder here** (right-click, Archive) moves what is directly inside a folder up one level and removes the
+folder. It is offered for one selected folder only. The user wants it for several selected folders at once, as one
+action with one Undo, and wants to be asked what to do when names collide, because across folders they often do:
+ten albums that each hold `cover.jpg` would end as `cover (1).jpg` to `cover (9).jpg`, with nothing to say which
+album each came from.
+
+## How it works today
+
+`WorkspaceFileOpsController.UnpackFolderAsync` lists the folder, moves its entries to the parent with the
+"keep both" answer (a taken name becomes `name (1).ext`), removes the folder only when it is then empty, and pushes
+one Undo entry ("Flatten folder") that makes the folder again and moves the entries back. `ContextMenuBuilder`
+enables `ctx-unpack` only for a selection of exactly one folder, and `MainWindow.UnpackSelectedFolderAsync` runs it
+for the active row. The move itself is the file service's ordinary move.
+
+## Goals
+
+1. The command is offered when every selected item is a folder, for any number of them.
+2. All selected folders are unpacked as one action: one Undo step puts every item back into the folder it came
+   from, under the name it had.
+3. Before anything moves, SumaFile finds the names that would collide and, when there are any, asks once what to
+   do with them.
+4. A folder that cannot be emptied stays, with what is left in it, and the message says which.
+
+## Non-goals
+
+- Unpacking more than one level deep: only what is directly inside a selected folder moves, as today.
+- A place for the command other than the right-click menu (no shortcut, no palette entry, no toolbar button).
+- A list of every rename to review before it happens. The question gives one example and a count.
+- A mixed selection. With a file among the selected items the command stays disabled.
+
+## Anti-goals
+
+- An item that ends up under a name nobody can trace back, without the user having chosen that.
+- A folder deleted while something is still in it.
+- An Undo that leaves items outside the folder they came from, or under the name the unpack gave them.
+
+## Approaches
+
+- **A. Repeat today's unpack for each folder.** The smallest change, and each folder is its own Undo step:
+  undoing five folders takes Ctrl+Z five times. Collisions are numbered silently.
+- **B. One action for all selected folders.** One move, one Undo, one message. Collisions numbered silently.
+- **C. B, and a question when names collide.** Asked once, before anything moves.
+
+The user chose **B and C**.
+
+## The design
+
+### When the command is offered
+
+Every selected item is a folder. With one folder the menu says **Unpack folder here**, as today; with several,
+**Unpack 5 folders here**. It stays in the Archive submenu of the right-click menu.
+
+### What counts as a collision
+
+Names are compared as Windows compares them (without regard to case). An item directly inside a selected folder
+collides when its name is
+
+- the name of an item directly inside another selected folder;
+- the name of something already beside the selected folders; or
+- the name of one of the selected folders themselves (`Album\Album`, or `A\B` while `B` is selected too): that
+  name is still taken at the moment the item moves.
+
+### The question
+
+Shown only when at least one name collides, before anything is moved. Cancel leaves everything as it was.
+
+```
+┌ Unpack 5 folders ─────────────────────────────────────────────┐
+│ 12 items have names that are already taken, for example        │
+│ cover.jpg (in Album 1, Album 2 and Album 3).                   │
+│                                                                │
+│ (•) Put the folder's name in front     Album 3 - cover.jpg     │
+│ ( ) Keep both, numbered                cover (1).jpg           │
+│ ( ) Leave them in their folders                                │
+│                                                                │
+│                                        [ Unpack ]  [ Cancel ]  │
+└────────────────────────────────────────────────────────────────┘
+```
+
+- **Put the folder's name in front.** Every item whose name collides becomes `<folder> - <name>`, files and
+  folders alike. All the items of one collision get it, so none of them keeps the plain name by the accident of
+  coming first. An item that collides with something already beside the folders gets it too; what was already
+  there is not touched. A name that is taken even with the folder's name in front, or that would be too long, is
+  numbered instead.
+- **Keep both, numbered.** As today: `cover (1).jpg`, `cover (2).jpg`, in the order the folders are listed in
+  the pane.
+- **Leave them in their folders.** No item of a collision moves. Their folders are then not empty and stay.
+
+Items whose names do not collide move under their own names whatever the answer.
+
+The same question is asked for a single folder when a name collides. Today that case is numbered without asking.
+
+### The action
+
+One move for all the items, to the names worked out above, through the file service's move of exact
+source-and-destination pairs. Then each selected folder that is empty is removed; one that is not stays. An item
+that cannot be moved (a file another program holds, say) stays in its folder and does not stop the others.
+
+The message afterwards says what happened when it is not simply "everything was unpacked": which folders stay
+and why (items left because their names were taken, or items that could not be moved).
+
+### Undo and Redo
+
+One Undo step, named for what was done ("Unpack folder", "Unpack 5 folders"). Undo makes again the folders that
+were removed and moves each item back into its folder under its original name. Redo repeats the same moves to
+the same names. As with every Undo here, an item that is no longer where the unpack put it counts as undone.
+
+## Calls I made (for the user to correct)
+
+- The command is offered only when every selected item is a folder. The user did not answer this; it was my
+  recommendation.
+- "Put the folder's name in front" is the choice that is selected when the question opens. It is the answer the
+  question exists for; pressing Enter then does not do what an unpack did before this change.
+- A single folder with a colliding name is asked the same question, where today it is numbered silently.
+- The separator is ` - ` (`Album 3 - cover.jpg`).
+- With "Leave them in their folders", every item of a collision stays, not all but the first.
+- The Undo entry is called "Unpack folder" instead of today's "Flatten folder", to match the menu.
+
+## Left to the builder
+
+- Whether a folder inside an archive can take the new path (the move of exact pairs inside an archive). If not,
+  several folders are offered on disk only, and one folder inside an archive is unpacked as today.
+- The shape of the code: a planner in `SimpleFile.Core` that takes the listed folders and the names beside them
+  and returns the moves and the collisions (pure, tested without a disk), the controller method, the dialog.
+- Wording of the result message.
+
+## Verification
+
+Tests of the planner (each kind of collision, each answer, case, long names, the order), of the controller
+against the test file service (one Undo that restores names and folders; a folder that stays), and of the menu
+(the test that pins "disabled for two folders" changes). The dialog is WinUI and is checked by reading its
+source, as the other dialogs are; the manual check is to unpack a few album folders on a PC.
