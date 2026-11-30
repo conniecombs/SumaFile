@@ -15,7 +15,7 @@ public class InterruptedTransfersTextTests
     public void NothingDoneSaysNothing()
     {
         Assert.Null(InterruptedTransfersText.Message(new InterruptedTransfers()));
-        Assert.False(InterruptedTransfersText.KeptSomething(new InterruptedTransfers()));
+        Assert.False(InterruptedTransfersText.IsWarning(new InterruptedTransfers()));
     }
 
     [Fact]
@@ -67,7 +67,7 @@ public class InterruptedTransfersTextTests
             "An interrupted transfer was cleaned up: 2 leftovers removed. "
             + @"5 files were kept because they may be the only copy: D:\a\one.bin, D:\a\two.bin, D:\b\three.bin and 2 more",
             InterruptedTransfersText.Message(result));
-        Assert.True(InterruptedTransfersText.KeptSomething(result));
+        Assert.True(InterruptedTransfersText.IsWarning(result));
     }
 
     /// <summary>The service names twenty at most; its count is of all of them.</summary>
@@ -94,29 +94,70 @@ public class InterruptedTransfersTextTests
         Assert.Equal(
             @"1 file of an interrupted transfer was kept because it may be the only copy: D:\x",
             InterruptedTransfersText.Message(result));
-        Assert.True(InterruptedTransfersText.KeptSomething(result));
+        Assert.True(InterruptedTransfersText.IsWarning(result));
     }
 
-    [Theory]
-    [InlineData(1, "1 folder of an interrupted transfer cannot be reached now; SumaFile will look again at the next start.")]
-    [InlineData(2, "2 folders of an interrupted transfer cannot be reached now; SumaFile will look again at the next start.")]
-    public void FoldersThatCannotBeReachedAreSaid(int unreachable, string expected)
+    /// <summary>
+    /// A transfer whose folders cannot be reached is named by where it went: how many folders it had is the
+    /// service's business. The service names it at one start only.
+    /// </summary>
+    [Fact]
+    public void ATransferWhoseFoldersCannotBeReachedIsNamedByItsDestination()
     {
-        Assert.Equal(expected, InterruptedTransfersText.Message(new InterruptedTransfers { Unreachable = unreachable }));
+        Assert.Equal(
+            @"An interrupted transfer into E:\Backup cannot be cleaned up now: its folders cannot be reached. "
+            + "SumaFile will look again at each start.",
+            InterruptedTransfersText.Message(new InterruptedTransfers { Unreachable = [@"E:\Backup"], UnreachableCount = 1 }));
+        Assert.Equal(
+            "An interrupted transfer cannot be cleaned up now: its folders cannot be reached. "
+            + "SumaFile will look again at each start.",
+            InterruptedTransfersText.Message(new InterruptedTransfers { UnreachableCount = 1 }));
+        Assert.Equal(
+            @"5 interrupted transfers cannot be cleaned up now: their folders cannot be reached (into E:\a, E:\b, F:\c and 2 more). "
+            + "SumaFile will look again at each start.",
+            InterruptedTransfersText.Message(
+                new InterruptedTransfers { Unreachable = [@"E:\a", @"E:\b", @"F:\c", @"F:\d"], UnreachableCount = 5 }));
+        Assert.False(InterruptedTransfersText.IsWarning(new InterruptedTransfers { UnreachableCount = 1 }));
     }
 
-    /// <summary>Everything at once: what was done, what cannot be reached, and last the files that were kept.</summary>
+    /// <summary>
+    /// A folder that is there and could not be cleaned up is not one that cannot be reached: the user can do
+    /// something about it. It is said apart, as a warning, with where to read why.
+    /// </summary>
+    [Fact]
+    public void AFolderThatCouldNotBeCleanedUpIsSaidApart()
+    {
+        var one = new InterruptedTransfers { Failed = [@"D:\dest\locked"], FailedCount = 1 };
+        Assert.Equal(
+            @"Cleaning up after an interrupted transfer failed in D:\dest\locked; service.log says why. "
+            + "SumaFile will try again at the next start.",
+            InterruptedTransfersText.Message(one));
+        Assert.True(InterruptedTransfersText.IsWarning(one));
+        Assert.Equal(
+            @"Cleaning up after interrupted transfers failed in 2 folders: D:\a, D:\b; service.log says why. "
+            + "SumaFile will try again at the next start.",
+            InterruptedTransfersText.Message(new InterruptedTransfers { Failed = [@"D:\a", @"D:\b"], FailedCount = 2 }));
+        Assert.Equal(
+            "Cleaning up after an interrupted transfer failed; service.log says why. SumaFile will try again at the next start.",
+            InterruptedTransfersText.Message(new InterruptedTransfers { FailedCount = 1 }));
+    }
+
+    /// <summary>Everything at once: what was done, what failed, what cannot be reached, and last the files that were kept.</summary>
     [Fact]
     public void TheKeptFilesComeLast()
     {
         var result = new InterruptedTransfers
         {
-            Restored = 1, Unreachable = 1, Kept = [@"D:\x"], KeptCount = 1,
+            Restored = 1,
+            Failed = [@"D:\f"], FailedCount = 1,
+            Unreachable = [@"E:\u"], UnreachableCount = 1,
+            Kept = [@"D:\x"], KeptCount = 1,
         };
 
         Assert.Equal(
             "An interrupted transfer was cleaned up: 1 original put back. "
-            + "1 folder of an interrupted transfer cannot be reached now; SumaFile will look again at the next start. "
+            + @"Cleaning up after an interrupted transfer failed in D:\f; service.log says why. SumaFile will try again at the next start. "
+            + @"An interrupted transfer into E:\u cannot be cleaned up now: its folders cannot be reached. SumaFile will look again at each start. "
             + @"1 file was kept because it may be the only copy: D:\x",
             InterruptedTransfersText.Message(result));
     }
@@ -142,8 +183,13 @@ public class InterruptedTransfersTextTests
         Assert.Contains("RecoverInterruptedTransfersAsync(", report);
         Assert.Contains("InterruptedTransfersText.Message(", report);
         Assert.Contains("ShowMessage(\"Transfers\"", report);
-        Assert.Contains("InterruptedTransfersText.KeptSomething(", report);
+        Assert.Contains("InterruptedTransfersText.IsWarning(", report);
         Assert.Contains("InfoBarSeverity.Warning", report);
+        // The service says it once in its life: a window whose workspace was replaced meanwhile still shows it.
+        var shown = report.IndexOf("ShowMessage(\"Transfers\"", StringComparison.Ordinal);
+        var caught = report.IndexOf("catch (Exception", StringComparison.Ordinal);
+        Assert.DoesNotContain("ReferenceEquals(_workspace, workspace)", report[..caught]);
+        Assert.True(shown < caught);
         // A file service that cannot be asked: a line in the status text and nothing else.
         Assert.Contains("catch (Exception", report);
         Assert.Contains("SetStatusText(", report);

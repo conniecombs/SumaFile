@@ -14,9 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 use sumafile_transfer::interrupted::Report;
 
-/// How many of the files that were kept are named in the answer. The count
-/// beside them is of all of them, and `service.log` names every one.
-const MOST_KEPT_NAMED: usize = 20;
+/// How many of the files that were kept, and of the transfers and folders
+/// that could not be finished, are named in the answer. The count beside
+/// them is of all of them, and `service.log` names every one.
+const MOST_NAMED: usize = 20;
 
 /// `recover_interrupted_transfers`'s answer, in the app's words.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -33,8 +34,25 @@ pub struct InterruptedTransfersReply {
     kept: Vec<String>,
     /// How many files were kept: `kept` names at most twenty of them.
     kept_count: usize,
-    /// Folders of interrupted transfers that could not be reached now.
-    unreachable: usize,
+    /// The destinations of the first of the interrupted transfers with
+    /// folders that cannot be reached now. Each is named at one start only.
+    unreachable: Vec<String>,
+    /// How many transfers' folders cannot be reached: `unreachable` names at
+    /// most twenty.
+    unreachable_count: usize,
+    /// The first of the folders that are there and could not be cleaned up;
+    /// `service.log` says why. Named at one start only.
+    failed: Vec<String>,
+    /// How many folders could not be cleaned up.
+    failed_count: usize,
+}
+
+fn named(paths: &[std::path::PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .take(MOST_NAMED)
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
 }
 
 impl From<&Report> for InterruptedTransfersReply {
@@ -43,14 +61,12 @@ impl From<&Report> for InterruptedTransfersReply {
             finished_moves: report.finished_moves.len(),
             removed: report.removed.len(),
             restored: report.restored.len(),
-            kept: report
-                .kept
-                .iter()
-                .take(MOST_KEPT_NAMED)
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
+            kept: named(&report.kept),
             kept_count: report.kept.len(),
-            unreachable: report.unreachable,
+            unreachable: named(&report.unreachable),
+            unreachable_count: report.unreachable.len(),
+            failed: named(&report.failed),
+            failed_count: report.failed.len(),
         }
     }
 }
@@ -119,16 +135,24 @@ fn write_to_log(report: &Report) {
     }
     log::info!(
         "interrupted transfers: {} moved file(s) finished, {} leftover(s) removed, \
-         {} original(s) put back, {} file(s) kept, {} folder(s) not reachable",
+         {} original(s) put back, {} file(s) kept, {} transfer(s) not reachable, \
+         {} folder(s) failed",
         report.finished_moves.len(),
         report.removed.len(),
         report.restored.len(),
         report.kept.len(),
-        report.unreachable,
+        report.unreachable.len(),
+        report.failed.len(),
     );
     for path in &report.kept {
         log::warn!(
             "interrupted transfers: kept {}: it may be the only copy",
+            path.display()
+        );
+    }
+    for path in &report.unreachable {
+        log::warn!(
+            "interrupted transfers: the folders of the transfer into {} cannot be reached now",
             path.display()
         );
     }
@@ -230,7 +254,10 @@ mod tests {
             kept: (0..25)
                 .map(|index| PathBuf::from(format!("/kept/{index}")))
                 .collect(),
-            unreachable: 4,
+            unreachable: (0..22)
+                .map(|index| PathBuf::from(format!("/away/{index}")))
+                .collect(),
+            failed: vec![PathBuf::from("/failed")],
         };
 
         let reply = InterruptedTransfersReply::from(&report);
@@ -241,7 +268,11 @@ mod tests {
         assert_eq!(reply.kept_count, 25);
         assert_eq!(reply.kept.len(), 20);
         assert_eq!(reply.kept[0], "/kept/0");
-        assert_eq!(reply.unreachable, 4);
+        assert_eq!(reply.unreachable_count, 22);
+        assert_eq!(reply.unreachable.len(), 20);
+        assert_eq!(reply.unreachable[0], "/away/0");
+        assert_eq!(reply.failed, vec!["/failed".to_string()]);
+        assert_eq!(reply.failed_count, 1);
     }
 
     #[test]
@@ -257,7 +288,8 @@ mod tests {
             serde_json::to_value(&reply).unwrap(),
             serde_json::json!({
                 "finishedMoves": 1, "removed": 0, "restored": 0,
-                "kept": ["/kept"], "keptCount": 1, "unreachable": 0,
+                "kept": ["/kept"], "keptCount": 1,
+                "unreachable": [], "unreachableCount": 0, "failed": [], "failedCount": 0,
             })
         );
     }

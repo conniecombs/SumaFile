@@ -317,6 +317,13 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   moved aside, and removes partial files. The message bar says once what was
   done, and names any file that was kept because it may be the only copy.
   Until now this clean-up waited for the next transfer into the same folder.
+  A transfer whose folders cannot be reached (a drive that is not plugged in)
+  is named once, by where it went, and SumaFile looks again at each start
+  without saying it again; a folder that is there and could not be cleaned up
+  is named apart, as a warning, with `service.log` saying why. The message is
+  shown even when the window shows another folder by then. A list torn by a
+  power loss keeps its other lines, and a list that a later SumaFile wrote is
+  left for it.
 - A partial file that no record names (its line had not reached the disk, or
   the copy was stopped between two steps) is removed at the next start when
   it is provably that transfer's and nothing is lost with it. Such a file
@@ -332,7 +339,13 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 - A Replace within one drive that cannot write its record (a full drive)
   renames the file over the existing one in one step and leaves nothing
   behind. Before, a stop between its two renames left the original under a
-  backup name that nothing knew about.
+  backup name that nothing knew about. A read-only file is replaced that way
+  too.
+- An empty file of the user's beside an empty record of an interrupted
+  Replace is kept at the next start; only an empty file that the transfer
+  itself created is removed with its record.
+- A record that could not be deleted when its transfer was done with it is
+  removed at the next start, not only by the next transfer into its folder.
 - A record left empty by a stop no longer makes every later transfer of the
   same file fail with "File exists" for a day.
 - A transfer row no longer looks as if one file were copied at a time. While
@@ -584,7 +597,8 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 - Before copying into an existing folder, SumaFile looks for records of an
   interrupted transfer there. On Windows it now asks for those records by
   name instead of listing the folder, which on a network share was the full
-  listing of a large folder before the first file.
+  listing of a large folder before the first file. Recovery at start asks
+  for its own files by name the same way.
 - The transfer options dialog shows the service's own defaults when nothing
   has been saved: a 256 MiB copy buffer budget and no extra streams per large
   file. It used to show 192 MiB and 4 streams, so the first change to any

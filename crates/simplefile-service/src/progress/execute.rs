@@ -746,6 +746,7 @@ pub(crate) fn copy_file_multistream(
     crash_point(Op::Set, dst);
     preallocate_file(dst_file, file_len);
     count(Op::Set, dst);
+    crash_point(Op::Set, dst);
     let sparse = set_sparse(dst_file, true);
 
     let stripe_cancel = AtomicBool::new(false);
@@ -941,6 +942,7 @@ pub(crate) fn copy_file_multistream(
     };
     if sparse {
         count(Op::Set, dst);
+        crash_point(Op::Set, dst);
         set_sparse(dst_file, false);
     }
     ctx.progress.finalizing(
@@ -1003,6 +1005,7 @@ fn set_sparse(file: &fs::File, sparse: bool) -> bool {
     let input = FILE_SET_SPARSE_BUFFER { SetSparse: sparse };
     let mut returned = 0u32;
     let ok = unsafe {
+        // crash-point: its callers', which know the path
         DeviceIoControl(
             file.as_raw_handle() as _,
             FSCTL_SET_SPARSE,

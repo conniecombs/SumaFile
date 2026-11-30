@@ -151,15 +151,6 @@ on-demand column values have shipped. What remains:
   before the source is deleted. What that costs on a hard disk, a USB drive
   and a share was not measured
   (see [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer)).
-- Recovery at start deletes an empty file together with the empty record
-  that stood for it. A same-drive Replace that is stopped between creating
-  its record and writing it leaves such a record beside the existing file;
-  if that file is empty, it is deleted at the next start (the file that was
-  to replace it is still at its source). Telling the two apart needs the
-  record to say what made it.
-- A Replace within one drive that cannot write its record renames in one
-  step, which Windows refuses over a read-only file; the two-step Replace
-  could replace one.
 - Recovery at start runs once for as long as the file service runs. A task
   that ends later and leaves something it could not remove is cleaned up at
   the next start of SumaFile, or by the next transfer into its folder.

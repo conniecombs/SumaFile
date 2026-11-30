@@ -19,3 +19,12 @@ pub mod staging;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_io;
 pub mod tuning;
+
+/// Where the tests make their folders: the system's temporary folder, or
+/// SUMAFILE_TEST_ROOT when it is set. CI runs the recovery tests once more
+/// with it on a FAT and on an exFAT disk, where a file may not keep its ID
+/// when renamed and times are coarse.
+#[cfg(test)]
+pub(crate) fn test_folder() -> std::path::PathBuf {
+    std::env::var_os("SUMAFILE_TEST_ROOT").map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+}

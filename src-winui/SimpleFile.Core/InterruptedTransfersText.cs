@@ -8,12 +8,13 @@ namespace SimpleFile.Core;
 /// </summary>
 public static class InterruptedTransfersText
 {
-    /// <summary>How many of the files that were kept are named; the rest are counted.</summary>
+    /// <summary>How many of the files, folders or transfers of a sentence are named; the rest are counted.</summary>
     private const int MostNamed = 3;
 
     /// <summary>
     /// One text for the message bar, or null when there is nothing to say. First what was done, then the
-    /// folders that could not be looked into, and last the files that were kept: their paths end the text.
+    /// folders that could not be cleaned up, then the transfers whose folders cannot be reached, and last the
+    /// files that were kept: their paths end the text.
     /// </summary>
     public static string? Message(InterruptedTransfers result)
     {
@@ -33,18 +34,36 @@ public static class InterruptedTransfersText
             done.Add(Counted(result.Restored, "original put back", "originals put back"));
         }
 
-        var sentences = new List<string>(3);
+        var sentences = new List<string>(4);
         if (done.Count > 0)
         {
             sentences.Add("An interrupted transfer was cleaned up: " + string.Join(", ", done) + ".");
         }
 
-        if (result.Unreachable > 0)
+        var failed = Math.Max(result.FailedCount, result.Failed.Length);
+        if (failed > 0)
         {
-            sentences.Add(
-                Counted(result.Unreachable, "folder", "folders")
-                + " of an interrupted transfer cannot be reached now; SumaFile will look again at the next start.");
+            var where = result.Failed.Length == 0
+                ? failed == 1 ? "after an interrupted transfer failed" : $"after interrupted transfers failed in {failed} folders"
+                : failed == 1 ? $"after an interrupted transfer failed in {result.Failed[0]}"
+                : $"after interrupted transfers failed in {failed} folders: {Named(result.Failed, failed)}";
+            sentences.Add($"Cleaning up {where}; service.log says why. SumaFile will try again at the next start.");
         }
+
+        var unreachable = Math.Max(result.UnreachableCount, result.Unreachable.Length);
+        if (unreachable > 0)
+        {
+            var transfers = unreachable == 1
+                ? result.Unreachable.Length == 0
+                    ? "An interrupted transfer cannot be cleaned up now: its folders cannot be reached."
+                    : $"An interrupted transfer into {result.Unreachable[0]} cannot be cleaned up now: its folders cannot be reached."
+                : result.Unreachable.Length == 0
+                    ? $"{unreachable} interrupted transfers cannot be cleaned up now: their folders cannot be reached."
+                    : $"{unreachable} interrupted transfers cannot be cleaned up now: their folders cannot be reached "
+                      + $"(into {Named(result.Unreachable, unreachable)}).";
+            sentences.Add(transfers + " SumaFile will look again at each start.");
+        }
+
 
         var kept = KeptCount(result);
         if (kept > 0)
@@ -54,14 +73,9 @@ public static class InterruptedTransfersText
             var sentence = kept == 1
                 ? $"1 file{whose} was kept because it may be the only copy"
                 : $"{kept} files{whose} were kept because they may be the only copy";
-            var named = result.Kept.Take(MostNamed).ToArray();
-            if (named.Length > 0)
+            if (result.Kept.Length > 0)
             {
-                sentence += ": " + string.Join(", ", named);
-                if (kept > named.Length)
-                {
-                    sentence += $" and {kept - named.Length} more";
-                }
+                sentence += ": " + Named(result.Kept, kept);
             }
 
             sentences.Add(sentence);
@@ -70,8 +84,20 @@ public static class InterruptedTransfersText
         return sentences.Count == 0 ? null : string.Join(" ", sentences);
     }
 
-    /// <summary>Whether a file was kept: the message is then a warning, and the user has something to look at.</summary>
-    public static bool KeptSomething(InterruptedTransfers result) => KeptCount(result) > 0;
+    /// <summary>
+    /// Whether a file was kept, or a folder could not be cleaned up: the message is then a warning, and the user
+    /// has something to look at.
+    /// </summary>
+    public static bool IsWarning(InterruptedTransfers result) =>
+        KeptCount(result) > 0 || Math.Max(result.FailedCount, result.Failed.Length) > 0;
+
+    /// <summary>The first three of <paramref name="paths"/>, and how many more of <paramref name="count"/> there are.</summary>
+    private static string Named(string[] paths, int count)
+    {
+        var named = paths.Take(MostNamed).ToArray();
+        var text = string.Join(", ", named);
+        return count > named.Length ? $"{text} and {count - named.Length} more" : text;
+    }
 
     /// <summary>The service's count; the list alone when a service does not send one.</summary>
     private static int KeptCount(InterruptedTransfers result) => Math.Max(result.KeptCount, result.Kept.Length);

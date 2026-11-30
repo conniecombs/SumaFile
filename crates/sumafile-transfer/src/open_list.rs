@@ -30,6 +30,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// What a list file is called after its task's ID.
 pub const LIST_EXTENSION: &str = "open";
+/// The version of the lists this SumaFile writes. Recovery leaves a list of
+/// a later version alone: it is for the SumaFile that wrote it.
+pub(crate) const LIST_VERSION: u32 = 1;
 /// A selection or a list of items longer than this is not written into the
 /// list; see [`Origin`].
 pub const MOST_ORIGINS: usize = 200;
@@ -174,7 +177,7 @@ impl OpenList {
         let taken_up = file.metadata().is_ok_and(|meta| meta.len() > 0);
         if !taken_up {
             let first = FirstLine {
-                version: 1,
+                version: LIST_VERSION,
                 task,
                 kind: kind.name(),
                 destination: destination.to_string_lossy().into_owned(),
@@ -450,7 +453,7 @@ mod tests {
     use crate::ops::crash;
 
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
+        let folder = crate::test_folder().join(format!(
             "sumafile_open_list_{name}_{}",
             crate::ids::generate_transfer_operation_id()
         ));

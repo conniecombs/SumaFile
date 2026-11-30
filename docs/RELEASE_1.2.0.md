@@ -133,7 +133,10 @@ of changes is in the [changelog](CHANGELOG.md).
   did not end, finishes moved files whose last step was lost, puts back
   originals that a Replace had moved aside and removes partial files, also
   those that no record names. The message bar says once what was done and
-  names any file that was kept because it may be the only copy.
+  names any file that was kept because it may be the only copy. A transfer
+  whose folders cannot be reached is named once, by where it went, and looked
+  at again at each start; a folder that could not be cleaned up is named
+  apart, as a warning.
 - **Interrupted moves.** A moved file whose final rename did not survive a
   power loss lay under its `.sumafile-partial` name with its source already
   deleted, and the next transfer into the folder deleted it. Such a file is
@@ -367,8 +370,8 @@ No manual import is needed for normal SimpleFile-to-SumaFile use. SumaFile keeps
   upgrading over an interrupted transfer.
 - The clean-up at start and its message have run in the automated tests and
   the UI smoke, not on a real PC after a real crash; manual case 15 is that
-  run. The recovery of a Replace on FAT32 and exFAT has run on a virtual disk
-  of each in CI, not on a USB stick.
+  run. The recovery of a Replace, and recovery at start, have run on a
+  virtual FAT32 and exFAT disk in CI, not on a USB stick.
 - After a power loss, what a copy left in a subfolder it reached in its
   last second is cleaned up by the next transfer into that folder, not at the
   next start. On a FAT32 drive, an original that an interrupted Replace moved

@@ -29,7 +29,10 @@ public class InterruptedTransfersIpcTests
                 restored = 1,
                 kept = new[] { @"D:\dest\.a.txt.0123456789abcdef.sumafile-partial" },
                 keptCount = 25,
-                unreachable = 4,
+                unreachable = new[] { @"E:\Backup" },
+                unreachableCount = 2,
+                failed = new[] { @"D:\dest\locked" },
+                failedCount = 1,
             });
         var result = await call;
 
@@ -41,7 +44,10 @@ public class InterruptedTransfersIpcTests
         Assert.Equal(1, result.Restored);
         Assert.Equal([@"D:\dest\.a.txt.0123456789abcdef.sumafile-partial"], result.Kept);
         Assert.Equal(25, result.KeptCount);
-        Assert.Equal(4, result.Unreachable);
+        Assert.Equal([@"E:\Backup"], result.Unreachable);
+        Assert.Equal(2, result.UnreachableCount);
+        Assert.Equal([@"D:\dest\locked"], result.Failed);
+        Assert.Equal(1, result.FailedCount);
     }
 
     /// <summary>A service with nothing to do answers zeros and an empty list, never a missing one.</summary>
@@ -56,11 +62,20 @@ public class InterruptedTransfersIpcTests
         var request = await server.ReadRequestAsync();
         await server.SendResultAsync(
             request.Id,
-            new { finishedMoves = 0, removed = 0, restored = 0, kept = Array.Empty<string>(), keptCount = 0, unreachable = 0 });
+            new
+            {
+                finishedMoves = 0, removed = 0, restored = 0, kept = Array.Empty<string>(), keptCount = 0,
+                unreachable = Array.Empty<string>(), unreachableCount = 0, failed = Array.Empty<string>(), failedCount = 0,
+            });
         var result = await call;
 
-        Assert.Equal(0, result.FinishedMoves + result.Removed + result.Restored + result.KeptCount + result.Unreachable);
+        Assert.Equal(
+            0,
+            result.FinishedMoves + result.Removed + result.Restored + result.KeptCount + result.UnreachableCount
+            + result.FailedCount);
         Assert.Empty(result.Kept);
+        Assert.Empty(result.Unreachable);
+        Assert.Empty(result.Failed);
     }
 
     /// <summary>The app's file service passes the request through.</summary>

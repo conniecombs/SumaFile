@@ -38,6 +38,12 @@ test('the script makes the disk, points the tests at it, and takes it away again
   assert.match(script, /assign letter=\$Letter/u);
   assert.match(script, /\$env:SUMAFILE_TEST_ROOT = /u, 'the tests are told where the disk is');
   assert.match(script, /detach vdisk/u, 'the disk is detached whatever the tests did');
+  // A diskpart script that stopped after "attach vdisk" left a disk with no letter: a test for the letter said
+  // there was nothing to detach, and the disk stayed until the runner was gone.
+  const cleanUp = script.slice(script.lastIndexOf('} finally {'));
+  assert.match(cleanUp, /if \(Test-Path -LiteralPath \$vhd\) \{\s*try \{\s*Invoke-DiskPart @\("select vdisk file=`"\$vhd`"", 'detach vdisk'\)/u,
+    'a detach is tried whenever the disk file is there');
+  assert.doesNotMatch(script, /\$attached/u);
   assert.match(script, /GITHUB_STEP_SUMMARY/u, 'what happened is in the run summary');
   assert.match(script, /throw \$failure/u, 'a disk that cannot be made, or a failing test, fails the step');
   assert.doesNotMatch(script, /ReportOnly/u);
@@ -49,10 +55,16 @@ test('the tests on the disk are the build of the test step before, with the name
   const before = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? '')).run.trim();
   const script = read('scripts/test-on-filesystem.ps1');
   const onDisk = /&\s+(cargo test [^\n]*)/u.exec(script)?.[1].trim();
-  assert.equal(onDisk, `${before} -- journal crash`);
+  assert.equal(onDisk, `${before} -- journal crash interrupted:: open_list::`);
 });
 
 test('the recovery and crash tests take their folders from SUMAFILE_TEST_ROOT when it is set', () => {
   assert.match(read('crates/simplefile-service/src/progress/crash.rs'), /SUMAFILE_TEST_ROOT/u);
-  assert.match(read('crates/sumafile-transfer/src/journal.rs'), /SUMAFILE_TEST_ROOT/u);
+  assert.match(read('crates/sumafile-transfer/src/lib.rs'), /SUMAFILE_TEST_ROOT/u);
+  // Recovery at start and the lists it reads are tested there too, through the one helper.
+  for (const file of ['journal.rs', 'interrupted.rs', 'open_list.rs']) {
+    const source = read(`crates/sumafile-transfer/src/${file}`);
+    assert.match(source, /crate::test_folder\(\)/u, `${file} makes its test folders on the disk under test`);
+    assert.doesNotMatch(source.slice(source.indexOf('mod tests')), /std::env::temp_dir\(\)/u, file);
+  }
 });

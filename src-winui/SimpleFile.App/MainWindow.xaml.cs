@@ -344,8 +344,9 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// Asks the file service to clean up what a transfer that was cut short (by a crash, a kill or a power
-    /// cut) left in its destination folders, and says in the message bar what it did. Nothing is shown when
-    /// there was nothing to do. The service does the work once in its life, so a second window says nothing.
+    /// cut) left in its destination folders, and says in the message bar what it did, or could not do. Nothing
+    /// is shown when there was nothing to say. The service does the work once in its life, so a second window
+    /// says nothing.
     /// </summary>
     private async Task ReportInterruptedTransfersAsync(ExplorerWorkspace workspace)
     {
@@ -366,16 +367,12 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            var severity = InterruptedTransfersText.KeptSomething(result)
+            var severity = InterruptedTransfersText.IsWarning(result)
                 ? InfoBarSeverity.Warning
                 : InfoBarSeverity.Informational;
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (ReferenceEquals(_workspace, workspace))
-                {
-                    ShowMessage("Transfers", text, severity);
-                }
-            });
+            // Shown whatever the window shows by now: the service says this once in its life, and the message
+            // is about the transfers, not about this workspace.
+            DispatcherQueue.TryEnqueue(() => ShowMessage("Transfers", text, severity));
         }
         catch (Exception exception)
         {

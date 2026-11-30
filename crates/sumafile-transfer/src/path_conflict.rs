@@ -176,23 +176,58 @@ pub fn rename_replacing(source: &Path, destination: &Path) -> std::io::Result<()
     crate::ops::record(crate::ops::Op::Rename, destination);
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_READONLY, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING,
+        };
         let src_wide = wide_path(source);
         let dst_wide = wide_path(destination);
         crate::ops::crash_point(crate::ops::Op::Rename, destination);
         // SAFETY: both are nul-terminated wide strings that outlive the call.
-        let ok = unsafe {
+        let replace = || unsafe {
             MoveFileExW(
                 src_wide.as_ptr(),
                 dst_wide.as_ptr(),
                 MOVEFILE_REPLACE_EXISTING,
             )
-        };
-        if ok != 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
+        } != 0;
+        if replace() {
+            return Ok(());
         }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+            return Err(error);
+        }
+        // Windows does not rename over a read-only file. The file is being
+        // replaced, as the swap through a backup name would replace it: it
+        // loses the attribute first, and gets it back if it stays.
+        // SAFETY: a nul-terminated wide string that outlives the call.
+        let attributes = unsafe { GetFileAttributesW(dst_wide.as_ptr()) };
+        if attributes == INVALID_FILE_ATTRIBUTES || attributes & FILE_ATTRIBUTE_READONLY == 0 {
+            return Err(error);
+        }
+        let writable = match attributes & !FILE_ATTRIBUTE_READONLY {
+            0 => FILE_ATTRIBUTE_NORMAL,
+            other => other,
+        };
+        crate::ops::record(crate::ops::Op::Set, destination);
+        crate::ops::crash_point(crate::ops::Op::Set, destination);
+        // SAFETY: as above.
+        if unsafe { SetFileAttributesW(dst_wide.as_ptr(), writable) } == 0 {
+            return Err(error);
+        }
+        crate::ops::record(crate::ops::Op::Rename, destination);
+        crate::ops::crash_point(crate::ops::Op::Rename, destination);
+        if replace() {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        crate::ops::record(crate::ops::Op::Set, destination);
+        crate::ops::crash_point(crate::ops::Op::Set, destination);
+        // SAFETY: as above.
+        unsafe { SetFileAttributesW(dst_wide.as_ptr(), attributes) };
+        Err(error)
     }
     #[cfg(not(windows))]
     {
@@ -255,6 +290,29 @@ mod tests {
         rename_replacing(&new, &root.join("free.txt")).unwrap();
 
         assert_eq!(fs::read(root.join("free.txt")).unwrap(), b"new");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Replace without a recovery record happens in one rename. The swap
+    /// through a backup name replaces a read-only file, since a read-only
+    /// file can be renamed; the one rename must replace it too, though
+    /// Windows refuses to rename over one.
+    #[test]
+    fn a_replacing_rename_replaces_a_read_only_file() {
+        let root = temp_path("replacing-read-only");
+        fs::create_dir_all(&root).unwrap();
+        let new = root.join("new.txt");
+        let old = root.join("old.txt");
+        fs::write(&new, b"new").unwrap();
+        fs::write(&old, b"old").unwrap();
+        let mut permissions = fs::metadata(&old).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&old, permissions).unwrap();
+
+        rename_replacing(&new, &old).unwrap();
+
+        assert_eq!(fs::read(&old).unwrap(), b"new");
+        assert!(!new.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

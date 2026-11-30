@@ -763,9 +763,27 @@ public sealed class InterruptedTransfers
     [JsonPropertyName("keptCount")]
     public int KeptCount { get; set; }
 
-    /// <summary>Folders of interrupted transfers that could not be reached now: looked at again at the next start.</summary>
+    /// <summary>
+    /// Where the first of the interrupted transfers went whose folders cannot be reached now: at most twenty.
+    /// The service looks again at every start and names each transfer at one start only.
+    /// </summary>
     [JsonPropertyName("unreachable")]
-    public int Unreachable { get; set; }
+    public string[] Unreachable { get; set; } = [];
+
+    /// <summary>How many interrupted transfers' folders cannot be reached.</summary>
+    [JsonPropertyName("unreachableCount")]
+    public int UnreachableCount { get; set; }
+
+    /// <summary>
+    /// The first of the folders that are there and could not be cleaned up, at most twenty; service.log says
+    /// why. Each transfer's are named at one start only.
+    /// </summary>
+    [JsonPropertyName("failed")]
+    public string[] Failed { get; set; } = [];
+
+    /// <summary>How many folders could not be cleaned up.</summary>
+    [JsonPropertyName("failedCount")]
+    public int FailedCount { get; set; }
 }
 
 public sealed class Checksums

@@ -27,7 +27,7 @@ const FILES: [&str; 9] = [
 /// Calls that change the file system. `rename_exclusive` and
 /// `recreate_symlink` are not among them: their crash points are where they
 /// are defined (`path_conflict.rs`, `utils.rs`), which covers every caller.
-const CHANGES: [&str; 27] = [
+const CHANGES: [&str; 30] = [
     "fs::rename(",
     "fs::remove_file(",
     "fs::remove_dir(",
@@ -55,6 +55,9 @@ const CHANGES: [&str; 27] = [
     "DeleteFileW(",
     "MoveFileExW(",
     "LockFileEx(",
+    ".set_times(",
+    ".set_modified(",
+    "DeviceIoControl(",
 ];
 
 /// A crash point this many lines above a call, or on its line, covers it.

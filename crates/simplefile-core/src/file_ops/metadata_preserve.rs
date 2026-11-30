@@ -230,9 +230,12 @@ pub fn apply_basic_metadata_to_handle(
     file: &fs::File,
     source: &fs::Metadata,
 ) -> Result<(), String> {
+    // crash-point: the times are only built here; the caller's crash point,
+    // which knows the path, is before them being set
     let times = fs::FileTimes::new()
         .set_accessed(source.accessed().map_err(|e| e.to_string())?)
         .set_modified(source.modified().map_err(|e| e.to_string())?);
+    // crash-point: the caller's, which knows the path
     file.set_times(times)
         .map_err(|e| format!("Failed to preserve file timestamps: {e}"))?;
     // crash-point: the caller's, which knows the path

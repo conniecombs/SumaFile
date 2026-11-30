@@ -1207,11 +1207,14 @@ async fn recover_interrupted_transfers_answers_the_counts() {
         "removed",
         "restored",
         "keptCount",
-        "unreachable",
+        "unreachableCount",
+        "failedCount",
     ] {
         assert!(result[count].is_u64(), "{count}: {reply}");
     }
-    assert!(result["kept"].is_array(), "{reply}");
+    for names in ["kept", "unreachable", "failed"] {
+        assert!(result[names].is_array(), "{names}: {reply}");
+    }
 }
 
 /// A picture for the preview pane comes from the registered media provider,

@@ -459,8 +459,12 @@ impl StagingLease {
         }
         // The file is complete and recovery will leave it alone: a record that
         // names a partial file that is gone, or one marked complete, is
-        // removed the next time the folder is visited.
+        // removed the next time the folder is visited, or at the next start:
+        // the list stays.
         log::warn!("{error}");
+        if let Some(list) = &self.list {
+            list.left_behind();
+        }
         self.settled = true;
         Ok(())
     }
@@ -777,7 +781,7 @@ impl FolderRecords {
                 return Ok(record.clone());
             }
         }
-        let record = FolderRecord::create(directory, &self.operation)?;
+        let record = FolderRecord::create(directory, &self.operation, self.list.clone())?;
         // A full record that this replaces is deleted when the last file
         // recorded in it is done, after the folder's lock is released.
         let replaced = current.replace(record.clone());
@@ -801,10 +805,17 @@ struct FolderRecord {
     unsettled: AtomicUsize,
     /// The last write failed and may have left a fragment of a line.
     torn: AtomicBool,
+    /// The list of the pass's folders, told when the record could not be
+    /// deleted.
+    list: Option<Arc<crate::open_list::OpenList>>,
 }
 
 impl FolderRecord {
-    fn create(directory: &Path, operation: &str) -> Result<Arc<Self>, String> {
+    fn create(
+        directory: &Path,
+        operation: &str,
+        list: Option<Arc<crate::open_list::OpenList>>,
+    ) -> Result<Arc<Self>, String> {
         #[cfg(test)]
         pause::at(pause::Point::Create, directory);
         let mut refused = None;
@@ -821,6 +832,7 @@ impl FolderRecord {
                         written: AtomicU64::new(0),
                         unsettled: AtomicUsize::new(0),
                         torn: AtomicBool::new(false),
+                        list,
                     }))
                 }
                 Err(_) if path_exists_no_follow(&path) => continue,
@@ -910,7 +922,21 @@ impl Drop for FolderRecord {
             // Every file recorded here was published or cleaned up.
             crate::ops::record(crate::ops::Op::Delete, &self.path);
             crate::ops::crash_point(crate::ops::Op::Delete, &self.path);
-            let _ = fs::remove_file(&self.path);
+            match fs::remove_file(&self.path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    // Left on disk, it is recovery's to remove: the list
+                    // stays so that the next start looks here.
+                    log::warn!(
+                        "Remove transfer ownership record [{}]: {error}",
+                        self.path.display()
+                    );
+                    if let Some(list) = &self.list {
+                        list.left_behind();
+                    }
+                }
+            }
         }
     }
 }
@@ -1287,26 +1313,53 @@ fn is_record_name(name: &std::ffi::OsStr) -> bool {
 /// a hundred thousand files on a share is not listed over the network to find
 /// none. Where that is not possible the folder is listed and filtered here.
 fn record_files(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+    files_named(directory, RECORD_SUFFIX, is_record_name)
+}
+
+/// The partial files and the records in `directory`: the files of its own
+/// that recovery at start looks for. A record's name ends as a partial
+/// file's does, with ".state" added, so one search finds both.
+pub(crate) fn transfer_files(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+    files_named(directory, PARTIAL_SUFFIX, |name| {
+        let name = name.to_string_lossy();
+        name.ends_with(PARTIAL_SUFFIX) || name.ends_with(RECORD_SUFFIX)
+    })
+}
+
+/// The files in `directory` whose names `keep` accepts. On Windows the folder
+/// is asked for names that contain `part`, and lists only those; in a folder
+/// of many files that is a fraction of the full listing.
+fn files_named(
+    directory: &Path,
+    part: &str,
+    keep: fn(&std::ffi::OsStr) -> bool,
+) -> std::io::Result<Vec<PathBuf>> {
     crate::ops::record(crate::ops::Op::List, directory);
     #[cfg(windows)]
-    if let Some(records) = record_files_by_pattern(directory) {
-        return Ok(records);
+    if let Some(found) = files_by_pattern(directory, part, keep) {
+        return Ok(found);
     }
-    let mut records = Vec::new();
+    #[cfg(not(windows))]
+    let _ = part;
+    let mut found = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        if is_record_name(&entry.file_name()) {
-            records.push(entry.path());
+        if keep(&entry.file_name()) {
+            found.push(entry.path());
         }
     }
-    Ok(records)
+    Ok(found)
 }
 
 /// `None` when the filtered search could not be made or did not finish, which
 /// leaves the answer to the full listing: a folder that does not exist, a
 /// filesystem that refuses the pattern, or a search that broke off part-way.
 #[cfg(windows)]
-fn record_files_by_pattern(directory: &Path) -> Option<Vec<PathBuf>> {
+fn files_by_pattern(
+    directory: &Path,
+    part: &str,
+    keep: fn(&std::ffi::OsStr) -> bool,
+) -> Option<Vec<PathBuf>> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::{
         GetLastError, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
@@ -1316,7 +1369,7 @@ fn record_files_by_pattern(directory: &Path) -> Option<Vec<PathBuf>> {
         FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
     };
 
-    let pattern = crate::path_conflict::wide_path(&directory.join(format!("*{RECORD_SUFFIX}")));
+    let pattern = crate::path_conflict::wide_path(&directory.join(format!("*{part}*")));
     // SAFETY: an all-zero WIN32_FIND_DATAW is a valid value of that plain data struct.
     let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     // SAFETY: `pattern` is nul-terminated and outlives the call; `data` is a
@@ -1339,7 +1392,7 @@ fn record_files_by_pattern(directory: &Path) -> Option<Vec<PathBuf>> {
         return matches!(error, ERROR_FILE_NOT_FOUND | ERROR_NO_MORE_FILES).then(Vec::new);
     }
 
-    let mut records = Vec::new();
+    let mut found = Vec::new();
     let complete = loop {
         let length = data
             .cFileName
@@ -1348,9 +1401,9 @@ fn record_files_by_pattern(directory: &Path) -> Option<Vec<PathBuf>> {
             .unwrap_or(data.cFileName.len());
         let name = std::ffi::OsString::from_wide(&data.cFileName[..length]);
         // The filesystem matches without regard to case and may match a short
-        // name; the record name is checked here as the full listing checks it.
-        if is_record_name(&name) {
-            records.push(directory.join(name));
+        // name; the name is checked here as the full listing checks it.
+        if keep(&name) {
+            found.push(directory.join(name));
         }
         // SAFETY: `handle` is the open search handle and `data` a valid buffer.
         if unsafe { FindNextFileW(handle, &mut data) } == 0 {
@@ -1362,7 +1415,7 @@ fn record_files_by_pattern(directory: &Path) -> Option<Vec<PathBuf>> {
     unsafe {
         FindClose(handle);
     }
-    complete.then_some(records)
+    complete.then_some(found)
 }
 
 /// One scan per destination directory, rather than one scan per copied file.
@@ -1632,11 +1685,7 @@ mod pause {
 mod tests {
     use super::*;
     fn root() -> PathBuf {
-        // CI runs these tests once more with SUMAFILE_TEST_ROOT on a FAT and
-        // on an exFAT disk, where a file may not keep its ID when renamed.
-        let base =
-            std::env::var_os("SUMAFILE_TEST_ROOT").map_or_else(std::env::temp_dir, PathBuf::from);
-        let root = base.join(crate::ids::generate_transfer_operation_id());
+        let root = crate::test_folder().join(crate::ids::generate_transfer_operation_id());
         fs::create_dir(&root).unwrap();
         root
     }
@@ -1782,6 +1831,65 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Takes the name of a record that is open: the file goes and a folder
+    /// with something in it gets its name, which no file deletion removes.
+    /// Unix only: on Windows a file held open keeps its name.
+    #[cfg(unix)]
+    fn stuck_under_its_name(record: &Path) {
+        fs::remove_file(record).unwrap();
+        fs::create_dir(record).unwrap();
+        fs::write(record.join("held.txt"), b"held").unwrap();
+    }
+
+    /// A folder record that could not be deleted when its pass was done with
+    /// the folder is left for recovery: the list stays, so the next start
+    /// looks there.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_record_that_could_not_be_removed_keeps_the_list() {
+        let root = root();
+        let destination = root.join("a.txt");
+        let stage = crate::staging::staging_path_for(&destination, "stuck").unwrap();
+        let list = list_in(&root, "stuck");
+        let records = FolderRecords::listed("stuck", Some(list.clone()));
+        let mut lease = records.begin("source", &destination, &stage, None).unwrap();
+        drop(lease.take_staged_file());
+        fs::rename(&stage, &destination).unwrap();
+        lease.finish().unwrap();
+        stuck_under_its_name(&folder_record_path(&root, "stuck", 0));
+
+        drop(records);
+        list.end();
+
+        assert!(list.path().exists(), "the record is still there");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The same for the own record of a file written directly: the file is
+    /// complete and kept, its record is not gone.
+    #[cfg(unix)]
+    #[test]
+    fn an_own_record_that_could_not_be_removed_keeps_the_list() {
+        let root = root();
+        let destination = root.join("direct.txt");
+        let list = list_in(&root, "own-stuck");
+        let records = FolderRecords::listed("own-stuck", Some(list.clone()));
+        records.enter(&root);
+        let mut lease = StagingLease::begin_for_move("source", &destination, &destination, None)
+            .unwrap()
+            .in_list(records.list());
+        drop(lease.take_staged_file());
+        stuck_under_its_name(&record_path(&destination).unwrap());
+
+        lease.finish().unwrap();
+        drop(records);
+        list.end();
+
+        assert!(destination.exists());
+        assert!(list.path().exists(), "the record is still there");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// The same for a file that keeps a record of its own (written directly,
     /// a link, a same-drive swap): its folder is entered by hand and its
     /// lease is told the list.
@@ -1868,6 +1976,39 @@ mod tests {
         let missing = record_files(&root).unwrap_err();
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
         recover_directory(&root).expect("a folder that is gone has nothing to recover");
+    }
+
+    /// Recovery at start looks in a folder for partial files no record names
+    /// and for records. In a folder of a hundred thousand photos it asks for
+    /// those names, not for every name in the folder.
+    #[test]
+    fn transfer_files_are_the_partial_files_and_records_of_a_folder_and_nothing_else() {
+        let root = root();
+        for index in 0..200 {
+            fs::write(root.join(format!("photo-{index}.jpg")), b"x").unwrap();
+        }
+        fs::write(root.join("notes.sumafile-partial.bak"), b"other").unwrap();
+        fs::write(root.join("notes.sumafile-partial.state.bak"), b"other").unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub").join("deep.sumafile-partial"), b"deeper").unwrap();
+        let partial = root.join(".a.txt.0123456789abcdef.sumafile-partial");
+        let record = root.join(".a.txt.0123456789abcdef.sumafile-partial.state");
+        let folder_record = root.join(".sumafile-transfer.task.0.sumafile-partial.state");
+        for path in [&partial, &record, &folder_record] {
+            fs::write(path, b"").unwrap();
+        }
+
+        let mut found = transfer_files(&root).unwrap();
+        found.sort();
+        let mut expected = vec![partial, record, folder_record];
+        expected.sort();
+        assert_eq!(found, expected);
+
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            transfer_files(&root).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
     }
 
     #[test]

@@ -8,12 +8,12 @@
 //! says what it did.
 
 use crate::journal::{FOLDER_RECORD_PREFIX, PARTIAL_SUFFIX, RECORD_SUFFIX};
-use crate::open_list::{TaskKind, LIST_EXTENSION};
+use crate::open_list::{TaskKind, LIST_EXTENSION, LIST_VERSION};
 use crate::ops::{crash_point, Op};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -40,8 +40,14 @@ pub struct Report {
     /// Files recovery could not safely act on and left where they are: they
     /// may be the only copy.
     pub kept: Vec<PathBuf>,
-    /// Folders of interrupted transfers that could not be reached now.
-    pub unreachable: usize,
+    /// The destinations of interrupted transfers with folders that cannot be
+    /// reached now. Each transfer is named once: at later starts recovery
+    /// looks again and says nothing until it can do something.
+    pub unreachable: Vec<PathBuf>,
+    /// Folders of interrupted transfers that are there and whose clean-up
+    /// failed; `service.log` says why. Named once for each transfer, as
+    /// `unreachable` is.
+    pub failed: Vec<PathBuf>,
 }
 
 impl Report {
@@ -63,7 +69,20 @@ pub(crate) struct ParsedList {
     pub started: u64,
     /// In the order they were entered, each once.
     pub folders: Vec<PathBuf>,
+    /// What recovery at an earlier start already said about the list.
+    pub told: Told,
 }
+
+/// What recovery said about a list that it could not finish: each thing is
+/// said once, and a line in the list keeps that it was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Told {
+    pub unreachable: bool,
+    pub failed: bool,
+}
+
+const TOLD_UNREACHABLE: &str = "unreachable";
+const TOLD_FAILED: &str = "failed";
 
 #[derive(Deserialize)]
 struct FirstLine {
@@ -78,9 +97,23 @@ struct FirstLine {
     started: u64,
 }
 
+/// The first line of a list as far as its version: what a later version
+/// writes after it may read differently.
+#[derive(Deserialize)]
+struct Version {
+    #[serde(default)]
+    version: u32,
+}
+
 #[derive(Deserialize)]
 struct FolderLine {
     folder: String,
+}
+
+/// A line recovery adds to a list it could not finish.
+#[derive(Deserialize, Serialize)]
+struct ToldLine {
+    told: String,
 }
 
 /// Reads a list. `None` when its first line is not a list's. A line that
@@ -93,8 +126,14 @@ pub(crate) fn parse(text: &str) -> Option<ParsedList> {
     // minutes.
     let mut folders: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut told = Told::default();
     for line in lines {
         let Ok(line) = serde_json::from_str::<FolderLine>(line) else {
+            match serde_json::from_str::<ToldLine>(line) {
+                Ok(ToldLine { told: what }) if what == TOLD_UNREACHABLE => told.unreachable = true,
+                Ok(ToldLine { told: what }) if what == TOLD_FAILED => told.failed = true,
+                _ => {}
+            }
             continue;
         };
         let folder = PathBuf::from(line.folder);
@@ -104,13 +143,44 @@ pub(crate) fn parse(text: &str) -> Option<ParsedList> {
     }
     Some(ParsedList {
         task: first.task,
-        kind: TaskKind::from_name(&first.kind)?,
+        // A kind this version does not know is recovered as a move, the
+        // more careful: a file that may be the only copy is kept.
+        kind: TaskKind::from_name(&first.kind).unwrap_or(TaskKind::Move),
         destination: PathBuf::from(first.destination),
         sources: first.sources,
         pairs: first.pairs,
         started: first.started,
         folders,
+        told,
     })
+}
+
+/// Whether the first line of a list says it is of a later version than this
+/// SumaFile writes.
+fn of_a_later_version(text: &str) -> bool {
+    text.lines()
+        .next()
+        .and_then(|first| serde_json::from_str::<Version>(first).ok())
+        .is_some_and(|first| first.version > LIST_VERSION)
+}
+
+/// The text of a list, as far as `limit` bytes and the last whole line
+/// within them. Bytes that are not text, as a line torn by a power loss can
+/// hold, spoil that line only.
+fn read_list(file: &mut fs::File, limit: u64) -> Option<String> {
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > limit {
+        bytes.truncate(limit as usize);
+        let whole = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |at| at + 1);
+        bytes.truncate(whole);
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Whether a folder can be looked into now.
@@ -179,9 +249,17 @@ pub(crate) fn recover_with(
         if file.try_lock().is_err() {
             continue;
         }
-        let mut text = String::new();
-        let read = (&mut file).take(LIST_LIMIT).read_to_string(&mut text);
-        let list = read.ok().and_then(|_| parse(&text));
+        let Some(text) = read_list(&mut file, LIST_LIMIT) else {
+            continue;
+        };
+        if of_a_later_version(&text) {
+            log::warn!(
+                "The list of an interrupted transfer is of a later version of SumaFile and was left for it [{}]",
+                path.display()
+            );
+            continue;
+        }
+        let list = parse(&text);
         let remove = |file: fs::File| {
             // Closed first: Windows deletes no file that is open like this.
             drop(file);
@@ -224,6 +302,7 @@ pub(crate) fn recover_with(
         // about: an offline share answers each question after a time-out,
         // and a list can name thousands of folders on it.
         let mut out_of_reach: Vec<&Path> = Vec::new();
+        let mut failed: Vec<PathBuf> = Vec::new();
         for folder in folders {
             if out_of_reach.iter().any(|above| folder.starts_with(above)) {
                 waiting += 1;
@@ -243,18 +322,72 @@ pub(crate) fn recover_with(
                             folder.display()
                         );
                         waiting += 1;
+                        failed.push(folder.clone());
                     } else {
                         unnamed(folder, &list, now, &mut report);
                     }
                 }
             }
         }
-        report.unreachable += waiting;
         if waiting == 0 {
             remove(file);
+            continue;
+        }
+        let mut tell = Vec::new();
+        if !out_of_reach.is_empty() && !list.told.unreachable {
+            report.unreachable.push(list.destination.clone());
+            tell.push(TOLD_UNREACHABLE);
+        }
+        if !failed.is_empty() && !list.told.failed {
+            report.failed.extend(failed);
+            tell.push(TOLD_FAILED);
+        }
+        if !tell.is_empty() {
+            keep_told(&mut file, &path, &tell);
         }
     }
     report
+}
+
+/// Adds to a list what recovery said about it, so that it is not said again
+/// at the next start. A line that does not reach the disk is said again,
+/// which does no harm.
+fn keep_told(file: &mut fs::File, path: &Path, told: &[&str]) {
+    let mut lines = Vec::new();
+    let end = file.seek(SeekFrom::End(0)).unwrap_or(0);
+    if end > 0 {
+        // A line the power loss cut short would swallow the first of these.
+        let mut last = [0u8; 1];
+        let ended = file.seek(SeekFrom::Start(end - 1)).is_ok()
+            && file.read_exact(&mut last).is_ok()
+            && last[0] == b'\n';
+        if !ended {
+            lines.push(b'\n');
+        }
+    }
+    for what in told {
+        if serde_json::to_writer(
+            &mut lines,
+            &ToldLine {
+                told: (*what).to_string(),
+            },
+        )
+        .is_err()
+        {
+            return;
+        }
+        lines.push(b'\n');
+    }
+    crash_point(Op::Write, path);
+    if let Err(error) = file
+        .seek(SeekFrom::End(0))
+        .and_then(|_| file.write_all(&lines))
+    {
+        log::warn!(
+            "What recovery said about a list could not be added to it [{}]: {error}",
+            path.display()
+        );
+    }
 }
 
 /// [`recover_interrupted`] as it would be at another time. A test that
@@ -357,12 +490,14 @@ fn holds(source: &Path, partial: &Path) -> bool {
 /// takes the line, leaves a file nothing names, and beside it often a record
 /// with no line.
 fn unnamed(folder: &Path, list: &ParsedList, now: u64, report: &mut Report) {
-    let Ok(entries) = fs::read_dir(folder) else {
+    // Only SumaFile's own names: a folder can hold a hundred thousand other
+    // files.
+    let Ok(entries) = crate::journal::transfer_files(folder) else {
         return;
     };
     let entries: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| Some((entry.file_name().to_str()?.to_string(), entry.path())))
+        .into_iter()
+        .filter_map(|path| Some((path.file_name()?.to_str()?.to_string(), path)))
         .collect();
     let remove = |path: &Path| -> bool {
         match crate::staging::cleanup_owned_file(path) {
@@ -462,16 +597,28 @@ fn unnamed(folder: &Path, list: &ParsedList, now: u64, report: &mut Report) {
             continue;
         }
         // The file it stands for, when that was created and never written:
-        // "Write directly" creates a file under its final name, and only
-        // where no file had that name.
+        // "Write directly" creates a file's record, then the file under its
+        // final name, and only where no file had that name. A file created
+        // before the record was there before it, as beside the record of a
+        // same-drive Replace: empty or not, it is the user's. Creation times,
+        // not modification times: a line written to the record and lost with
+        // the power moves the record's modification time past the file's.
+        // Where the file system keeps no creation times, the file stays.
+        let record_created = record.metadata().and_then(|meta| meta.created()).ok();
         let stands_for = name
             .strip_suffix(".state")
             .and_then(|partial| final_name_of(folder, partial, "ownership"))
             .map(|final_name| folder.join(final_name))
             .filter(|file| crate::journal::own_record_path(file).as_deref() == Some(path));
         if let Some(file) = stands_for {
-            let empty =
-                fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
+            let created_since = |meta: &fs::Metadata| {
+                let file_created = meta.created().ok();
+                file_created
+                    .zip(record_created)
+                    .is_some_and(|(file, record)| file >= record)
+            };
+            let empty = fs::symlink_metadata(&file)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == 0 && created_since(&meta));
             if empty && remove(&file) {
                 report.removed.push(file);
             }
@@ -490,7 +637,7 @@ mod tests {
     use std::io::Write;
 
     fn root(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_folder().join(format!(
             "sumafile_interrupted_{name}_{}",
             crate::ids::generate_transfer_operation_id()
         ));
@@ -552,7 +699,7 @@ mod tests {
         let mut expected = vec![in_first, in_second];
         expected.sort();
         assert_eq!(removed, expected);
-        assert_eq!(report.unreachable, 0);
+        assert!(report.unreachable.is_empty() && report.failed.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -584,7 +731,9 @@ mod tests {
     }
 
     /// A drive that is not plugged in, a share that is offline: nothing can
-    /// be done now, and the list waits for the next start.
+    /// be done now, and the list waits for the next start. The transfer is
+    /// named once, by its destination; at the starts after, recovery looks
+    /// again and says nothing until it can do something.
     #[test]
     fn a_folder_that_cannot_be_reached_keeps_its_list() {
         let root = root("unreachable");
@@ -606,8 +755,45 @@ mod tests {
 
         assert!(!partial_here.exists(), "what can be reached is recovered");
         assert!(partial_away.exists());
-        assert_eq!(report.unreachable, 1);
+        assert_eq!(report.unreachable, vec![root.clone()]);
         assert!(list.exists(), "the list waits for the folder");
+
+        let again = recover_with(&lists(&root), SystemTime::now(), &|folder| {
+            if folder == away {
+                Reach::Unreachable
+            } else {
+                reach(folder)
+            }
+        });
+
+        assert_eq!(again, Report::default(), "it was said at the start before");
+        assert!(partial_away.exists() && list.exists());
+        let back = recover_with(&lists(&root), SystemTime::now(), &reach);
+        assert_eq!(back.removed, vec![partial_away]);
+        assert!(!list.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder that is there and could not be cleaned up is not one that
+    /// cannot be reached: the user can do something about it, and is told
+    /// which. Once: recovery tries again at every start.
+    #[test]
+    fn a_folder_whose_recovery_failed_is_reported_apart() {
+        let root = root("failed");
+        // Where the list says a folder is, a file is now: it cannot be read
+        // as a folder.
+        let not_a_folder = root.join("dest");
+        fs::write(&not_a_folder, b"a file").unwrap();
+        let list = dead_list(&root, "failed", TaskKind::Copy, &[&not_a_folder]);
+
+        let report = recover_interrupted(&lists(&root));
+
+        assert_eq!(report.failed, vec![not_a_folder.clone()]);
+        assert!(report.unreachable.is_empty());
+        assert!(list.exists(), "the list waits for the next start");
+        let again = recover_interrupted(&lists(&root));
+        assert_eq!(again, Report::default());
+        assert!(list.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -639,8 +825,7 @@ mod tests {
         let day = Duration::from_secs(24 * 60 * 60);
 
         let soon = recover_with(&lists(&root), SystemTime::now() + day * 29, &unreachable);
-        // The destination and the folder below it.
-        assert_eq!(soon.unreachable, 2);
+        assert_eq!(soon.unreachable, vec![root.clone()]);
         assert!(list.exists(), "29 days: kept");
 
         let later = recover_with(&lists(&root), SystemTime::now() + day * 31, &unreachable);
@@ -733,6 +918,118 @@ mod tests {
         assert_eq!(report.removed, vec![partial]);
         assert!(!list.exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A list as a file on disk, written line by line: `first` is its first
+    /// line, without the folders.
+    fn written_list(root: &Path, task: &str, first: &str, rest: &[&[u8]]) -> PathBuf {
+        fs::create_dir_all(lists(root)).unwrap();
+        let path = lists(root).join(format!("{task}.{LIST_EXTENSION}"));
+        let mut bytes = first.as_bytes().to_vec();
+        bytes.push(b'\n');
+        for line in rest {
+            bytes.extend_from_slice(line);
+            bytes.push(b'\n');
+        }
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn folder_line(folder: &Path) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({ "folder": folder.to_string_lossy() })).unwrap()
+    }
+
+    /// A newer SumaFile wrote it, and this one was started after all: what
+    /// the list means is not this version's to say. It stays for the newer
+    /// one, and nothing it names is touched.
+    #[test]
+    fn a_list_of_a_newer_version_is_left_alone() {
+        let root = root("newer");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let partial = unnamed_partial(&folder, "a.txt", "newer", b"half");
+        let first = serde_json::json!({
+            "version": 2, "task": "newer", "kind": "copy",
+            "destination": folder.to_string_lossy(), "started": 1
+        });
+        let list = written_list(&root, "newer", &first.to_string(), &[]);
+
+        let report = recover_later(&root);
+
+        assert_eq!(report, Report::default());
+        assert!(partial.exists() && list.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A kind this version does not know is recovered as a move, the more
+    /// careful of the two: a file that may be the only copy is kept.
+    #[test]
+    fn a_list_of_an_unknown_kind_is_recovered_as_a_move() {
+        let root = root("unknown_kind");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let partial = unnamed_partial(&folder, "a.txt", "odd", b"half");
+        let first = serde_json::json!({
+            "version": 1, "task": "odd", "kind": "sync",
+            "destination": folder.to_string_lossy(), "started": now_secs()
+        });
+        written_list(&root, "odd", &first.to_string(), &[]);
+
+        let report = recover_later(&root);
+
+        assert_eq!(report.kept, vec![partial.clone()]);
+        assert!(partial.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A line torn by a power loss can hold any bytes. The lines around it
+    /// are still the list's.
+    #[test]
+    fn a_line_that_is_not_text_does_not_lose_the_list() {
+        let root = root("not_text");
+        let destination = root.join("dest");
+        let below = destination.join("below");
+        fs::create_dir_all(&below).unwrap();
+        let partial = unnamed_partial(&below, "a.txt", "torn", b"half");
+        let first = serde_json::json!({
+            "version": 1, "task": "torn", "kind": "copy",
+            "destination": destination.to_string_lossy(), "started": now_secs()
+        });
+        written_list(
+            &root,
+            "torn",
+            &first.to_string(),
+            &[b"{\"folder\":\"\xff\xfe", &folder_line(&below)],
+        );
+
+        let report = recover_later(&root);
+
+        assert_eq!(report.removed, vec![partial]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A list larger than the limit is read to its last whole line within it.
+    #[test]
+    fn a_list_larger_than_the_limit_is_read_to_its_last_whole_line() {
+        let root = root("limit");
+        let path = root.join("big.open");
+        fs::write(&path, b"first\nsecond\nthird line").unwrap();
+
+        let mut file = fs::File::open(&path).unwrap();
+        assert_eq!(read_list(&mut file, 16).as_deref(), Some("first\nsecond\n"));
+        let mut file = fs::File::open(&path).unwrap();
+        assert_eq!(
+            read_list(&mut file, 64).as_deref(),
+            Some("first\nsecond\nthird line")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
     }
 
     #[test]
@@ -967,8 +1264,9 @@ mod tests {
 
         assert_eq!(*asked.borrow(), vec![destination.to_path_buf()]);
         assert_eq!(
-            report.unreachable, 5,
-            "the destination and its four folders"
+            report.unreachable,
+            vec![destination.to_path_buf()],
+            "one transfer, whatever the number of its folders"
         );
         assert!(list.path().exists(), "the list waits for the share");
         fs::remove_dir_all(root).unwrap();
@@ -1208,9 +1506,9 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// "Write directly" creates the file under its final name and records it
-    /// a step later. A stop between the two leaves an empty file and an
-    /// empty record named after it.
+    /// "Write directly" creates the record of a file, and then the file under
+    /// its final name. A stop before the record's first line leaves an empty
+    /// file and an empty record named after it.
     #[test]
     fn an_empty_file_that_write_directly_never_wrote_is_removed_with_its_record() {
         let root = root("direct_empty");
@@ -1218,14 +1516,73 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("report.txt");
         let record = crate::journal::own_record_path(&file).unwrap();
-        fs::write(&file, b"").unwrap();
         fs::write(&record, b"").unwrap();
+        fs::write(&file, b"").unwrap();
         dead_list(&root, "direct", TaskKind::Copy, &[&folder]);
 
         // Seconds after the stop the record could be one a running transfer
         // is creating this moment: it waits.
         let at_once = recover_with(&lists(&root), SystemTime::now(), &reach);
         assert!(file.exists() && record.exists(), "{at_once:?}");
+        dead_list(&root, "direct", TaskKind::Copy, &[&folder]);
+
+        let report = recover_later(&root);
+
+        assert!(!file.exists() && !record.exists());
+        assert_eq!(report.removed, vec![file]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The record of a same-drive Replace stands beside the file it replaces,
+    /// which was there before it. When that file is empty it is the user's,
+    /// not one a transfer created and never wrote.
+    #[test]
+    fn an_empty_file_older_than_its_empty_record_is_kept() {
+        let root = root("direct_older");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("placeholder.txt");
+        let record = crate::journal::own_record_path(&file).unwrap();
+        fs::write(&file, b"").unwrap();
+        // Created a moment before: FAT and exFAT keep creation times to
+        // 10 ms.
+        std::thread::sleep(Duration::from_millis(50));
+        fs::write(&record, b"").unwrap();
+        dead_list(&root, "direct", TaskKind::Copy, &[&folder]);
+
+        let report = recover_later(&root);
+
+        assert!(file.exists(), "the user's empty file stays");
+        assert!(
+            !record.exists(),
+            "the record names nothing and nobody holds it"
+        );
+        assert_eq!(report, Report::default());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// After a power loss the record of a file written directly can be empty
+    /// although its line was written: what was not flushed is gone, and the
+    /// record's modification time is that of the lost write, later than the
+    /// file's. The file is still the transfer's.
+    #[test]
+    fn an_empty_file_whose_records_line_was_lost_is_removed_with_its_record() {
+        let root = root("direct_lost_line");
+        let folder = root.join("dest");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("report.txt");
+        let record = crate::journal::own_record_path(&file).unwrap();
+        fs::write(&record, b"").unwrap();
+        fs::write(&file, b"").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        // The line, and then the power loss: cut in place to nothing.
+        fs::write(&record, b"{\"version\":2}\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&record)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
         dead_list(&root, "direct", TaskKind::Copy, &[&folder]);
 
         let report = recover_later(&root);
@@ -1296,6 +1653,7 @@ mod tests {
             pairs: Vec::new(),
             started: 0,
             folders: Vec::new(),
+            told: Told::default(),
         };
         assert_eq!(
             source_of(&selection, Path::new("/dest/album/2025/a.jpg")),

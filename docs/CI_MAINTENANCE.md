@@ -36,9 +36,11 @@ made three times; they take about three minutes of the step. Run locally, a swee
 Recovery tells files by their IDs, and FAT and exFAT give a file a new ID when it is renamed. Two more steps
 therefore run the recovery and crash tests with their folders on another file system:
 `scripts/test-on-filesystem.ps1 -FileSystem exfat` and `-FileSystem fat32` make a 512 MB virtual disk with
-`diskpart`, format it, run `cargo test --locked --all-features --no-fail-fast -- journal crash` with
-`SUMAFILE_TEST_ROOT` set to the disk, and detach it again. That is the test step's own command with the test names
-added, so nothing is built a second time. A disk that cannot be made and a failing test both fail the step; the
+`diskpart`, format it, run `cargo test --locked --all-features --no-fail-fast -- journal crash interrupted::
+open_list::` with `SUMAFILE_TEST_ROOT` set to the disk, and detach it again: the record tests, the crash tests, and
+those of recovery at start and of the lists it reads. A detach is tried whenever the disk file is there, also after
+`diskpart` stopped half-way. That is the test step's own command with the test names added, so nothing is built a
+second time. A disk that cannot be made and a failing test both fail the step; the
 outcome is also in the run summary. The script needs an administrator, which the runners are, and can be run on a
 PC the same way.
 

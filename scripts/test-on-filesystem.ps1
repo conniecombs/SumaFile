@@ -45,7 +45,6 @@ function Write-Outcome([string]$Text) {
 }
 
 $failure = $null
-$attached = $false
 try {
     if (Test-Path -LiteralPath $vhd) { Remove-Item -LiteralPath $vhd -Force }
     try {
@@ -57,9 +56,7 @@ try {
             "format fs=$FileSystem quick label=SUMATEST",
             "assign letter=$Letter"
         )
-        $attached = $true
     } catch {
-        $attached = Test-Path -LiteralPath "${Letter}:\"
         $failure = "A $FileSystem test disk could not be made on this machine: $_"
     }
 
@@ -67,7 +64,7 @@ try {
         $env:SUMAFILE_TEST_ROOT = "${Letter}:\"
         Push-Location -LiteralPath $root
         try {
-            & cargo test --locked --all-features --no-fail-fast -- journal crash
+            & cargo test --locked --all-features --no-fail-fast -- journal crash interrupted:: open_list::
             $code = $LASTEXITCODE
         } finally {
             Pop-Location
@@ -80,11 +77,11 @@ try {
     }
 } finally {
     Remove-Item Env:SUMAFILE_TEST_ROOT -ErrorAction SilentlyContinue
-    if ($attached) {
-        try {
-            Invoke-DiskPart @("select vdisk file=`"$vhd`"", 'detach vdisk')
-        } catch {
-            Write-Host "The test disk could not be detached: $_"
+    # Whatever diskpart got as far as: a disk attached without a letter is attached all the same. A detach of a disk
+    # that is not attached fails, and is passed over.
+    if (Test-Path -LiteralPath $vhd) {
+        try { Invoke-DiskPart @("select vdisk file=`"$vhd`"", 'detach vdisk') } catch {
+            Write-Host "The test disk could not be detached, or was not attached: $_"
         }
     }
     Remove-Item -LiteralPath $vhd -Force -ErrorAction SilentlyContinue

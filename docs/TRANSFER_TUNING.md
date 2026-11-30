@@ -319,7 +319,8 @@ reuses the answer for subsequent conflicts in the same transfer.
   example on a full drive, no backup name is used at all: the source is
   renamed over the existing file in one step, which Windows does without a
   moment in which the name is empty. Nothing is left for recovery to find
-  then.
+  then. A read-only file is replaced that way too, as the swap replaces it:
+  it loses the attribute first, and gets it back when the rename fails.
 * A move is not all-or-nothing. After a failure or a cancel, some files are at
   the destination only and the rest are at the source only.
 
@@ -395,7 +396,9 @@ They outlive their transfer in three cases: the service stopped in the middle
 of a file (a crash, a power loss, a killed process); the clean-up after a
 failure or a cancel could not delete a partial file because another program
 held it open (the service tries five times in about 0.4 seconds); or a file
-was published but its own record could not be deleted at that moment.
+was published but its own record could not be deleted at that moment. In the
+last two the transfer's list of folders stays too, so that the next start
+looks there, as after a stop.
 
 After a power loss, a partial file may be left that no record names: its line
 had not reached the disk. That can be one file for each file that was being
@@ -512,20 +515,36 @@ then looks there for what no record names:
   move's partial file is kept.
 * An empty record: a folder's record of this task at once; and any file's
   own record in the folder that is empty, at least ten seconds old and held
-  by nobody, together with the empty file it stood for.
+  by nobody, together with the empty file it stood for. "Write directly"
+  makes a file's record before the file, so that file is never created
+  before its record: an empty file created before the record beside it was
+  there before (beside the record of a same-drive Replace, say) and stays.
+  Where the file system keeps no creation times, it stays too.
 
 A list is deleted when all its folders have been dealt with. A folder that
 was deleted since counts as dealt with. A folder that cannot be reached now (a
 drive that is not plugged in, a share that is offline) keeps the list for the
 next start, and the folders below it are not asked about: an offline share
-answers each question only after a time-out. A list older than 30 days is
-deleted without looking, and so is one that cannot be read.
+answers each question only after a time-out. So does a folder that is there
+and could not be cleaned up. A list older than 30 days is deleted without
+looking, and so is one whose first line is not a list's. A line that cannot
+be read, as a line a power loss cut short, is passed over and the rest of the
+list is read; a list larger than 64 MB is read to its last whole line within
+them. A list of a kind of transfer this version does not know is recovered as
+a move, the more careful of the two, and a list a later version of SumaFile
+wrote is left for that version.
 
-When something was done, the message bar says so once: how many moved files
-were finished, leftovers removed and originals put back, how many folders
-cannot be reached, and which files were kept because they may be the only
-copy (the first three, then a count). `service.log` has the same with every
-kept file named. Nothing is shown when there was nothing to do.
+When something was done, or could not be, the message bar says so once: how
+many moved files were finished, leftovers removed and originals put back;
+the folders that could not be cleaned up (as a warning; `service.log` says
+why); the transfers whose folders cannot be reached, by where they went; and
+which files were kept because they may be the only copy (the first three,
+then a count). A transfer that cannot be finished is named at one start
+only: recovery adds a line to its list that says it was, looks again at
+every start, and says nothing more until it can do something. The message
+is shown in the window that asked even when it shows another folder by then.
+`service.log` has the same with every kept file and every unreachable
+transfer named. Nothing is shown when there was nothing to say.
 
 After a power loss, folders a copy reached in its last second can be missing
 from its list, and more when the copy then spent long on a single file. The
