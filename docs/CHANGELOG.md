@@ -33,6 +33,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
   by the updater, and offers the stable release once that is newer. See
   [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
 
+### Dependencies
+
+- Updated the Rust crate `curve25519-dalek` from 5.0.0 to 5.1.0 for
+  RUSTSEC-2026-0620, a wrong result in its AVX-512 code. SumaFile uses the
+  crate to check the signature of an update and for SFTP. By the advisory,
+  the worst case for a signature check is that a valid signature is taken
+  for invalid.
+
 ---
 
 ## [1.1.5] - 2026-11-22
