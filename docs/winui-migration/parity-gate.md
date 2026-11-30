@@ -312,7 +312,7 @@ The WinUI CI job runs the `-PluginsDir` smoke, `npm run check:winui-startup-budg
 | `ops.copy-to-pane` | Ctrl+Alt+C | `CopyOrMoveToOtherPaneAsync` | Context ID test | Dual-pane copy | `MANUAL` |
 | `ops.move-to-pane` | Ctrl+Alt+M | `CopyOrMoveToOtherPaneAsync` | Context ID test | Dual-pane move | `MANUAL` |
 | `ops.pack` | Pack into folder | `PackIntoFolderAsync` | — | Pack selection | `MANUAL` |
-| `ops.unpack` | Unpack folder | `UnpackFolderAsync` | — | Unpack a folder | `MANUAL` |
+| `ops.unpack` | Unpack folder, or several at once with a question when names collide | `UnpackFoldersAsync` | `UnpackPlannerTests`, `UnpackTextTests`, `UnpackFoldersTests` | Unpack three folders that share a file name | `MANUAL` |
 | `ops.undo` | Ctrl+Z copy/move | `UndoStack` | `UndoStackTests` | Undo paste | `PASS` |
 | `ops.redo` | Ctrl+Y / Ctrl+Shift+Z | `UndoStack` | `UndoStackTests` | Redo | `PASS` |
 | `ops.op-history` | Full retry log | `OperationLog` + Retry selected transfer in the history dialog (`ShowOperationHistoryAsync`) | `ExplorerWorkspaceTests` (`RememberOperation_StoresStatusNewestFirstAndCapsHistory`), `OperationHistoryFormatterTests`; no automated test of the retry | Palette → history | `PASS` |
@@ -412,7 +412,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `ctx-plugin-menu` | Plugin context menu groups (`ctx-plugin-menu:<pluginId>`) | Builder | `ContextMenuBuilderTests` | Right-click with the Hello fixture enabled | `PASS` |
 | `ctx-close-dual-pane` | Close right pane | Builder + handler | `ContextMenuBuilderTests` | F6 or pane menu | `PASS` |
 | `ctx-close-left-pane` | Close left pane | Builder + handler | `ContextMenuBuilderTests` | Dual pane | `PASS` |
-| `ctx-pack` `ctx-unpack` | Pack/unpack | Builder | `ContextMenuBuilderTests` for `ctx-unpack`; `CommandIdConsistencyTests` routes `ctx-pack` | — | `PASS` |
+| `ctx-pack` `ctx-unpack` | Pack/unpack | Builder | `ContextMenuBuilderTests` for `ctx-unpack` (any number of folders, its label); `UnpackFoldersShapeTests` for the window and the question; `CommandIdConsistencyTests` routes `ctx-pack` | — | `PASS` |
 | `ctx-compress` | Compress | Builder | `ContextMenuBuilderTests` | — | `PASS` |
 | `ctx-extract` `ctx-extract-folder` `ctx-extract-to` | Extract items of the Archive submenu (`ctx-archive-menu`), shown for archives | Builder | `ContextMenuBuilderTests` | Archive | `PASS` |
 | `ctx-delete-recycle` `ctx-delete-permanent` | Delete and Delete permanently, as top-level items | Builder | `ContextMenuBuilderTests` | Delete / Shift+Delete | `PASS` |

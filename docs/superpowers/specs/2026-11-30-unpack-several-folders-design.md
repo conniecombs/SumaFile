@@ -1,6 +1,6 @@
 # Unpack several folders at once: design
 
-Status: waiting for approval. Nothing is built yet.
+Status: approved and built; see "What was built" at the end.
 
 ## What is wanted, and why
 
@@ -136,3 +136,26 @@ Tests of the planner (each kind of collision, each answer, case, long names, the
 against the test file service (one Undo that restores names and folders; a folder that stays), and of the menu
 (the test that pins "disabled for two folders" changes). The dialog is WinUI and is checked by reading its
 source, as the other dialogs are; the manual check is to unpack a few album folders on a PC.
+
+## What was built
+
+The design as written, in five tasks (`docs/superpowers/plans/2026-11-30-unpack-several-folders.md`). Where this
+section differs from the text above, this section is right.
+
+- **The planner** (`SimpleFile.Core/UnpackPlanner.cs`) works out the collisions and, for each answer, the exact
+  name of every item. Names that are kept are reserved before any name is made up, so a made-up name never
+  equals one of them. A name that would be longer than 255 characters is numbered instead, and an item for which
+  nothing fits stays in its folder.
+- **The action** (`WorkspaceFileOpsController.UnpackFoldersAsync`) lists the folders and what is beside them,
+  asks when names collide, and moves everything in one request through the file service's move of exact pairs,
+  which never replaces what is there. A move that fails for some items, or is stopped, still gives one Undo step
+  for what moved; what a stopped move never reached is not counted as "could not be moved". Until this work a
+  failed or stopped unpack left no Undo step at all.
+- **Undo** makes again the folders that were removed, or uses one that is there again, and moves back each item
+  that is still where the unpack put it. **Redo** repeats the recorded moves; it no longer lists the folder
+  again, so what was put into a folder after the Undo stays there.
+- **Inside an archive** nothing is on disk and the move of exact pairs does not apply: one folder is unpacked as
+  before, without the question, and the menu does not offer several.
+- **The window** passes the folders in the pane's order, shows the question on its own thread, and says in the
+  message bar what stayed. Nothing is said when every folder was unpacked, or when the unpack was stopped
+  before it changed anything. For a single folder the message does not name the folder again.

@@ -214,6 +214,11 @@ of changes is in the [changelog](CHANGELOG.md).
 - **Pack into folder** and **Unpack folder here** remove a folder only when
   it is empty. Undoing a pack, or unpacking a folder with a file that could
   not be moved out, deleted the folder with everything left in it.
+- **Unpack folder here** takes several folders at once, as one step to undo.
+  When names collide (ten albums that each hold `cover.jpg`), it asks once,
+  before anything moves: put the folder's name in front (`Album 3 -
+  cover.jpg`), keep both with a number, or leave those items in their
+  folders.
 - **Open with** applies its blocked-program list to the program a shortcut
   points to, and no longer deletes a file opened from an archive under a
   program that handed it to a window already open.
@@ -280,6 +285,14 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     destination holds no `.sumafile-partial` file. Do the same with a move to
     another drive: every file is in the source or in the destination, and
     none is in neither.
+16. Make three folders that each hold a file of the same name and one file of
+    their own. Select the three, right-click, Archive, **Unpack 3 folders
+    here**. The question names the file and the three folders. Answer "Put
+    the folder's name in front": the three files are beside each other with
+    their folder's name in front, the folders are gone, and one Ctrl+Z brings
+    back all three folders with their files under their own names. Repeat
+    with each of the other two answers, and with a file among the selected
+    items: the entry is then greyed out.
 
 ## Upgrading
 
@@ -305,7 +318,7 @@ the 1.2.0 MSI is installed, because both carry the same MSI version.
 ## Dogfood 10-Step Script
 
 1. Install 1.2.0 over a disposable v1.1.5 installation.
-2. Run the fifteen [Manual verification](#manual-verification) cases above.
+2. Run the sixteen [Manual verification](#manual-verification) cases above.
 3. Copy a folder of mixed large and small files to a removable drive with
    "Streams per large file" set to 4. The transfer finishes and the files match.
 4. With "Write directly to the destination" on, copy a large file onto an

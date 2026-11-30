@@ -106,6 +106,22 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
 ### File lists and keyboard
 
+- **Unpack folder here** works on several folders at once. With every
+  selected item a folder, the entry reads "Unpack 5 folders here" and moves
+  what is directly inside them up one level in one go; one Undo puts every
+  item back into the folder it came from. It was offered for a single folder
+  only.
+- **A question when names collide.** Before an unpack moves anything it looks
+  for names that are already taken: by an item of another selected folder, or
+  by something already beside the folders. When there are any, it asks once
+  what to do with them: put the folder's name in front (`Album 3 -
+  cover.jpg`), keep both with a number (`cover (1).jpg`), or leave those
+  items in their folders. A single folder is asked as well; until now a taken
+  name was numbered without a word.
+- After an unpack that left something where it was, the message bar says how
+  many folders were unpacked, how many items stayed and why, and which
+  folders are still there. An unpack in which one item could not be moved, or
+  that was stopped, used to leave the items that had moved with no Undo step.
 - **Pack into folder** and **Unpack folder here** no longer delete a folder
   that still holds something. Undoing a pack deleted the new folder for
   good, with every file put into it since the pack. Unpacking deleted the

@@ -330,8 +330,9 @@ Inspection tools include:
 
 Archive commands can list contents, view archives, extract here, extract to a
 folder, extract to a chosen destination, create archives, pack selections into a
-folder, and unpack folders in place. RAR archives can be browsed and extracted,
-but SumaFile does not create or rewrite RAR archives.
+folder, and unpack folders in place: one folder or several at once, as one
+step to undo, with a question when names collide. RAR archives can be browsed
+and extracted, but SumaFile does not create or rewrite RAR archives.
 
 Extraction validates final output paths before writing. TAR extraction skips
 links and special entries that could escape the destination.
