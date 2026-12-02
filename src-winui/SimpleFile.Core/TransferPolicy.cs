@@ -41,6 +41,12 @@ public sealed record TransferPolicy
     /// </summary>
     [JsonPropertyName("recycleReplaced")]
     public bool RecycleReplaced { get; init; } = true;
+    /// <summary>
+    /// A file of 64 MiB or more that is copied whole is read and written past the Windows cache. Off unless
+    /// the user turns it on: whether it helps depends on the drives.
+    /// </summary>
+    [JsonPropertyName("directIo")]
+    public bool DirectIo { get; init; }
     [JsonPropertyName("bandwidthMib")]
     public int BandwidthMib { get; init; }
     [JsonPropertyName("lowLevelRetries")]

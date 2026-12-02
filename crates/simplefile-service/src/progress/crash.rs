@@ -93,7 +93,7 @@ fn test_root(name: &str) -> PathBuf {
 static OTHER_VOLUMES: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
 
 /// From now on `folder` counts as a volume of its own in this process.
-fn declare_other_volume(folder: &Path) {
+pub(super) fn declare_other_volume(folder: &Path) {
     let mut volumes = OTHER_VOLUMES.write().unwrap_or_else(|e| e.into_inner());
     if !volumes.iter().any(|known| known == folder) {
         volumes.push(folder.to_path_buf());

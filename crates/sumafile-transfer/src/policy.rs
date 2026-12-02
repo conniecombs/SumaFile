@@ -57,6 +57,10 @@ pub struct Policy {
     /// A file that a Replace replaces goes to the Recycle Bin, where its
     /// volume has one, instead of being deleted.
     pub recycle_replaced: bool,
+    /// A large file that is copied whole is read and written past the
+    /// Windows cache. Off unless the user turns it on: whether it helps
+    /// depends on the drives.
+    pub direct_io: bool,
     pub bandwidth_mib: usize,
     pub low_level_retries: u32,
     pub high_level_retries: u32,
@@ -84,6 +88,7 @@ impl Default for Policy {
             preallocate: true,
             flush_on_close: true,
             recycle_replaced: true,
+            direct_io: false,
             bandwidth_mib: 0,
             low_level_retries: 10,
             high_level_retries: 3,
@@ -231,6 +236,20 @@ mod tests {
     #[test]
     fn default_policy_is_normalized() {
         assert_eq!(Policy::default().normalized(), Policy::default());
+    }
+
+    /// Large files go past the Windows cache only when the stored policy
+    /// says so: a policy stored before the setting existed leaves it off.
+    #[test]
+    fn the_cache_is_bypassed_only_when_asked() {
+        assert!(!Policy::default().direct_io);
+        let stored: Policy = serde_json::from_str(r#"{"checkMode":"checksum"}"#).unwrap();
+        assert!(!stored.direct_io);
+        let asked: Policy = serde_json::from_str(r#"{"directIo":true}"#).unwrap();
+        assert!(asked.direct_io);
+        assert!(serde_json::to_string(&asked)
+            .unwrap()
+            .contains(r#""directIo":true"#));
     }
 }
 

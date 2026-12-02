@@ -70,6 +70,7 @@ section. Defaults are the file service's.
 | Write directly to the destination instead of a temporary file | Off | | See [Write directly to the destination](#write-directly-to-the-destination). |
 | Pre-allocate disk space | On | | Reserves a file's size at the destination before writing it. See [Pre-allocation](#pre-allocation). |
 | Flush to disk before finishing each file | On | | Asks Windows to write the file's data to the disk before the file gets its final name. A move always does this, whatever the setting, because it deletes the source afterwards. So does Checksum mode, before it reads the file back. |
+| Bypass the Windows cache for large files | Off | | A file of 64 MiB or more is read and written without the Windows cache. See [Large files past the Windows cache](#large-files-past-the-windows-cache). |
 | Retry a failing file up to | 10 | 1–50 | Tries one file gets in one round, the first included. |
 | Retry rounds for the whole task | 3 | 1–20 | Rounds one failing file gets, the first included. The count is kept per file, not per task. |
 | Wait before retrying (seconds) | 1 | 0.01–60 | Wait after the first failed try. Later waits are longer; see [Failures and retries](#failures-and-retries). |
@@ -435,6 +436,39 @@ buffer size) and at least 64 KiB. A smaller file is written by a single write,
 so reserving its size first would be one extra request per file. A file copied
 in several streams is always reserved. The reservation is not a free-space
 check: its result is ignored.
+
+### Large files past the Windows cache
+
+"Bypass the Windows cache for large files" is off by default. With it on, a
+file of 64 MiB or more that is copied from its first byte is read through
+one handle that does not go through the Windows cache and written through
+another. Smaller files, and a file whose earlier try is continued, are
+copied as ever.
+
+What it is for: a large file that goes through the cache fills memory with
+pages nobody reads again, and Windows makes room for them by dropping what
+other programs kept there. Past the cache, a copy of 100 GiB leaves memory as
+it was. What it is not: a general speed-up. Between two fast drives it can be
+faster, and to a slow drive it is often slower, because the cache is what
+lets a write return before the drive has taken it. `robocopy /J` is the same
+trade. Measure before you leave it on: the benchmark's
+`one-large-file-no-cache` case and the "no Windows cache" rows of
+`scripts/measure-transfers.ps1` are for this (see
+[Measuring a transfer](#measuring-a-transfer)).
+
+* Such handles take whole sectors only. The file is written in whole
+  sectors through the one handle, and what is left of its last sector
+  through the ordinary one, so the file is at no time longer than what was
+  copied of it.
+* A drive that gives no such handle, or refuses the first read or write
+  through it (some network and virtual drives, a drive with sectors larger
+  than 4,096 bytes), gets the ordinary copy. Nothing is reported: the file
+  arrives either way.
+* With this on, a large file is not copied in several streams, whatever
+  "Streams per large file" says: it goes past the cache in one.
+* Checksum mode, the flush before a file gets its name, pre-allocation,
+  pause, cancel and the bandwidth limit work as they do for any other file.
+* The FTP/SFTP plugin does not use the setting.
 
 ### Write directly to the destination
 
@@ -1275,6 +1309,7 @@ cargo test -p simplefile-service --release -- --ignored --nocapture transfer_ben
 | `one-file-folders` | the same files, one in each of 3000 folders |
 | `medium-files` | 300 files of 3 MiB |
 | `one-large-file` | one file of 1 GiB |
+| `one-large-file-no-cache` | the same file with "Bypass the Windows cache for large files" on (the file must be at least 64 MiB) |
 | `skip-all-300-folders` | the 300 folders again into a copy of them, with Skip |
 | `merge-move-300-folders` | a move of the 300 folders into a destination that already holds them empty, so the move merges file by file |
 
@@ -1396,7 +1431,7 @@ The fields of `transfer.policy`, in the order of the settings table: `mode`
 `manualConcurrency`, `bandwidthMib`, `checkMode`, `recycleReplaced`,
 `maxConcurrency`, `checkers`, `maxBacklog`, `orderBy` (`default`, `size_asc`, `size_desc`,
 `name`), `bufferSizeKib`, `memoryBudgetMb`, `multiThreadCutoffMib`,
-`multiThreadStreams`, `inplace`, `preallocate`, `flushOnClose`,
+`multiThreadStreams`, `inplace`, `preallocate`, `flushOnClose`, `directIo`,
 `lowLevelRetries`, `highLevelRetries` and `retrySleepMs` (milliseconds). The
 service gives a missing field its default, reads an unknown mode, order or
 check mode as the default, and brings a number outside its range to the

@@ -323,6 +323,14 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   one hard disk no longer slow each other down; an SSD or a network share
   takes two; four tasks run at most. A waiting task says which drive it waits
   for, and a task on other drives starts ahead of it.
+- **Large files can bypass the Windows cache.** A new switch under
+  Advanced, **Bypass the Windows cache for large files**, is off by default.
+  With it on, a file of 64 MiB or more is read and written without the
+  Windows cache, as `robocopy /J` does, so that a very large copy does not
+  fill memory and slow other programs down. Whether the copy itself gets
+  faster depends on the drives, which is why it is off: the benchmark and
+  `scripts/measure-transfers.ps1` now measure it beside `robocopy /J`. A drive
+  that does not allow it gets the ordinary copy.
 - **Fewer transfer settings at once.** In the transfer options, Advanced
   keeps what changes how a transfer behaves. The eight numbers that only tune
   the engine (scanners, queue length, buffer size and budget, the two

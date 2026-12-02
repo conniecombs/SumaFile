@@ -128,6 +128,13 @@ of changes is in the [changelog](CHANGELOG.md).
   options and is on.
 - **Checksum mode reads the drive.** The copy is read back without the
   Windows cache.
+- **A faster checksum.** Checksum mode hashes with BLAKE3 in place of
+  SHA-256, which took about half the processor time for each byte where it
+  was measured.
+- **Large files can bypass the Windows cache.** A switch under Advanced, off
+  by default: a file of 64 MiB or more is copied without the Windows cache,
+  as `robocopy /J` does. It keeps a very large copy from filling memory;
+  whether it is faster depends on the drives.
 - **Bandwidth limit.** Large files no longer stand still until every small file
   is done. The files being copied take turns at the limit, and tasks running
   at the same time share it: two tasks limited to 10 MB/s use 10 together,
@@ -337,6 +344,13 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     row says Queued and "Waiting for another transfer on E:\ to finish", and
     starts when the first ends. Start a third copy between two SSDs meanwhile:
     it runs at once.
+23. In the transfer options, under Advanced, turn on **Bypass the Windows
+    cache for large files**. Copy a file of several gigabytes between two
+    local drives with Task Manager's Memory page open: the copy arrives
+    whole (compare it with the source, or copy it in Checksum mode), and
+    "Cached" does not grow by the size of the file as it does with the
+    switch off. Copy the same file to a network share: it arrives too. Turn
+    the switch off again.
 17. Copy a folder to a drive with less free space than the folder needs. A
     dialog titled "Before copying" names the drive and both figures; Cancel
     copies nothing. Copy a file larger than 4 GB to a FAT32 stick: the dialog

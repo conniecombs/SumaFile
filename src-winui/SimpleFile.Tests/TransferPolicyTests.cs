@@ -43,6 +43,9 @@ public sealed class TransferPolicyTests
         // Replaced files go to the Recycle Bin unless the user said otherwise, on both sides.
         Assert.True(policy.RecycleReplaced);
         Assert.Contains("recyclereplaced: true,", source);
+        // Large files go past the Windows cache only when the user said so, on both sides.
+        Assert.False(policy.DirectIo);
+        Assert.Contains("directio: false,", source);
     }
 
     private static string RepoRoot()
@@ -78,6 +81,7 @@ public sealed class TransferPolicyTests
             "preallocate":false,
             "flushOnClose":false,
             "recycleReplaced":false,
+            "directIo":true,
             "bandwidthMib":-1,
             "lowLevelRetries":0,
             "highLevelRetries":999,
@@ -99,6 +103,7 @@ public sealed class TransferPolicyTests
         Assert.False(policy.Preallocate);
         Assert.False(policy.FlushOnClose);
         Assert.False(policy.RecycleReplaced);
+        Assert.True(policy.DirectIo);
         Assert.Equal(0, policy.BandwidthMib);
         Assert.Equal(1, policy.LowLevelRetries);
         Assert.Equal(20, policy.HighLevelRetries);
@@ -124,6 +129,7 @@ public sealed class TransferPolicyTests
             Inplace = true,
             Preallocate = false,
             FlushOnClose = false,
+            DirectIo = true,
             BandwidthMib = 12,
             LowLevelRetries = 15,
             HighLevelRetries = 5,

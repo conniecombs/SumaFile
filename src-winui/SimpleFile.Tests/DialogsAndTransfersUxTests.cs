@@ -131,7 +131,7 @@ public class DialogsAndTransfersUxTests
             Assert.DoesNotContain($"advanced.Children.Add({number});", options);
         }
 
-        foreach (var behaviour in new[] { "maxConcurrency", "orderBy", "compareBy", "inplace", "preallocate", "flushOnClose", "lowLevelRetries" })
+        foreach (var behaviour in new[] { "maxConcurrency", "orderBy", "compareBy", "inplace", "preallocate", "flushOnClose", "directIo", "lowLevelRetries" })
         {
             Assert.Contains($"advanced.Children.Add({behaviour});", options);
         }
@@ -149,6 +149,33 @@ public class DialogsAndTransfersUxTests
         {
             Assert.Contains(saved, options);
         }
+    }
+
+    /// <summary>
+    /// "Bypass the Windows cache for large files" is a switch in Advanced that is off unless the user turns it
+    /// on, with a line that says when it is worth turning on: whether it helps depends on the drives.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_OfferTheCacheBypassInAdvancedOffByDefault()
+    {
+        var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
+        Assert.Contains("Content = \"Bypass the Windows cache for large files\"", options);
+        Assert.Contains("IsChecked = policy.DirectIo,", options);
+        Assert.Contains("advanced.Children.Add(directIo);", options);
+        Assert.Contains("advanced.Children.Add(directIoNote);", options);
+        // Below "Flush to disk", above the retries: with the other switches about how a file is written.
+        Assert.True(
+            options.IndexOf("advanced.Children.Add(flushOnClose);", StringComparison.Ordinal)
+            < options.IndexOf("advanced.Children.Add(directIo);", StringComparison.Ordinal));
+        Assert.True(
+            options.IndexOf("advanced.Children.Add(directIoNote);", StringComparison.Ordinal)
+            < options.IndexOf("advanced.Children.Add(lowLevelRetries);", StringComparison.Ordinal));
+        Assert.Contains("next = next with { DirectIo = directIo.IsChecked == true }", options);
+        // The note names the size and says that the setting is not a general speed-up.
+        var note = Slice(options, "var directIoNote = new TextBlock", "};");
+        Assert.Contains("64 MiB", note);
+        Assert.Contains("Off by default", note);
+        Assert.False(new TransferPolicy().DirectIo);
     }
 
     /// <summary>

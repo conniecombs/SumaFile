@@ -142,6 +142,27 @@ pub(crate) mod test_faults {
             .push((root.to_path_buf(), file_system.to_string(), limit));
     }
 
+    static LARGE_FROM: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+
+    /// A file copied to a destination under `root` is large enough to go
+    /// past the Windows cache from `length` bytes, so that a test of that
+    /// copy moves kilobytes.
+    pub(crate) fn past_the_cache_from(root: &Path, length: u64) {
+        LARGE_FROM
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), length));
+    }
+
+    pub(crate) fn large_from(destination: &Path) -> Option<u64> {
+        LARGE_FROM
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(root, _)| destination.starts_with(root))
+            .map(|(_, length)| *length)
+    }
+
     pub(crate) fn file_size_limit(destination: &Path) -> Option<(String, u64)> {
         FILE_SIZE_LIMITS
             .lock()
@@ -529,7 +550,27 @@ pub(crate) fn copy_file_attempt_versioned(
         // or a cloud mount serves one sequential stream far better.
         && simplefile_core::utils::is_local_fixed_volume(src)
         && simplefile_core::utils::is_local_fixed_volume(dst);
-    let copied = if multistream_eligible {
+    // "Bypass the Windows cache for large files": a large file that is
+    // copied from its first byte. A drive that refuses is copied to the
+    // ordinary way, below.
+    let past_the_cache =
+        if ctx.policy.direct_io && resume_from == 0 && file_len >= past_the_cache_from(dst) {
+            copy_file_past_the_cache(
+                &mut dst_file,
+                src,
+                dst,
+                ctx,
+                completed_bytes,
+                file_len,
+                buffer_size,
+                need_hash.then_some(&mut stream_hasher),
+            )?
+        } else {
+            None
+        };
+    let copied = if let Some(copied) = past_the_cache {
+        copied
+    } else if multistream_eligible {
         copy_file_multistream(
             src,
             dst,
@@ -894,6 +935,238 @@ fn copy_file_overlapped_with_hash(
         .flush()
         .map_err(|e| Failure::io("Flush temporary destination", dst, e))?;
     Ok(copied)
+}
+
+/// From this length a file goes past the Windows cache when the task's
+/// policy asks for it (`directIo`).
+const PAST_THE_CACHE_FROM: u64 = 64 * 1024 * 1024;
+
+fn past_the_cache_from(_dst: &Path) -> u64 {
+    #[cfg(test)]
+    if let Some(length) = test_faults::large_from(_dst) {
+        return length;
+    }
+    PAST_THE_CACHE_FROM
+}
+
+/// What the thread that reads past the cache hands the one that writes.
+enum Piece {
+    Bytes(sumafile_transfer::direct_io::AlignedBuffer, usize),
+    Failed(Failure),
+    /// The source refused the first read through its handle.
+    Refused,
+}
+
+/// The bytes of a read past the cache that count, with `remaining` bytes of
+/// the file still to copy. `None`: the source ended before its length.
+///
+/// The last read gives what is left of the file, and a read over a network
+/// may give less than was asked. Whole sectors are taken as they come: the
+/// next read then starts on a sector boundary, as it must. A file that grew
+/// gives more than is left; the look at the source that follows the copy
+/// catches it.
+pub(super) fn piece_of(read: usize, remaining: u64) -> Option<usize> {
+    let left = usize::try_from(remaining).unwrap_or(usize::MAX);
+    let ended_early = read < left && !read.is_multiple_of(sumafile_transfer::direct_io::ALIGNMENT);
+    (read > 0 && !ended_early).then_some(read.min(left))
+}
+
+/// Copies a whole file past the Windows cache ("Bypass the Windows cache for
+/// large files").
+///
+/// A large file that goes through the cache fills memory with pages nobody
+/// reads again, and pushes out what other programs kept there. Here the
+/// file is read through one handle that bypasses the cache and written
+/// through another, with a ring of buffers like the ordinary copy's: a
+/// thread reads ahead while this one writes.
+///
+/// Such handles take whole sectors. A file rarely ends on a sector boundary,
+/// so what is left of its last sector is written through `dst_file`, the
+/// ordinary handle: at no time is the file longer than what was copied of
+/// it, which is what a later try and recovery go by.
+///
+/// `Ok(None)`: a drive gives no such handle, or refused the first read or
+/// the first write through it (a drive whose sectors are larger than the
+/// buffers are counted in). Nothing was written then, and the caller copies
+/// the file the ordinary way.
+#[allow(clippy::too_many_arguments)]
+fn copy_file_past_the_cache(
+    dst_file: &mut fs::File,
+    src: &Path,
+    dst: &Path,
+    ctx: &CopyContext<'_>,
+    completed_bytes: u64,
+    file_len: u64,
+    buffer_size: usize,
+    mut hasher: Option<&mut ContentHasher>,
+) -> Result<Option<u64>, Failure> {
+    use sumafile_transfer::direct_io::{self, AlignedBuffer, ALIGNMENT};
+
+    let Some(Ok(mut reader)) = direct_io::open_for_reading(src) else {
+        return Ok(None);
+    };
+    let Some(Ok(mut writer)) = direct_io::open_for_writing(dst) else {
+        return Ok(None);
+    };
+    let (free_tx, free_rx) = mpsc::sync_channel::<AlignedBuffer>(OVERLAPPED_RING_SLOTS);
+    let (full_tx, full_rx) = mpsc::sync_channel::<Piece>(OVERLAPPED_RING_SLOTS);
+    for _ in 0..OVERLAPPED_RING_SLOTS {
+        let _ = free_tx.send(AlignedBuffer::new(buffer_size));
+    }
+
+    let cancel = ctx.progress.cancel;
+    let task = ctx.progress.task;
+    let shorter = || {
+        Failure::new(
+            format!("Source became shorter during transfer [{}]", src.display()),
+            false,
+        )
+    };
+    let mut reading_hash = hasher.as_deref_mut();
+    let mut copied = 0u64;
+    let mut next_emit_at = PROGRESS_BYTE_STEP;
+    let mut emitted_at = Instant::now();
+    let mut write_result: Result<(), Failure> = Ok(());
+    let mut refused = false;
+
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut remaining = file_len;
+            while remaining > 0 {
+                task.wait_while_paused(cancel);
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = full_tx.send(Piece::Failed(Failure::new("Operation cancelled", false)));
+                    break;
+                }
+                let Ok(mut buf) = free_rx.recv() else {
+                    break;
+                };
+                count(Op::Read, src);
+                // A whole buffer is asked for, which is whole sectors, and
+                // the file gives what it has left.
+                match reader.read(buf.as_mut_slice()) {
+                    Ok(read) => {
+                        let Some(read) = piece_of(read, remaining) else {
+                            let _ = full_tx.send(Piece::Failed(shorter()));
+                            break;
+                        };
+                        if let Some(hasher) = reading_hash.as_deref_mut() {
+                            hasher.update(&buf.as_slice()[..read]);
+                        }
+                        remaining -= read as u64;
+                        if full_tx.send(Piece::Bytes(buf, read)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) if remaining == file_len => {
+                        let _ = full_tx.send(Piece::Refused);
+                        break;
+                    }
+                    Err(error) => {
+                        let _ = full_tx.send(Piece::Failed(Failure::io("Read source", src, error)));
+                        break;
+                    }
+                }
+            }
+        });
+
+        while copied < file_len {
+            task.wait_while_paused(cancel);
+            if let Err(err) = ctx.progress.check_cancelled() {
+                write_result = Err(Failure::new(err, false));
+                break;
+            }
+            match full_rx.recv() {
+                Ok(Piece::Bytes(buf, read)) => {
+                    if let Some(limiter) = ctx.progress.rate_limit {
+                        if let Err(err) = limiter.wait(read, cancel) {
+                            write_result = Err(Failure::new(err, false));
+                            break;
+                        }
+                    }
+                    let write_started = ctx.progress.write_started(read);
+                    let whole = read - read % ALIGNMENT;
+                    count(Op::Write, dst);
+                    crash_point(Op::Write, dst);
+                    if let Err(error) = writer.write_all(&buf.as_slice()[..whole]) {
+                        if copied == 0 {
+                            if let Some(limiter) = ctx.progress.rate_limit {
+                                limiter.refund(read);
+                            }
+                            refused = true;
+                        } else {
+                            write_result =
+                                Err(Failure::io("Write temporary destination", dst, error)
+                                    .restart_file());
+                        }
+                        break;
+                    }
+                    if whole < read {
+                        // What is left of the last sector, through the
+                        // handle that takes any length.
+                        count(Op::Write, dst);
+                        crash_point(Op::Write, dst);
+                        let tail = dst_file
+                            .seek(SeekFrom::Start(copied + whole as u64))
+                            .and_then(|_| dst_file.write_all(&buf.as_slice()[whole..read]));
+                        if let Err(error) = tail {
+                            write_result =
+                                Err(Failure::io("Write temporary destination", dst, error)
+                                    .restart_file());
+                            break;
+                        }
+                    }
+                    ctx.progress.write_finished(write_started, read);
+                    let _ = free_tx.send(buf);
+                    copied = copied.saturating_add(read as u64);
+                    if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
+                        ctx.progress.emit(
+                            completed_bytes + copied,
+                            src.to_string_lossy().into(),
+                            "running",
+                            None,
+                        );
+                        next_emit_at = copied.saturating_add(PROGRESS_BYTE_STEP);
+                        emitted_at = Instant::now();
+                    }
+                }
+                Ok(Piece::Failed(failure)) => {
+                    write_result = Err(failure);
+                    break;
+                }
+                Ok(Piece::Refused) => {
+                    refused = true;
+                    break;
+                }
+                Err(_) => {
+                    write_result = Err(shorter());
+                    break;
+                }
+            }
+        }
+        drop(full_rx);
+        drop(free_tx);
+    });
+
+    if refused {
+        // Nothing was written. A hash begun on the way is begun again by
+        // the ordinary copy.
+        if let Some(hasher) = hasher {
+            *hasher = ContentHasher::new();
+        }
+        return Ok(None);
+    }
+    write_result?;
+    drop(writer);
+    ctx.progress.finalizing(
+        completed_bytes.saturating_add(copied),
+        src.to_string_lossy().into(),
+    );
+    ctx.progress.check_cancelled()?;
+    dst_file
+        .flush()
+        .map_err(|e| Failure::io("Flush temporary destination", dst, e).restart_file())?;
+    Ok(Some(copied))
 }
 
 /// Multi-stream parallel byte-range copy (`rclone --multi-thread-streams` style)

@@ -12,6 +12,8 @@ mod execute;
 #[cfg(test)]
 mod fidelity;
 mod parallel;
+#[cfg(test)]
+mod past_cache;
 mod plan;
 #[cfg(test)]
 mod readout;

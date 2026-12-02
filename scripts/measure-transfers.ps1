@@ -239,8 +239,16 @@ try {
     foreach ($line in $benchmarkOutput) {
         $found = [regex]::Match($line, $benchmarkLine)
         if (-not $found.Success) { continue }
+        $case = $found.Groups[1].Value
+        $tool = "SumaFile, flush $($found.Groups[2].Value)"
+        # The large file once more with "Bypass the Windows cache for large files" on: rows beside robocopy /J.
+        $noCache = '-no-cache'
+        if ($case.EndsWith($noCache)) {
+            $case = $case.Substring(0, $case.Length - $noCache.Length)
+            $tool += ', no Windows cache'
+        }
         $results += [pscustomobject]@{
-            Case = $found.Groups[1].Value; Tool = "SumaFile, flush $($found.Groups[2].Value)"
+            Case = $case; Tool = $tool
             Files = [int]$found.Groups[3].Value; MiB = [double]$found.Groups[4].Value
             Seconds = [double]$found.Groups[5].Value; Runs = $found.Groups[6].Value
             FilesPerSecond = [double]$found.Groups[7].Value; MiBPerSecond = [double]$found.Groups[8].Value
@@ -303,6 +311,9 @@ $text += '* "SumaFile, flush on" is the default: each file is written to the dis
 $text += '  Copy-Item do not do that, so compare them with "SumaFile, flush off".'
 $text += '* The files had just been written, so reading them came mostly from memory: the numbers say more about writing'
 $text += '  to the destination than about reading the source.'
+$text += '* "no Windows cache" is SumaFile with "Bypass the Windows cache for large files" on, and robocopy with /J. The'
+$text += '  setting is off by default. Where its rows are the faster ones for the large file, it helps between these two'
+$text += '  drives.'
 $text += '* The cases with only SumaFile rows (a folder for every file, skipping, a move that merges) have no robocopy or'
 $text += '  Copy-Item counterpart here.'
 if ($benchmarkOutput.Count -gt 0) {

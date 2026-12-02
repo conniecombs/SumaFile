@@ -9,6 +9,7 @@
 
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -67,10 +68,111 @@ impl Drop for AlignedBuffer {
     }
 }
 
+/// A file opened past the Windows cache.
+///
+/// It reads and writes whole sectors only: from a position on a sector
+/// boundary, a whole number of sectors, to or from a buffer that starts on
+/// a boundary ([`AlignedBuffer`]). Windows refuses anything else, and so
+/// does this type, before Windows is asked: a mistake then shows on every
+/// system the tests run on, with one error.
+pub struct DirectFile {
+    file: File,
+    position: u64,
+    #[cfg(any(test, feature = "test-support"))]
+    refuses_writes: bool,
+}
+
+impl DirectFile {
+    fn new(file: File, _path: &Path) -> Self {
+        Self {
+            file,
+            position: 0,
+            #[cfg(any(test, feature = "test-support"))]
+            refuses_writes: seam::refuses_writes(_path),
+        }
+    }
+
+    pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.file.metadata()
+    }
+
+    fn whole_sectors(&self, buffer: &[u8]) -> io::Result<()> {
+        let sector = ALIGNMENT as u64;
+        if !self.position.is_multiple_of(sector)
+            || !buffer.len().is_multiple_of(ALIGNMENT)
+            || !(buffer.as_ptr() as usize).is_multiple_of(ALIGNMENT)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a file opened past the cache takes whole sectors only",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Read for DirectFile {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.whole_sectors(buffer)?;
+        let read = self.file.read(buffer)?;
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl Write for DirectFile {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.whole_sectors(buffer)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if self.refuses_writes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this drive's sectors are larger (a test says so)",
+            ));
+        }
+        let written = self.file.write(buffer)?;
+        self.position += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// Opens `path` for reading past the Windows cache. `None` elsewhere than on
 /// Windows: there is no such handle to open.
+pub fn open_for_reading(path: &Path) -> Option<io::Result<DirectFile>> {
+    open(path, false)
+}
+
+/// Opens the file at `path`, which is there, for writing past the Windows
+/// cache from its first byte on. `None` elsewhere than on Windows.
+///
+/// Such a handle writes whole sectors. What is left of a file's last sector
+/// is written through an ordinary handle to the same file.
+pub fn open_for_writing(path: &Path) -> Option<io::Result<DirectFile>> {
+    let opened = open(path, true);
+    #[cfg(any(test, feature = "test-support"))]
+    if matches!(opened, Some(Ok(_))) {
+        seam::wrote(path);
+    }
+    opened
+}
+
+fn open(path: &Path, writing: bool) -> Option<io::Result<DirectFile>> {
+    #[cfg(any(test, feature = "test-support"))]
+    if seam::refuses(path) {
+        return Some(Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "this drive gives no handle past the cache (a test says so)",
+        )));
+    }
+    Some(open_file(path, writing)?.map(|file| DirectFile::new(file, path)))
+}
+
 #[cfg(windows)]
-pub fn open_for_reading(path: &Path) -> Option<std::io::Result<File>> {
+fn open_file(path: &Path, writing: bool) -> Option<io::Result<File>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_NO_BUFFERING, FILE_FLAG_SEQUENTIAL_SCAN,
@@ -78,20 +180,215 @@ pub fn open_for_reading(path: &Path) -> Option<std::io::Result<File>> {
     crate::ops::record(crate::ops::Op::Open, path);
     Some(
         std::fs::OpenOptions::new()
-            .read(true)
+            .read(!writing)
+            .write(writing)
             .custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN)
             .open(path),
     )
 }
 
 #[cfg(not(windows))]
-pub fn open_for_reading(_path: &Path) -> Option<std::io::Result<File>> {
+fn open_file(_path: &Path, _writing: bool) -> Option<io::Result<File>> {
+    // For a test: an ordinary file, held to the rules by `DirectFile`.
+    #[cfg(any(test, feature = "test-support"))]
+    if seam::allows(_path) {
+        return Some(
+            std::fs::OpenOptions::new()
+                .read(!_writing)
+                .write(_writing)
+                .open(_path),
+        );
+    }
     None
+}
+
+/// What tests say about the drives they copy between.
+#[cfg(any(test, feature = "test-support"))]
+pub mod seam {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static ALLOWED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static NO_WRITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static WRITTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn add(list: &Mutex<Vec<PathBuf>>, path: &Path) {
+        list.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(path.to_path_buf());
+    }
+
+    fn under(list: &Mutex<Vec<PathBuf>>, path: &Path) -> bool {
+        list.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|root| path.starts_with(root))
+    }
+
+    /// Files under `root` open past the cache on a system that has no such
+    /// handle, as ordinary files held to the rules of one. On Windows they
+    /// open past the cache anyway, and this changes nothing.
+    pub fn allow_under(root: &Path) {
+        add(&ALLOWED, root);
+    }
+
+    /// No file under `root` opens past the cache, as on a drive that gives
+    /// no such handle.
+    pub fn refuse_under(root: &Path) {
+        add(&REFUSED, root);
+    }
+
+    /// A file under `root` opens for writing past the cache and then takes
+    /// no write, as on a drive whose sectors are larger than
+    /// [`super::ALIGNMENT`].
+    pub fn refuse_writes_under(root: &Path) {
+        add(&NO_WRITES, root);
+    }
+
+    /// The files opened for writing past the cache since the process
+    /// started.
+    pub fn written_log() -> Vec<PathBuf> {
+        WRITTEN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    // Asked only where there is no such handle to open.
+    #[cfg(not(windows))]
+    pub(super) fn allows(path: &Path) -> bool {
+        under(&ALLOWED, path)
+    }
+
+    pub(super) fn refuses(path: &Path) -> bool {
+        under(&REFUSED, path)
+    }
+
+    pub(super) fn refuses_writes(path: &Path) -> bool {
+        under(&NO_WRITES, path)
+    }
+
+    pub(super) fn wrote(path: &Path) {
+        add(&WRITTEN, path);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::ErrorKind;
+
+    fn unique_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile_direct_{name}_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// Windows refuses a read or a write past the cache that is not whole
+    /// sectors from a sector boundary into a buffer on one. The file refuses
+    /// the same itself, so that a mistake shows wherever the tests run.
+    #[test]
+    fn a_file_opened_past_the_cache_takes_whole_sectors_only() {
+        let root = unique_root("sectors");
+        seam::allow_under(&root);
+        let source = root.join("source.bin");
+        std::fs::write(&source, vec![3u8; 5000]).unwrap();
+        let mut two = AlignedBuffer::new(2 * ALIGNMENT);
+
+        let mut file = open_for_reading(&source)
+            .expect("a handle past the cache")
+            .unwrap();
+        let refused = |result: std::io::Result<usize>| result.unwrap_err().kind();
+        assert_eq!(
+            refused(file.read(&mut two.as_mut_slice()[..100])),
+            ErrorKind::InvalidInput,
+            "not a whole sector"
+        );
+        assert_eq!(
+            refused(file.read(&mut two.as_mut_slice()[512..512 + ALIGNMENT])),
+            ErrorKind::InvalidInput,
+            "a buffer that starts on no boundary"
+        );
+        assert_eq!(
+            file.read(&mut two.as_mut_slice()[..ALIGNMENT]).unwrap(),
+            4096
+        );
+        // A read may ask for more than the file has left.
+        assert_eq!(
+            file.read(&mut two.as_mut_slice()[..ALIGNMENT]).unwrap(),
+            904
+        );
+        assert!(two.as_slice()[..904].iter().all(|byte| *byte == 3));
+        // After the last, partial sector the position is on no boundary.
+        assert_eq!(
+            refused(file.read(&mut two.as_mut_slice()[..ALIGNMENT])),
+            ErrorKind::InvalidInput
+        );
+
+        let copy = root.join("copy.bin");
+        std::fs::write(&copy, b"").unwrap();
+        let mut file = open_for_writing(&copy)
+            .expect("a handle past the cache")
+            .unwrap();
+        assert_eq!(
+            refused(file.write(&two.as_slice()[..100])),
+            ErrorKind::InvalidInput
+        );
+        two.as_mut_slice().fill(9);
+        file.write_all(two.as_slice()).unwrap();
+        drop(file);
+        assert_eq!(std::fs::read(&copy).unwrap(), vec![9u8; 2 * ALIGNMENT]);
+        assert!(seam::written_log().contains(&copy));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Some drives take no such handle (a share, a virtual drive). The
+    /// caller then goes the ordinary way.
+    #[test]
+    fn a_drive_that_refuses_gives_no_handle_past_the_cache() {
+        let root = unique_root("refused");
+        seam::allow_under(&root);
+        seam::refuse_under(&root);
+        let file = root.join("file.bin");
+        std::fs::write(&file, vec![1u8; ALIGNMENT]).unwrap();
+        assert!(matches!(open_for_reading(&file), Some(Err(_))));
+        assert!(matches!(open_for_writing(&file), Some(Err(_))));
+        assert!(!seam::written_log().contains(&file));
+
+        // A drive that takes the handle and then no write through it: one
+        // with larger sectors than the buffers are counted in.
+        let other = unique_root("no_writes");
+        seam::allow_under(&other);
+        seam::refuse_writes_under(&other);
+        let file = other.join("file.bin");
+        std::fs::write(&file, b"").unwrap();
+        let mut handle = open_for_writing(&file).expect("a handle").unwrap();
+        let buffer = AlignedBuffer::new(ALIGNMENT);
+        assert!(handle.write(buffer.as_slice()).is_err());
+        drop(handle);
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+    }
+
+    /// Elsewhere than on Windows there is no such handle, and nothing
+    /// pretends there is one unless a test asks for it.
+    #[cfg(not(windows))]
+    #[test]
+    fn without_windows_there_is_no_handle_past_the_cache() {
+        let root = unique_root("none");
+        let file = root.join("file.bin");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(open_for_reading(&file).is_none());
+        assert!(open_for_writing(&file).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_buffer_starts_on_a_sector_boundary_and_holds_whole_sectors() {

@@ -144,6 +144,18 @@ internal static class TransferOptionsDialog
                 Content = "Flush to disk before finishing each file",
                 IsChecked = policy.FlushOnClose,
             };
+            var directIo = new CheckBox
+            {
+                Content = "Bypass the Windows cache for large files",
+                IsChecked = policy.DirectIo,
+            };
+            var directIoNote = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Margin = new Thickness(28, -8, 0, 0),
+                Text = "Off by default. A file of 64 MiB or more is read and written without the Windows cache, so a big copy does not fill memory and slow other programs down. Whether the copy itself gets faster depends on the drives: measure before you leave it on.",
+            };
             var lowLevelRetries = Number("Retry a failing file up to", policy.LowLevelRetries, 1, 50);
             var highLevelRetries = Number("Retry rounds for the whole task", policy.HighLevelRetries, 1, 20);
             var retryWait = new NumberBox
@@ -185,6 +197,8 @@ internal static class TransferOptionsDialog
             advanced.Children.Add(inplaceNote);
             advanced.Children.Add(preallocate);
             advanced.Children.Add(flushOnClose);
+            advanced.Children.Add(directIo);
+            advanced.Children.Add(directIoNote);
             advanced.Children.Add(lowLevelRetries);
             advanced.Children.Add(new TextBlock
             {
@@ -311,6 +325,7 @@ internal static class TransferOptionsDialog
                 if ((preallocate.IsChecked != false) != policy.Preallocate) next = next with { Preallocate = preallocate.IsChecked != false };
                 if ((flushOnClose.IsChecked != false) != policy.FlushOnClose) next = next with { FlushOnClose = flushOnClose.IsChecked != false };
                 if ((recycleReplaced.IsChecked != false) != policy.RecycleReplaced) next = next with { RecycleReplaced = recycleReplaced.IsChecked != false };
+                if ((directIo.IsChecked == true) != policy.DirectIo) next = next with { DirectIo = directIo.IsChecked == true };
                 if (Changed(lowLevelRetries, policy.LowLevelRetries, out var retries)) next = next with { LowLevelRetries = retries };
                 if (Changed(highLevelRetries, policy.HighLevelRetries, out var rounds)) next = next with { HighLevelRetries = rounds };
                 var waitMs = double.IsFinite(retryWait.Value) ? (int)Math.Round(retryWait.Value * 1000) : policy.RetrySleepMs;

@@ -57,6 +57,20 @@ test('it compares with robocopy and with Windows\' own copy on trees of the same
   }
 });
 
+test('SumaFile without the Windows cache is a row beside robocopy /J', () => {
+  // The benchmark copies the large file once more with "Bypass the Windows cache for large files" on, as a case
+  // of its own; the script puts those rows into the large file's table.
+  const benchmark = read('crates/simplefile-service/src/progress/bench.rs');
+  assert.match(benchmark, /name: "one-large-file-no-cache",[\s\S]{0,200}past_the_cache: true,/u);
+  assert.match(benchmark, /direct_io: past_the_cache,/u);
+  const text = script();
+  assert.match(text, /\$noCache = '-no-cache'/u);
+  assert.match(text, /\$case\.EndsWith\(\$noCache\)/u);
+  assert.match(text, /\$tool \+= ', no Windows cache'/u);
+  assert.match(text, /Case = \$case; Tool = \$tool/u);
+  assert.match(text, /Bypass the Windows cache for large files/u, 'the report says which setting the rows are');
+});
+
 test('it says what the drives are, checks the space first, and takes away what it made', () => {
   const text = script();
   assert.match(text, /Get-PhysicalDisk/u, 'hard disk or SSD');

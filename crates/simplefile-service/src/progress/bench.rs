@@ -153,6 +153,8 @@ struct Case {
     prepare: fn(&[PathBuf], &Path),
     /// Whether every run needs a new source (a move takes it away).
     rebuild: bool,
+    /// "Bypass the Windows cache for large files" is on.
+    past_the_cache: bool,
 }
 
 const KIB: usize = 1024;
@@ -238,6 +240,17 @@ fn holds_the_folders(sources: &[PathBuf], destination: &Path) {
     }
 }
 
+fn one_large_file(data: &Path) -> Vec<PathBuf> {
+    let file = data.join("large.bin");
+    fs::create_dir_all(data).unwrap();
+    let mut written = fs::File::create(&file).unwrap();
+    let block = contents(7, 4 * MIB);
+    for _ in 0..env_usize("SUMAFILE_BENCH_LARGE_MIB", 1024).div_ceil(4) {
+        std::io::Write::write_all(&mut written, &block).unwrap();
+    }
+    vec![file]
+}
+
 fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -251,6 +264,7 @@ fn cases() -> Vec<Case> {
             conflict: "error",
             prepare: nothing,
             rebuild: false,
+            past_the_cache: false,
         },
         Case {
             name: "small-300-folders",
@@ -259,6 +273,7 @@ fn cases() -> Vec<Case> {
             conflict: "error",
             prepare: nothing,
             rebuild: false,
+            past_the_cache: false,
         },
         Case {
             name: "one-file-folders",
@@ -267,6 +282,7 @@ fn cases() -> Vec<Case> {
             conflict: "error",
             prepare: nothing,
             rebuild: false,
+            past_the_cache: false,
         },
         Case {
             name: "medium-files",
@@ -279,23 +295,28 @@ fn cases() -> Vec<Case> {
             conflict: "error",
             prepare: nothing,
             rebuild: false,
+            past_the_cache: false,
         },
         Case {
             name: "one-large-file",
-            build: |data| {
-                let file = data.join("large.bin");
-                fs::create_dir_all(data).unwrap();
-                let mut written = fs::File::create(&file).unwrap();
-                let block = contents(7, 4 * MIB);
-                for _ in 0..env_usize("SUMAFILE_BENCH_LARGE_MIB", 1024).div_ceil(4) {
-                    std::io::Write::write_all(&mut written, &block).unwrap();
-                }
-                vec![file]
-            },
+            build: one_large_file,
             operation: "copy",
             conflict: "error",
             prepare: nothing,
             rebuild: false,
+            past_the_cache: false,
+        },
+        // The same file with "Bypass the Windows cache for large files" on:
+        // beside the case above, it says whether the setting helps between
+        // these two drives.
+        Case {
+            name: "one-large-file-no-cache",
+            build: one_large_file,
+            operation: "copy",
+            conflict: "error",
+            prepare: nothing,
+            rebuild: false,
+            past_the_cache: true,
         },
         Case {
             name: "skip-all-300-folders",
@@ -304,6 +325,7 @@ fn cases() -> Vec<Case> {
             conflict: "skip",
             prepare: holds_a_copy,
             rebuild: false,
+            past_the_cache: false,
         },
         Case {
             name: "merge-move-300-folders",
@@ -312,6 +334,7 @@ fn cases() -> Vec<Case> {
             conflict: "error",
             prepare: holds_the_folders,
             rebuild: true,
+            past_the_cache: false,
         },
     ]
 }
@@ -384,9 +407,10 @@ fn transfer_benchmark() {
             .collect()
     });
     let mode = std::env::var("SUMAFILE_BENCH_MODE").unwrap_or_default();
-    let policy = |flush: bool| {
+    let policy = |flush: bool, past_the_cache: bool| {
         let mut policy = Policy {
             flush_on_close: flush,
+            direct_io: past_the_cache,
             ..Policy::default()
         };
         if let Ok(limit) = mode.trim().parse::<usize>() {
@@ -434,7 +458,7 @@ fn transfer_benchmark() {
                     sources.clone(),
                     &destination,
                     case.conflict,
-                    policy(flush),
+                    policy(flush, case.past_the_cache),
                 )
                 .unwrap_or_else(|error| panic!("{}: {}", case.name, error.message));
                 times.push(started.elapsed());

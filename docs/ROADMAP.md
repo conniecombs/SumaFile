@@ -104,6 +104,18 @@ on-demand column values have shipped. What remains:
 - A queue of tasks that survives a restart, overlapped I/O, and copying
   through Windows' own copy function: worth doing only where the benchmark
   shows a gain, and it has no numbers yet.
+- "Bypass the Windows cache for large files" is off and stays the user's
+  choice until `scripts/measure-transfers.ps1` has numbers that say between
+  which drives it helps; the service could then turn it on by drive kind. A
+  drive that refuses such a copy gets the ordinary one without a word in the
+  log, and with the switch on a large file is not copied in several streams.
+  A drive with sectors larger than 4,096 bytes always gets the ordinary copy.
+- Block cloning on ReFS and Dev Drive (a copy within one such volume that
+  shares the file's blocks) is not built. It needs a ReFS disk in CI to be
+  tested at all, and none is set up.
+- A copy between two folders of one network share still sends every byte
+  through this PC. Asking the server to copy (SMB server-side copy) is not
+  built.
 - On a FAT32 drive, the original that an interrupted Replace moved aside is
   not recognised when the clock's offset changed between the interruption and
   the next start (daylight saving time, another time zone), because FAT32
