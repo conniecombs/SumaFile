@@ -109,7 +109,10 @@ on-demand column values have shipped. What remains:
   which drives it helps; the service could then turn it on by drive kind. A
   drive that refuses such a copy gets the ordinary one without a word in the
   log, and with the switch on a large file is not copied in several streams.
-  A drive with sectors larger than 4,096 bytes always gets the ordinary copy.
+  A drive with sectors larger than 4,096 bytes ends up with the ordinary copy.
+  The setting has not been tried on a compressed, encrypted or sparse
+  destination, nor on any real drive: its tests run on stand-ins on Linux and
+  on the CI runner's one disk.
 - A stick that is swapped for another while a task runs is noticed when a
   file fails, and otherwise within two seconds. Files that were begun in
   those two seconds, with nothing open on the stick, are on the other stick
