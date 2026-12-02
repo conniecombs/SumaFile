@@ -753,6 +753,34 @@ impl FolderRecords {
         }
     }
 
+    /// Lets go of the records of the folders under `root`, a drive that
+    /// dropped out and is back: their handles died with it, and a line
+    /// written through one would fail. The next file of such a folder gets a
+    /// fresh record. A record a file still refers to lives on until that file
+    /// is done with it, and what an interrupted file left recorded on disk is
+    /// taken over by the file's next try, or by recovery.
+    pub fn forget_under(&self, root: &Path) {
+        let prefix = path_collision_key(root);
+        let forgotten: Vec<OpenRecord> = match self.open.lock() {
+            Ok(mut open) => {
+                let folders: Vec<String> = open
+                    .by_folder
+                    .keys()
+                    .filter(|folder| Path::new(folder.as_str()).starts_with(&prefix))
+                    .cloned()
+                    .collect();
+                folders
+                    .iter()
+                    .filter_map(|folder| open.by_folder.remove(folder))
+                    .collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        // Closed, and their files deleted where nothing is owed, outside
+        // the lock every worker takes.
+        drop(forgotten);
+    }
+
     /// The open record of `directory`, a fresh one when there is none or the
     /// open one is full.
     ///
@@ -3206,6 +3234,60 @@ mod tests {
         drop(records);
         assert_eq!(record_count(&root), 0);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 5);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A drive that dropped out takes the handles of its folders' records
+    /// with it. Once it is back the pass lets those records go: the next
+    /// file of such a folder gets a fresh one, and the folders of other
+    /// drives keep theirs.
+    #[test]
+    fn the_records_of_a_drive_that_came_back_are_begun_afresh() {
+        let root = root();
+        let (album, disk) = (root.join("stick").join("album"), root.join("disk"));
+        fs::create_dir_all(&album).unwrap();
+        fs::create_dir_all(&disk).unwrap();
+        let records = FolderRecords::new("pass");
+        let (first, first_stage, first_destination) = begin_in(&records, &album, "first", b"1");
+        fs::rename(&first_stage, &first_destination).unwrap();
+        first.finish().unwrap();
+        let (elsewhere, elsewhere_stage, elsewhere_destination) =
+            begin_in(&records, &disk, "elsewhere", b"2");
+        fs::rename(&elsewhere_stage, &elsewhere_destination).unwrap();
+        elsewhere.finish().unwrap();
+        let record_of = |folder: &Path| -> Vec<PathBuf> {
+            let mut records: Vec<PathBuf> = fs::read_dir(folder)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.to_string_lossy().ends_with(".state"))
+                .collect();
+            records.sort();
+            records
+        };
+        let (before_on_stick, before_on_disk) = (record_of(&album), record_of(&disk));
+        assert_eq!((before_on_stick.len(), before_on_disk.len()), (1, 1));
+
+        records.forget_under(&root.join("stick"));
+
+        // Nothing was owed in the stick's record: it went with its handle.
+        assert!(record_of(&album).is_empty());
+        assert_eq!(record_of(&disk), before_on_disk);
+        let (next, next_stage, next_destination) = begin_in(&records, &album, "next", b"3");
+        let (again, again_stage, again_destination) = begin_in(&records, &disk, "again", b"4");
+        assert_eq!(record_of(&album).len(), 1, "a fresh record on the stick");
+        assert_eq!(
+            record_of(&disk),
+            before_on_disk,
+            "the disk's record is the same file"
+        );
+        fs::rename(&next_stage, &next_destination).unwrap();
+        next.finish().unwrap();
+        fs::rename(&again_stage, &again_destination).unwrap();
+        again.finish().unwrap();
+
+        drop(records);
+        assert_eq!(record_count(&album) + record_count(&disk), 0);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -31,6 +31,8 @@ impl FailureKind {
 pub const BUSY_ATTEMPTS: u32 = 3;
 pub const CANCELLED_MESSAGE: &str = "Operation cancelled";
 pub const CONFLICT_PREFIX: &str = "CONFLICT:";
+/// What the failure of a task says whose drive came back as another one.
+const ANOTHER_DRIVE: &str = "was replaced by another drive while the transfer waited for it";
 /// Legacy marker used by resource errors that should be retried at a higher level.
 pub const RETRYABLE_PREFIX: &str = "RETRYABLE:";
 
@@ -108,6 +110,24 @@ impl Failure {
         codes
             .iter()
             .any(|code| self.message.contains(&format!("(os error {code})")))
+    }
+
+    /// The drive at `root` dropped out and another one answers in its
+    /// place: nothing is written to it, and the task stops.
+    pub fn another_drive(root: &Path) -> Self {
+        Self::with_kind(
+            format!(
+                "The drive at {} {ANOTHER_DRIVE}; nothing was written to it",
+                root.display()
+            ),
+            FailureKind::Permanent,
+        )
+    }
+
+    /// Whether this is [`Self::another_drive`]: the next file would be told
+    /// the same, so the task stops instead of failing each of them.
+    pub fn is_another_drive(&self) -> bool {
+        self.message.contains(ANOTHER_DRIVE)
     }
 
     pub fn conflict(message: impl Into<String>) -> Self {
@@ -378,6 +398,27 @@ mod storage_full_tests {
         );
         assert!(!denied.storage_full());
         assert!(!Failure::new("os error 112 without its brackets", false).storage_full());
+    }
+
+    /// A drive that came back as another one stops the task, as a full
+    /// drive does: told from the failure's own words, whatever a layer above
+    /// puts around them.
+    #[test]
+    fn a_replaced_drive_is_told_from_any_other_failure() {
+        let failure = Failure::another_drive(Path::new(r"E:\"));
+        assert_eq!(
+            failure.message,
+            r"The drive at E:\ was replaced by another drive while the transfer waited for it; nothing was written to it"
+        );
+        assert!(failure.is_another_drive());
+        assert_eq!(failure.kind, FailureKind::Permanent);
+        assert!(!failure.storage_full());
+        assert!(Failure::from(format!("Copy [a.bin]: {}", failure.message)).is_another_drive());
+        assert!(!Failure::new("The drive at E: does not answer", false).is_another_drive());
+        assert!(
+            !Failure::io("Write", Path::new("a"), io::Error::from_raw_os_error(21))
+                .is_another_drive()
+        );
     }
 }
 

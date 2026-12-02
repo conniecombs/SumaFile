@@ -731,6 +731,49 @@ paused: another program cannot delete or rename a source file that is in the
 middle of being copied, and a drive cannot be removed safely, until the task
 is resumed or cancelled.
 
+## A drive that drops out
+
+When a file fails, the service looks at the two drives the file is on: the
+root of its source and of its destination (`E:\`, `\\nas\media\`). If one of
+them no longer answers (a stick or an external disk pulled out, a share that
+went offline, a card reader emptied), the file is not failed and no try is
+used up. The task waits for the drive:
+
+* The row says **Waiting for drive**, and names it: "Waiting for E:\ to come
+  back". It shows no speed and no time remaining, and the wait is left out of
+  both afterwards, and out of what the automatic modes measure.
+* No further file is started. The task keeps its place among the running
+  tasks; it can be paused, and Cancel ends it at once.
+* The service looks at the drive every two seconds, for as long as it takes.
+  There is no time limit.
+* When the drive answers again, each file that was being copied is copied
+  again from its first byte: its partial file is removed first, because what
+  the drive held of it when it dropped out cannot be trusted. Files that
+  already had their final names are not copied again.
+
+**Another drive under the same name.** When the task starts, the service
+notes the volume serial number of each drive it uses. If a drive comes back
+with another serial number (a different stick in the same socket, a different
+disk under the same letter), nothing is written to it. The task stops as a
+full destination stops it: the file it was at fails with "The drive at E:\
+was replaced by another drive while the transfer waited for it", the items
+that were not finished are left for **Retry**, and Retry starts a new pass
+that takes the drive that is there as it is. A drive that gives no serial
+number is taken for the one that left.
+
+What the first drive held of the interrupted files stays on it: partial files
+and their records, which [recovery](#recovery) removes the next time SumaFile
+starts with that drive attached, or when something is copied into those
+folders.
+
+**Limits.** Only the copy of a file waits. A folder of the selection that
+cannot be read because its drive is gone fails as before, with its files, and
+Retry offers them. A file that had its final name when the drive dropped out
+(a move whose source was still to be deleted) fails with the error the system
+gave. A link, and a file written directly to its destination, fail as before.
+A share that reconnects by itself within the time Windows waits for it is not
+noticed at all: the copy just goes on.
+
 ## Cancel
 
 Cancel on a queued task ends it at once; nothing has been written. Cancel on

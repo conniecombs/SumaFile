@@ -1,5 +1,5 @@
-//! Whole transfers, for what the user does to a task while it runs: pause it
-//! and let it go on.
+//! Whole transfers, for what happens to a task while it runs: the user
+//! pauses it and lets it go on, and a drive drops out and comes back.
 
 use super::tuning::{Mode, Policy};
 use super::{transfer_with_policy_blocking, Request, TransferBatchError, TransferResult};
@@ -48,6 +48,20 @@ impl Run {
         policy: Policy,
         pause_at: impl Fn(&ProgressUpdate) -> bool + Send + 'static,
     ) -> Self {
+        Self::start_and(source, destination, policy, pause_at, |id| {
+            assert!(task::pause(id), "the running task was not found");
+        })
+    }
+
+    /// Copies `source` into `destination`, and does `then`, once, at the
+    /// first progress event `at` says yes to; `then` is handed the task's ID.
+    fn start_and(
+        source: &Path,
+        destination: &Path,
+        policy: Policy,
+        at: impl Fn(&ProgressUpdate) -> bool + Send + 'static,
+        then: impl Fn(&str) + Send + 'static,
+    ) -> Self {
         let id = super::generate_transfer_operation_id();
         let cancel = Arc::new(AtomicBool::new(false));
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -68,8 +82,8 @@ impl Run {
                     id,
                     cancel,
                     &|update: ProgressUpdate| {
-                        if pause_at(&update) && !asked.swap(true, Ordering::SeqCst) {
-                            assert!(task::pause(&task_id), "the running task was not found");
+                        if at(&update) && !asked.swap(true, Ordering::SeqCst) {
+                            then(&task_id);
                         }
                         events.lock().unwrap().push(update);
                     },
@@ -97,16 +111,21 @@ impl Run {
 
     /// Waits until the task says that it is paused.
     fn wait_until_paused(&self) {
+        self.wait_until_it_says("paused");
+    }
+
+    /// Waits until the task reports `status`.
+    fn wait_until_it_says(&self, status: &str) {
         let started = Instant::now();
-        while !self.statuses().iter().any(|status| status == "paused") {
+        while !self.statuses().iter().any(|said| said == status) {
             assert!(
                 !self.thread.is_finished(),
-                "the task ended without having been paused: {:?}",
+                "the task ended without having said \"{status}\": {:?}",
                 self.statuses()
             );
             assert!(
                 started.elapsed() < Duration::from_secs(20),
-                "the task did not say that it is paused: {:?}",
+                "the task did not say \"{status}\": {:?}",
                 self.statuses()
             );
             std::thread::sleep(Duration::from_millis(10));
@@ -291,4 +310,193 @@ fn a_paused_task_can_be_cancelled() {
     assert!(partial_file_in(&destination).is_none());
     assert_eq!(fs::read(&source).unwrap(), vec![3u8; LENGTH]);
     fs::remove_dir_all(root).unwrap();
+}
+
+use super::execute::test_faults;
+
+/// A destination on a drive that a test can pull out and put back.
+struct Stick {
+    root: PathBuf,
+    source: PathBuf,
+    destination: PathBuf,
+}
+
+impl Stick {
+    /// `files` files of 600 bytes to copy onto a stick that is plugged in.
+    fn with_files(name: &str, files: usize) -> Self {
+        let root = unique_root(name);
+        let source = root.join("album");
+        let destination = root.join("stick");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        for index in 0..files {
+            fs::write(
+                source.join(format!("{index:04}.bin")),
+                vec![index as u8; 600],
+            )
+            .unwrap();
+        }
+        test_faults::plug_drive(&destination, "stick-1");
+        Self {
+            root,
+            source,
+            destination,
+        }
+    }
+
+    /// Starts the copy, and pulls the stick out when `files` files are done.
+    fn copy_and_unplug_after(&self, files: u64) -> Run {
+        let stick = self.destination.clone();
+        Run::start_and(
+            &self.source,
+            &self.destination,
+            one_at_a_time(),
+            move |update| update.current_files >= files,
+            move |_| test_faults::unplug_drive(&stick),
+        )
+    }
+
+    fn copies(&self) -> usize {
+        copies_in(&self.destination.join("album"))
+    }
+}
+
+impl Drop for Stick {
+    fn drop(&mut self) {
+        test_faults::forget_drive(&self.destination);
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A drive that drops out in the middle of a task is waited for. The task
+/// says which drive it waits for, fails no file meanwhile, and copies the
+/// rest when the drive is back.
+#[test]
+fn a_task_waits_for_a_drive_that_dropped_out_and_goes_on_when_it_is_back() {
+    const FILES: usize = 400;
+    let stick = Stick::with_files("drive_back", FILES);
+    let run = stick.copy_and_unplug_after(3);
+
+    run.wait_until_it_says("waiting");
+    std::thread::sleep(Duration::from_millis(300));
+    let copied = stick.copies();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        stick.copies(),
+        copied,
+        "files arrived on a drive that is away"
+    );
+    assert!((1..FILES).contains(&copied), "{copied} of {FILES} files");
+    assert!(
+        !run.thread.is_finished(),
+        "the task ended instead of waiting"
+    );
+    let waiting = run
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .rfind(|event| event.status == "waiting")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        Path::new(&waiting.current_item),
+        stick.destination,
+        "the task names the drive it waits for"
+    );
+
+    test_faults::plug_drive(&stick.destination, "stick-1");
+    let events = run.events.clone();
+    let done = run.finish().expect("no file fails because of the wait");
+
+    assert_eq!(done.len(), 1);
+    assert_eq!(stick.copies(), FILES);
+    for index in [0, 3, 4, FILES - 1] {
+        assert_eq!(
+            fs::read(
+                stick
+                    .destination
+                    .join("album")
+                    .join(format!("{index:04}.bin"))
+            )
+            .unwrap(),
+            vec![index as u8; 600]
+        );
+    }
+    let statuses: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| event.status.clone())
+        .collect();
+    let waited = statuses
+        .iter()
+        .rposition(|status| status == "waiting")
+        .unwrap();
+    assert!(
+        statuses[waited..].iter().any(|status| status == "running"),
+        "{:?}",
+        &statuses[waited..]
+    );
+    assert_eq!(statuses.last().map(String::as_str), Some("completed"));
+    assert!(
+        files_in(&stick.destination.join("album"))
+            .iter()
+            .all(|path| path.extension().is_some_and(|end| end == "bin")),
+        "nothing but the copies is left on the stick"
+    );
+}
+
+/// Another stick in the same socket is not the drive the task was writing
+/// to. The task stops: the file it was at fails with that reason, nothing is
+/// written to the other stick, and the rest is left for a retry.
+#[test]
+fn a_drive_that_comes_back_as_another_stops_the_task_and_gets_nothing() {
+    const FILES: usize = 400;
+    let stick = Stick::with_files("another_drive", FILES);
+    let run = stick.copy_and_unplug_after(3);
+    run.wait_until_it_says("waiting");
+    std::thread::sleep(Duration::from_millis(200));
+    let copied = stick.copies();
+
+    test_faults::plug_drive(&stick.destination, "stick-2");
+    let error = run.finish().unwrap_err();
+
+    assert_eq!(error.outcome.status, "failed");
+    assert!(
+        error.message.contains("another drive") && error.message.contains("stick"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        stick.copies(),
+        copied,
+        "files were written to the other stick"
+    );
+    assert_eq!(
+        error.outcome.failed.len(),
+        1,
+        "one file says why; the others are not failed one by one: {:?}",
+        error.outcome.failed
+    );
+    assert_eq!(
+        error.outcome.pending,
+        vec![stick.source.to_string_lossy().into_owned()],
+        "the folder is left for a retry"
+    );
+}
+
+/// Cancel reaches a task that waits for a drive.
+#[test]
+fn a_task_that_waits_for_a_drive_can_be_cancelled() {
+    let stick = Stick::with_files("drive_cancelled", 400);
+    let run = stick.copy_and_unplug_after(3);
+    run.wait_until_it_says("waiting");
+
+    run.cancel.store(true, Ordering::Relaxed);
+    let cancelled_at = Instant::now();
+    let error = run.finish().unwrap_err();
+
+    assert_eq!(error.outcome.status, "cancelled");
+    assert!(cancelled_at.elapsed() < Duration::from_secs(5));
 }

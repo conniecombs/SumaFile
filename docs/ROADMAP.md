@@ -156,6 +156,11 @@ on-demand column values have shipped. What remains:
 - Recovery at start runs once for as long as the file service runs. A task
   that ends later and leaves something it could not remove is cleaned up at
   the next start of SumaFile, or by the next transfer into its folder.
+- A transfer waits for a drive that dropped out only while it copies a file.
+  The scan of the selection, a move's rename within one drive, a link, a file
+  written directly to its destination and the deletion of a moved file's
+  source fail as before. The wait was never tried with a real drive pulled
+  out or a real share taken offline.
 - A paused task keeps its files open and does not survive closing SumaFile:
   the task is cancelled then. A pause that closes its files, and a queue that
   is kept across a restart, would let a paused task wait for days.

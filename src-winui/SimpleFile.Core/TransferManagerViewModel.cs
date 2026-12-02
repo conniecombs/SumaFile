@@ -33,6 +33,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     private TransferOperationStatus _status = TransferOperationStatus.Queued;
     private bool _isWaitingForDestination;
     private bool _isPaused;
+    private bool _isWaitingForDrive;
     // Whether the pass that runs now has reported progress. The file service knows a task from when its pass
     // begins, and a pass that reports has begun.
     private bool _passReported;
@@ -201,6 +202,22 @@ public sealed class TransferOperationViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// The task waits for a drive that dropped out (a stick pulled out, a share that went offline). It goes on by
+    /// itself when the drive is back, and keeps its place in the queue meanwhile.
+    /// </summary>
+    public bool IsWaitingForDrive
+    {
+        get => _isWaitingForDrive;
+        private set
+        {
+            if (SetProperty(ref _isWaitingForDrive, value))
+            {
+                RaiseStatusDerivedProperties();
+            }
+        }
+    }
+
     /// <summary>Tells the queue that the row was paused or resumed, so that it can start the next task.</summary>
     internal Action<TransferOperationViewModel>? PausedChanged { get; set; }
 
@@ -347,6 +364,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         TransferOperationStatus.Queued when IsWaitingForDestination => "Waiting",
         TransferOperationStatus.Queued => "Queued",
         TransferOperationStatus.Running when IsPaused => "Paused",
+        TransferOperationStatus.Running when IsWaitingForDrive => "Waiting for drive",
         TransferOperationStatus.Running => "Running",
         TransferOperationStatus.Cancelling => "Cancelling",
         TransferOperationStatus.Completed => "Complete",
@@ -422,6 +440,7 @@ public sealed class TransferOperationViewModel : ObservableObject
             // A new pass is a new task for the file service: it has not begun, and it is not paused.
             SetPassReported(false);
             IsPaused = false;
+            IsWaitingForDrive = false;
         }
 
         OperationId = operationId;
@@ -480,10 +499,11 @@ public sealed class TransferOperationViewModel : ObservableObject
             ErrorMessage = update.Error;
         }
 
-        if (update.Status is "running" or "finalizing" or "paused")
+        if (update.Status is "running" or "finalizing" or "paused" or "waiting")
         {
             SetPassReported(true);
             SetPaused(update.Status == "paused");
+            IsWaitingForDrive = update.Status == "waiting" && Status == TransferOperationStatus.Running;
         }
 
         var display = _rateTracker.Format(Context, update);
@@ -491,7 +511,10 @@ public sealed class TransferOperationViewModel : ObservableObject
         ProgressPercent = display.ProgressPercent;
         PercentText = display.Percent;
         SummaryText = display.Summary;
-        SetCurrentItem(display.CurrentItemName, isFile: !string.IsNullOrWhiteSpace(update.CurrentItem));
+        // A task that waits for a drive names the drive there, not a file.
+        SetCurrentItem(
+            display.CurrentItemName,
+            isFile: !string.IsNullOrWhiteSpace(update.CurrentItem) && update.Status != "waiting");
         SpeedText = update.Status is "running" or "finalizing" ? display.Speed : "";
         EtaText = update.Status is "running" or "finalizing" ? display.Eta : "";
     }
@@ -531,6 +554,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         IsWaitingForDestination = false;
         SetPassReported(false);
         IsPaused = false;
+        IsWaitingForDrive = false;
         Status = TransferOperationStatus.Running;
         IsIndeterminate = true;
         PercentText = "";
@@ -552,6 +576,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         IsWaitingForDestination = false;
         Status = TransferOperationStatus.Cancelling;
         IsPaused = false;
+        IsWaitingForDrive = false;
         IsIndeterminate = true;
         PercentText = "";
         SpeedText = "";
@@ -569,6 +594,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         IsWaitingForDestination = false;
         Status = status;
         IsPaused = false;
+        IsWaitingForDrive = false;
         SpeedText = "";
         EtaText = "";
         switch (status)

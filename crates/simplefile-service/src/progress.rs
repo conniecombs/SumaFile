@@ -7,6 +7,7 @@ mod bench;
 mod control;
 #[cfg(test)]
 mod crash;
+mod drives;
 mod execute;
 #[cfg(test)]
 mod fidelity;
@@ -625,6 +626,19 @@ fn transfer_with_policy_blocking(
     #[cfg(test)]
     if let Some(bin) = execute::test_faults::bin_under(Path::new(&destination)) {
         task.recycle_into(bin);
+    }
+    // What the task's drives are, so that one that drops out and comes back
+    // can be told from another.
+    drives::remember(
+        &task,
+        std::iter::once(destination.as_str())
+            .chain(request.requested_sources().iter().map(String::as_str))
+            .map(Path::new)
+            .collect::<Vec<_>>(),
+    );
+    #[cfg(test)]
+    if execute::test_faults::drive_of(Path::new(&destination)).is_some() {
+        task.poll_drives_every(std::time::Duration::from_millis(20));
     }
     let progress = ProgressContext {
         emit,

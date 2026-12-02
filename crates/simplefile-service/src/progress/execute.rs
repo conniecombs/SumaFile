@@ -176,6 +176,71 @@ pub(crate) mod test_faults {
             .map(|(_, bin)| bin.clone())
     }
 
+    /// The folders that stand for drives, each with what the drive says it
+    /// is while it is plugged in.
+    static DRIVES: Mutex<Vec<(PathBuf, Option<String>)>> = Mutex::new(Vec::new());
+
+    /// The folder `root` stands for a drive from now on, plugged in and
+    /// saying it is `identity`. For a drive that was pulled out: it is back,
+    /// or another one is in its place.
+    pub(crate) fn plug_drive(root: &Path, identity: &str) {
+        let mut drives = DRIVES.lock().unwrap();
+        drives.retain(|(drive, _)| drive != root);
+        drives.push((root.to_path_buf(), Some(identity.to_string())));
+    }
+
+    /// Pulls the drive out: nothing answers at `root`, and every file under
+    /// it fails.
+    pub(crate) fn unplug_drive(root: &Path) {
+        for (drive, says) in DRIVES.lock().unwrap().iter_mut() {
+            if drive == root {
+                *says = None;
+            }
+        }
+    }
+
+    /// `root` is a folder like any other again.
+    pub(crate) fn forget_drive(root: &Path) {
+        DRIVES.lock().unwrap().retain(|(drive, _)| drive != root);
+    }
+
+    /// The test's drive `path` is on.
+    pub(crate) fn drive_of(path: &Path) -> Option<PathBuf> {
+        DRIVES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(drive, _)| path.starts_with(drive))
+            .map(|(drive, _)| drive.clone())
+    }
+
+    /// What a test's drive answers; `None` for a root that is no test's.
+    pub(crate) fn drive_says(root: &Path) -> Option<Option<Option<String>>> {
+        DRIVES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(drive, _)| drive == root)
+            .map(|(_, says)| says.clone().map(Some))
+    }
+
+    /// The failure of any step on a drive that was pulled out, as the system
+    /// words "the device is not ready".
+    pub(super) fn unplugged(path: &Path) -> Option<crate::transfer_reliability::Failure> {
+        let gone = DRIVES
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(drive, says)| says.is_none() && path.starts_with(drive));
+        gone.then(|| {
+            crate::transfer_reliability::Failure::io(
+                "Write destination",
+                path,
+                std::io::Error::from_raw_os_error(if cfg!(windows) { 21 } else { 5 }),
+            )
+        })
+    }
+
     static FULL: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
 
     /// The destination under `root` has room for `files` more files: the
@@ -208,6 +273,9 @@ pub(crate) mod test_faults {
     }
 
     pub(super) fn injected_failure(written: &Path) -> Option<crate::transfer_reliability::Failure> {
+        if let Some(gone) = unplugged(written) {
+            return Some(gone);
+        }
         if let Some(full) = full_drive(written) {
             return Some(full);
         }
@@ -1325,7 +1393,21 @@ fn resolve_file_conflict(
 }
 
 /// Waits before the next attempt at a file, or returns the failure to report.
-fn wait_to_retry(ctx: &CopyContext, retry: &mut Retry, error: Failure) -> Result<(), Failure> {
+///
+/// `source` and `destination` are the file's two ends. When the drive of
+/// either no longer answers, the failure is returned at once: another try
+/// would fail the same way, and the tries are not what a drive that dropped
+/// out is waited for with (see [`drive_came_back`]).
+fn wait_to_retry(
+    ctx: &CopyContext,
+    retry: &mut Retry,
+    error: Failure,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), Failure> {
+    if super::drives::lost(source, destination).is_some() {
+        return Err(error);
+    }
     let reason = error.to_string();
     let transport_retry = error.kind == FailureKind::Retryable;
     let delay = retry.failed_with(error)?;
@@ -1368,11 +1450,47 @@ fn open_source(
         match opened {
             Ok(opened) => return Ok(opened),
             Err(error) if error.is_cancelled() => return Err(error),
-            Err(error) => wait_to_retry(ctx, retry, error)?,
+            Err(error) => wait_to_retry(ctx, retry, error, src, src)?,
         }
     }
 }
 
+/// After a file failed before it had its name: whether a drive it needs had
+/// dropped out and is back now, so that the file can be begun again.
+///
+/// A drive that does not answer is waited for, for as long as it takes; the
+/// task says so meanwhile, and Cancel ends the wait. `Ok(false)` means that
+/// both drives are there, and the failure was the file's own.
+fn drive_came_back(src: &Path, dst: &Path, ctx: &CopyContext) -> Result<bool, Failure> {
+    use sumafile_transfer::task::DriveWait;
+
+    let Some(root) = super::drives::lost(src, dst) else {
+        return Ok(false);
+    };
+    log::warn!(
+        "The drive at {} does not answer; the transfer waits for it [{}]",
+        root.display(),
+        src.display()
+    );
+    match ctx
+        .progress
+        .task
+        .wait_for_drive(&root, ctx.progress.cancel, &super::drives::ask)
+    {
+        DriveWait::Back => {
+            // The records of its folders died with the drive's handles.
+            ctx.records.forget_under(&root);
+            Ok(true)
+        }
+        DriveWait::Cancelled => Err(Failure::cancelled()),
+        DriveWait::Another => Err(Failure::another_drive(&root)),
+    }
+}
+
+/// Copies one file to its destination. A drive that drops out meanwhile is
+/// waited for, and the file is then copied again from its first byte: its
+/// handles, and its record's, died with the drive.
+///
 /// `in_new_folder` says that this transfer created the destination's folder,
 /// so that nothing else can have the destination's name yet.
 pub(crate) fn copy_file_with_progress_versioned(
@@ -1383,6 +1501,52 @@ pub(crate) fn copy_file_with_progress_versioned(
     conflict: ConflictAction,
     in_new_folder: bool,
 ) -> Result<FileOutcome, Failure> {
+    loop {
+        // Nothing more is begun on a drive that came back as another one.
+        if let Some(changed) = ctx.progress.task.changed_drive() {
+            let on_it = |path: &Path| super::drives::root_of(path).as_ref() == Some(&changed);
+            if on_it(planned_dst) || on_it(src) {
+                return Err(Failure::another_drive(&changed));
+            }
+        }
+        let mut named = false;
+        let failure = match copy_file_once(
+            src,
+            planned_dst,
+            ctx,
+            completed_bytes,
+            conflict,
+            in_new_folder,
+            &mut named,
+        ) {
+            // Once the file has its name, what failed after that is not
+            // undone by copying it again: the failure stands.
+            Err(failure) if !named && !failure.is_cancelled() && !failure.is_conflict() => failure,
+            outcome => return outcome,
+        };
+        if !drive_came_back(src, planned_dst, ctx)? {
+            return Err(failure);
+        }
+    }
+}
+
+/// One go at [`copy_file_with_progress_versioned`]. `named` is set once the
+/// file is under its final name, where a later failure no longer means that
+/// it has to be copied again.
+fn copy_file_once(
+    src: &Path,
+    planned_dst: &Path,
+    ctx: &CopyContext,
+    completed_bytes: &mut u64,
+    conflict: ConflictAction,
+    in_new_folder: bool,
+    named: &mut bool,
+) -> Result<FileOutcome, Failure> {
+    #[cfg(test)]
+    if let Some(gone) = test_faults::unplugged(planned_dst).or_else(|| test_faults::unplugged(src))
+    {
+        return Err(gone);
+    }
     // Settled first: a skipped file costs its source nothing.
     let Some((dst, replace_existing)) = resolve_file_conflict(planned_dst, conflict)? else {
         return Ok(FileOutcome::Skipped);
@@ -1405,6 +1569,8 @@ pub(crate) fn copy_file_with_progress_versioned(
     // existing file would be emptied before the first byte was copied, and a
     // failed or cancelled copy would leave neither the old file nor the new.
     let use_inplace = ctx.policy.inplace && !exists;
+    // Written directly, the file is under its name from its first byte.
+    *named = use_inplace;
     if exists && is_real_directory(dst) {
         return Err(Failure::conflict(format!(
             "destination exists with a different type: {}",
@@ -1524,7 +1690,7 @@ pub(crate) fn copy_file_with_progress_versioned(
             Err(error) if error.is_cancelled() => break Err(error),
             Err(error) => {
                 distrusted |= error.restart;
-                if let Err(error) = wait_to_retry(ctx, &mut retry, error) {
+                if let Err(error) = wait_to_retry(ctx, &mut retry, error, src, dst) {
                     break Err(error);
                 }
             }
@@ -1580,6 +1746,7 @@ pub(crate) fn copy_file_with_progress_versioned(
                         .after_cleanup(cleanup));
                     }
                 };
+                *named = true;
                 if moving {
                     not_durable = flush_under_final_name(renamed, dst).err();
                 }

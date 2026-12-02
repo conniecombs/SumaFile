@@ -317,6 +317,13 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   never waits. Cancel works on a paused task. The pause is left out of the
   speed, the time remaining and what the automatic modes measure. A pause
   does not survive closing SumaFile.
+- **A drive that drops out is waited for.** When a USB drive is pulled out
+  or a share goes offline in the middle of a transfer, the task no longer
+  fails its files one after the other. It says "Waiting for drive", looks
+  every two seconds, and goes on when the drive is back; the files it was
+  copying are copied again from their first byte. Cancel ends the wait. A
+  different drive under the same letter is recognised by its serial number:
+  nothing is written to it, and the task stops with that reason.
 - **A transfer that cannot work says so before it starts.** When a task
   starts, SumaFile looks at the selection and the destination first. A
   destination it cannot write to, too little free space, and files larger

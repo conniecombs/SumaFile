@@ -6,7 +6,7 @@
 //! ends, as the task's list of folders is (`open_list`).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -59,7 +59,33 @@ pub struct Task {
     paused: AtomicBool,
     gate: Mutex<()>,
     resumed: Condvar,
+    /// What each drive the task uses was when the task started, by its root:
+    /// what tells it from another drive that later answers under its name.
+    drives: Mutex<HashMap<PathBuf, Option<String>>>,
+    /// The drives the task's threads wait for now, one entry a thread.
+    awaited: Mutex<Vec<PathBuf>>,
+    /// A drive that came back as another one: the task begins nothing more
+    /// on it.
+    changed: OnceLock<PathBuf>,
+    /// Milliseconds between two looks at a drive that is away; 0 for the
+    /// usual two seconds.
+    drive_poll: AtomicU64,
 }
+
+/// How a wait for a drive ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveWait {
+    /// The drive answers again, and is the one that left as far as it says.
+    Back,
+    /// The task was cancelled meanwhile.
+    Cancelled,
+    /// Another drive answers under the name: a different stick in the same
+    /// socket. Nothing may be written to it.
+    Another,
+}
+
+/// How often a drive that dropped out is looked for.
+const DRIVE_POLL: Duration = Duration::from_secs(2);
 
 /// How often a thread held by a pause looks whether its task was cancelled.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
@@ -132,6 +158,104 @@ impl Task {
                 .wait_timeout(gate, CANCEL_POLL)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+        }
+    }
+
+    /// Says what the drive at `root` is, while it can be reached, so that a
+    /// drive that comes back can be told from another. Only the first word
+    /// on a drive counts: what it was when the task started.
+    pub fn knows_drive(&self, root: &Path, identity: Option<String>) {
+        self.drives
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(root.to_path_buf())
+            .or_insert(identity);
+    }
+
+    /// The drive the task waits for, while one of its threads does.
+    pub fn waiting_for(&self) -> Option<PathBuf> {
+        self.awaited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .first()
+            .cloned()
+    }
+
+    /// The drive that came back as another one, when one did.
+    pub fn changed_drive(&self) -> Option<PathBuf> {
+        self.changed.get().cloned()
+    }
+
+    /// Sets how often a drive that is away is looked for: for a test.
+    pub fn poll_drives_every(&self, interval: Duration) {
+        let millis = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX);
+        self.drive_poll.store(millis.max(1), Ordering::Relaxed);
+    }
+
+    /// Holds the calling thread until the drive at `root`, which dropped
+    /// out, answers again; there is no limit to the wait but `cancel`.
+    ///
+    /// `ask` looks at a drive: `None` while nothing answers under its root,
+    /// and otherwise what the drive says it is (`None` inside when it does
+    /// not say). A drive that says it is another than the one the task knew
+    /// ends the wait as [`DriveWait::Another`].
+    pub fn wait_for_drive(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+        ask: &dyn Fn(&Path) -> Option<Option<String>>,
+    ) -> DriveWait {
+        /// Takes the thread's entry out again, however the wait ends.
+        struct Awaited<'a>(&'a Task, &'a Path);
+        impl Drop for Awaited<'_> {
+            fn drop(&mut self) {
+                let mut awaited = self
+                    .0
+                    .awaited
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(index) = awaited.iter().position(|root| root == self.1) {
+                    awaited.remove(index);
+                }
+            }
+        }
+        self.awaited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(root.to_path_buf());
+        let _awaited = Awaited(self, root);
+
+        let poll = match self.drive_poll.load(Ordering::Relaxed) {
+            0 => DRIVE_POLL,
+            millis => Duration::from_millis(millis),
+        };
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return DriveWait::Cancelled;
+            }
+            if let Some(now) = ask(root) {
+                let known = self
+                    .drives
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(root)
+                    .cloned()
+                    .flatten();
+                return match (known, now) {
+                    (Some(known), Some(now)) if known != now => {
+                        let _ = self.changed.set(root.to_path_buf());
+                        DriveWait::Another
+                    }
+                    _ => DriveWait::Back,
+                };
+            }
+            // In short steps, so that Cancel is not kept waiting.
+            let mut waited = Duration::ZERO;
+            while waited < poll && !cancel.load(Ordering::Relaxed) {
+                let step = CANCEL_POLL.min(poll - waited);
+                std::thread::sleep(step);
+                waited += step;
+            }
         }
     }
 
@@ -403,6 +527,137 @@ mod tests {
 
         task.resume();
         waiter.join().unwrap();
+    }
+
+    /// What a test's drive says when it is asked: nothing while it is
+    /// unplugged, and then the name it was given.
+    struct Socket(Mutex<Option<Option<String>>>);
+
+    impl Socket {
+        fn empty() -> Arc<Self> {
+            Arc::new(Self(Mutex::new(None)))
+        }
+
+        fn plug(&self, identity: Option<&str>) {
+            *self.0.lock().unwrap() = Some(identity.map(str::to_string));
+        }
+
+        fn ask(&self) -> Option<Option<String>> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    fn fast() -> Arc<Task> {
+        let task = Arc::new(Task::default());
+        task.poll_drives_every(Duration::from_millis(10));
+        task
+    }
+
+    /// A drive that dropped out is waited for: whoever needs it is held
+    /// until it answers again, and the task says which drive it waits for.
+    #[test]
+    fn a_task_waits_for_a_drive_until_it_is_back() {
+        let task = fast();
+        let root = Path::new("E:\\");
+        task.knows_drive(root, Some("stick".into()));
+        let socket = Socket::empty();
+        assert_eq!(task.waiting_for(), None);
+
+        let waiter = {
+            let (task, socket) = (task.clone(), socket.clone());
+            std::thread::spawn(move || task.wait_for_drive(root, &flag(), &|_| socket.ask()))
+        };
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(!waiter.is_finished(), "the drive is still away");
+        assert_eq!(task.waiting_for().as_deref(), Some(root));
+
+        socket.plug(Some("stick"));
+        assert_eq!(waiter.join().unwrap(), DriveWait::Back);
+        assert_eq!(task.waiting_for(), None);
+        assert_eq!(task.changed_drive(), None);
+    }
+
+    /// Another stick under the same letter is not the drive the task was
+    /// writing to. The wait ends, and the task remembers: nothing more is
+    /// begun on that drive.
+    #[test]
+    fn a_drive_that_comes_back_as_another_ends_the_wait_for_good() {
+        let task = fast();
+        let root = Path::new("E:\\");
+        task.knows_drive(root, Some("stick".into()));
+        // Told once: what the drive was when the task started is what counts.
+        task.knows_drive(root, Some("later".into()));
+        let socket = Socket::empty();
+        socket.plug(Some("another stick"));
+
+        assert_eq!(
+            task.wait_for_drive(root, &flag(), &|_| socket.ask()),
+            DriveWait::Another
+        );
+        assert_eq!(task.changed_drive().as_deref(), Some(root));
+        assert_eq!(task.waiting_for(), None);
+    }
+
+    /// A drive that does not say what it is, or that the task never asked,
+    /// is taken for the one that left.
+    #[test]
+    fn a_drive_that_cannot_be_told_apart_is_taken_back() {
+        let task = fast();
+        let socket = Socket::empty();
+        socket.plug(None);
+        task.knows_drive(Path::new("E:\\"), Some("stick".into()));
+        assert_eq!(
+            task.wait_for_drive(Path::new("E:\\"), &flag(), &|_| socket.ask()),
+            DriveWait::Back
+        );
+
+        socket.plug(Some("whatever"));
+        assert_eq!(
+            task.wait_for_drive(Path::new("F:\\"), &flag(), &|_| socket.ask()),
+            DriveWait::Back,
+            "the task was never told what F: was"
+        );
+        assert_eq!(task.changed_drive(), None);
+    }
+
+    #[test]
+    fn cancel_ends_the_wait_for_a_drive() {
+        let task = fast();
+        let cancel = Arc::new(flag());
+        let waiter = {
+            let (task, cancel) = (task.clone(), cancel.clone());
+            std::thread::spawn(move || task.wait_for_drive(Path::new("E:\\"), &cancel, &|_| None))
+        };
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(!waiter.is_finished());
+
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(waiter.join().unwrap(), DriveWait::Cancelled);
+        assert_eq!(task.waiting_for(), None);
+    }
+
+    /// Several files can wait for the same drive, and for different ones.
+    /// The task says it waits until the last of them goes on.
+    #[test]
+    fn the_task_waits_until_its_last_thread_goes_on() {
+        let task = fast();
+        let (first, second) = (Socket::empty(), Socket::empty());
+        let wait = |root: &'static str, socket: &Arc<Socket>| {
+            let (task, socket) = (task.clone(), socket.clone());
+            std::thread::spawn(move || {
+                task.wait_for_drive(Path::new(root), &flag(), &|_| socket.ask())
+            })
+        };
+        let (on_e, on_f) = (wait("E:\\", &first), wait("F:\\", &second));
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(task.waiting_for().is_some());
+
+        first.plug(None);
+        on_e.join().unwrap();
+        assert_eq!(task.waiting_for().as_deref(), Some(Path::new("F:\\")));
+        second.plug(None);
+        on_f.join().unwrap();
+        assert_eq!(task.waiting_for(), None);
     }
 
     #[test]

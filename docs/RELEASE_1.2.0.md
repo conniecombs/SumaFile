@@ -106,6 +106,9 @@ of changes is in the [changelog](CHANGELOG.md).
 - **Pause and Resume.** A running copy or move can be paused from its row in
   the Transfers window and resumed from where it stopped. A paused task lets
   the next task in the queue start.
+- **A drive that drops out.** A transfer waits for a USB drive that was
+  pulled out, or a share that went offline, and goes on when it is back. A
+  different drive under the same letter gets nothing written to it.
 - **Before a transfer starts.** SumaFile checks the destination first and
   says, in a dialog with Cancel and Continue anyway, when it cannot write
   there, when the free space is not enough, or when files are larger than a
@@ -309,6 +312,12 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     the list. Press **Resume**: the first copy goes on and both finish with
     complete files. Pause once more and press Cancel: the task ends as
     cancelled and leaves no `.sumafile-partial` file.
+20. Copy a few gigabytes to a USB drive and pull the drive out part-way. The
+    row says "Waiting for drive" and names it; no file is reported as failed.
+    Plug the drive in again: the copy goes on and finishes, and the files on
+    the drive match their sources. Repeat, and plug in a different drive
+    under the same letter: the task stops and says that the drive was
+    replaced, and nothing is written to the other drive.
 17. Copy a folder to a drive with less free space than the folder needs. A
     dialog titled "Before copying" names the drive and both figures; Cancel
     copies nothing. Copy a file larger than 4 GB to a FAT32 stick: the dialog
@@ -410,6 +419,12 @@ No manual import is needed for normal SimpleFile-to-SumaFile use. SumaFile keeps
   names it.
 - A move to another drive flushes each file a second time. What that costs
   on a hard disk or a USB drive has not been measured.
+- The wait for a drive that dropped out was tested by making a folder stand
+  for a drive that stops answering, not by pulling a drive out or taking a
+  share offline: which errors Windows gives then, and what a drive holds of a
+  half-written file when it comes back, were not observed. Manual case 20 is
+  that run. Only the copy of a file waits; a folder that cannot be read
+  because its drive is gone fails as before and is offered by Retry.
 - Pause was tested on the engine with real files and in the UI smoke with a
   copy slowed to 4 MB/s, not on a hard disk, a USB drive or a share. Files
   stay open while a task is paused, so a drive cannot be removed safely until

@@ -46,6 +46,20 @@ test('the service and its schema know the two requests and the status', () => {
   assert.match(handlers, /METHOD_RESUME_OPERATION =>/u);
 });
 
+test('a task that waits for a drive says so with a status of its own', () => {
+  const events = JSON.parse(read('ipc/schema/v1/events.json')).emitted;
+  assert.ok(events['operation-progress'].statusValues.includes('waiting'));
+  // The engine asks the drive, not the error: any failure of a file is followed by a look at its two roots.
+  const execute = read('crates/simplefile-service/src/progress/execute.rs');
+  assert.match(execute, /fn drive_came_back\(/u);
+  assert.match(execute, /wait_for_drive\(/u);
+  assert.match(execute, /Failure::another_drive\(/u);
+  const guide = read('docs/TRANSFER_TUNING.md');
+  assert.match(guide, /^## A drive that drops out$/mu);
+  assert.match(guide, /\*\*Waiting for drive\*\*/u);
+  assert.match(guide, /was replaced by another drive while the transfer waited for it/u);
+});
+
 test('the guides describe it', () => {
   const smoke = read('docs/WINUI_RUNTIME_VERIFICATION.md');
   assert.match(smoke, /`transfer-pause`/u);

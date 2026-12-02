@@ -188,6 +188,18 @@ public static class TransferProgressFormatter
 
     private static string CurrentItemName(string currentItem, string status)
     {
+        if (status == "waiting")
+        {
+            // The task waits for a drive that dropped out, and names it in place of a file: "E:\", "\\nas\media\".
+            var drive = currentItem.Trim();
+            if (!drive.EndsWith(":\\", StringComparison.Ordinal))
+            {
+                drive = drive.TrimEnd('\\', '/');
+            }
+
+            return drive.Length == 0 ? "Waiting for a drive to come back" : $"Waiting for {drive} to come back";
+        }
+
         if (string.IsNullOrWhiteSpace(currentItem))
         {
             return status switch

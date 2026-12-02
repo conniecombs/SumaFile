@@ -49,7 +49,8 @@ public sealed class TransferProgressRateTracker
     /// </summary>
     private (double? Speed, double? Progress) Track(ProgressUpdate update)
     {
-        if (update.Status == "paused")
+        // Paused by the user, or waiting for a drive that dropped out: nothing moves, and that is not measured.
+        if (update.Status is "paused" or "waiting")
         {
             _pausedAt ??= _now();
             return (null, null);
@@ -57,7 +58,7 @@ public sealed class TransferProgressRateTracker
 
         if (_pausedAt is { } pausedAt && update.Status is "running" or "finalizing")
         {
-            // The task goes on. The time it was paused is no part of its speed, nor of its average of files a
+            // The task goes on. The time it stood still is no part of its speed, nor of its average of files a
             // second; the first bytes after it start a new measurement.
             _startedAt += _now() - pausedAt;
             _pausedAt = null;

@@ -1101,10 +1101,10 @@ fn copy_files_streaming_with_sink(
         // The file named in a running update when no file is in flight.
         let mut last_item = String::new();
         let mut last_display = Instant::now();
-        // Whether the last look found the task paused, and the bytes the row
-        // was told then.
-        let mut was_paused = false;
-        let mut said_while_paused = u64::MAX;
+        // What held the task at the last look ("paused", or "waiting" for a
+        // drive), and the bytes the row was told then.
+        let mut was_held: Option<&'static str> = None;
+        let mut said_while_held = u64::MAX;
         // The task's last file is in its last steps, and nothing else is to
         // start: updates say "finalizing" until another file starts.
         let mut finishing = false;
@@ -1365,7 +1365,9 @@ fn copy_files_streaming_with_sink(
                             }
                             // The next file would be told the same. This one
                             // is reported; the pass hands out no other.
-                            if error.storage_full() && result.stopped.is_none() {
+                            if (error.storage_full() || error.is_another_drive())
+                                && result.stopped.is_none()
+                            {
                                 result.stopped = Some(error.message.clone());
                                 worker_cancel.store(true, Ordering::Relaxed);
                             }
@@ -1464,10 +1466,18 @@ fn copy_files_streaming_with_sink(
             // policy limit. Among lanes with room, the file that has waited
             // longest goes first, so neither lane can starve the other.
             let (mut lane_active, _) = lane_load(&active, two_lanes);
-            // A paused task is handed no further file. The files in flight
+            // A paused task is handed no further file, and neither is one
+            // that waits for a drive that dropped out: the files in flight
             // wait where they are, each in its own loop.
-            let paused = shared.is_paused();
-            if paused != was_paused {
+            let held = if shared.is_paused() {
+                Some(("paused", None))
+            } else {
+                shared
+                    .waiting_for()
+                    .map(|drive| ("waiting", Some(drive.to_string_lossy().into_owned())))
+            };
+            let paused = held.is_some();
+            if paused != was_held.is_some() {
                 if paused {
                     session.paused();
                 } else {
@@ -1644,17 +1654,23 @@ fn copy_files_streaming_with_sink(
             if let Some(file) = active.values().next() {
                 last_item.clone_from(&file.path);
             }
-            if paused || was_paused {
-                // Said when the task is paused, again when a file that was
-                // in flight got further before it stopped, and "running"
-                // at once when the task goes on: the row follows these.
-                if paused != was_paused || current != said_while_paused {
-                    let status = if paused { "paused" } else { "running" };
+            if held.is_some() || was_held.is_some() {
+                // Said when the task is paused or begins to wait for a
+                // drive, again when a file that was in flight got further
+                // before it stopped, and "running" at once when the task
+                // goes on: the row follows these. A task that waits names
+                // the drive in place of a file.
+                let status = held.as_ref().map(|(status, _)| *status);
+                if status != was_held || current != said_while_held {
+                    let item = held
+                        .as_ref()
+                        .and_then(|(_, drive)| drive.clone())
+                        .unwrap_or_else(|| last_item.clone());
                     let total = ctx.total_bytes.load(Ordering::Relaxed).max(current);
-                    ctx.emit_now(current, total, last_item.clone(), status, None);
-                    said_while_paused = current;
+                    ctx.emit_now(current, total, item, status.unwrap_or("running"), None);
+                    said_while_held = current;
                 }
-                was_paused = paused;
+                was_held = status;
                 if !active.is_empty() {
                     session.display(active.values().cloned().collect(), false);
                 }
