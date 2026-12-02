@@ -424,6 +424,11 @@ impl StagingLease {
             self.record.recycled = false;
             return Err(error);
         }
+        // Recovery at start reads this record only if it looks into the
+        // folder, and it looks into the folders of the task's list on disk.
+        if let Some(list) = &self.list {
+            list.settle();
+        }
         Ok(())
     }
 
@@ -1951,6 +1956,43 @@ mod tests {
         drop(records);
         list.end();
         assert!(!list.path().exists(), "nothing was left: the list goes");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A file that is sent to the Recycle Bin leaves its name free until the
+    /// new file takes it. A power cut in between is reported at the next
+    /// start only if recovery looks into the folder, which it does for the
+    /// folders in the task's list on disk: the list is flushed before the
+    /// file goes to the bin, not up to a second later.
+    #[test]
+    fn the_list_is_on_disk_before_a_replaced_file_goes_to_the_bin() {
+        use crate::ops::{crash, Op};
+        let _turn = crash::one_test_at_a_time();
+        let root = root();
+        let folder = root.join("dest");
+        fs::create_dir(&folder).unwrap();
+        let destination = folder.join("a.txt");
+        let stage = crate::staging::staging_path_for(&destination, "binned").unwrap();
+        let log = root.join("crash.log");
+        let list = list_in(&root, "binned");
+        let records = FolderRecords::listed("binned", Some(list.clone()));
+        let mut lease = records.begin("source", &destination, &stage, None).unwrap();
+        crash::arm(&root, None, &log);
+
+        lease.recycle_intent().unwrap();
+
+        crash::disarm();
+        let entries = crash::read_log(&log).unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.op == Op::Flush && entry.path == list.path()),
+            "the list was not flushed: {entries:?}"
+        );
+        drop(lease.take_staged_file());
+        lease.abort().unwrap();
+        drop(records);
+        list.end();
         fs::remove_dir_all(root).unwrap();
     }
 

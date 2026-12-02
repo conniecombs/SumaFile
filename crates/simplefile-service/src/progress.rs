@@ -29,6 +29,7 @@ mod tuning;
 use sumafile_transfer::resources;
 
 pub use adaptive::{transfer_drives, TransferDrive};
+pub(crate) use drives::root_of as drive_root_of;
 pub(crate) use parallel::ConflictAction;
 #[cfg(test)]
 pub(crate) use parallel::TuningUpdate;

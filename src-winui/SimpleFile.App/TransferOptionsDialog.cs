@@ -75,7 +75,7 @@ internal static class TransferOptionsDialog
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 12,
                 Margin = new Thickness(28, -8, 0, 0),
-                Text = "A file that a transfer replaces can then be restored. A drive without a Recycle Bin (a network share, most memory sticks) and a file too large for the bin are replaced as before: the old file is deleted.",
+                Text = "A file that a transfer replaces can then be restored. A drive without a Recycle Bin (a network share, a memory stick, a drive whose bin is turned off) and a file too large for the bin are replaced as before: the old file is deleted.",
             };
 
             void UpdateCustomVisibility() =>

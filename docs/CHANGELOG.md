@@ -371,7 +371,8 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   Every remaining file used to fail one by one with the same error.
 - **Replaced files go to the Recycle Bin.** A file that Replace replaces is
   sent to the Recycle Bin instead of being deleted, where its drive has one
-  (a fixed local drive; not a network share, and not most memory sticks). The
+  (a fixed local drive whose bin is not turned off; not a network share, a
+  memory stick or a card). The
   switch, **Send files that are replaced to the Recycle Bin**, is in the
   transfer options and is on. If the new file cannot take the name, the old
   one is taken back out of the bin. After a crash between the two steps, the

@@ -103,25 +103,112 @@ pub fn delete_recycle_item(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends the file a transfer is about to replace to the Recycle Bin. After
-/// `Ok` nothing is under `path`. A file the bin refuses (too large for it,
-/// a volume without one) is an error and stays where it is.
-pub fn recycle_replaced(path: &Path) -> Result<(), String> {
-    trash::delete(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err(format!(
-            "{}: the Recycle Bin did not take the file",
-            path.display()
-        )),
+/// What a Replace notes of the file it sends to the Recycle Bin, so that the
+/// bin's item of that file can be told from any other of the same name: one
+/// the user deleted last month, or one an earlier Replace sent there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Receipt {
+    /// The moment before the file was sent.
+    pub since: SystemTime,
+    /// The file's length.
+    pub size: u64,
+}
+
+/// How far the time in a bin item's record may lie before the moment its
+/// file was sent: the two come from one clock, read through two calls.
+const RECEIPT_SLACK: Duration = Duration::from_secs(2);
+
+impl Receipt {
+    fn is_for(&self, item: &RecycleInfo) -> bool {
+        item.size == self.size
+            && item
+                .deleted
+                .checked_add(RECEIPT_SLACK)
+                .is_some_and(|deleted| deleted >= self.since)
     }
 }
 
+/// Sends the file a transfer is about to replace to the Recycle Bin, and
+/// sees that the bin holds it. After `Ok` nothing is under `path`.
+///
+/// A file the bin refuses (too large for it) is an error and stays where it
+/// is. So is a file that is gone and not in the bin: on a drive whose bin is
+/// turned off, the system deletes for good and reports nothing. The error
+/// then says so; [`keeps_files`] is how a caller avoids it.
+pub fn recycle_replaced(path: &Path) -> Result<Receipt, String> {
+    let size = fs::symlink_metadata(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .len();
+    let receipt = Receipt {
+        since: SystemTime::now(),
+        size,
+    };
+    trash::delete(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => {
+            return Err(format!(
+                "{}: the Recycle Bin did not take the file",
+                path.display()
+            ))
+        }
+    }
+    if !bin_holds(&bins_of(path), path, &receipt) {
+        return Err(format!(
+            "{}: the file was deleted and is not in the Recycle Bin; the bin of its drive keeps no files",
+            path.display()
+        ));
+    }
+    Ok(receipt)
+}
+
+/// Whether the Recycle Bin of the drive `folder` is on keeps the files sent
+/// to it. A drive whose bin is turned off, and a letter that stands for a
+/// folder of another drive, delete for good instead, without a word.
+///
+/// Found out by sending the bin a small file made for it in `folder`, which
+/// is taken out of the bin again: what the bin does is the only thing that
+/// says what it does. Slow enough that a caller asks once for a drive.
+#[cfg(windows)]
+pub fn keeps_files(folder: &Path) -> bool {
+    static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let check = folder.join(format!(
+        ".sumafile-recycle-check-{}-{}.tmp",
+        std::process::id(),
+        CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if fs::write(&check, "SumaFile made this file to see whether this drive's Recycle Bin keeps files. It can be deleted.").is_err() {
+        return false;
+    }
+    match recycle_replaced(&check) {
+        Ok(receipt) => {
+            let _ = discard_replaced_from_roots(&bins_of(&check), &check, &receipt);
+            true
+        }
+        Err(_) => {
+            let _ = fs::remove_file(&check);
+            false
+        }
+    }
+}
+
+/// Elsewhere than on Windows there is no Recycle Bin of this kind.
+#[cfg(not(windows))]
+pub fn keeps_files(_folder: &Path) -> bool {
+    false
+}
+
 /// Puts the file that [`recycle_replaced`] took from `original` back under
-/// exactly that name: of the bin's items that came from it, the one deleted
-/// last. A name that is in use is not taken over; the error then says under
-/// which name the file lies in the bin.
-pub fn restore_replaced(original: &Path) -> Result<(), String> {
+/// exactly that name: the bin's item of that very file, by `receipt`. A name
+/// that is in use is not taken over; the error then says under which name
+/// the file lies in the bin.
+pub fn restore_replaced(original: &Path, receipt: &Receipt) -> Result<(), String> {
+    restore_replaced_from_roots(&bins_of(original), original, receipt)
+}
+
+/// The bins a file deleted from `original` can lie in, under each spelling
+/// of its path.
+fn bins_of(original: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for spelling in spellings_of(original) {
         for bin in bins_above(&spelling) {
@@ -130,10 +217,12 @@ pub fn restore_replaced(original: &Path) -> Result<(), String> {
             }
         }
     }
-    restore_replaced_from_roots(&roots, original)
+    roots
 }
 
-fn restore_replaced_from_roots(roots: &[PathBuf], original: &Path) -> Result<(), String> {
+/// The bin's item of the file `receipt` was written for: its record and its
+/// contents. Of several that fit, the one deleted last.
+fn item_of(roots: &[PathBuf], original: &Path, receipt: &Receipt) -> Option<(PathBuf, PathBuf)> {
     let spellings = spellings_of(original);
     let mut last: Option<(SystemTime, PathBuf, PathBuf)> = None;
     for root in roots {
@@ -141,12 +230,28 @@ fn restore_replaced_from_roots(roots: &[PathBuf], original: &Path) -> Result<(),
             let from_here = spellings
                 .iter()
                 .any(|spelling| same_original(&parsed.original_path, spelling));
-            if from_here && last.as_ref().is_none_or(|(at, ..)| parsed.deleted > *at) {
+            if from_here
+                && receipt.is_for(&parsed)
+                && last.as_ref().is_none_or(|(at, ..)| parsed.deleted > *at)
+            {
                 last = Some((parsed.deleted, info.to_path_buf(), data.to_path_buf()));
             }
         });
     }
-    let Some((_, info, data)) = last else {
+    last.map(|(_, info, data)| (info, data))
+}
+
+/// Whether the bins hold the file `receipt` was written for.
+fn bin_holds(roots: &[PathBuf], original: &Path, receipt: &Receipt) -> bool {
+    item_of(roots, original, receipt).is_some()
+}
+
+fn restore_replaced_from_roots(
+    roots: &[PathBuf],
+    original: &Path,
+    receipt: &Receipt,
+) -> Result<(), String> {
+    let Some((info, data)) = item_of(roots, original, receipt) else {
         return Err(format!(
             "The Recycle Bin does not hold {}",
             original.display()
@@ -161,6 +266,25 @@ fn restore_replaced_from_roots(roots: &[PathBuf], original: &Path) -> Result<(),
             data.display()
         )
     })?;
+    let _ = fs::remove_file(&info);
+    Ok(())
+}
+
+/// Takes the file `receipt` was written for out of the bin for good: one
+/// that was sent there only as a check.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn discard_replaced_from_roots(
+    roots: &[PathBuf],
+    original: &Path,
+    receipt: &Receipt,
+) -> Result<(), String> {
+    let Some((info, data)) = item_of(roots, original, receipt) else {
+        return Err(format!(
+            "The Recycle Bin does not hold {}",
+            original.display()
+        ));
+    };
+    fs::remove_file(&data).map_err(|error| format!("{}: {error}", data.display()))?;
     let _ = fs::remove_file(&info);
     Ok(())
 }
@@ -857,6 +981,15 @@ mod tests {
     const EARLIER: u64 = 132_000_000_000_000_000;
     const LATER: u64 = 133_000_000_000_000_000;
 
+    /// What a Replace notes of a file with these contents that it sends to
+    /// the bin at `filetime`.
+    fn since(filetime: u64, contents: &str) -> Receipt {
+        Receipt {
+            since: filetime_to_system(filetime),
+            size: contents.len() as u64,
+        }
+    }
+
     #[test]
     fn a_replaced_file_comes_back_under_its_name_and_it_is_the_one_deleted_last() {
         let bin = Bin::new("replaced");
@@ -870,7 +1003,8 @@ mod tests {
             LATER,
         );
 
-        restore_replaced_from_roots(bin.roots(), &original).unwrap();
+        restore_replaced_from_roots(bin.roots(), &original, &since(LATER, "replaced today"))
+            .unwrap();
 
         assert_eq!(fs::read_to_string(&original).unwrap(), "replaced today");
         assert!(!later.exists(), "the item left the bin");
@@ -891,7 +1025,9 @@ mod tests {
         let item = bin.holds("item", &original, "the replaced file", LATER);
         fs::write(&original, "someone else's file").unwrap();
 
-        let error = restore_replaced_from_roots(bin.roots(), &original).unwrap_err();
+        let error =
+            restore_replaced_from_roots(bin.roots(), &original, &since(LATER, "the replaced file"))
+                .unwrap_err();
 
         assert_eq!(
             fs::read_to_string(&original).unwrap(),
@@ -919,10 +1055,63 @@ mod tests {
             LATER,
         );
 
-        let error = restore_replaced_from_roots(bin.roots(), &original).unwrap_err();
+        let error =
+            restore_replaced_from_roots(bin.roots(), &original, &since(LATER, "another file"))
+                .unwrap_err();
 
         assert!(!original.exists());
         assert!(error.contains("notes.txt"), "{error}");
+    }
+
+    /// The bin may hold older files of the same name: one the user deleted
+    /// last month, or the file an earlier Replace sent there. Only the file
+    /// this Replace recycled is put back, told by when it was deleted and by
+    /// its length. With that one missing (the drive's bin deleted it for
+    /// good), nothing is put back and the older file stays in the bin.
+    #[test]
+    fn only_the_file_this_replace_recycled_is_put_back() {
+        let bin = Bin::new("only-this-one");
+        let original = bin.folder.join("notes.txt");
+        let last_month = bin.holds("old", &original, "deleted last month", EARLIER);
+        let receipt = since(LATER, "the replaced file");
+
+        assert!(!bin_holds(bin.roots(), &original, &receipt));
+        let error = restore_replaced_from_roots(bin.roots(), &original, &receipt).unwrap_err();
+        assert!(!original.exists(), "an older file was put back: {error}");
+        assert_eq!(
+            fs::read_to_string(&last_month).unwrap(),
+            "deleted last month"
+        );
+
+        // A file of the same name deleted now, of another length, is not it.
+        let another = bin.holds("another", &original, "another length", LATER);
+        assert!(!bin_holds(bin.roots(), &original, &receipt));
+        assert!(restore_replaced_from_roots(bin.roots(), &original, &receipt).is_err());
+        assert!(another.exists() && !original.exists());
+
+        // The clock of the bin's record may be a moment behind.
+        let mine = bin.holds("mine", &original, "the replaced file", LATER - 10_000_000);
+        assert!(bin_holds(bin.roots(), &original, &receipt));
+        restore_replaced_from_roots(bin.roots(), &original, &receipt).unwrap();
+        assert_eq!(fs::read_to_string(&original).unwrap(), "the replaced file");
+        assert!(!mine.exists());
+        assert!(last_month.exists() && another.exists());
+    }
+
+    /// A file the bin was given only to see whether it keeps files is taken
+    /// out of it again, and nothing else is.
+    #[test]
+    fn a_file_recycled_as_a_check_is_taken_out_of_the_bin_again() {
+        let bin = Bin::new("discard");
+        let probe = bin.folder.join(".sumafile-recycle-check.tmp");
+        let item = bin.holds("probe", &probe, "check", LATER);
+        let other = bin.holds("other", &bin.folder.join("notes.txt"), "check", LATER);
+
+        discard_replaced_from_roots(bin.roots(), &probe, &since(LATER, "check")).unwrap();
+
+        assert!(!item.exists() && !paired_info_path(&item).exists());
+        assert!(other.exists() && paired_info_path(&other).exists());
+        assert!(!probe.exists(), "nothing is put back");
     }
 
     #[cfg(unix)]
@@ -936,7 +1125,11 @@ mod tests {
         let recorded = bin.folder.canonicalize().unwrap().join("notes.txt");
         bin.holds("item", &recorded, "the replaced file", LATER);
 
-        let restored = restore_replaced_from_roots(bin.roots(), &link.join("notes.txt"));
+        let restored = restore_replaced_from_roots(
+            bin.roots(),
+            &link.join("notes.txt"),
+            &since(LATER, "the replaced file"),
+        );
         let _ = fs::remove_file(&link);
 
         restored.unwrap();
@@ -955,11 +1148,35 @@ mod tests {
         let file = folder.join("replaced by a transfer.txt");
         fs::write(&file, "the replaced file").unwrap();
 
-        recycle_replaced(&file).unwrap();
+        let receipt = recycle_replaced(&file).unwrap();
         assert!(!file.exists(), "the name is free for the new file");
 
-        restore_replaced(&file).unwrap();
+        restore_replaced(&file, &receipt).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "the replaced file");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// Whether a drive's bin keeps files is found out by sending it one,
+    /// which is taken out again: nothing of the check is left in the folder
+    /// or in the bin.
+    #[cfg(windows)]
+    #[test]
+    fn the_check_whether_a_bin_keeps_files_leaves_nothing_behind() {
+        let folder = unique_temp("keeps");
+        assert!(
+            keeps_files(&folder),
+            "the temporary folder's drive has a bin"
+        );
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        let mut left = 0;
+        for bin in bins_above(&folder.join("x")) {
+            for_each_item(&bin, |_, _, parsed| {
+                if parsed.original_path.contains(".sumafile-recycle-check") {
+                    left += 1;
+                }
+            });
+        }
+        assert_eq!(left, 0, "the check left a file in the Recycle Bin");
         let _ = fs::remove_dir_all(&folder);
     }
 

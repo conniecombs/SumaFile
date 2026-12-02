@@ -308,24 +308,41 @@ reuses the answer for subsequent conflicts in the same transfer.
 * **Replace.** The new file is written to its partial file first. What then
   happens to the existing file depends on **Send files that are replaced to
   the Recycle Bin**:
-  * *On, and the drive has a Recycle Bin* (a fixed local drive). The file's
-    record first says, on disk, that the existing file is being recycled.
-    The existing file goes to the Recycle Bin under its own name, and the
-    partial file is renamed into place. If that rename fails, the existing
-    file is taken back out of the bin and the file is reported as failed. If
+  * *On, and the drive has a Recycle Bin that keeps files* (a fixed local
+    drive whose bin is not turned off). The file's record first says, on
+    disk, that the existing file is being recycled, and the task's list of
+    folders is flushed. The existing file goes to the Recycle Bin under its
+    own name, the service sees that the bin holds it, and the partial file
+    is renamed into place. If that rename fails, the existing file is taken
+    back out of the bin (that very file, told by when it was recycled and by
+    its length, and no older file of the same name the bin may hold) and the
+    file is reported as failed. If
     another program put a file under the name in between, that file is left
     alone, and the error says that the earlier file is in the Recycle Bin. A
     file the bin does not take (one too large for it, for example) is
     replaced the other way, and `service.log` says so. Recycling takes a few
     milliseconds for each replaced file, so replacing tens of thousands of
     files takes minutes longer than with the setting off.
-  * *Off, or a drive without a Recycle Bin* (a network share, most memory
-    sticks and cards). The existing file is renamed to
+  * *Off, or a drive without a Recycle Bin that keeps files* (a network
+    share, a memory stick or card, a drive whose bin is turned off, a letter
+    that stands for a folder of another drive). The existing file is renamed
+    to
     `.<name>.<process id>.<number>.sumafile-replace-backup`, the partial file
     is renamed into place, and the backup is deleted. The backup's name is
     written to the ownership record before the first rename. If the second
     rename fails, the backup is renamed back and the file is reported as
     failed.
+
+  Whether a drive's bin keeps files is found out once for a drive while the
+  file service runs, the first time a file is replaced there: a small file
+  named `.sumafile-recycle-check-…tmp` is made in the destination folder,
+  sent to the bin and taken out of it again. On a drive where it does not
+  arrive in the bin, `service.log` says that the bin keeps no files.
+
+  With the setting on, a Replace frees no space on the drive until the bin
+  is emptied: a nearly full drive is full sooner than with the setting off.
+  The bin has a size of its own, and when replaced files fill it, Windows
+  makes room by removing the files that have been in it longest.
 
   Replace never puts a file in place of a folder or a folder in place of a
   file: such an item is reported as a conflict, and nothing is deleted or
@@ -593,10 +610,13 @@ source.
 **A Replace through the Recycle Bin.** A stop after the existing file went
 to the bin, and before the new file had the name, leaves the name empty.
 Recovery does with the new file what it does after any stop: it removes a
-copy's partial file, finishes a move whose file is complete, and leaves the
-source of a same-drive move where it is. When the name is still empty
-afterwards, it reports the file as being in the Recycle Bin, where it can be
-restored under its name. Recovery takes nothing out of the bin itself.
+copy's partial file; it removes a move's partial file too while the source is
+still there, and gives a complete file its name when the source is gone; and
+it leaves the source of a same-drive move where it is. When the name is still
+empty afterwards, it reports the file as being in the Recycle Bin, where it
+can be restored under its name. Recovery takes nothing out of the bin itself,
+and does not look into it: the report says where the file went, also when
+the bin was emptied since.
 
 When a recorded file has been replaced by a different file, recovery keeps
 that file and the record, deals with the other files the record names, and
@@ -837,7 +857,9 @@ used up. The task waits for the drive:
   back". It shows no speed and no time remaining, and the wait is left out of
   both afterwards, and out of what the automatic modes measure.
 * No further file is started. The task keeps its place among the running
-  tasks; it can be paused, and Cancel ends it at once.
+  tasks; it can be paused, and Cancel ends it at once. On a network share
+  that is offline, "at once" is the time Windows takes to say that the share
+  does not answer, which can be many seconds.
 * The service looks at the drive every two seconds, for as long as it takes.
   There is no time limit.
 * When the drive answers again, each file that was being copied is copied
@@ -1042,6 +1064,8 @@ cannot be removed either, the file's failure says both.
   file is flushed to disk, whatever the flush setting says, then read back and
   hashed. The read-back asks the drive, not the Windows cache: the file is
   opened without buffering, so that what is hashed is what the drive returns.
+  On a network share that means what the server returns: a NAS has a cache of
+  its own, which this PC cannot bypass.
   Where a file cannot be opened or read that way (some network and virtual
   drives), it is read through the cache as before, and `service.log` says so
   once for the task's first such file. A difference fails the try as a
