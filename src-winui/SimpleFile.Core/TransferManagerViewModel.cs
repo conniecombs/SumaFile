@@ -221,6 +221,12 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// <summary>Tells the queue that the row was paused or resumed, so that it can start the next task.</summary>
     internal Action<TransferOperationViewModel>? PausedChanged { get; set; }
 
+    /// <summary>
+    /// The drives the task touches, once the file service said so: null until then, and empty when it could not
+    /// say. The queue starts a task only when each of them has room.
+    /// </summary>
+    internal TransferDrive[]? Drives { get; set; }
+
     public bool IsIndeterminate
     {
         get => _isIndeterminate;
@@ -535,7 +541,9 @@ public sealed class TransferOperationViewModel : ObservableObject
         SetCurrentItem(string.IsNullOrWhiteSpace(detail) ? Title : detail, isFile: false);
     }
 
-    internal void MarkQueued(bool waitingForDestination)
+    /// <param name="waitingForDestination">A running task writes into the same folder.</param>
+    /// <param name="busyDrive">The name of a drive of the task that has no room for another task now, if one has none.</param>
+    internal void MarkQueued(bool waitingForDestination, string? busyDrive = null)
     {
         Status = TransferOperationStatus.Queued;
         IsWaitingForDestination = waitingForDestination;
@@ -543,10 +551,13 @@ public sealed class TransferOperationViewModel : ObservableObject
         PercentText = "";
         SpeedText = "";
         EtaText = "";
+        var waitsForDrive = !waitingForDestination && !string.IsNullOrWhiteSpace(busyDrive);
         SummaryText = waitingForDestination
             ? "Waiting for another transfer to finish"
-            : "Waiting to start";
-        SetCurrentItem(waitingForDestination ? "Destination busy" : "Preparing transfer", isFile: false);
+            : waitsForDrive ? $"Waiting for another transfer on {busyDrive} to finish" : "Waiting to start";
+        SetCurrentItem(
+            waitingForDestination ? "Destination busy" : waitsForDrive ? "Drive busy" : "Preparing transfer",
+            isFile: false);
     }
 
     internal void MarkRunning()
@@ -778,7 +789,15 @@ public sealed class ActiveTransferFolder(string folder)
 
 public sealed class TransferManagerViewModel : ObservableObject
 {
-    public const int DefaultMaxConcurrentTransfers = 2;
+    /// <summary>
+    /// The most tasks that run at once, whatever their drives. Each drive takes fewer: see
+    /// <see cref="TasksAtOnceOn"/>.
+    /// </summary>
+    public const int DefaultMaxConcurrentTransfers = 4;
+
+    /// <summary>A drive the file service could not name: every task without known drives shares it.</summary>
+    private static readonly TransferDrive[] UnknownDrive = [new TransferDrive { Id = "", Kind = "unknown", Name = "" }];
+    private static readonly TimeSpan DriveAnswerTimeout = TimeSpan.FromSeconds(5);
 
     private readonly List<TransferOperationViewModel> _queued = [];
     private readonly List<TransferOperationViewModel> _running = [];
@@ -800,6 +819,20 @@ public sealed class TransferManagerViewModel : ObservableObject
     }
 
     public ObservableCollection<TransferOperationViewModel> Operations { get; } = [];
+
+    /// <summary>
+    /// Asks which drives a transfer touches: the file service's <c>transfer_drives</c>. With none set, or when it
+    /// fails, a task's drives count as one unknown drive, which takes two tasks: the queue then runs two tasks at
+    /// a time, as it did before it knew about drives.
+    /// </summary>
+    public Func<string[], string, CancellationToken, Task<TransferDrive[]>>? DriveResolver { get; set; }
+
+    /// <summary>
+    /// How many tasks a drive takes at once. A hard disk, a removable drive and an optical disc take one: two
+    /// tasks make a disk's head travel between them, and a stick or a disc is no faster for a second stream.
+    /// Anything else takes two.
+    /// </summary>
+    public static int TasksAtOnceOn(TransferDrive drive) => drive.Kind is "hdd" or "removable" or "optical" ? 1 : 2;
 
     public int MaxConcurrentTransfers
     {
@@ -891,8 +924,61 @@ public sealed class TransferManagerViewModel : ObservableObject
         operation.PausedChanged = OnPausedChanged;
         Operations.Insert(0, operation);
         _queued.Add(operation);
+        if (DriveResolver is { } resolver)
+        {
+            // The task starts when its drives are known, which takes one request to the file service.
+            _ = ResolveDrivesAsync(operation, resolver);
+        }
+        else
+        {
+            operation.Drives = [];
+        }
+
         PumpQueue();
         return operation;
+    }
+
+    private async Task ResolveDrivesAsync(
+        TransferOperationViewModel operation,
+        Func<string[], string, CancellationToken, Task<TransferDrive[]>> resolver)
+    {
+        TransferDrive[] drives;
+        try
+        {
+            // Not waited for longer than this: a service that does not answer must not keep a task queued.
+            drives = await resolver(operation.Sources, operation.Destination, CancellationToken.None)
+                .WaitAsync(DriveAnswerTimeout) ?? [];
+        }
+        catch (Exception)
+        {
+            drives = [];
+        }
+
+        operation.Drives = drives;
+        if (!operation.IsTerminal)
+        {
+            PumpQueue();
+        }
+    }
+
+    /// <summary>The drives a task counts on in the queue: its own, or the one unknown drive.</summary>
+    private static TransferDrive[] QueueDrives(TransferOperationViewModel operation) =>
+        operation.Drives is { Length: > 0 } drives ? drives : UnknownDrive;
+
+    /// <summary>The first drive of a task that takes no further task now; null when each has room.</summary>
+    private TransferDrive? BusyDrive(TransferOperationViewModel operation)
+    {
+        foreach (var drive in QueueDrives(operation))
+        {
+            var inUse = _running.Count(running => !running.IsExternal && !running.IsPaused
+                && QueueDrives(running).Any(used => string.Equals(used.Id, drive.Id, StringComparison.Ordinal)));
+            if (inUse >= TasksAtOnceOn(drive))
+            {
+                return drive;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -1061,7 +1147,11 @@ public sealed class TransferManagerViewModel : ObservableObject
         // A paused task takes no place: the next one starts while it waits.
         while (_running.Count(operation => !operation.IsExternal && !operation.IsPaused) < MaxConcurrentTransfers)
         {
-            var next = _queued.FirstOrDefault(operation => !_running.Any(operation.DestinationOverlaps));
+            // The first task whose drives are known and have room. A later task on other drives does not wait
+            // behind one that waits for its drive.
+            var next = _queued.FirstOrDefault(operation => operation.Drives is not null
+                && !_running.Any(operation.DestinationOverlaps)
+                && BusyDrive(operation) is null);
             if (next is null)
             {
                 break;
@@ -1081,7 +1171,9 @@ public sealed class TransferManagerViewModel : ObservableObject
     {
         foreach (var operation in _queued)
         {
-            operation.MarkQueued(_running.Any(operation.DestinationOverlaps));
+            operation.MarkQueued(
+                _running.Any(operation.DestinationOverlaps),
+                operation.Drives is null ? null : BusyDrive(operation)?.Name);
         }
     }
 

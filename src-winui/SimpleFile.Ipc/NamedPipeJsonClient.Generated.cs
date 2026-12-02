@@ -209,6 +209,9 @@ public sealed partial class NamedPipeJsonClient
     public Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default)
         => InvokeAsync<bool>(Protocol.ResumeOperationMethod, new { operationId }, ct);
 
+    public Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default)
+        => InvokeAsync<TransferDrive[]>(Protocol.TransferDrivesMethod, new { sources, destination }, ct);
+
     public Task CancelSearchAsync(string searchId, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.CancelSearchMethod, new { searchId }, ct);
 

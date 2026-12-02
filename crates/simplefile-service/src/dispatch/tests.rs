@@ -724,6 +724,41 @@ fn leftover_domain_methods_are_wired() {
     let _ = fs::remove_file(db_path);
 }
 
+/// The app's queue asks which drives a transfer touches. The request runs
+/// off the session loop, beside the transfers, and answers a list.
+#[test]
+fn transfer_drives_answers_the_drives_of_the_paths() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    let outcome = dispatch(
+        &mut state,
+        &request(
+            "transfer_drives",
+            1,
+            json!({ "sources": [r"\\nas\media\Films", r"\\nas\media\Series"], "destination": r"\\backup\share\out" }),
+        ),
+    );
+    assert!(
+        matches!(outcome, Dispatch::Blocking { .. }),
+        "the drives are asked off the session loop"
+    );
+    let answer = reply(outcome).result.unwrap();
+    let drives = answer.as_array().unwrap();
+    assert_eq!(drives.len(), 2, "{answer}");
+    assert_eq!(drives[0]["kind"], "network");
+    assert_eq!(drives[0]["name"], r"\\nas\media");
+    assert_eq!(drives[1]["name"], r"\\backup\share");
+    assert!(drives[0]["id"].as_str().is_some_and(|id| !id.is_empty()));
+
+    let refused = reply(dispatch(
+        &mut state,
+        &request("transfer_drives", 2, json!({})),
+    ));
+    assert!(refused.error.is_some(), "a destination is required");
+}
+
 /// Pause and Resume reach a running transfer by its ID, and say whether
 /// there was one. A task that is not there (its pass has not begun, or has
 /// ended) is not an error: the app then leaves its row as it is.

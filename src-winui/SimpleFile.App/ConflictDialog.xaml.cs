@@ -11,6 +11,10 @@ public enum ConflictResolution
     Skip,
     Replace,
     KeepBoth,
+    /// <summary>A rule: replace an existing file when the incoming one is newer, else skip it.</summary>
+    ReplaceIfNewer,
+    /// <summary>A rule: replace an existing file unless the two are the same, then skip it.</summary>
+    ReplaceIfDifferent,
 }
 
 public sealed partial class ConflictDialog : ContentDialog
@@ -18,6 +22,8 @@ public sealed partial class ConflictDialog : ContentDialog
     private const int ReplaceIndex = 0;
     private const int SkipIndex = 1;
     private const int KeepBothIndex = 2;
+    private const int ReplaceIfNewerIndex = 3;
+    private const int ReplaceIfDifferentIndex = 4;
 
     public ConflictResolution Result { get; private set; } = ConflictResolution.Cancel;
     public bool ApplyToAllChecked => ApplyToAll.IsChecked == true;
@@ -42,6 +48,8 @@ public sealed partial class ConflictDialog : ContentDialog
         {
             ReplaceIndex => ConflictResolution.Replace,
             KeepBothIndex => ConflictResolution.KeepBoth,
+            ReplaceIfNewerIndex => ConflictResolution.ReplaceIfNewer,
+            ReplaceIfDifferentIndex => ConflictResolution.ReplaceIfDifferent,
             _ => ConflictResolution.Skip,
         };
         CloseButtonClick += (_, _) => Result = ConflictResolution.Cancel;
@@ -74,6 +82,8 @@ public sealed partial class ConflictDialog : ContentDialog
         KeepBothOption.Text = TransferConflictPromptFormatter.KeepBothLabel(null);
         ComparisonCards.Children.Clear();
         ReplaceChoice.IsEnabled = true;
+        ReplaceIfNewerChoice.IsEnabled = ReplaceChoice.IsEnabled;
+        ReplaceIfDifferentChoice.IsEnabled = ReplaceChoice.IsEnabled;
         ChoiceButtons.SelectedIndex = SkipIndex;
         Result = ConflictResolution.Cancel;
     }
@@ -84,6 +94,9 @@ public sealed partial class ConflictDialog : ContentDialog
             (c.Incoming.Kind == "Folder" && c.Existing.Kind is "File" or "Link" or "Folder")
             || (c.Existing.Kind == "Folder" && c.Incoming.Kind is "File" or "Link")
             || PathRules.PathsEqual(c.Incoming.Path, c.Existing.Path));
+        // A rule replaces too: where nothing may be replaced, it is not offered either.
+        ReplaceIfNewerChoice.IsEnabled = ReplaceChoice.IsEnabled;
+        ReplaceIfDifferentChoice.IsEnabled = ReplaceChoice.IsEnabled;
         ComparisonCards.Children.Clear();
         _thumbnails?.Cancel();
         _thumbnails = new CancellationTokenSource();

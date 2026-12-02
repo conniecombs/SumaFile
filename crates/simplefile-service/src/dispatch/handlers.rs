@@ -6,7 +6,7 @@ use super::params::{
     PluginIdParams, PreflightTransferParams, PreviewParams, RegisterArchiveEngineParams,
     RenameParams, ResolvedCopyMoveParams, SetTagsForPathParams, SettingKeyParams,
     SettingKeysParams, SettingValueParams, ShortcutParams, SmartFolderIdParams, SmartFolderParams,
-    TagCreateParams, TagForPathParams, TagIdParams, TagUpdateParams,
+    TagCreateParams, TagForPathParams, TagIdParams, TagUpdateParams, TransferDrivesParams,
 };
 use super::{
     async_ops, ArchiveOperation, BlockingJob, BlockingLane, Dispatch, SessionState, APP_VERSION,
@@ -682,6 +682,16 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         METHOD_COPY_WITH_PROGRESS => async_ops::copy_with_progress(request),
         METHOD_MOVE_WITH_PROGRESS => async_ops::move_with_progress(request),
         METHOD_CANCEL_OPERATION => async_ops::cancel_operation(request),
+        // Beside the transfers, not behind them: the task that asks is not
+        // queued yet.
+        METHOD_TRANSFER_DRIVES => match parse_params::<TransferDrivesParams>(request) {
+            Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                let mut paths = params.sources;
+                paths.push(params.destination);
+                Ok::<_, String>(crate::progress::transfer_drives(&paths))
+            }),
+            Err(response) => Dispatch::Reply(response),
+        },
         // Answered at once: the transfer is told through what its threads
         // share, and stops at their next pause points.
         METHOD_PAUSE_OPERATION => match parse_params::<OperationIdParams>(request) {

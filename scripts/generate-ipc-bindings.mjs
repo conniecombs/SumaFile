@@ -253,6 +253,7 @@ const wrappers = [
   { method: 'cancel_operation', signature: 'public Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default)', body: 'InvokeAsync<bool>(Protocol.CancelOperationMethod, new { operationId }, ct)' },
   { method: 'pause_operation', signature: 'public Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default)', body: 'InvokeAsync<bool>(Protocol.PauseOperationMethod, new { operationId }, ct)' },
   { method: 'resume_operation', signature: 'public Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default)', body: 'InvokeAsync<bool>(Protocol.ResumeOperationMethod, new { operationId }, ct)' },
+  { method: 'transfer_drives', signature: 'public Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default)', body: 'InvokeAsync<TransferDrive[]>(Protocol.TransferDrivesMethod, new { sources, destination }, ct)' },
   { method: 'cancel_search', signature: 'public Task CancelSearchAsync(string searchId, CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.CancelSearchMethod, new { searchId }, ct)' },
   { method: 'watch_directory', signature: 'public Task WatchDirectoryAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.WatchDirectoryMethod, new { path }, ct)' },
   { method: 'unwatch_directory', signature: 'public Task UnwatchDirectoryAsync(CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.UnwatchDirectoryMethod, new { }, ct)' },

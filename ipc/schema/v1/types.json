@@ -6,10 +6,10 @@
     "doNotCamelCaseNested": true
   },
   "enums": {
-    "ConflictAction": ["error", "create-only", "skip", "replace", "rename", "keep-both", "keep_both"],
+    "ConflictAction": ["error", "create-only", "skip", "replace", "rename", "keep-both", "keep_both", "replace-older", "replace_older", "replace-different", "replace_different"],
     "ListDirectoryMode": ["full", "light"],
     "DriveListMode": ["full", "light"],
-    "ProgressStatus": ["running", "finalizing", "completed", "error", "cancelled"],
+    "ProgressStatus": ["running", "finalizing", "paused", "waiting", "completed", "error", "cancelled"],
     "FileChangeKind": ["create", "modify", "remove", "rename"],
     "ArchiveFormat": ["zip", "7z", "tar", "tar.gz", "tgz", "rar"]
   },
@@ -172,6 +172,10 @@
     "InterruptedTransfers": {
       "source": "crates/simplefile-service/src/interrupted_transfers.rs",
       "fields": ["finishedMoves", "removed", "restored", "kept", "keptCount", "unreachable", "unreachableCount", "failed", "failedCount", "recycled", "recycledCount", "resumable"]
+    },
+    "TransferDrive": {
+      "source": "crates/simplefile-service/src/progress/adaptive.rs",
+      "fields": ["id", "kind", "name"]
     },
     "ResumableTransfer": {
       "source": "crates/simplefile-service/src/interrupted_transfers.rs",

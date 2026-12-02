@@ -1,0 +1,281 @@
+using SimpleFile.Core;
+using SimpleFile.Ipc;
+using Xunit;
+
+namespace SimpleFile.Tests;
+
+/// <summary>
+/// The queue of the Transfers window starts tasks by the drives they touch: one at a time on a hard disk, a
+/// removable drive or an optical disc, two on anything else, and four in all. The file service says which
+/// drives a task touches (<c>transfer_drives</c>).
+/// </summary>
+public class TransferDriveQueueTests
+{
+    private sealed class Held
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TransferOperationRunner Runner => async (_, cancellationToken) =>
+        {
+            await _release.Task.WaitAsync(cancellationToken);
+            return TransferOperationStatus.Completed;
+        };
+
+        public void Release() => _release.TrySetResult();
+    }
+
+    private static TransferDrive Drive(string name, string kind) => new() { Id = "id:" + name, Kind = kind, Name = name };
+
+    /// <summary>A queue that is told each task's drives from the first letters of its paths: "H" a hard disk, "S" an SSD, "U" a stick.</summary>
+    private static TransferManagerViewModel QueueByLetters()
+    {
+        static TransferDrive Of(string path) => Drive(path[..3], path[0] switch
+        {
+            'H' or 'I' => "hdd",
+            'U' => "removable",
+            'O' => "optical",
+            'N' => "network",
+            'X' => "unknown",
+            _ => "ssd",
+        });
+
+        return new TransferManagerViewModel
+        {
+            DriveResolver = (sources, destination, _) => Task.FromResult(
+                sources.Append(destination).Select(Of).DistinctBy(drive => drive.Id).ToArray()),
+        };
+    }
+
+    private static TransferOperationViewModel Copy(TransferManagerViewModel manager, Held held, string source, string destination) =>
+        manager.Enqueue([source], destination, move: false, held.Runner);
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!condition())
+        {
+            await Task.Delay(10, cts.Token);
+        }
+    }
+
+    [Fact]
+    public void FourTasksAreTheMostThatRunAtOnce()
+    {
+        Assert.Equal(4, TransferManagerViewModel.DefaultMaxConcurrentTransfers);
+        Assert.Equal(4, new TransferManagerViewModel().MaxConcurrentTransfers);
+    }
+
+    [Theory]
+    [InlineData("hdd", 1)]
+    [InlineData("removable", 1)]
+    [InlineData("optical", 1)]
+    [InlineData("ssd", 2)]
+    [InlineData("network", 2)]
+    [InlineData("unknown", 2)]
+    [InlineData("", 2)]
+    [InlineData("a kind of a later version", 2)]
+    public void ADriveTakesOneTaskOrTwoByItsKind(string kind, int tasks)
+    {
+        Assert.Equal(tasks, TransferManagerViewModel.TasksAtOnceOn(Drive(@"E:\", kind)));
+    }
+
+    /// <summary>Two copies onto one hard disk make its head travel between them: the second waits, and says for what.</summary>
+    [Fact]
+    public async Task TwoTasksOnOneHardDiskRunOneAfterTheOther()
+    {
+        var manager = QueueByLetters();
+        var held = new[] { new Held(), new Held(), new Held() };
+        var first = Copy(manager, held[0], @"S:\a", @"H:\one");
+        var second = Copy(manager, held[1], @"T:\b", @"H:\two");
+        var elsewhere = Copy(manager, held[2], @"S:\c", @"T:\three");
+
+        Assert.Equal(TransferOperationStatus.Running, first.Status);
+        Assert.Equal(TransferOperationStatus.Queued, second.Status);
+        Assert.Equal("Queued", second.StatusLabel);
+        Assert.Equal(@"Waiting for another transfer on H:\ to finish", second.StatusDetailText);
+        Assert.Equal("Drive busy", second.CurrentItemText);
+        // A task on other drives does not wait behind it.
+        Assert.Equal(TransferOperationStatus.Running, elsewhere.Status);
+
+        held[0].Release();
+        await first.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(() => second.Status == TransferOperationStatus.Running);
+
+        held[1].Release();
+        held[2].Release();
+        await second.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await elsewhere.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>A task waits for every drive it touches: the one it reads from as much as the one it writes to.</summary>
+    [Fact]
+    public async Task ATaskWaitsForTheDriveItReadsFromToo()
+    {
+        var manager = QueueByLetters();
+        var held = new[] { new Held(), new Held() };
+        var first = Copy(manager, held[0], @"H:\films", @"S:\one");
+        var second = Copy(manager, held[1], @"H:\music", @"T:\two");
+
+        Assert.Equal(TransferOperationStatus.Queued, second.Status);
+        Assert.Equal(@"Waiting for another transfer on H:\ to finish", second.StatusDetailText);
+
+        held[0].Release();
+        await first.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(() => second.Status == TransferOperationStatus.Running);
+        held[1].Release();
+        await second.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task AnSsdTakesTwoTasksAndAThirdWaits()
+    {
+        var manager = QueueByLetters();
+        var held = new[] { new Held(), new Held(), new Held() };
+        var tasks = held.Select((hold, index) => Copy(manager, hold, $@"S:\src{index}", $@"S:\out{index}")).ToArray();
+
+        Assert.Equal(TransferOperationStatus.Running, tasks[0].Status);
+        Assert.Equal(TransferOperationStatus.Running, tasks[1].Status);
+        Assert.Equal(TransferOperationStatus.Queued, tasks[2].Status);
+        Assert.Equal(@"Waiting for another transfer on S:\ to finish", tasks[2].StatusDetailText);
+
+        foreach (var hold in held) hold.Release();
+        foreach (var task in tasks) await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>Whatever the drives, no more than four tasks run: each takes memory, threads and a share of the PC.</summary>
+    [Fact]
+    public async Task NoMoreThanFourTasksRunWhateverTheirDrives()
+    {
+        var manager = QueueByLetters();
+        var held = Enumerable.Range(0, 5).Select(_ => new Held()).ToArray();
+        var letters = "ABCDEFGJKL";
+        var tasks = held.Select((hold, index) =>
+            Copy(manager, hold, $@"{letters[index * 2]}:\src", $@"{letters[index * 2 + 1]}:\out")).ToArray();
+
+        Assert.Equal(4, tasks.Count(task => task.Status == TransferOperationStatus.Running));
+        Assert.Equal(TransferOperationStatus.Queued, tasks[4].Status);
+        Assert.Equal("Waiting to start", tasks[4].StatusDetailText);
+
+        foreach (var hold in held) hold.Release();
+        foreach (var task in tasks) await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>A paused task does not use its drive: the next task on it starts.</summary>
+    [Fact]
+    public async Task APausedTaskLeavesItsDriveToTheNext()
+    {
+        var manager = QueueByLetters();
+        var held = new[] { new Held(), new Held() };
+        var first = Copy(manager, held[0], @"S:\a", @"U:\one");
+        var second = Copy(manager, held[1], @"S:\b", @"U:\two");
+        Assert.Equal(TransferOperationStatus.Queued, second.Status);
+        first.SetOperationId("pass-1");
+        first.ApplyProgress(new ProgressUpdate { OperationId = "pass-1", Status = "running" });
+
+        manager.SetPaused(first, true);
+
+        Assert.Equal(TransferOperationStatus.Running, second.Status);
+
+        foreach (var hold in held) hold.Release();
+        await first.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await second.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>
+    /// Without an answer about the drives (no file service to ask, or one that fails), tasks run two at a time,
+    /// as they did before the queue knew about drives.
+    /// </summary>
+    [Fact]
+    public async Task WithoutAnAnswerTasksRunTwoAtATime()
+    {
+        foreach (var manager in new[]
+        {
+            new TransferManagerViewModel(),
+            new TransferManagerViewModel { DriveResolver = (_, _, _) => throw new InvalidOperationException("pipe closed") },
+            new TransferManagerViewModel { DriveResolver = (_, _, _) => Task.FromResult(Array.Empty<TransferDrive>()) },
+        })
+        {
+            var held = new[] { new Held(), new Held(), new Held() };
+            var tasks = held.Select((hold, index) => Copy(manager, hold, $@"C:\src{index}", $@"{"DEF"[index]}:\out")).ToArray();
+
+            Assert.Equal(TransferOperationStatus.Running, tasks[0].Status);
+            Assert.Equal(TransferOperationStatus.Running, tasks[1].Status);
+            Assert.Equal(TransferOperationStatus.Queued, tasks[2].Status);
+            Assert.Equal("Waiting to start", tasks[2].StatusDetailText);
+
+            foreach (var hold in held) hold.Release();
+            foreach (var task in tasks) await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    /// <summary>A task starts once its drives are known, and is not kept waiting by a service that never answers.</summary>
+    [Fact]
+    public async Task ATaskStartsWhenItsDrivesAreKnown()
+    {
+        var answer = new TaskCompletionSource<TransferDrive[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manager = new TransferManagerViewModel { DriveResolver = (_, _, _) => answer.Task };
+        var held = new Held();
+        var task = Copy(manager, held, @"S:\a", @"H:\out");
+        Assert.Equal(TransferOperationStatus.Queued, task.Status);
+
+        answer.SetResult([Drive(@"H:\", "hdd")]);
+        await WaitUntilAsync(() => task.Status == TransferOperationStatus.Running);
+
+        // Cancelled while its drives are being asked about: it ends, and the late answer starts nothing.
+        var late = new TaskCompletionSource<TransferDrive[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.DriveResolver = (_, _, _) => late.Task;
+        var cancelled = Copy(manager, new Held(), @"S:\b", @"T:\out");
+        manager.Cancel(cancelled);
+        late.SetResult([Drive(@"T:\", "ssd")]);
+        await Task.Delay(50);
+        Assert.Equal(TransferOperationStatus.Cancelled, cancelled.Status);
+
+        held.Release();
+        await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task TheRequestNamesThePathsAndItsAnswerIsRead()
+    {
+        var (server, client) = await FakeIpcServer.ConnectAsync();
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        var call = client.TransferDrivesAsync([@"D:\Films", @"D:\Music"], @"E:\Backup");
+        var request = await server.ReadRequestAsync();
+        await server.SendResultAsync(
+            request.Id,
+            new[]
+            {
+                new { id = @"d:\:data:1234", kind = "ssd", name = @"D:\" },
+                new { id = @"e:\:stick:99", kind = "removable", name = @"E:\" },
+            });
+        var drives = await call;
+
+        Assert.Equal("transfer_drives", request.Method);
+        var parameters = Assert.IsType<System.Text.Json.JsonElement>(request.Params);
+        Assert.Equal(@"D:\Music", parameters.GetProperty("sources")[1].GetString());
+        Assert.Equal(@"E:\Backup", parameters.GetProperty("destination").GetString());
+        Assert.Equal([@"D:\", @"E:\"], drives.Select(drive => drive.Name));
+        Assert.Equal(["ssd", "removable"], drives.Select(drive => drive.Kind));
+        Assert.Equal(@"e:\:stick:99", drives[1].Id);
+    }
+
+    /// <summary>The window gives the queue the file service to ask, and the app's file service passes the request on.</summary>
+    [Fact]
+    public async Task TheWindowLetsTheQueueAskTheFileService()
+    {
+        var ipc = new ConfigurableIpc
+        {
+            TransferDrivesHandler = (sources, destination, _) =>
+                Task.FromResult(new[] { Drive(destination[..3], "hdd") }),
+        };
+        var service = new FileOperationService(ipc);
+        var drives = await service.TransferDrivesAsync([@"D:\a"], @"H:\out");
+        Assert.Equal(@"H:\", Assert.Single(drives).Name);
+
+        var window = UiAuditSprint3Tests.Read("MainWindow.xaml.cs");
+        Assert.Contains("_transfer.DriveResolver = ", window);
+        Assert.Contains("TransferDrivesAsync(", window);
+    }
+}

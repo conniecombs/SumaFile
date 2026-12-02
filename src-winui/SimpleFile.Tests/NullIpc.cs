@@ -193,6 +193,7 @@ internal abstract class NullIpc : ISimpleFileIpc
     public virtual Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default) => throw NotConfigured();
     public virtual Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default) => throw NotConfigured();
     public virtual Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<SearchResult[]> SearchFilesAsync(
         SearchOptions options,

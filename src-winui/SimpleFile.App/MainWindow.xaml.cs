@@ -405,6 +405,12 @@ public sealed partial class MainWindow : Window
         if (_transfer is not null)
         {
             _transfer.PropertyChanged += OnTransferPropertyChanged;
+            // The queue starts tasks by the drives they touch, and the file service knows the drives. Asked
+            // of the workspace there is at the time: without one, a task counts on an unknown drive.
+            _transfer.DriveResolver = (sources, destination, cancellationToken) =>
+                _workspace?.FileOps is { } fileOps
+                    ? fileOps.TransferDrivesAsync(sources, destination, cancellationToken)
+                    : Task.FromResult(Array.Empty<TransferDrive>());
         }
 
         AttachWindowsClipboard();
@@ -423,6 +429,7 @@ public sealed partial class MainWindow : Window
         if (_transfer is not null)
         {
             _transfer.PropertyChanged -= OnTransferPropertyChanged;
+            _transfer.DriveResolver = null;
         }
 
         DetachWindowsClipboard();

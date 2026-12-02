@@ -18,12 +18,15 @@ mod readout;
 mod registry;
 mod reporting;
 #[cfg(test)]
+mod rules;
+#[cfg(test)]
 mod safety;
 mod tuning;
 
 // Moved to the leaf crate `sumafile-transfer`; re-exported under the old names.
 use sumafile_transfer::resources;
 
+pub use adaptive::{transfer_drives, TransferDrive};
 pub(crate) use parallel::ConflictAction;
 #[cfg(test)]
 pub(crate) use parallel::TuningUpdate;
@@ -459,6 +462,8 @@ fn plan_item(
     // recognised file by file, so only the missing part is transferred.
     let is_dir = file_type.is_dir() && !file_type.is_symlink();
     let conflict = ConflictAction::parse(&item.action);
+    // A rule is planned as Replace is; each file settles it for itself.
+    let planned = conflict.for_folders();
     // Before any name in the folder is looked at: recovery removes what an
     // interrupted transfer left there and puts back what it had moved aside,
     // and both change which names are taken. A folder that is not there yet
@@ -470,12 +475,12 @@ fn plan_item(
             scanned_dirs.insert(parent.to_path_buf());
         }
     }
-    if conflict == ConflictAction::CreateOnly && path_exists_no_follow(&final_dest) {
+    if planned == ConflictAction::CreateOnly && path_exists_no_follow(&final_dest) {
         return Err(Failure::conflict(
             crate::transfer_staging::conflict_for_existing_destination(&final_dest),
         ));
     }
-    if matches!(conflict, ConflictAction::Error | ConflictAction::Replace)
+    if matches!(planned, ConflictAction::Error | ConflictAction::Replace)
         && paths_refer_to_same_entry(&source_path, &final_dest)
     {
         return Err(Failure::from("Cannot copy or move an item onto itself"));
@@ -485,7 +490,7 @@ fn plan_item(
     // just put there; in a move, that file would be gone from both places.
     let taken = reserved.contains(&path_collision_key(&final_dest));
     if taken {
-        match conflict {
+        match planned {
             ConflictAction::KeepBoth => {}
             ConflictAction::Skip => {
                 return Ok(ItemPlan::Skip(plan::PlanSkip {
@@ -505,7 +510,7 @@ fn plan_item(
     }
     // "Keep both" gets its name here, where the names the earlier items
     // took are known. Left to the copy, two items could pick the same one.
-    if conflict == ConflictAction::KeepBoth && (taken || path_exists_no_follow(&final_dest)) {
+    if planned == ConflictAction::KeepBoth && (taken || path_exists_no_follow(&final_dest)) {
         let (Some(parent), Some(name)) = (final_dest.parent(), final_dest.file_name()) else {
             return Err(Failure::from("Cannot get destination directory"));
         };
@@ -887,8 +892,7 @@ fn transfer_with_policy_blocking(
             transferred.push(TransferResult {
                 source: task.source.to_string_lossy().into(),
                 destination: destination.to_string_lossy().into(),
-                changes: (result.copy.reused.contains(index)
-                    || task.conflict == ConflictAction::Replace)
+                changes: (result.copy.reused.contains(index) || task.conflict.may_replace())
                     .then(TransferChanges::default),
             });
         }
@@ -3377,9 +3381,14 @@ mod tests {
         let destination = dst_dir.join("report.txt");
         fs::write(&source, b"incoming-content").unwrap();
 
-        let destination_for_emit = destination.clone();
-        let created = Arc::new(AtomicBool::new(false));
-        let created_for_emit = created.clone();
+        // Created by another program in the moment before the copy gets its
+        // name, on the copying thread itself. (Written from the progress
+        // callback, as this test used to do it, the file raced that thread:
+        // on a busy machine the copy had its name first, and the callback
+        // then wrote over it.)
+        super::execute::test_faults::before_naming_under(&dst_dir, |destination| {
+            fs::write(destination, b"concurrent-destination").unwrap();
+        });
 
         let err = transfer_with_progress_blocking(
             "copy",
@@ -3388,11 +3397,7 @@ mod tests {
             "op_atomic_no_overwrite".to_string(),
             "error".to_string(),
             Arc::new(AtomicBool::new(false)),
-            &|update| {
-                if update.status == "finalizing" && !created_for_emit.swap(true, Ordering::SeqCst) {
-                    fs::write(&destination_for_emit, b"concurrent-destination").unwrap();
-                }
-            },
+            &|_| {},
         )
         .expect_err("concurrent destination creation must report conflict");
 

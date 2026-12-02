@@ -28,6 +28,28 @@
             </RadioButton>
             <TextBlock Text="Skip this file" />
             <TextBlock x:Name="KeepBothOption" Text="Keep both" TextWrapping="Wrap" />
+            <!-- Two rules, which the file service settles file by file. After the three choices that were
+                 here, so that those keep their places. -->
+            <RadioButton x:Name="ReplaceIfNewerChoice">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="Replace if the copied file is newer" />
+                    <TextBlock
+                        FontSize="12"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        Text="An existing file that is as new, or newer, is kept."
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="ReplaceIfDifferentChoice">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="Replace if the files are different" />
+                    <TextBlock
+                        FontSize="12"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        Text="A file that is the same at both ends is not copied again."
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </RadioButton>
         </RadioButtons>
         <TextBlock
             x:Name="ChoiceHint"

@@ -25,7 +25,9 @@ opens from two places:
 
 The dialog shows Mode, the bandwidth limit, the checksum checkbox and the
 Recycle Bin checkbox, and "Files at once" when the mode is Custom. Every other
-setting is under **Advanced**, which is collapsed when the dialog opens. **Forget learned
+setting is under **Advanced**, which is collapsed when the dialog opens. The
+numbers that only tune the engine are one level further down, in **Engine
+tuning**, a section at the end of Advanced that is closed as well. **Forget learned
 settings** is at the bottom of this dialog only.
 
 One task can have settings of its own. Each row of the Transfers window has a
@@ -44,7 +46,10 @@ its own when a transfer is still running after three seconds.
 ## Settings
 
 The first five rows are the controls shown at once; the rest are under
-Advanced. Defaults are the file service's.
+Advanced. Of those, Folder scanners, Maximum queued items, Stream buffer
+size, Copy buffer budget, Multi-thread cutoff, Streams per large file, Retry
+rounds for the whole task and Wait before retrying are in its Engine tuning
+section. Defaults are the file service's.
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
@@ -61,7 +66,7 @@ Advanced. Defaults are the file service's.
 | Copy buffer budget (MiB) | 256 | 16–512 | Memory one task may reserve for copy buffers. |
 | Multi-thread cutoff (MiB) | 64 | 1–16,384 | Smallest file that may be copied in several streams. |
 | Streams per large file | 0 | 0–16 | Byte ranges of one large file copied in parallel. 0 or 1 turns this off. See [Large files in several streams](#large-files-in-several-streams). |
-| Decide a file is already up to date by | Size and modification time | Size and modification time, Size only, Checksum, Always copy | See [Check modes](#check-modes). |
+| Decide a file is already up to date by | Size and modification time | Size and modification time, Size only, Checksum, Contents read in full | See [Check modes](#check-modes). |
 | Write directly to the destination instead of a temporary file | Off | | See [Write directly to the destination](#write-directly-to-the-destination). |
 | Pre-allocate disk space | On | | Reserves a file's size at the destination before writing it. See [Pre-allocation](#pre-allocation). |
 | Flush to disk before finishing each file | On | | Asks Windows to write the file's data to the disk before the file gets its final name. A move always does this, whatever the setting, because it deletes the source afterwards. So does Checksum mode, before it reads the file back. |
@@ -290,7 +295,8 @@ rename; what it points to is not copied.
 Copying or moving a folder into a same-name destination folder merges their
 contents automatically at each level. An empty destination folder fills immediately.
 Files with different names coexist. For example, if both folders contain
-`2025/family.jpg`, that file prompts for **Replace**, **Skip** or **Keep both**.
+`2025/family.jpg`, that file prompts for **Replace**, **Skip**, **Keep both** or one of two
+rules.
 A file and a folder occupying the same path also require a decision.
 
 SumaFile can ask about top-level conflicts before copying. Conflicts found
@@ -326,6 +332,25 @@ reuses the answer for subsequent conflicts in the same transfer.
 * **Skip.** The existing file stays and the item is reported as skipped.
 * **Keep both.** The new file is written as `name (1).ext`, or with the first
   free number.
+* **Replace if the copied file is newer.** A rule, settled for each file when
+  it is copied: an existing file is replaced when the incoming file was
+  changed later than it by more than two seconds, and skipped otherwise. Two
+  seconds either way count as the same time, because FAT keeps a file's time
+  in steps of two seconds. An incoming file that has no file of its name at
+  the destination is copied.
+* **Replace if the files are different.** A rule as well: an existing file is
+  skipped when the two count as the same by the
+  [check mode](#check-modes) (the same size and modification time by default,
+  the same bytes with Checksum), and replaced otherwise, whichever of the two
+  is newer.
+
+  With **Do this for all remaining conflicts**, either rule answers a whole
+  merge: SumaFile then asks nothing more and takes from each pair what the
+  rule says. A file the rule replaces is replaced as by Replace, to the
+  Recycle Bin where that is on. A file the rule skips is reported as skipped;
+  in a move it stays at its source, also when the two files are the same. A
+  folder in the place of a file is still a conflict under a rule, and no rule
+  is undone by Undo.
 * **Undo and Redo.** A merge records the files it added and the folders it
   created. Undo recycles copied files or moves files back to their source
   paths. It removes a newly created directory only while it is empty. Redo
@@ -958,14 +983,14 @@ cannot be removed either, the file's failure says both.
 | Size and modification time | `size_and_mod_time` | it has the source's size and modification time |
 | Size only | `size_only` | it has the source's size |
 | Checksum | `checksum` | it has the source's size and both files, read in full, are identical |
-| Always copy | `ignore_times` | the same as Checksum: both files, read in full, are identical |
+| Contents, read in full | `ignore_times` | the same as Checksum: both files, read in full, are identical. Unlike Checksum, it does not verify each new copy. (Up to 1.1.5 this choice was called "Always copy", which it never did.) |
 
 **What the choice decides.**
 
 * When you retry a failed item, a destination file that
   counts as already copied is left as it is and reported as done. With "Size
-  only", a different file of the same size counts. "Always copy" does not
-  force a copy here; it compares content like Checksum. A move compares
+  only", a different file of the same size counts. "Contents, read in full"
+  compares content like Checksum. A move compares
   content in every mode, because it deletes the source afterwards. An explicit
   Replace or Keep both choice always performs the requested action, even for
   two matching files.
@@ -985,8 +1010,10 @@ cannot be removed either, the file's failure says both.
 
 **What the choice does not decide.** It never makes a first pass skip a file.
 A first pass does not compare the source with what is at the destination: an
-existing file there is always a conflict, answered with Replace, Skip or Keep
-both. The setting is not a "copy only what changed" switch.
+existing file there is always a conflict, answered with Replace, Skip, Keep
+both or a rule. The setting is not a "copy only what changed" switch by
+itself; the rule **Replace if the files are different** is, and it uses this
+setting to tell two files apart.
 
 ## Progress readout
 
@@ -1297,13 +1324,31 @@ download its `sumafile-transfer-benchmark` artifact, and run the
 
 ## Limits
 
-* **Two tasks at a time.** Further tasks are **Queued**. A queued task whose
-  destination overlaps that of a running task (the same folder, one inside
-  the other, or the same item) waits until that task ends even when a slot is
-  free, and its row says **Waiting**. Plugin and archive rows do not use these
-  two slots, and neither does a [paused](#pause-and-resume) task. The file
-  service itself runs at most eight tasks at once, paused ones included; a
-  ninth waits for one of them to end.
+* **Tasks at a time, by drive.** At most four tasks run at once, and fewer on
+  one drive. A hard disk, a removable drive (a USB stick, a memory card) and
+  an optical disc take one task at a time: two tasks make a disk's head
+  travel between them, and both get slower. Any other drive (an SSD, a
+  network share, a drive Windows does not describe) takes two. A task counts
+  on every drive it touches, the ones it reads from and the one it writes to;
+  the file service says which those are when the task is queued. Further
+  tasks are **Queued**. One that waits for a drive says which ("Waiting for
+  another transfer on E:\ to finish"), and a task on other drives starts
+  ahead of it.
+* **The same destination.** A queued task whose destination overlaps that of
+  a running task (the same folder, one inside the other, or the same item)
+  waits until that task ends even when its drives have room, and its row says
+  **Waiting**.
+* **What does not count.** Plugin and archive rows take no place in the
+  queue, and neither does a [paused](#pause-and-resume) task: its drives are
+  free for the next one. When the file service cannot say which drives a task
+  touches, the task counts on one unknown drive, which takes two tasks. The
+  file service itself runs at most eight tasks at once, paused ones included;
+  a ninth waits for one of them to end.
+* **What a drive is.** A drive here is a volume: two partitions of one hard
+  disk count as two drives, and each takes a task. Whether a fixed disk is a
+  hard disk is what its driver answers when asked for a seek penalty; a disk
+  behind a USB or RAID bridge that does not answer counts as unknown and
+  takes two tasks.
 * **File workers.** All tasks together run at most 32 files at once.
 * **Copy buffers.** One task reserves at most its copy buffer budget (16–512
   MiB). All tasks together hold at most 512 MiB, buffers in use and cached

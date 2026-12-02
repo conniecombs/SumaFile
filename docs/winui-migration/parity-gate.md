@@ -63,7 +63,7 @@ Manual host: `npm run dev:winui` or `dist\winui\payload\SumaFile.exe`.
 
 ---
 
-## 2. IPC commands (90)
+## 2. IPC commands (91)
 
 Each command must appear here. Service registry is `crates/simplefile-service/src/dispatch/`. C# names are `SimpleFile.Ipc.Protocol` + `ISimpleFileIpc`.
 
@@ -102,6 +102,7 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `copy_with_progress` | Copy + progress | Paste / drop / pane copy | `FileOperationServiceTests` | Copy large folder; cancel | `PASS` |
 | `move_with_progress` | Move + progress | Cut-paste / drop | `FileOperationServiceTests` | Move across folders | `PASS` |
 | `cancel_operation` | Progress cancel | Progress panel | `FileOperationServiceTests` + transfer cancel guard | Cancel mid-copy | `PASS` |
+| `transfer_drives` | The drives a transfer touches, with their kinds (added after the migration) | Asked when a task is queued (`TransferDrivesAsync`); the queue of the Transfers window starts one task at a time on a hard disk, a removable drive or an optical disc, two on any other drive, four in all | `TransferDriveQueueTests`, service tests in `progress/adaptive.rs` and `dispatch/tests.rs` | Start two copies onto one hard disk; the second waits and names the drive | `PASS` |
 | `pause_operation` | Pauses a running copy or move: no further file starts, and each file in flight stops before its next buffer (added after the migration) | The **Pause** button of a row of the Transfers window (`PauseOperationAsync`); a paused task leaves its place in the queue to the next one | `TransferPauseIpcTests`, `TransferManagerViewModelTests`, service tests in `progress/control.rs` and `task.rs` | Pause a large copy; the bytes stop and the row says Paused | `PASS` |
 | `resume_operation` | Lets a paused transfer go on from where it stopped (added after the migration) | The same button, which reads **Resume** while the task is paused (`ResumeOperationAsync`) | `TransferPauseIpcTests`, `TransferManagerViewModelTests`, service tests in `progress/control.rs` | Resume it; the copy finishes and the files match | `PASS` |
 | `preflight_transfer` | What is in the way of a transfer before it starts: too little room, files the destination's file system cannot hold, a destination that takes no file (added after the migration) | `PreflightTransferAsync`, asked at the start of each transfer; a dialog only when something was found | `TransferPreflightIpcTests`, `TransferPreflightTextTests`, service tests in `preflight.rs` | Copy a file larger than 4 GB to a FAT32 stick: the dialog names it before anything is copied | `MANUAL` |

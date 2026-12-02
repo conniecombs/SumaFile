@@ -806,6 +806,25 @@ public sealed class InterruptedTransfers
 }
 
 /// <summary>
+/// One drive a transfer reads from or writes to, as <c>transfer_drives</c> answers it. The queue of the
+/// Transfers window starts tasks by these: a hard disk takes one task at a time.
+/// </summary>
+public sealed class TransferDrive
+{
+    /// <summary>What tells the drive from every other: tasks with a drive of the same ID share it.</summary>
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+
+    /// <summary>"ssd", "hdd", "removable", "optical", "network" or "unknown".</summary>
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "";
+
+    /// <summary>The drive as the user names it: <c>E:\</c>, <c>\\nas\media</c>.</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+}
+
+/// <summary>
 /// A transfer that was cut short and can be continued: what the app sends to start it, with the selected items
 /// that are left.
 /// </summary>

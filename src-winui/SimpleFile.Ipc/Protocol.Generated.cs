@@ -7,7 +7,7 @@ namespace SimpleFile.Ipc;
 
 public static partial class Protocol
 {
-    public const int DomainMethodCount = 90;
+    public const int DomainMethodCount = 91;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -54,6 +54,7 @@ public static partial class Protocol
     public const string MoveWithProgressMethod = "move_with_progress";
     public const string CancelOperationMethod = "cancel_operation";
     public const string PauseOperationMethod = "pause_operation";
+    public const string TransferDrivesMethod = "transfer_drives";
     public const string ResumeOperationMethod = "resume_operation";
     public const string WatchDirectoryMethod = "watch_directory";
     public const string UnwatchDirectoryMethod = "unwatch_directory";
@@ -158,6 +159,7 @@ public static partial class Protocol
         "move_with_progress",
         "cancel_operation",
         "pause_operation",
+        "transfer_drives",
         "resume_operation",
         "watch_directory",
         "unwatch_directory",

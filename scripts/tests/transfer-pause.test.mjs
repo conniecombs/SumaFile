@@ -49,6 +49,11 @@ test('the service and its schema know the two requests and the status', () => {
 test('a task that waits for a drive says so with a status of its own', () => {
   const events = JSON.parse(read('ipc/schema/v1/events.json')).emitted;
   assert.ok(events['operation-progress'].statusValues.includes('waiting'));
+  // The list of the type agrees with the list of the event.
+  assert.deepEqual(
+    JSON.parse(read('ipc/schema/v1/types.json')).enums.ProgressStatus,
+    events['operation-progress'].statusValues,
+  );
   // The engine asks the drive, not the error: any failure of a file is followed by a look at its two roots.
   const execute = read('crates/simplefile-service/src/progress/execute.rs');
   assert.match(execute, /fn drive_came_back\(/u);

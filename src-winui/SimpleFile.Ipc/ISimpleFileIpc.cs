@@ -156,6 +156,12 @@ public interface ISimpleFileIpc : IAsyncDisposable
 
     /// <summary>Lets a paused transfer go on. False when the service runs no transfer with this ID.</summary>
     Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The drives a transfer of <paramref name="sources"/> into <paramref name="destination"/> touches, each
+    /// once, with its kind: what the queue of the Transfers window starts tasks by.
+    /// </summary>
+    Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default);
     Task<SearchResult[]> SearchFilesAsync(SearchOptions options, Action<SearchResult[]>? onBatch = null, Action<int>? onComplete = null, CancellationToken ct = default);
     Task CancelSearchAsync(string searchId, CancellationToken ct = default);
     Task WatchDirectoryAsync(string path, CancellationToken ct = default);

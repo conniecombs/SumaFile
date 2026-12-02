@@ -197,6 +197,14 @@ pub(crate) struct PreflightTransferParams {
     pub operation: String,
 }
 
+/// `transfer_drives`: the paths of a transfer that is about to be queued.
+#[derive(Debug, Deserialize)]
+pub(crate) struct TransferDrivesParams {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub destination: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProgressCopyMoveParams {
     #[serde(default)]

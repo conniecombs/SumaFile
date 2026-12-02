@@ -115,7 +115,10 @@ internal static class TransferOptionsDialog
                     "Size and modification time",
                     "Size only",
                     "Checksum",
-                    "Always copy",
+                    // The stored value is "ignore_times". It compares the two files in full, as Checksum
+                    // does, and does not verify each new copy. Its earlier name said that it always copies,
+                    // which it never did.
+                    "Contents, read in full",
                 },
                 SelectedIndex = Math.Max(0, Array.IndexOf(checkModes, policy.CheckMode)),
             };
@@ -173,28 +176,46 @@ internal static class TransferOptionsDialog
                 Text = "Automatic adjusts to measured speed, Conservative copies up to 4 files at once, Maximum copies more, and Custom uses your own limit.",
             };
 
+            // What changes how a transfer behaves.
             var advanced = new StackPanel { Spacing = 12 };
             advanced.Children.Add(maxConcurrency);
-            advanced.Children.Add(checkers);
-            advanced.Children.Add(maxBacklog);
             advanced.Children.Add(orderBy);
-            advanced.Children.Add(bufferSize);
-            advanced.Children.Add(memory);
-            advanced.Children.Add(multiThreadCutoff);
-            advanced.Children.Add(multiThreadStreams);
             advanced.Children.Add(compareBy);
             advanced.Children.Add(inplace);
             advanced.Children.Add(inplaceNote);
             advanced.Children.Add(preallocate);
             advanced.Children.Add(flushOnClose);
             advanced.Children.Add(lowLevelRetries);
-            advanced.Children.Add(highLevelRetries);
-            advanced.Children.Add(retryWait);
             advanced.Children.Add(new TextBlock
             {
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 12,
                 Text = "Only files that fail are retried, each time waiting a little longer.",
+            });
+
+            // The numbers that only tune the engine: one level further down, and closed.
+            var tuning = new StackPanel { Spacing = 12 };
+            tuning.Children.Add(new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Text = "These rarely need changing. The automatic modes work within them.",
+            });
+            tuning.Children.Add(checkers);
+            tuning.Children.Add(maxBacklog);
+            tuning.Children.Add(bufferSize);
+            tuning.Children.Add(memory);
+            tuning.Children.Add(multiThreadCutoff);
+            tuning.Children.Add(multiThreadStreams);
+            tuning.Children.Add(highLevelRetries);
+            tuning.Children.Add(retryWait);
+            advanced.Children.Add(new Expander
+            {
+                Header = "Engine tuning",
+                IsExpanded = false,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Content = tuning,
             });
 
             var content = new StackPanel { Spacing = 12, MinWidth = 420, MaxWidth = 520, Padding = new Thickness(0, 0, 12, 0) };

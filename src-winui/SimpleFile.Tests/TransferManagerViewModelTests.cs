@@ -55,12 +55,22 @@ public class TransferManagerViewModelTests
         hold.SetResult(TransferOperationStatus.Cancelled);
     }
 
+    /// <summary>
+    /// Four tasks at most, and two on drives the queue knows nothing about, which is every task of a queue
+    /// that has nobody to ask: such a queue runs two at a time, as it always did.
+    /// </summary>
     [Fact]
-    public void DefaultMaxConcurrentTransfers_IsTwo()
+    public void DefaultMaxConcurrentTransfers_IsFourAndTwoShareAnUnknownDrive()
     {
         var manager = new TransferManagerViewModel();
+        var hold = new TaskCompletionSource<TransferOperationStatus>();
 
-        Assert.Equal(2, manager.MaxConcurrentTransfers);
+        Assert.Equal(4, manager.MaxConcurrentTransfers);
+        var tasks = Enumerable.Range(0, 3)
+            .Select(index => manager.Enqueue([$@"C:\src\{index}.txt"], $@"{"DEF"[index]}:\out", move: false, (_, _) => hold.Task))
+            .ToArray();
+        Assert.Equal(2, tasks.Count(task => task.Status == TransferOperationStatus.Running));
+        hold.SetResult(TransferOperationStatus.Cancelled);
     }
 
     [Fact]

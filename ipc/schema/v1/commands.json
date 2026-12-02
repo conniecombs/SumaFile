@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 90,
+  "domainMethodCount": 91,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -158,6 +158,11 @@
       "params": { "operationId": "string" },
       "result": "bool",
       "notes": "Pauses the running copy or move with this ID: it starts no further file, and each file in flight stops before its next buffer, open as it is. The task then reports `operation-progress` with the status `paused`. Answers false when no transfer with this ID runs (its pass has not begun, or has ended), which is not an error. `cancel_operation` ends a paused task."
+    },
+    "transfer_drives": {
+      "params": { "sources": "string[]", "destination": "string" },
+      "result": "TransferDrive[]",
+      "notes": "The drives a transfer of `sources` into `destination` touches, each once: `id` tells a drive from every other (two paths on one volume have the same), `kind` is `ssd`, `hdd`, `removable`, `optical`, `network` or `unknown`, and `name` is the drive as the user names it. The app's queue starts tasks by these: one task at a time on a hard disk, a removable drive or an optical disc, two on any other drive. The answer is made from what Windows knows of the drives, not from their contents. The app waits five seconds for it at most, and then counts the task on a drive of unknown kind."
     },
     "resume_operation": {
       "params": { "operationId": "string" },

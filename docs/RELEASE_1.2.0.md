@@ -106,6 +106,11 @@ of changes is in the [changelog](CHANGELOG.md).
 - **Pause and Resume.** A running copy or move can be paused from its row in
   the Transfers window and resumed from where it stopped. A paused task lets
   the next task in the queue start.
+- **A queue for each drive.** A hard disk, a USB stick and an optical disc
+  take one transfer at a time, an SSD or a share two, and four run at most.
+- **Conflict rules.** A conflict can be answered with "Replace if the copied
+  file is newer" or "Replace if the files are different", for one file or for
+  all that remain.
 - **Continue after a crash.** The message that an interrupted transfer was
   cleaned up has a Continue button, which copies or moves what was left.
 - **A drive that drops out.** A transfer waits for a USB drive that was
@@ -322,6 +327,16 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     the drive match their sources. Repeat, and plug in a different drive
     under the same letter: the task stops and says that the drive was
     replaced, and nothing is written to the other drive.
+21. Copy a folder into a folder that holds an older copy of it in which you
+    changed one file and deleted another. Answer the first conflict with
+    **Replace if the copied file is newer** and "Do this for all remaining
+    conflicts". The deleted file is copied, the file you changed is kept, and
+    nothing else is asked. Repeat with **Replace if the files are
+    different**: the file you changed is replaced.
+22. Start two large copies onto the same hard disk or USB stick. The second
+    row says Queued and "Waiting for another transfer on E:\ to finish", and
+    starts when the first ends. Start a third copy between two SSDs meanwhile:
+    it runs at once.
 17. Copy a folder to a drive with less free space than the folder needs. A
     dialog titled "Before copying" names the drive and both figures; Cancel
     copies nothing. Copy a file larger than 4 GB to a FAT32 stick: the dialog

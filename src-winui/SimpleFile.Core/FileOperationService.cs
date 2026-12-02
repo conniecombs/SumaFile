@@ -471,6 +471,10 @@ public sealed class FileOperationService : ISettingsBackend
     public Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default) =>
         _ipc.ResumeOperationAsync(operationId, ct);
 
+    /// <summary>The drives a transfer touches, for the queue of the Transfers window.</summary>
+    public Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default) =>
+        _ipc.TransferDrivesAsync(sources, destination, ct);
+
     public async Task<SearchResult[]> SearchAsync(
         SearchOptions options,
         Action<SearchResult[]>? onBatch = null,

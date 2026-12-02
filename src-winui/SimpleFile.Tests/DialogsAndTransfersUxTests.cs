@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using SimpleFile.Core;
 using Xunit;
 using static SimpleFile.Tests.UiAuditSprint3Tests;
 
@@ -32,7 +33,8 @@ public class DialogsAndTransfersUxTests
         var transfer = Read("MainWindow.Transfer.cs");
         Assert.DoesNotContain("ContentDialogResult.Primary => \"replace\"", transfer);
         Assert.DoesNotContain("ContentDialogResult.Secondary => \"skip\"", transfer);
-        Assert.Contains("ConflictResolution.Replace => \"replace\"", transfer);
+        Assert.Contains("ConflictResolution.Replace => TransferConflictActions.Replace", transfer);
+        Assert.Equal("replace", TransferConflictActions.Replace);
 
         var each = Slice(transfer, "private async Task<string?> PromptEachConflictAsync(", "private static bool TryGetPreDecidedAction(");
         Assert.Contains("reuse: dialog", each);
@@ -112,6 +114,58 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("next = next with { RecycleReplaced = recycleReplaced.IsChecked != false }", options);
         // It says where it does not apply, so that a file gone for good is no surprise.
         Assert.Contains("A drive without a Recycle Bin", options);
+    }
+
+    /// <summary>
+    /// Advanced holds what changes how a transfer behaves. The numbers that only tune the engine are one level
+    /// further down, in a section that is closed when the dialog opens, and still saved like any other setting.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_KeepTheEngineTuningNumbersInAClosedSectionOfAdvanced()
+    {
+        var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
+        var section = Slice(options, "var tuning = new StackPanel", "var content = new StackPanel");
+        foreach (var number in new[] { "checkers", "maxBacklog", "bufferSize", "memory", "multiThreadCutoff", "multiThreadStreams", "highLevelRetries", "retryWait" })
+        {
+            Assert.Contains($"tuning.Children.Add({number});", section);
+            Assert.DoesNotContain($"advanced.Children.Add({number});", options);
+        }
+
+        foreach (var behaviour in new[] { "maxConcurrency", "orderBy", "compareBy", "inplace", "preallocate", "flushOnClose", "lowLevelRetries" })
+        {
+            Assert.Contains($"advanced.Children.Add({behaviour});", options);
+        }
+
+        Assert.Contains("Header = \"Engine tuning\"", section);
+        Assert.Matches(new Regex("Header = \"Engine tuning\",\\s+IsExpanded = false,"), section);
+        Assert.Contains("Content = tuning,", section);
+        // The section is the last thing in Advanced, below everything a user is more likely to want.
+        Assert.True(
+            options.LastIndexOf("advanced.Children.Add(", StringComparison.Ordinal)
+            == options.IndexOf("advanced.Children.Add(new Expander", StringComparison.Ordinal),
+            "the Engine tuning section closes Advanced");
+        // Moved, not dropped: each number is still written back.
+        foreach (var saved in new[] { "Checkers = scanners", "MaxBacklog = queued", "BufferSizeKib = buffer", "MemoryBudgetMb = budget", "MultiThreadCutoffMib = cutoff", "MultiThreadStreams = streams", "HighLevelRetries = rounds", "RetrySleepMs = waitMs" })
+        {
+            Assert.Contains(saved, options);
+        }
+    }
+
+    /// <summary>
+    /// The fourth way to tell two files apart was called "Always copy", which it never did: it compares the two
+    /// files in full, like Checksum, without verifying each new copy. It says so now; what is stored is unchanged.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_NameTheFourthCheckModeForWhatItDoes()
+    {
+        var options = Read("TransferOptionsDialog.cs");
+        Assert.DoesNotContain("\"Always copy\"", options);
+        Assert.Contains("\"Contents, read in full\"", options);
+        Assert.Contains("\"ignore_times\"", options);
+        var picker = Slice(options, "var compareBy = new ComboBox", "};");
+        Assert.True(
+            picker.IndexOf("\"Checksum\"", StringComparison.Ordinal) < picker.IndexOf("\"Contents, read in full\"", StringComparison.Ordinal),
+            "the order of the choices is the order of the stored values");
     }
 
     [Fact]

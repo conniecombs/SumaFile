@@ -80,9 +80,6 @@ on-demand column values have shipped. What remains:
   The 1.2.0 notes quote one figure, the move clean-up of 8,000 folders with
   80,000 skipped files going from 43 seconds to 0.1. It came from a single
   run and the benchmark has no case for it; add one.
-- "Always copy" does not always copy: in a second pass it compares content
-  like Checksum, and in a first pass no check mode skips anything. Rename the
-  choice or change what it does.
 - Why the partial files of the copies that failed before 1.1.4 were not
   removed by the clean-up that follows a failed file was not established.
 - A destination that refuses every attribute change, even the removal of
@@ -156,6 +153,12 @@ on-demand column values have shipped. What remains:
 - Recovery at start runs once for as long as the file service runs. A task
   that ends later and leaves something it could not remove is cleaned up at
   the next start of SumaFile, or by the next transfer into its folder.
+- The queue takes a volume for a drive: two partitions of one hard disk each
+  get a task, and a hard disk behind a USB bridge that does not answer the
+  seek-penalty question counts as unknown and gets two. Asking for the
+  physical disk behind a volume would close both. Whether one task at a time
+  is right for every removable drive (a fast external SSD is one too) wants
+  numbers from `scripts/measure-transfers.ps1`.
 - A transfer that is continued after a crash copies the file it was at again
   from its first byte, asks again about every conflict, and is offered at one
   start only. A selection of more than 200 items is not kept and cannot be

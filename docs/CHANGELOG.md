@@ -317,6 +317,24 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   never waits. Cancel works on a paused task. The pause is left out of the
   speed, the time remaining and what the automatic modes measure. A pause
   does not survive closing SumaFile.
+- **A queue for each drive.** Tasks are started by the drives they touch,
+  not two at a time whatever they are. A hard disk, a USB stick or memory
+  card and an optical disc take one task at a time, so that two copies onto
+  one hard disk no longer slow each other down; an SSD or a network share
+  takes two; four tasks run at most. A waiting task says which drive it waits
+  for, and a task on other drives starts ahead of it.
+- **Fewer transfer settings at once.** In the transfer options, Advanced
+  keeps what changes how a transfer behaves. The eight numbers that only tune
+  the engine (scanners, queue length, buffer size and budget, the two
+  multi-stream settings, retry rounds and wait) are in a closed section,
+  **Engine tuning**, at its end. The choice "Always copy" under "Decide a
+  file is already up to date by" is now called **Contents, read in full**,
+  which is what it does; saved settings are unchanged.
+- **Conflicts can be answered with a rule.** The conflict prompt has two more
+  choices: **Replace if the copied file is newer** and **Replace if the files
+  are different**. With "Do this for all remaining conflicts" they settle a
+  whole merge without another question: each existing file is replaced or
+  kept by the rule. Times within two seconds count as the same.
 - **An interrupted transfer can be continued.** After a crash, a kill or a
   power cut, the message at the next start has a **Continue** button. It
   starts the transfer again for what is left: files that already arrived are

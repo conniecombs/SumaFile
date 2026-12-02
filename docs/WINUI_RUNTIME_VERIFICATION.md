@@ -204,6 +204,11 @@ run folder by hand.
   button and ends the transfer, and "Continue anyway" goes on. A full drive
   and a FAT32 drive themselves are not in the smoke; the file service's
   tests cover what the engine does on them.
+- The conflict prompt offers five choices, with Skip selected. The fourth,
+  "Replace if the copied file is newer", is chosen and confirmed, and the
+  rule is then sent through the real file service for two files: the one
+  whose existing copy is older is replaced, the one whose existing copy is
+  newer is kept (part of the `conflict-comparison-dialog` scenario).
 - Two folders that both hold `cover.txt` are unpacked through the window's own
   question and the real file service (the `unpack-folders` scenario): the
   question opens with three answers, the first selected, each with its name

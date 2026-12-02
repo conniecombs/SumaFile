@@ -160,6 +160,9 @@ pub(crate) fn resolve_destination(
     planned_destinations: &HashSet<String>,
 ) -> Result<Option<(PathBuf, ConflictAction)>, String> {
     let action = ConflictAction::parse(conflict_action);
+    // A rule ("replace if newer") is planned as Replace is: folders merge,
+    // and a file keeps the rule, which it settles when it is copied.
+    let planned = action.for_folders();
     let file_name = source_path
         .file_name()
         .ok_or_else(|| "Cannot get file name".to_string())?;
@@ -176,7 +179,7 @@ pub(crate) fn resolve_destination(
         .is_some_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink());
 
     if planned_conflict {
-        return match action {
+        return match planned {
             ConflictAction::KeepBoth => Ok(Some((
                 unique_destination_path(dest_dir, file_name, planned_destinations)?,
                 action,
@@ -192,7 +195,7 @@ pub(crate) fn resolve_destination(
     if source_is_dir
         && existing_is_dir
         && !matches!(
-            action,
+            planned,
             ConflictAction::KeepBoth | ConflictAction::CreateOnly
         )
     {
@@ -200,7 +203,7 @@ pub(crate) fn resolve_destination(
         return Ok(Some((final_dest, action)));
     }
     if source_is_dir != existing_is_dir
-        && matches!(action, ConflictAction::Replace | ConflictAction::Error)
+        && matches!(planned, ConflictAction::Replace | ConflictAction::Error)
     {
         return Err(format!(
             "CONFLICT: destination exists with a different type: {}",
@@ -208,9 +211,11 @@ pub(crate) fn resolve_destination(
         ));
     }
 
-    match action {
+    match planned {
         ConflictAction::Skip => Ok(None),
-        ConflictAction::Replace => {
+        ConflictAction::Replace
+        | ConflictAction::ReplaceOlder
+        | ConflictAction::ReplaceDifferent => {
             if paths_refer_to_same_entry(source_path, &final_dest) {
                 return Ok(None);
             }

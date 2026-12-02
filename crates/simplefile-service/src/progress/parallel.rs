@@ -10,7 +10,7 @@ use super::adaptive::Session;
 use super::execute::{copy_file_with_progress_versioned, copy_symlink_with_progress, FileOutcome};
 use super::reporting::{CopyContext, ProgressContext, RetryCounts};
 use super::resources::Permit;
-use super::tuning::OrderBy;
+use super::tuning::{CheckMode, OrderBy};
 use crate::transfer_reliability::{Failure, FailureKind};
 use crate::transfer_staging::{SourceVersion, TreeCopyManifest};
 use serde::Serialize;
@@ -42,7 +42,19 @@ pub(crate) enum ConflictAction {
     Skip,
     Replace,
     KeepBoth,
+    /// A rule: replace the file that is there when the incoming one is
+    /// newer, and leave it otherwise. Settled file by file; see
+    /// [`Self::for_file`].
+    ReplaceOlder,
+    /// A rule: leave the file that is there when the two count as the same,
+    /// and replace it otherwise.
+    ReplaceDifferent,
 }
+
+/// Two modification times this close are the same time: FAT keeps a file's
+/// time in steps of two seconds, so the copy of a file on a stick can be up
+/// to two seconds older or newer than the file itself.
+const SAME_TIME_WITHIN: Duration = Duration::from_secs(2);
 
 impl ConflictAction {
     pub(crate) fn parse(action: &str) -> Self {
@@ -51,7 +63,77 @@ impl ConflictAction {
             "create-only" => Self::CreateOnly,
             "replace" => Self::Replace,
             "rename" | "keep-both" | "keep_both" => Self::KeepBoth,
+            "replace-older" | "replace_older" => Self::ReplaceOlder,
+            "replace-different" | "replace_different" => Self::ReplaceDifferent,
             _ => Self::Error,
+        }
+    }
+
+    /// Whether a file that is there can be replaced under this action: such
+    /// a file is not brought back by Undo.
+    pub(crate) fn may_replace(self) -> bool {
+        matches!(
+            self,
+            Self::Replace | Self::ReplaceOlder | Self::ReplaceDifferent
+        )
+    }
+
+    /// What the action is for a folder, and where a transfer is planned: a
+    /// rule merges folders and passes itself on to their files, as Replace
+    /// does.
+    pub(crate) fn for_folders(self) -> Self {
+        if self.may_replace() {
+            Self::Replace
+        } else {
+            self
+        }
+    }
+
+    /// What the action comes to for one file: a rule is Replace or Skip,
+    /// by what is at `destination` now, and any other action is itself.
+    ///
+    /// With nothing at the destination a rule is Replace, which then copies
+    /// as it would anyway. So it is when one of the two cannot be looked at
+    /// or the destination is no file: Replace reports that itself, and
+    /// replaces no folder.
+    pub(crate) fn for_file(self, source: &Path, destination: &Path, check: CheckMode) -> Self {
+        match self {
+            Self::ReplaceOlder => {
+                let modified = |path: &Path| {
+                    sumafile_transfer::ops::record(sumafile_transfer::ops::Op::Stat, path);
+                    fs::symlink_metadata(path)
+                        .ok()
+                        .filter(|meta| !meta.is_dir())
+                        .and_then(|meta| meta.modified().ok())
+                };
+                match (modified(source), modified(destination)) {
+                    (Some(incoming), Some(existing)) => {
+                        let newer = incoming
+                            .duration_since(existing)
+                            .is_ok_and(|by| by > SAME_TIME_WITHIN);
+                        if newer {
+                            Self::Replace
+                        } else {
+                            Self::Skip
+                        }
+                    }
+                    _ => Self::Replace,
+                }
+            }
+            Self::ReplaceDifferent => {
+                if !path_exists_no_follow(destination) {
+                    return Self::Replace;
+                }
+                match crate::transfer_staging::existing_file_matches_source_with_mode(
+                    source,
+                    destination,
+                    check,
+                ) {
+                    Ok(true) => Self::Skip,
+                    _ => Self::Replace,
+                }
+            }
+            other => other,
         }
     }
 }
@@ -573,7 +655,7 @@ pub(crate) fn copy_selection(
         let mut completed =
             |task: &FileTask, _: &SourceVersion, reused: bool| -> Result<(), String> {
                 if let Some(index) = task.merge_root {
-                    if !reused && task.conflict != ConflictAction::Replace {
+                    if !reused && !task.conflict.may_replace() {
                         let relative = task
                             .destination
                             .strip_prefix(&roots_ref[index].destination)
@@ -764,6 +846,11 @@ fn copy_task(
     // selected check mode) was transferred by the attempt that reported the
     // failure: it is done, apart from a move's source that is still to delete.
     // Because of that delete, a move compares the bytes whatever the mode.
+    // A rule is settled for this file first: from here on it is Replace or
+    // Skip, by what is at the destination now.
+    let conflict =
+        task.conflict
+            .for_file(&task.source, &task.destination, context.policy.check_mode);
     let already_copied = task.retry
         && task.conflict == ConflictAction::Error
         && !task.symlink
@@ -777,7 +864,7 @@ fn copy_task(
         .unwrap_or(false);
     if task.delete_source && !already_copied {
         if let Some(renamed) =
-            super::execute::move_by_rename(&task.source, &task.destination, task.conflict, context)
+            super::execute::move_by_rename(&task.source, &task.destination, conflict, context)
         {
             let outcome = renamed?;
             if let FileOutcome::Copied { .. } = &outcome {
@@ -802,20 +889,14 @@ fn copy_task(
             destination: task.destination.clone(),
         }
     } else if task.symlink {
-        copy_symlink_with_progress(
-            &task.source,
-            &task.destination,
-            context,
-            *copied,
-            task.conflict,
-        )?
+        copy_symlink_with_progress(&task.source, &task.destination, context, *copied, conflict)?
     } else {
         copy_file_with_progress_versioned(
             &task.source,
             &task.destination,
             context,
             copied,
-            task.conflict,
+            conflict,
             task.in_new_folder,
         )?
     };

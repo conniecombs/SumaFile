@@ -159,7 +159,45 @@ public sealed partial class MainWindow
         pictureConflict.SetComparisons(comparisons);
         await Task.Delay(300);
         SmokeAssert(pictureConflict.ShownThumbnails == 0, "A text file's conflict cards show a thumbnail");
-        results.Add(new { scenario = "conflict-comparison-dialog", passed = true });
+
+        // The two rules: the fourth and fifth choice of the prompt, and settled by the file service file by file.
+        var ruleConflict = new ConflictDialog { XamlRoot = RootGrid.XamlRoot };
+        ruleConflict.SetConflict(new(false, 1, existingFolder, null, ["report.txt"]));
+        ruleConflict.SetComparisons(comparisons);
+        var ruleTask = ruleConflict.ShowAsync().AsTask();
+        try
+        {
+            await SmokeWaitAsync(() => ruleConflict.IsLoaded || ruleTask.IsCompleted, "the conflict dialog to open for a rule");
+            if (ruleTask.IsFaulted) await ruleTask;
+            var ruleChoices = SmokeDescendants<RadioButtons>(ruleConflict).Single(group => group.Name == "ChoiceButtons");
+            var rules = ruleChoices.Items.OfType<RadioButton>().Select(item => item.Name).ToArray();
+            SmokeAssert(ruleChoices.Items.Count == 5 && rules.SequenceEqual(["ReplaceChoice", "ReplaceIfNewerChoice", "ReplaceIfDifferentChoice"]),
+                "The conflict prompt does not offer its five choices: " + string.Join(", ", rules));
+            var shown = SmokeDescendants<TextBlock>(ruleConflict).Select(text => text.Text).ToArray();
+            SmokeAssert(shown.Contains("Replace if the copied file is newer") && shown.Contains("Replace if the files are different"),
+                "The two rules are not named in the conflict prompt");
+            SmokeAssert(ruleChoices.SelectedIndex == 1, "Skip is no longer the default conflict choice");
+            ruleChoices.SelectedIndex = 3;
+            SmokeInvoke(SmokeDescendants<Button>(ruleConflict).Single(button => button.Name == "PrimaryButton"));
+        }
+        finally { ruleConflict.Hide(); }
+        await ruleTask;
+        SmokeAssert(ruleConflict.Result == ConflictResolution.ReplaceIfNewer, $"The fourth choice gave {ruleConflict.Result}");
+        // One incoming file is newer than the one that is there, the other older.
+        var newerIncoming = Path.Combine(incomingFolder, "newer.txt");
+        var olderIncoming = Path.Combine(incomingFolder, "older.txt");
+        await File.WriteAllTextAsync(newerIncoming, "incoming");
+        await File.WriteAllTextAsync(olderIncoming, "incoming");
+        await File.WriteAllTextAsync(Path.Combine(existingFolder, "newer.txt"), "existing");
+        await File.WriteAllTextAsync(Path.Combine(existingFolder, "older.txt"), "existing");
+        File.SetLastWriteTimeUtc(Path.Combine(existingFolder, "newer.txt"), DateTime.UtcNow.AddHours(-1));
+        File.SetLastWriteTimeUtc(olderIncoming, DateTime.UtcNow.AddDays(-1));
+        await workspace.FileOps!.CopyAsync([newerIncoming, olderIncoming], existingFolder, TransferConflictActions.ReplaceOlder);
+        SmokeAssert(await File.ReadAllTextAsync(Path.Combine(existingFolder, "newer.txt")) == "incoming",
+            "\"Replace if newer\" kept a file that was older than the incoming one");
+        SmokeAssert(await File.ReadAllTextAsync(Path.Combine(existingFolder, "older.txt")) == "existing",
+            "\"Replace if newer\" replaced a file that was newer than the incoming one");
+        results.Add(new { scenario = "conflict-comparison-dialog", rules = true, passed = true });
 
         var longName = "quarterly-financial-review-with-a-long-filename-that-must-wrap-and-keep-its-extension-visible.txt";
         var longPath = Path.Combine(incomingFolder, longName);

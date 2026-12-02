@@ -241,6 +241,32 @@ pub(crate) mod test_faults {
         })
     }
 
+    type BeforeNaming = Box<dyn Fn(&Path) + Send>;
+    static BEFORE_NAMING: Mutex<Vec<(PathBuf, BeforeNaming)>> = Mutex::new(Vec::new());
+
+    /// What another program does in the moment before a file copied into
+    /// `root` gets its name: `then` is run once, on the thread that copies
+    /// the file, with the name the file is about to get.
+    pub(crate) fn before_naming_under(root: &Path, then: impl Fn(&Path) + Send + 'static) {
+        BEFORE_NAMING
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), Box::new(then)));
+    }
+
+    pub(super) fn about_to_name(destination: &Path) {
+        let planted = {
+            let mut hooks = BEFORE_NAMING.lock().unwrap();
+            let found = hooks
+                .iter()
+                .position(|(root, _)| destination.starts_with(root));
+            found.map(|index| hooks.remove(index))
+        };
+        if let Some((_, then)) = planted {
+            then(destination);
+        }
+    }
+
     static FULL: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
 
     /// The destination under `root` has room for `files` more files: the
@@ -1364,7 +1390,10 @@ fn resolve_file_conflict(
             Ok(Some((dst.to_path_buf(), true)))
         }
         ConflictAction::Error | ConflictAction::CreateOnly => Ok(Some((dst.to_path_buf(), false))),
-        ConflictAction::Skip => {
+        // A rule is settled into Replace or Skip before a file comes here
+        // (`ConflictAction::for_file`). One that was not is never taken for
+        // Replace: it leaves what is there.
+        ConflictAction::Skip | ConflictAction::ReplaceOlder | ConflictAction::ReplaceDifferent => {
             if path_exists_no_follow(dst) {
                 Ok(None)
             } else {
@@ -1713,6 +1742,8 @@ fn copy_file_once(
             }
             let mut not_durable = None;
             if !use_inplace {
+                #[cfg(test)]
+                test_faults::about_to_name(dst);
                 let renamed = match promote_leased_with_policy(
                     &staged_path,
                     dst,

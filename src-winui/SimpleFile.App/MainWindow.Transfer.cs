@@ -469,7 +469,7 @@ public sealed partial class MainWindow
                 progressAccumulator.BeginPass(operationId);
                 StartTransferProgress(operation, operationId);
             }
-            var canRegisterUndo = !string.Equals(action, "replace", StringComparison.OrdinalIgnoreCase);
+            var canRegisterUndo = !TransferConflictActions.MayReplace(action);
             // Everything committed across the first pass and any retry passes is undone as one
             // entry, and skipped conflicts are counted so the receipt is honest.
             var committedAll = new List<TransferResult>();
@@ -633,7 +633,7 @@ public sealed partial class MainWindow
                         progressAccumulator.CompletePass([], TransferProgressAccumulator.MeasureSourceItem);
                         sources = remaining;
                         action = retryAction;
-                        canRegisterUndo &= !string.Equals(action, "replace", StringComparison.OrdinalIgnoreCase);
+                        canRegisterUndo &= !TransferConflictActions.MayReplace(action);
                         continue;
                     }
 
@@ -686,7 +686,7 @@ public sealed partial class MainWindow
                     retryItems = TransferRetryPlan.WithPending(items, pending, destination, retryItems);
                     // The service marks replaced files ineligible. Other additions in this merge
                     // remain undoable, including files copied before the conflict was reported.
-                    replacedOnRetry |= items.Any(item => item.Action == "replace");
+                    replacedOnRetry |= items.Any(item => TransferConflictActions.MayReplace(item.Action));
                 }
                 catch (IpcException exception) when (FileOperationService.IsConflict(exception) && !cancellationToken.IsCancellationRequested)
                 {
@@ -704,7 +704,7 @@ public sealed partial class MainWindow
 
                     progressAccumulator.CompletePass([], TransferProgressAccumulator.MeasureSourceItem);
                     action = retryAction;
-                    canRegisterUndo &= !string.Equals(action, "replace", StringComparison.OrdinalIgnoreCase);
+                    canRegisterUndo &= !TransferConflictActions.MayReplace(action);
                 }
             }
 
@@ -936,11 +936,11 @@ public sealed partial class MainWindow
                 && !replaced.Contains(failure.Destination);
             string? chosen;
             // A per-name answer given up front wins over a later "do this for all" choice.
-            if (TryGetPreDecidedAction(preDecided, destination, failure, out var decided) && (allowReplace || decided != "replace"))
+            if (TryGetPreDecidedAction(preDecided, destination, failure, out var decided) && (allowReplace || !TransferConflictActions.MayReplace(decided)))
             {
                 chosen = decided;
             }
-            else if (session.TryGetSticky(out var sticky) && (allowReplace || sticky != "replace"))
+            else if (session.TryGetSticky(out var sticky) && (allowReplace || !TransferConflictActions.MayReplace(sticky)))
             {
                 chosen = sticky;
             }
@@ -969,7 +969,7 @@ public sealed partial class MainWindow
             {
                 continue;
             }
-            if (string.Equals(chosen, "replace", StringComparison.OrdinalIgnoreCase))
+            if (TransferConflictActions.MayReplace(chosen))
             {
                 replaced.Add(failure.Destination);
             }
@@ -1195,7 +1195,7 @@ public sealed partial class MainWindow
         bool allowReplace = true,
         string? incomingConflictPath = null)
     {
-        if (session.TryGetSticky(out var sticky) && (allowReplace || sticky != "replace"))
+        if (session.TryGetSticky(out var sticky) && (allowReplace || !TransferConflictActions.MayReplace(sticky)))
         {
             return sticky;
         }
@@ -1226,9 +1226,11 @@ public sealed partial class MainWindow
             // The dialog's own Result is the radio choice made with Continue; Stop / Escape is Cancel.
             string? action = dialog.Result switch
             {
-                ConflictResolution.Replace => "replace",
-                ConflictResolution.Skip => "skip",
-                ConflictResolution.KeepBoth => "keep-both",
+                ConflictResolution.Replace => TransferConflictActions.Replace,
+                ConflictResolution.Skip => TransferConflictActions.Skip,
+                ConflictResolution.KeepBoth => TransferConflictActions.KeepBoth,
+                ConflictResolution.ReplaceIfNewer => TransferConflictActions.ReplaceOlder,
+                ConflictResolution.ReplaceIfDifferent => TransferConflictActions.ReplaceDifferent,
                 _ => null,
             };
             if (action is null)

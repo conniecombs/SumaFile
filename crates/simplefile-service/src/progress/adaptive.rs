@@ -256,6 +256,83 @@ impl<'a> Session<'a> {
     }
 }
 
+/// One drive a transfer touches, as the app's queue is told
+/// (`transfer_drives`): the queue starts tasks by these.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TransferDrive {
+    /// What tells the drive from every other. Two paths on one volume have
+    /// the same, and so have a mapped letter and the path of its share.
+    pub id: String,
+    /// "ssd", "hdd", "removable", "optical", "network" or "unknown".
+    pub kind: &'static str,
+    /// The drive as the user names it: `E:\`, `\\nas\media`.
+    pub name: String,
+}
+
+/// The drives of `paths`, each once, in the order they are first met.
+pub fn transfer_drives(paths: &[String]) -> Vec<TransferDrive> {
+    let drives = simplefile_core::drives::list_drives_light().unwrap_or_default();
+    transfer_drives_among(paths, &drives)
+}
+
+fn transfer_drives_among(
+    paths: &[String],
+    drives: &[simplefile_core::models::DriveInfo],
+) -> Vec<TransferDrive> {
+    let mut touched: Vec<TransferDrive> = Vec::new();
+    for path in paths {
+        let id = drive_id(&endpoint(path, drives));
+        if id.is_empty() || touched.iter().any(|drive| drive.id == id) {
+            continue;
+        }
+        let name = super::drives::root_of(Path::new(path)).map_or_else(
+            || volume_root(path),
+            |root| {
+                let root = root.to_string_lossy().into_owned();
+                // A share is named without the separator that ends its root.
+                match root.strip_prefix(r"\\") {
+                    Some(_) => root.trim_end_matches('\\').to_string(),
+                    None => root,
+                }
+            },
+        );
+        touched.push(TransferDrive {
+            id,
+            kind: kind_word(drive_kind(path, drives)),
+            name,
+        });
+    }
+    touched
+}
+
+/// What the queue tells a drive by. A share is told by its server and its
+/// name, however the path that reached it was written: `\\NAS\Media\Deep\`,
+/// which a letter can be mapped to, is the drive of `\\nas\media\b`.
+fn drive_id(endpoint: &str) -> String {
+    let endpoint = endpoint.to_lowercase();
+    if !endpoint.starts_with(r"\\") {
+        return endpoint.trim_matches('\\').to_string();
+    }
+    endpoint
+        .split('\\')
+        .filter(|part| !part.is_empty())
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("\\")
+}
+
+/// A drive's kind in the words the app's queue reads.
+fn kind_word(kind: DriveKind) -> &'static str {
+    match kind {
+        DriveKind::SolidState => "ssd",
+        DriveKind::Rotational => "hdd",
+        DriveKind::Removable => "removable",
+        DriveKind::Optical => "optical",
+        DriveKind::Network => "network",
+        DriveKind::Unknown => "unknown",
+    }
+}
+
 /// `\\server\share\...` in lower case for UNC paths, the path otherwise.
 fn normalized_volume_path(path: &str) -> String {
     let normalized = path
@@ -429,6 +506,7 @@ fn volume_serial(_: &Path) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use simplefile_core::models::DriveInfo;
     use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -451,6 +529,100 @@ mod tests {
             retrying_files: retries,
             files: 0,
         }
+    }
+
+    fn drive(path: &str, kind: &str, name: &str, remote: Option<&str>) -> DriveInfo {
+        DriveInfo {
+            name: name.into(),
+            path: path.into(),
+            drive_type: kind.into(),
+            file_system: None,
+            total_space: 0,
+            free_space: 0,
+            remote_path: remote.map(str::to_string),
+            drive_status: "available".into(),
+            status_detail: None,
+        }
+    }
+
+    /// The app's queue starts tasks by the drives they touch: each drive of
+    /// a transfer is named once, with what tells it from the others and
+    /// with its kind.
+    #[test]
+    fn the_drives_a_transfer_touches_are_each_named_once() {
+        let drives = [
+            drive(r"E:\", "Removable", "STICK", None),
+            drive(r"F:\", "CD-ROM", "", None),
+            drive(r"Z:\", "Network", "media", Some(r"\\nas\media")),
+        ];
+        let paths: Vec<String> = [
+            r"E:\Photos\2025",
+            r"e:\Photos\2024\a.jpg",
+            r"\\?\E:\Music",
+            r"F:\disc",
+            r"Z:\Films",
+            r"\\NAS\media\Series",
+            r"\\other\share\x",
+        ]
+        .iter()
+        .map(|path| path.to_string())
+        .collect();
+
+        let touched = transfer_drives_among(&paths, &drives);
+
+        let told: Vec<(&str, &str)> = touched
+            .iter()
+            .map(|drive| (drive.name.as_str(), drive.kind))
+            .collect();
+        assert_eq!(
+            told,
+            vec![
+                (r"E:\", "removable"),
+                (r"F:\", "optical"),
+                // A mapped letter and the path of its share are one drive,
+                // named as the task that came first named it.
+                (r"Z:\", "network"),
+                (r"\\other\share", "network"),
+            ]
+        );
+        let ids: std::collections::HashSet<&str> =
+            touched.iter().map(|drive| drive.id.as_str()).collect();
+        assert_eq!(ids.len(), 4, "each drive has an ID of its own");
+        assert!(ids.iter().all(|id| !id.is_empty()));
+        // The same paths the other way round: the same drives, the same IDs.
+        let reversed: Vec<String> = paths.iter().rev().cloned().collect();
+        let again: std::collections::HashSet<String> = transfer_drives_among(&reversed, &drives)
+            .into_iter()
+            .map(|drive| drive.id)
+            .collect();
+        assert_eq!(again, ids.iter().map(|id| id.to_string()).collect());
+
+        // A letter mapped to a folder inside a share is that share's drive.
+        let mapped_deep = [drive(r"Y:\", "Network", "deep", Some(r"\\NAS\Media\Deep\"))];
+        let both = [r"Y:\a".to_string(), r"\\nas\media\b".to_string()];
+        assert_eq!(transfer_drives_among(&both, &mapped_deep).len(), 1);
+    }
+
+    /// The kinds are the app's words, and a drive nobody can describe is
+    /// "unknown", which the queue gives two tasks.
+    #[test]
+    fn a_drive_kind_is_told_in_the_apps_words() {
+        for (kind, word) in [
+            (DriveKind::SolidState, "ssd"),
+            (DriveKind::Rotational, "hdd"),
+            (DriveKind::Removable, "removable"),
+            (DriveKind::Optical, "optical"),
+            (DriveKind::Network, "network"),
+            (DriveKind::Unknown, "unknown"),
+        ] {
+            assert_eq!(kind_word(kind), word);
+        }
+        // A path on no listed drive is told, as a drive of its own.
+        let nowhere = transfer_drives_among(&[r"Q:\x".to_string()], &[]);
+        assert_eq!(nowhere.len(), 1);
+        assert_eq!(nowhere[0].kind, "unknown");
+        assert_eq!(nowhere[0].name, r"Q:\");
+        assert!(transfer_drives_among(&[String::new()], &[]).is_empty());
     }
 
     #[test]

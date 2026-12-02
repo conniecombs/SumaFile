@@ -971,7 +971,8 @@ public class WinUiSourceShapeTests
         var root = FindRepoRoot();
         var transfer = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.Transfer.cs"));
 
-        Assert.Contains("var canRegisterUndo = !string.Equals(action, \"replace\", StringComparison.OrdinalIgnoreCase);", transfer);
+        // Replace, and the two rules that may replace: none of them is undone.
+        Assert.Contains("var canRegisterUndo = !TransferConflictActions.MayReplace(action);", transfer);
         Assert.Contains("if (!canRegisterUndo || committedAll.Count == 0", transfer);
     }
 
