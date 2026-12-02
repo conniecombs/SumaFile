@@ -76,6 +76,9 @@ test('it says what the drives are, checks the space first, and takes away what i
   assert.match(text, /Get-PhysicalDisk/u, 'hard disk or SSD');
   assert.match(text, /FileSystem/u);
   assert.match(text, /not enough free space/iu);
+  // The space it asks for follows the sizes it was asked to copy.
+  assert.match(text, /\$treesMiB = \[long\]\$LargeMiB \+ \[long\]\$MediumFiles \* 3 \+ 124/u);
+  assert.match(text, /\$needSource = \$treesMiB \* 1MB/u);
   assert.match(text, /finally \{[\s\S]*Remove-Item -LiteralPath \$work[\s\S]*Remove-Item -LiteralPath \$target/u);
   assert.match(text, /Set-Content -LiteralPath \$Report/u, 'the report is a file');
 });

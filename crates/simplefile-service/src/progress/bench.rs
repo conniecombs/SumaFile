@@ -288,7 +288,12 @@ fn cases() -> Vec<Case> {
             name: "medium-files",
             build: |data| {
                 let folder = data.join("tree");
-                write_files(&folder, 300, 3 * MIB, 0);
+                write_files(
+                    &folder,
+                    env_usize("SUMAFILE_BENCH_MEDIUM_FILES", 300),
+                    3 * MIB,
+                    0,
+                );
                 vec![folder]
             },
             operation: "copy",

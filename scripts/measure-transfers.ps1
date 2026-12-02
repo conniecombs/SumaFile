@@ -41,7 +41,9 @@ param(
     [ValidateRange(1, 9)][int]$Runs = 3,
     # Where the report goes.
     [string]$Report = (Join-Path (Get-Location) 'sumafile-transfer-report.md'),
+    # How many small files (4 KiB each) and medium files (3 MiB each) are copied, and the size of the large file.
     [ValidateRange(100, 100000)][int]$SmallFiles = 3000,
+    [ValidateRange(1, 100000)][int]$MediumFiles = 300,
     [ValidateRange(16, 65536)][int]$LargeMiB = 1024
 )
 
@@ -130,7 +132,7 @@ function New-Tree([string]$Name, [string]$Root, [byte[]]$Block) {
             }
         }
         'medium-files' {
-            for ($index = 0; $index -lt 300; $index++) { & $write (Join-Path $tree "file-$index.bin") (3 * 1MB) $index }
+            for ($index = 0; $index -lt $MediumFiles; $index++) { & $write (Join-Path $tree "file-$index.bin") (3 * 1MB) $index }
         }
         'one-large-file' {
             & $write (Join-Path $tree 'large.bin') ([long]$LargeMiB * 1MB) 1
@@ -186,6 +188,7 @@ function Invoke-Benchmark {
     if ($Destination -ne $Source) { $env:SUMAFILE_BENCH_DST_ROOT = $Destination }
     $env:SUMAFILE_BENCH_RUNS = "$Runs"
     $env:SUMAFILE_BENCH_SMALL_FILES = "$SmallFiles"
+    $env:SUMAFILE_BENCH_MEDIUM_FILES = "$MediumFiles"
     $env:SUMAFILE_BENCH_LARGE_MIB = "$LargeMiB"
     try {
         if ($program) {
@@ -213,7 +216,7 @@ function Invoke-Benchmark {
             "'Transfer benchmark kit' workflow and pass it with -Benchmark.")
         return @()
     } finally {
-        foreach ($name in 'SUMAFILE_BENCH_ROOT', 'SUMAFILE_BENCH_DST_ROOT', 'SUMAFILE_BENCH_RUNS', 'SUMAFILE_BENCH_SMALL_FILES', 'SUMAFILE_BENCH_LARGE_MIB') {
+        foreach ($name in 'SUMAFILE_BENCH_ROOT', 'SUMAFILE_BENCH_DST_ROOT', 'SUMAFILE_BENCH_RUNS', 'SUMAFILE_BENCH_SMALL_FILES', 'SUMAFILE_BENCH_MEDIUM_FILES', 'SUMAFILE_BENCH_LARGE_MIB') {
             Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
         }
     }
@@ -223,8 +226,9 @@ $from = Get-DriveFacts $Source
 $to = Get-DriveFacts $Destination
 $sameDrive = $from.Root -eq $to.Root
 # The largest case and a copy of it, the benchmark's own trees, and room to spare.
-$needSource = ([long]$LargeMiB + 1024) * 1MB * $(if ($sameDrive) { 2 } else { 1 }) + 512MB
-$needDestination = ([long]$LargeMiB + 1024) * 1MB + 512MB
+$treesMiB = [long]$LargeMiB + [long]$MediumFiles * 3 + 124
+$needSource = $treesMiB * 1MB * $(if ($sameDrive) { 2 } else { 1 }) + 512MB
+$needDestination = $treesMiB * 1MB + 512MB
 if ($null -ne $from.FreeBytes -and $from.FreeBytes -lt $needSource) {
     throw ("There is not enough free space on {0}: {1:N1} GiB free, {2:N1} GiB needed. Use -LargeMiB for a smaller large file." -f $from.Root, ($from.FreeBytes / 1GB), ($needSource / 1GB))
 }
@@ -282,7 +286,7 @@ $text = @()
 $text += '# SumaFile transfer measurement'
 $text += ''
 $text += "Measured $(Get-Date -Format 'yyyy-MM-dd HH:mm') on $env:COMPUTERNAME ($((Get-CimInstance Win32_OperatingSystem).Caption), $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name))."
-$text += "Each case was copied $Runs times; the median is shown."
+$text += "Each case was copied $(if ($Runs -eq 1) { 'once' } else { "$Runs times" }); the median is shown."
 $text += ''
 $text += '| | Folder | File system | Drive | Attached by | Free |'
 $text += '| --- | --- | --- | --- | --- | --- |'
@@ -296,7 +300,7 @@ foreach ($case in ($results | Select-Object -ExpandProperty Case -Unique)) {
     $text += ''
     $text += "## $case"
     $text += ''
-    $text += "$($rows[0].Files) files, $($rows[0].MiB.ToString('N1')) MiB."
+    $text += "$($rows[0].Files) $(if ($rows[0].Files -eq 1) { 'file' } else { 'files' }), $($rows[0].MiB.ToString('N1')) MiB."
     $text += ''
     $text += '| Copied by | Seconds | Files per second | MiB per second | Every run (s) |'
     $text += '| --- | ---: | ---: | ---: | --- |'

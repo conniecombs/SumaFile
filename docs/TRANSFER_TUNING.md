@@ -1319,7 +1319,7 @@ cargo test -p simplefile-service --release -- --ignored --nocapture transfer_ben
 | `SUMAFILE_BENCH_DST_ROOT` | Where to copy to instead, to measure between two drives or to a share. |
 | `SUMAFILE_BENCH_CASES` | The cases to run, separated by commas. All when not set. |
 | `SUMAFILE_BENCH_RUNS` | Runs of each case with each flush setting; the median is shown. 3 when not set. |
-| `SUMAFILE_BENCH_SMALL_FILES`, `SUMAFILE_BENCH_LARGE_MIB` | The number of small files (3000) and the size of the large one (1024). |
+| `SUMAFILE_BENCH_SMALL_FILES`, `SUMAFILE_BENCH_MEDIUM_FILES`, `SUMAFILE_BENCH_LARGE_MIB` | The number of small files (3000), the number of medium files (300) and the size of the large one (1024). |
 | `SUMAFILE_BENCH_MODE` | `automatic`, the default, or a number: a Custom limit of that many files at once. |
 
 Each case runs with "Flush to disk before finishing each file" on and off. A
@@ -1352,7 +1352,11 @@ copied with `robocopy /J`, which bypasses the Windows cache. Robocopy and
 flush-off line. Everything the script creates is in one folder beside each
 path and is deleted when it ends; each drive needs a few GiB free.
 
-The script works in the Windows PowerShell every PC has. It gets the
+Run it with PowerShell 7 (`pwsh`), which is what it is tested with, on
+Windows, by a test that runs the whole script on stand-ins for robocopy and
+the benchmark. It is written to run in the Windows PowerShell every PC has
+as well, which no test covers. `-Runs`, `-SmallFiles`, `-MediumFiles` and
+`-LargeMiB` change how often and how much is copied. It gets the
 benchmark from `cargo` when it runs inside the repository on a PC with the
 Rust toolchain. A PC without one uses the **Transfer benchmark kit**: start
 that workflow on GitHub (Actions, "Transfer benchmark kit", Run workflow),
