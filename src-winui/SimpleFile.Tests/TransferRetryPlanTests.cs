@@ -102,4 +102,39 @@ public class TransferRetryPlanTests
         var letGo = failed.IndexOf("TransferRetryPlan.StoppedMessage(", StringComparison.Ordinal);
         Assert.Contains("return TransferOperationStatus.Failed;", failed[letGo..]);
     }
+
+    private static TransferFailure Failure(string source, string kind, string error) =>
+        new() { Source = source, Destination = @"E:\Backup\" + PathRules.Basename(source), Kind = kind, Error = error };
+
+    /// <summary>
+    /// A stopped pass reports the conflicts it met beside the failure that stopped it, in the order of the
+    /// selection. What stopped it is the first failure that is no conflict: "the destination already exists"
+    /// is no reason for a task to end.
+    /// </summary>
+    [Fact]
+    public void TheReasonATaskStoppedIsItsFirstFailureThatIsNoConflict()
+    {
+        var conflict = Failure(@"D:\a.jpg", "conflict", "CONFLICT: destination exists");
+        var full = Failure(@"D:\b.jpg", "error", "Write destination: There is not enough space on the disk. (os error 112)");
+        var later = Failure(@"D:\c.jpg", "error", "something else");
+
+        Assert.Same(full, TransferRetryPlan.StopReason([conflict, full, later]));
+        Assert.Same(full, TransferRetryPlan.StopReason([full, conflict]));
+        // With conflicts only there is nothing better to say.
+        Assert.Same(conflict, TransferRetryPlan.StopReason([conflict]));
+    }
+
+    /// <summary>
+    /// The prompt about the failed file also says how many selected items the stopped pass never started: without
+    /// it, one failed file looks like the whole damage, and Skip leaves hundreds of items uncopied.
+    /// </summary>
+    [Theory]
+    [InlineData(0, false, null)]
+    [InlineData(1, false, "1 selected item was not started. Retry goes on with it; Skip leaves it uncopied.")]
+    [InlineData(497, false, "497 selected items were not started. Retry goes on with them; Skip leaves them uncopied.")]
+    [InlineData(2, true, "2 selected items were not started. Retry goes on with them; Skip leaves them unmoved.")]
+    public void ThePromptSaysHowManySelectedItemsWereNotStarted(int pending, bool move, string? line)
+    {
+        Assert.Equal(line, TransferRetryPlan.NotStartedLine(pending, move));
+    }
 }

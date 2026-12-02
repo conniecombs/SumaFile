@@ -376,7 +376,7 @@ public sealed partial class MainWindow : Window
             DispatcherQueue.TryEnqueue(() =>
             {
                 ShowMessage("Transfers", text, severity);
-                OfferToContinue(text, continuations);
+                OfferToContinue("Transfers", text, severity, continuations);
             });
         }
         catch (Exception exception)

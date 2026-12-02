@@ -278,4 +278,64 @@ public class TransferDriveQueueTests
         Assert.Contains("_transfer.DriveResolver = ", window);
         Assert.Contains("TransferDrivesAsync(", window);
     }
+
+    /// <summary>
+    /// A paused task leaves its place in the queue to the next one, but the file service still holds it: the
+    /// service runs eight tasks at most, paused ones included, and a ninth it is handed stands still without a
+    /// word. The queue hands it no ninth, and the row says what it waits for.
+    /// </summary>
+    [Fact]
+    public async Task PausedTasksCountAgainstTheLimitOfTheFileService()
+    {
+        Assert.Equal(8, TransferManagerViewModel.ServiceTaskLimit);
+        var manager = QueueByLetters();
+        var held = Enumerable.Range(0, 10).Select(_ => new Held()).ToArray();
+        // Ten copies, each within an SSD of its own: only the limits hold them back.
+        var copies = held
+            .Select((hold, index) => Copy(manager, hold, $@"{(char)('a' + index)}:\film.mkv", $@"{(char)('a' + index)}:\out"))
+            .ToArray();
+        await WaitUntilAsync(() => copies.Count(copy => copy.Status == TransferOperationStatus.Running) == 4);
+
+        // Four are paused: the next four start, and the service holds eight.
+        foreach (var copy in copies.Take(4))
+        {
+            manager.SetPaused(copy, true);
+        }
+
+        await WaitUntilAsync(() => copies.Count(copy => copy.Status == TransferOperationStatus.Running) == 8);
+
+        // A fifth is paused: three run, and no ninth is started.
+        manager.SetPaused(copies[4], true);
+        await Task.Delay(50);
+        Assert.Equal(8, copies.Count(copy => copy.Status == TransferOperationStatus.Running));
+        Assert.Equal(TransferOperationStatus.Queued, copies[8].Status);
+        Assert.Equal("Waiting for a running or paused transfer to end", copies[8].StatusDetailText);
+
+        // One of them ends: the ninth takes its place.
+        held[7].Release();
+        await WaitUntilAsync(() => copies[8].Status == TransferOperationStatus.Running);
+        Assert.Equal(TransferOperationStatus.Queued, copies[9].Status);
+
+        foreach (var hold in held)
+        {
+            hold.Release();
+        }
+
+        await Task.WhenAll(copies.Select(copy => copy.CompletionTask));
+    }
+
+    /// <summary>The app's number is the service's: its limit on transfers at once.</summary>
+    [Fact]
+    public void TheLimitOfTheFileServiceIsTheOneItsSchedulerHas()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Cargo.toml")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        var scheduler = File.ReadAllText(Path.Combine(directory!.FullName, "crates", "simplefile-service", "src", "scheduler.rs"));
+        Assert.Contains($"const DEFAULT_TRANSFER_PERMITS: usize = {TransferManagerViewModel.ServiceTaskLimit};", scheduler);
+    }
 }

@@ -46,7 +46,7 @@
                     <TextBlock
                         FontSize="12"
                         Foreground="{ThemeResource SfTextMutedBrush}"
-                        Text="A file that is the same at both ends is not copied again."
+                        Text="A file that is the same at both ends is skipped. In a move it stays where it is."
                         TextWrapping="Wrap" />
                 </StackPanel>
             </RadioButton>

@@ -300,29 +300,74 @@ public sealed partial class MainWindow
         return items.Select(item => item.Path).Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
     }
 
-    // The message that has the Continue button, while it is shown.
-    private string? _continueMessage;
+    // The offer to continue interrupted transfers. It outlives the messages that take the bar from it: the file
+    // service offers a transfer once in its life.
+    private readonly ContinueOffer<IReadOnlyList<InterruptedTransferContinuation>> _continueOffer = new();
     private bool _continueHooked;
 
     /// <summary>
-    /// Puts a Continue button on the message about interrupted transfers, when one of them can be continued.
+    /// Shows the message about interrupted transfers with a Continue button, when one of them can be continued.
     /// The button starts each through the queue, like a transfer the user starts, as a pass of the items that
-    /// are left; it goes when another message takes the bar.
+    /// are left. Another message that takes the bar takes the button with it; the offer waits behind it and is
+    /// shown again when the bar is closed, until it is used or closed itself.
     /// </summary>
-    private void OfferToContinue(string message, IReadOnlyList<InterruptedTransferContinuation> continuations)
+    private void OfferToContinue(
+        string title,
+        string message,
+        InfoBarSeverity severity,
+        IReadOnlyList<InterruptedTransferContinuation> continuations)
     {
         if (continuations.Count == 0)
         {
             return;
         }
 
+        if (!_continueHooked)
+        {
+            _continueHooked = true;
+            MessageBar.RegisterPropertyChangedCallback(InfoBar.MessageProperty, (_, _) =>
+            {
+                if (_continueOffer.MessageChanged(MessageBar.Message))
+                {
+                    MessageBar.ActionButton = null;
+                }
+            });
+            MessageBar.Closed += (_, _) =>
+            {
+                if (_continueOffer.Closed() is null)
+                {
+                    return;
+                }
+
+                // Once the bar has finished closing. Another message may have taken it by then: the offer
+                // then waits again.
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_continueOffer.Current is { } again)
+                    {
+                        ShowContinueOffer(again);
+                    }
+                });
+            };
+        }
+
+        ShowContinueOffer(_continueOffer.Offer(title, message, (int)severity, continuations));
+    }
+
+    private void ShowContinueOffer(ContinueOffer<IReadOnlyList<InterruptedTransferContinuation>>.Shown offer)
+    {
+        ShowMessage(offer.Title, offer.Message, (InfoBarSeverity)offer.Severity);
         var button = new Button { Content = "Continue" };
         AutomationProperties.SetName(
             button,
-            continuations.Count == 1 ? "Continue the interrupted transfer" : "Continue the interrupted transfers");
+            offer.What.Count == 1 ? "Continue the interrupted transfer" : "Continue the interrupted transfers");
         button.Click += (_, _) =>
         {
-            _continueMessage = null;
+            if (_continueOffer.Use() is not { } continuations)
+            {
+                return;
+            }
+
             MessageBar.ActionButton = null;
             MessageBar.IsOpen = false;
             foreach (var transfer in continuations)
@@ -330,20 +375,7 @@ public sealed partial class MainWindow
                 _ = TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items);
             }
         };
-        _continueMessage = message;
         MessageBar.ActionButton = button;
-        if (!_continueHooked)
-        {
-            _continueHooked = true;
-            MessageBar.RegisterPropertyChangedCallback(InfoBar.MessageProperty, (_, _) =>
-            {
-                if (_continueMessage is not null && !string.Equals(MessageBar.Message, _continueMessage, StringComparison.Ordinal))
-                {
-                    _continueMessage = null;
-                    MessageBar.ActionButton = null;
-                }
-            });
-        }
     }
 
     /// <param name="startItems">
@@ -518,41 +550,50 @@ public sealed partial class MainWindow
                 try
                 {
                     TransferResult[] results;
-                    if (retryItems is not null)
+                    try
                     {
-                        results = move
-                            ? await fileOps.MoveItemsAsync(
-                                retryItems,
+                        if (retryItems is not null)
+                        {
+                            results = move
+                                ? await fileOps.MoveItemsAsync(
+                                    retryItems,
+                                    destination,
+                                    progress,
+                                    OnPassStarted,
+                                    cancellationToken, tuning, operation.PolicyOverride)
+                                : await fileOps.CopyItemsAsync(
+                                    retryItems,
+                                    destination,
+                                    progress,
+                                    OnPassStarted,
+                                    cancellationToken, tuning, operation.PolicyOverride);
+                        }
+                        else if (move)
+                        {
+                            results = await fileOps.MoveAsync(
+                                sources,
                                 destination,
-                                progress,
-                                OnPassStarted,
-                                cancellationToken, tuning, operation.PolicyOverride)
-                            : await fileOps.CopyItemsAsync(
-                                retryItems,
-                                destination,
+                                action,
                                 progress,
                                 OnPassStarted,
                                 cancellationToken, tuning, operation.PolicyOverride);
+                        }
+                        else
+                        {
+                            results = await fileOps.CopyAsync(
+                                sources,
+                                destination,
+                                action,
+                                progress,
+                                OnPassStarted,
+                                cancellationToken, tuning, operation.PolicyOverride);
+                        }
                     }
-                    else if (move)
+                    finally
                     {
-                        results = await fileOps.MoveAsync(
-                            sources,
-                            destination,
-                            action,
-                            progress,
-                            OnPassStarted,
-                            cancellationToken, tuning, operation.PolicyOverride);
-                    }
-                    else
-                    {
-                        results = await fileOps.CopyAsync(
-                            sources,
-                            destination,
-                            action,
-                            progress,
-                            OnPassStarted,
-                            cancellationToken, tuning, operation.PolicyOverride);
+                        // The file service has no task of this row until the next pass begins: its
+                        // Pause button is off while the user is asked about what failed.
+                        operation.PassEnded();
                     }
 
                     if (string.Equals(action, "skip", StringComparison.OrdinalIgnoreCase) && retryItems is null)
@@ -638,7 +679,8 @@ public sealed partial class MainWindow
                     }
 
                     var items = await ResolveTransferFailuresAsync(
-                        failures, destination, move, sources, conflictSession, cancellationToken, preDecided);
+                        failures, destination, move, sources, conflictSession, cancellationToken, preDecided,
+                        exception.Outcome.Pending.Length);
                     if (items is null)
                     {
                         return TransferOperationStatus.Cancelled;
@@ -651,7 +693,10 @@ public sealed partial class MainWindow
                     if (pending.Length > 0 && items.Length == 0)
                     {
                         PushUndoIfAny();
-                        var (reason, _) = TransferFailureText.Describe(failures[0].Kind, failures[0].Error, failures[0].Source);
+                        // Why the pass was stopped, not the first thing it reported: that can be a conflict.
+                        var stopped = TransferRetryPlan.StopReason(failures);
+                        var (reason, _) = TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source);
+                        operation.SetErrorMessage(reason);
                         ShowMessage(
                             move ? "Move stopped" : "Copy stopped",
                             TransferRetryPlan.StoppedMessage(reason, pending.Length, move),
@@ -910,7 +955,8 @@ public sealed partial class MainWindow
         string[] sources,
         TransferConflictSession session,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<string, string>? preDecided = null)
+        IReadOnlyDictionary<string, string>? preDecided = null,
+        int notStarted = 0)
     {
         var items = new List<TransferItemRequest>();
         var errors = new List<TransferFailure>();
@@ -983,7 +1029,7 @@ public sealed partial class MainWindow
 
         if (errors.Count > 0)
         {
-            var retry = await PromptRetryFailedTransfersAsync(errors, move, cancellationToken);
+            var retry = await PromptRetryFailedTransfersAsync(errors, move, notStarted, cancellationToken);
             if (retry is null)
             {
                 return null;
@@ -1002,7 +1048,6 @@ public sealed partial class MainWindow
         return items.ToArray();
     }
 
-    /// <summary>True = retry the failed files, false = skip them, null = cancel the operation.</summary>
     /// <summary>
     /// Asks the file service what is in the way of the transfer (too little room, files the destination's file
     /// system cannot hold, a destination that takes no file) and, when something is, asks the user whether to go
@@ -1018,10 +1063,12 @@ public sealed partial class MainWindow
         TransferPreflight result;
         try
         {
-            // Off the UI thread: the service walks the sources for up to two seconds.
+            // Off the UI thread: the service walks the sources for up to two seconds. A share that is half
+            // offline can hold its answer for much longer: after AnswerWithin the transfer starts without it.
             result = await Task.Run(
-                () => fileOps.PreflightTransferAsync(sources, destination, move, cancellationToken),
-                cancellationToken);
+                    () => fileOps.PreflightTransferAsync(sources, destination, move, cancellationToken),
+                    cancellationToken)
+                .WaitAsync(TransferPreflightText.AnswerWithin, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -1073,9 +1120,15 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>True = retry the failed files, false = skip them, null = cancel the operation.</summary>
+    /// <param name="notStarted">
+    /// The selected items a stopped pass (a full destination) never started. The prompt says how many: Retry
+    /// goes on with them, and Skip leaves them.
+    /// </param>
     private async Task<bool?> PromptRetryFailedTransfersAsync(
         IReadOnlyList<TransferFailure> errors,
         bool move,
+        int notStarted,
         CancellationToken cancellationToken)
     {
         await _transferPromptGate.WaitAsync(cancellationToken);
@@ -1099,6 +1152,16 @@ public sealed partial class MainWindow
             if (errors.Count > 6)
             {
                 rows.Children.Add(new TextBlock { Text = $"… and {errors.Count - 6} more", Opacity = 0.8 });
+            }
+
+            if (TransferRetryPlan.NotStartedLine(notStarted, move) is { } left)
+            {
+                rows.Children.Add(new TextBlock
+                {
+                    Text = left,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 8, 0, 0),
+                });
             }
 
             var dialog = new ContentDialog

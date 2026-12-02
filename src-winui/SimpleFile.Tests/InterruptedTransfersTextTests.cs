@@ -325,17 +325,27 @@ public class InterruptedTransfersTextTests
         Assert.Contains("InterruptedTransfersText.Continuations(result)", report);
         Assert.True(
             report.IndexOf("ShowMessage(\"Transfers\"", StringComparison.Ordinal)
-            < report.IndexOf("OfferToContinue(text, continuations)", StringComparison.Ordinal),
+            < report.IndexOf("OfferToContinue(\"Transfers\", text, severity, continuations)", StringComparison.Ordinal),
             "the button is put on the message that is shown");
 
         var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
+        var shown = Slice(transfer, "private void ShowContinueOffer(", "\n    }\n");
+        Assert.Contains("Content = \"Continue\"", shown);
+        Assert.Contains("AutomationProperties.SetName(", shown);
+        Assert.Contains("MessageBar.ActionButton = button;", shown);
+        Assert.Contains("TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items)", shown);
+        // Pressed once: what it starts is handed out once.
+        Assert.Contains("if (_continueOffer.Use() is not { } continuations)", shown);
+
+        // The button goes with its message: a later message does not keep it. The offer waits behind that
+        // message and is shown again when the bar is closed (ContinueOffer, which has its own tests).
         var offer = Slice(transfer, "private void OfferToContinue(", "\n    }\n");
-        Assert.Contains("Content = \"Continue\"", offer);
-        Assert.Contains("AutomationProperties.SetName(", offer);
-        Assert.Contains("MessageBar.ActionButton = ", offer);
-        Assert.Contains("TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items)", offer);
-        // The button goes with its message: a later message does not keep it.
         Assert.Contains("RegisterPropertyChangedCallback(InfoBar.MessageProperty", offer);
+        Assert.Contains("if (_continueOffer.MessageChanged(MessageBar.Message))", offer);
+        Assert.Contains("MessageBar.Closed += ", offer);
+        Assert.Contains("if (_continueOffer.Closed() is null)", offer);
+        Assert.Contains("if (_continueOffer.Current is { } again)", offer);
+        Assert.Contains("ShowContinueOffer(_continueOffer.Offer(title, message, (int)severity, continuations));", offer);
 
         var run = Slice(transfer, "private async Task<TransferOperationStatus> RunTransferOperationAsync(", "\n    }\n");
         Assert.Contains("TransferItemRequest[]? startItems", run);

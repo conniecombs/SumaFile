@@ -110,6 +110,23 @@ on-demand column values have shipped. What remains:
   drive that refuses such a copy gets the ordinary one without a word in the
   log, and with the switch on a large file is not copied in several streams.
   A drive with sectors larger than 4,096 bytes always gets the ordinary copy.
+- A stick that is swapped for another while a task runs is noticed when a
+  file fails, and otherwise within two seconds. Files that were begun in
+  those two seconds, with nothing open on the stick, are on the other stick
+  and count as copied. Looking at the drive before every file would close
+  that, at the price of two more calls for each file.
+- Whether a drive's Recycle Bin keeps files is found out by sending it a
+  small check file once, which shows in the destination folder and in the
+  bin for a moment. Reading the bin's setting instead would leave no trace,
+  but would not see a letter that stands for a folder of another drive.
+- In the Transfers window, a task that waits for its drive to have room
+  ("Waiting for another transfer on E:\ to finish") and one whose drive
+  dropped out ("Waiting for drive") read alike. In the conflict prompt, the
+  rule "Replace if the copied file is newer" is worded for a copy also when
+  the task is a move.
+- The queue's wait for the file service to name a task's drives (five
+  seconds) has no test of its own, and neither has a paused row that is
+  cancelled.
 - Block cloning on ReFS and Dev Drive (a copy within one such volume that
   shares the file's blocks) is not built. It needs a ReFS disk in CI to be
   tested at all, and none is set up.

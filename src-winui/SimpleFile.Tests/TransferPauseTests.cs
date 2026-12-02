@@ -353,4 +353,30 @@ public class TransferPauseTests
             await Task.Delay(10, cts.Token);
         }
     }
+
+    /// <summary>
+    /// Between two passes (while the prompt about failed files is open) there is no task in the file service to
+    /// pause: the button is off, instead of sending a request the service answers "no such task" to.
+    /// </summary>
+    [Fact]
+    public void ARowCannotBePausedBetweenTwoPasses()
+    {
+        var manager = new TransferManagerViewModel();
+        var held = new Held();
+        var operation = Running(manager, held, "pass-1");
+        Assert.True(operation.CanPause);
+
+        operation.PassEnded();
+
+        Assert.False(operation.CanPause);
+        Assert.False(operation.IsPaused);
+        Assert.Equal(TransferOperationStatus.Running, operation.Status);
+
+        // The next pass can be paused once it has reported.
+        operation.SetOperationId("pass-2");
+        Assert.False(operation.CanPause);
+        operation.ApplyProgress(Update("pass-2", "running", 0));
+        Assert.True(operation.CanPause);
+        held.Release();
+    }
 }

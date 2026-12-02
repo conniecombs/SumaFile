@@ -452,6 +452,17 @@ public sealed class TransferOperationViewModel : ObservableObject
         OperationId = operationId;
     }
 
+    /// <summary>
+    /// A pass of the task ended and the next has not begun: the file service has no task to pause now. The row
+    /// stays as it is (running, while the user is asked about failed files), with its Pause button off.
+    /// </summary>
+    public void PassEnded()
+    {
+        SetPassReported(false);
+        IsPaused = false;
+        IsWaitingForDrive = false;
+    }
+
     private void SetPassReported(bool reported)
     {
         if (_passReported != reported)
@@ -543,7 +554,8 @@ public sealed class TransferOperationViewModel : ObservableObject
 
     /// <param name="waitingForDestination">A running task writes into the same folder.</param>
     /// <param name="busyDrive">The name of a drive of the task that has no room for another task now, if one has none.</param>
-    internal void MarkQueued(bool waitingForDestination, string? busyDrive = null)
+    /// <param name="serviceIsFull">The file service holds as many tasks as it takes, paused ones included.</param>
+    internal void MarkQueued(bool waitingForDestination, string? busyDrive = null, bool serviceIsFull = false)
     {
         Status = TransferOperationStatus.Queued;
         IsWaitingForDestination = waitingForDestination;
@@ -554,7 +566,9 @@ public sealed class TransferOperationViewModel : ObservableObject
         var waitsForDrive = !waitingForDestination && !string.IsNullOrWhiteSpace(busyDrive);
         SummaryText = waitingForDestination
             ? "Waiting for another transfer to finish"
-            : waitsForDrive ? $"Waiting for another transfer on {busyDrive} to finish" : "Waiting to start";
+            : waitsForDrive ? $"Waiting for another transfer on {busyDrive} to finish"
+            : serviceIsFull ? "Waiting for a running or paused transfer to end"
+            : "Waiting to start";
         SetCurrentItem(
             waitingForDestination ? "Destination busy" : waitsForDrive ? "Drive busy" : "Preparing transfer",
             isFile: false);
@@ -794,6 +808,13 @@ public sealed class TransferManagerViewModel : ObservableObject
     /// <see cref="TasksAtOnceOn"/>.
     /// </summary>
     public const int DefaultMaxConcurrentTransfers = 4;
+
+    /// <summary>
+    /// The most tasks the file service holds at once, paused ones included (its <c>DEFAULT_TRANSFER_PERMITS</c>).
+    /// A paused task leaves its place in this queue to the next, but not its place in the service, which would
+    /// let a task it is handed beyond this number stand still without a word. The queue hands it none.
+    /// </summary>
+    public const int ServiceTaskLimit = 8;
 
     /// <summary>A drive the file service could not name: every task without known drives shares it.</summary>
     private static readonly TransferDrive[] UnknownDrive = [new TransferDrive { Id = "", Kind = "unknown", Name = "" }];
@@ -1144,8 +1165,10 @@ public sealed class TransferManagerViewModel : ObservableObject
     private void PumpQueue()
     {
         RefreshQueuedDestinationState();
-        // A paused task takes no place: the next one starts while it waits.
-        while (_running.Count(operation => !operation.IsExternal && !operation.IsPaused) < MaxConcurrentTransfers)
+        // A paused task takes no place: the next one starts while it waits. It keeps its place in the file
+        // service, though, which holds no more than ServiceTaskLimit tasks.
+        while (_running.Count(operation => !operation.IsExternal && !operation.IsPaused) < MaxConcurrentTransfers
+            && !ServiceIsFull)
         {
             // The first task whose drives are known and have room. A later task on other drives does not wait
             // behind one that waits for its drive.
@@ -1173,9 +1196,12 @@ public sealed class TransferManagerViewModel : ObservableObject
         {
             operation.MarkQueued(
                 _running.Any(operation.DestinationOverlaps),
-                operation.Drives is null ? null : BusyDrive(operation)?.Name);
+                operation.Drives is null ? null : BusyDrive(operation)?.Name,
+                ServiceIsFull);
         }
     }
+
+    private bool ServiceIsFull => _running.Count(operation => !operation.IsExternal) >= ServiceTaskLimit;
 
     private void RefreshCounts()
     {

@@ -43,6 +43,32 @@ public static class TransferRetryPlan
         return [.. items];
     }
 
+    /// <summary>
+    /// The failure that says why a pass was stopped: the first that is no conflict. A stopped pass reports the
+    /// conflicts it met beside the failure that stopped it, in the order of the selection, and "the destination
+    /// already exists" is no reason for a task to end. With conflicts only, the first.
+    /// </summary>
+    public static TransferFailure StopReason(IReadOnlyList<TransferFailure> failures) =>
+        failures.FirstOrDefault(failure => !string.Equals(failure.Kind, "conflict", StringComparison.OrdinalIgnoreCase))
+        ?? failures[0];
+
+    /// <summary>
+    /// A line for the prompt about failed files, when the pass was stopped and left selected items it never
+    /// started: one failed file is then not the whole damage. Null when nothing is pending.
+    /// </summary>
+    public static string? NotStartedLine(int pending, bool move)
+    {
+        if (pending <= 0)
+        {
+            return null;
+        }
+
+        var left = move ? "unmoved" : "uncopied";
+        return pending == 1
+            ? $"1 selected item was not started. Retry goes on with it; Skip leaves it {left}."
+            : $"{pending} selected items were not started. Retry goes on with them; Skip leaves them {left}.";
+    }
+
     /// <summary>What is said when the user lets the failed file go and selections are left that never started.</summary>
     public static string StoppedMessage(string reason, int pending, bool move)
     {

@@ -416,4 +416,53 @@ public class DialogsAndTransfersUxTests
         var refused = method.IndexOf("PathRules.AllLieDirectlyIn(paths, destination)", StringComparison.Ordinal);
         Assert.True(refused >= 0 && refused < transfer);
     }
+
+    /// <summary>
+    /// The window code cannot run in a test, so this reads it. After a pass the file service stopped (a full
+    /// destination): the prompt about the failed file says how many selected items were never started, the
+    /// message after Skip gives the reason the pass was stopped (not a conflict it happened to report first),
+    /// and the row keeps that reason.
+    /// </summary>
+    [Fact]
+    public void AStoppedPassIsExplainedInThePromptAndInTheRow()
+    {
+        var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
+        Assert.Contains("exception.Outcome.Pending.Length);", transfer);
+        Assert.Contains("await PromptRetryFailedTransfersAsync(errors, move, notStarted, cancellationToken);", transfer);
+        var prompt = Slice(transfer, "private async Task<bool?> PromptRetryFailedTransfersAsync(", "\n    }\n");
+        Assert.Contains("if (TransferRetryPlan.NotStartedLine(notStarted, move) is { } left)", prompt);
+
+        Assert.Contains("var stopped = TransferRetryPlan.StopReason(failures);", transfer);
+        Assert.Contains("TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source);", transfer);
+        Assert.Contains("operation.SetErrorMessage(reason);", transfer);
+        Assert.DoesNotContain("failures[0].Kind", transfer);
+    }
+
+    /// <summary>
+    /// The check before a transfer is not waited for without end: a share that is half offline can hold the
+    /// service's answer, and the row would sit at "Starting transfer". After the limit the transfer starts.
+    /// </summary>
+    [Fact]
+    public void TheCheckBeforeATransferHasATimeLimit()
+    {
+        var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
+        var check = Slice(transfer, "private async Task<bool> ConfirmPreflightAsync(", "\n    }\n");
+        Assert.Contains(".WaitAsync(TransferPreflightText.AnswerWithin, cancellationToken);", check);
+        // A timeout is no cancellation: it lands in the catch that starts the transfer.
+        Assert.Matches(new Regex(@"catch \(Exception\)\s+\{\s+// A file service that cannot be asked[^\n]*\n\s+return true;"), check);
+        Assert.Equal(TimeSpan.FromSeconds(5), TransferPreflightText.AnswerWithin);
+        // One summary for the method, not two: the one of the prompt had been left on top of it.
+        Assert.DoesNotContain("null = cancel the operation.</summary>\n    /// <summary>\n    /// Asks the file service", transfer);
+    }
+
+    /// <summary>
+    /// Between two passes the row's Pause button is off: the window says when a pass has ended, whatever way it
+    /// ended, before it asks the user about what failed.
+    /// </summary>
+    [Fact]
+    public void TheWindowSaysWhenAPassHasEnded()
+    {
+        var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
+        Assert.Matches(new Regex(@"finally\s+\{\s+(//[^\n]*\n\s+)*operation\.PassEnded\(\);\s+\}"), transfer);
+    }
 }

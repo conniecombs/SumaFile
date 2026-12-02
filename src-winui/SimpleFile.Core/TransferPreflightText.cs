@@ -8,6 +8,13 @@ namespace SimpleFile.Core;
 /// </summary>
 public static class TransferPreflightText
 {
+    /// <summary>
+    /// How long the app waits for the check before a transfer. The file service looks at the sources for two
+    /// seconds at most, but asking a drive for its free space has no limit of its own: a share that is half
+    /// offline answers when Windows gives up on it. After this time the transfer starts without the check.
+    /// </summary>
+    public static readonly TimeSpan AnswerWithin = TimeSpan.FromSeconds(5);
+
     /// <summary>How many files a line names before it counts the rest.</summary>
     private const int MostNamed = 3;
 

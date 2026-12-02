@@ -66,7 +66,7 @@ section. Defaults are the file service's.
 | Copy buffer budget (MiB) | 256 | 16–512 | Memory one task may reserve for copy buffers. |
 | Multi-thread cutoff (MiB) | 64 | 1–16,384 | Smallest file that may be copied in several streams. |
 | Streams per large file | 0 | 0–16 | Byte ranges of one large file copied in parallel. 0 or 1 turns this off. See [Large files in several streams](#large-files-in-several-streams). |
-| Decide a file is already up to date by | Size and modification time | Size and modification time, Size only, Checksum, Contents read in full | See [Check modes](#check-modes). |
+| Decide a file is already up to date by | Size and modification time | Size and modification time, Size only, Checksum, Contents, read in full | See [Check modes](#check-modes). |
 | Write directly to the destination instead of a temporary file | Off | | See [Write directly to the destination](#write-directly-to-the-destination). |
 | Pre-allocate disk space | On | | Reserves a file's size at the destination before writing it. See [Pre-allocation](#pre-allocation). |
 | Flush to disk before finishing each file | On | | Asks Windows to write the file's data to the disk before the file gets its final name. A move always does this, whatever the setting, because it deletes the source afterwards. So does Checksum mode, before it reads the file back. |
@@ -134,7 +134,8 @@ moving**) says what was found:
 copied. **Continue anyway** starts the transfer; it is there for every
 finding, for the case that you are making room meanwhile. The check is asked
 for the first pass of a task only, not for a Retry. A file service that does
-not answer is not waited for: the transfer starts.
+not answer within five seconds (a share that is half offline can keep it
+waiting) is not waited for longer: the transfer starts.
 
 The engine holds on its own to what the check found, whatever was answered:
 
@@ -147,8 +148,9 @@ The engine holds on its own to what the check found, whatever was answered:
   hands out no further file. The files being copied at that moment end, and
   the task ends as failed with that error and with the items that were not
   finished. The retry prompt then says how many selected items were not
-  copied; **Retry**, after room was made, goes on with them and with the
-  file that failed. Before this, every remaining file failed one by one with
+  started; **Retry**, after room was made, goes on with them and with the
+  file that failed, and **Skip** leaves them uncopied and says so in the
+  message bar. Before this, every remaining file failed one by one with
   the same error.
 
 ## How a file is copied
@@ -746,7 +748,10 @@ selected items whose sources are still there:
   count is at the destination already.
 
 A transfer is offered once, at the start at which its folders were cleaned
-up; the button goes with the message. It is not offered when the transfer
+up. The button stays with its message: another message that takes the
+message bar takes the button with it, and the offer comes back when that
+message is closed. It ends when Continue is pressed, or when the offer's own
+message is closed. It is not offered when the transfer
 ran to its end (it failed, was cancelled, or finished and left something
 behind), when more than 200 items were selected (the list then does not hold
 the selection), when none of its sources is there any more, or while one of
@@ -1439,8 +1444,10 @@ download its `sumafile-transfer-benchmark` artifact, and run the
   queue, and neither does a [paused](#pause-and-resume) task: its drives are
   free for the next one. When the file service cannot say which drives a task
   touches, the task counts on one unknown drive, which takes two tasks. The
-  file service itself runs at most eight tasks at once, paused ones included;
-  a ninth waits for one of them to end.
+  file service itself holds at most eight tasks at once, paused ones
+  included. With eight running or paused, the queue starts no further task:
+  its row says "Waiting for a running or paused transfer to end" until one
+  of the eight ends or is cancelled.
 * **What a drive is.** A drive here is a volume: two partitions of one hard
   disk count as two drives, and each takes a task. Whether a fixed disk is a
   hard disk is what its driver answers when asked for a seek penalty; a disk
