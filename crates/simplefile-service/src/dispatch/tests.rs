@@ -724,6 +724,42 @@ fn leftover_domain_methods_are_wired() {
     let _ = fs::remove_file(db_path);
 }
 
+/// Pause and Resume reach a running transfer by its ID, and say whether
+/// there was one. A task that is not there (its pass has not begun, or has
+/// ended) is not an error: the app then leaves its row as it is.
+#[test]
+fn pause_and_resume_reach_the_running_task_with_that_id() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    let id = format!(
+        "dispatch-pause-{}",
+        crate::progress::generate_transfer_operation_id()
+    );
+    let mut ask = |method: &str, number: u64, params: Value| {
+        reply(dispatch(&mut state, &request(method, number, params)))
+    };
+
+    let unknown = ask("pause_operation", 1, json!({ "operationId": id }));
+    assert_eq!(unknown.result, Some(json!(false)));
+    let unknown = ask("resume_operation", 2, json!({ "operationId": id }));
+    assert_eq!(unknown.result, Some(json!(false)));
+
+    let running = sumafile_transfer::task::begin(&id);
+    let paused = ask("pause_operation", 3, json!({ "operationId": id }));
+    assert_eq!(paused.result, Some(json!(true)));
+    assert!(running.is_paused());
+
+    let resumed = ask("resume_operation", 4, json!({ "operationId": id }));
+    assert_eq!(resumed.result, Some(json!(true)));
+    assert!(!running.is_paused());
+
+    // The ID is required.
+    assert!(ask("pause_operation", 5, json!({})).error.is_some());
+    assert!(ask("resume_operation", 6, json!({})).error.is_some());
+}
+
 #[test]
 fn tags_and_smart_folders_round_trip_through_core() {
     let _lock = metadata_db_env_lock()

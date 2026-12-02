@@ -103,6 +103,9 @@ of changes is in the [changelog](CHANGELOG.md).
 
 ## Transfers
 
+- **Pause and Resume.** A running copy or move can be paused from its row in
+  the Transfers window and resumed from where it stopped. A paused task lets
+  the next task in the queue start.
 - **Before a transfer starts.** SumaFile checks the destination first and
   says, in a dialog with Cancel and Continue anyway, when it cannot write
   there, when the free space is not enough, or when files are larger than a
@@ -300,6 +303,12 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     destination holds no `.sumafile-partial` file. Do the same with a move to
     another drive: every file is in the source or in the destination, and
     none is in neither.
+19. Start a copy of several gigabytes and press **Pause** on its row. The row
+    says Paused, the speed disappears, and the drive's activity stops within
+    a second or two. Start a second copy: it runs although two tasks are in
+    the list. Press **Resume**: the first copy goes on and both finish with
+    complete files. Pause once more and press Cancel: the task ends as
+    cancelled and leaves no `.sumafile-partial` file.
 17. Copy a folder to a drive with less free space than the folder needs. A
     dialog titled "Before copying" names the drive and both figures; Cancel
     copies nothing. Copy a file larger than 4 GB to a FAT32 stick: the dialog
@@ -401,6 +410,11 @@ No manual import is needed for normal SimpleFile-to-SumaFile use. SumaFile keeps
   names it.
 - A move to another drive flushes each file a second time. What that costs
   on a hard disk or a USB drive has not been measured.
+- Pause was tested on the engine with real files and in the UI smoke with a
+  copy slowed to 4 MB/s, not on a hard disk, a USB drive or a share. Files
+  stay open while a task is paused, so a drive cannot be removed safely until
+  the task is resumed or cancelled, and a pause does not survive closing
+  SumaFile.
 - Sending a replaced file to the Recycle Bin, and reading a copy back without
   the Windows cache, are Windows calls that ran in the automated tests on a
   CI machine's own drive, not on a hard disk, a USB drive or a share; manual

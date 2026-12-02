@@ -689,6 +689,48 @@ earlier versions with "The parameter is incorrect" and left their partial
 files behind. Treat those the same way: run a transfer into the folder, then
 delete by hand what is still there.
 
+## Pause and resume
+
+Each row of the Transfers window has a **Pause** button beside Cancel. It is
+enabled for a copy or a move of the file service once the task has reported
+its first progress; rows of a plugin or an archive job cannot be paused, and
+neither can a task that is still queued.
+
+**Pause** stops the task where it is:
+
+* No further file is started, and no further folder of the selection is read.
+* A file in the middle of being copied stops before its next buffer (at most
+  one buffer of each file in flight is still written, and three more may have
+  been read ahead). Its partial file and its record stay, open, exactly as
+  they are; nothing is flushed, renamed or deleted because of the pause.
+* A file that is being verified in Checksum mode stops before its next read
+  (1 MiB).
+* A file that was waiting for a retry stays waiting.
+
+The row then says **Paused**, shows no speed and no time remaining, and its
+button reads **Resume**. A paused task keeps its row and its place in the
+list, but not its place among the tasks that run: the next queued task
+starts. A task that waits because its destination overlaps the paused task's
+goes on waiting.
+
+**Resume** lets the task go on from the same byte. It never waits for a free
+place, so for a while one more task can run than the queue starts on its own;
+the queue starts the next one only when it is back under its number. The time
+a task was paused is left out of its speed, of its time remaining, and of the
+measurements the automatic modes tune by.
+
+**Cancel** works on a paused task as on a running one, without resuming it
+first. Closing SumaFile cancels paused tasks like running ones: a pause does
+not survive a restart, and what a paused task had written is cleaned up as
+after any cancel.
+
+A pause is seen between buffers. A read or write that is blocked inside a
+driver (a cloud mount fetching a file, a stalled share) is not interrupted;
+the task stops when that call returns. Files stay open while a task is
+paused: another program cannot delete or rename a source file that is in the
+middle of being copied, and a drive cannot be removed safely, until the task
+is resumed or cancelled.
+
 ## Cancel
 
 Cancel on a queued task ends it at once; nothing has been written. Cancel on
@@ -1181,7 +1223,9 @@ download its `sumafile-transfer-benchmark` artifact, and run the
   destination overlaps that of a running task (the same folder, one inside
   the other, or the same item) waits until that task ends even when a slot is
   free, and its row says **Waiting**. Plugin and archive rows do not use these
-  two slots.
+  two slots, and neither does a [paused](#pause-and-resume) task. The file
+  service itself runs at most eight tasks at once, paused ones included; a
+  ninth waits for one of them to end.
 * **File workers.** All tasks together run at most 32 files at once.
 * **Copy buffers.** One task reserves at most its copy buffer budget (16–512
   MiB). All tasks together hold at most 512 MiB, buffers in use and cached
@@ -1223,8 +1267,8 @@ installation; [Architecture](ARCHITECTURE.md) has the full rule).
 
 The fields of `transfer.policy`, in the order of the settings table: `mode`
 (`automatic`, `conservative`, `maximum`, or `manual` for Custom),
-`manualConcurrency`, `bandwidthMib`, `checkMode`, `maxConcurrency`,
-`checkers`, `maxBacklog`, `orderBy` (`default`, `size_asc`, `size_desc`,
+`manualConcurrency`, `bandwidthMib`, `checkMode`, `recycleReplaced`,
+`maxConcurrency`, `checkers`, `maxBacklog`, `orderBy` (`default`, `size_asc`, `size_desc`,
 `name`), `bufferSizeKib`, `memoryBudgetMb`, `multiThreadCutoffMib`,
 `multiThreadStreams`, `inplace`, `preallocate`, `flushOnClose`,
 `lowLevelRetries`, `highLevelRetries` and `retrySleepMs` (milliseconds). The

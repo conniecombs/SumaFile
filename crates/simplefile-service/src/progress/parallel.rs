@@ -311,6 +311,8 @@ pub(crate) fn copy_selection(
     session: &mut Session<'_>,
 ) -> SelectionResult {
     let cancel = ctx.progress.cancel;
+    // What the task's threads share: whether it is paused.
+    let shared = ctx.progress.task;
     let total_bytes = ctx.progress.total_bytes;
     let total_files = ctx.progress.total_files;
     let checker_count = ctx.policy.checkers_limit().clamp(1, 32);
@@ -413,6 +415,8 @@ pub(crate) fn copy_selection(
                 let delete_source = root.delete_source;
 
                 let step_res = (|| -> Result<(), Failure> {
+                    // A paused task reads no further folder.
+                    shared.wait_while_paused(cancel);
                     if cancel.load(Ordering::Relaxed) {
                         return Err(Failure::cancelled());
                     }
@@ -457,6 +461,7 @@ pub(crate) fn copy_selection(
                         if march_stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
+                        shared.wait_while_paused(cancel);
                         if cancel.load(Ordering::Relaxed) {
                             return Err(Failure::cancelled());
                         }
@@ -1096,6 +1101,10 @@ fn copy_files_streaming_with_sink(
         // The file named in a running update when no file is in flight.
         let mut last_item = String::new();
         let mut last_display = Instant::now();
+        // Whether the last look found the task paused, and the bytes the row
+        // was told then.
+        let mut was_paused = false;
+        let mut said_while_paused = u64::MAX;
         // The task's last file is in its last steps, and nothing else is to
         // start: updates say "finalizing" until another file starts.
         let mut finishing = false;
@@ -1147,6 +1156,9 @@ fn copy_files_streaming_with_sink(
                     let Ok((index, lane, task, policy)) = next_item else {
                         break;
                     };
+                    // A file handed out a moment before the task was paused
+                    // is not begun until it goes on.
+                    shared.wait_while_paused(cancel);
                     // A panic while copying one file fails that file. Left to
                     // unwind, it ended this thread with the file in its hands:
                     // the coordinator stopped listening, the other threads
@@ -1224,7 +1236,13 @@ fn copy_files_streaming_with_sink(
                             cancel,
                         )
                         .map_err(Failure::from)
-                        .and_then(|_permit| copy(&task, &context, &mut copied));
+                        .and_then(|_permit| {
+                            // Whatever reads a whole file for this one, deep
+                            // in the transfer crate, pauses with the task.
+                            sumafile_transfer::task::working_for(shared, cancel, || {
+                                copy(&task, &context, &mut copied)
+                            })
+                        });
                         (copied, status)
                     }));
                     let (copied, status) = attempt
@@ -1446,7 +1464,20 @@ fn copy_files_streaming_with_sink(
             // policy limit. Among lanes with room, the file that has waited
             // longest goes first, so neither lane can starve the other.
             let (mut lane_active, _) = lane_load(&active, two_lanes);
-            while !worker_cancel.load(Ordering::Relaxed) && active.len() < session.total_limit() {
+            // A paused task is handed no further file. The files in flight
+            // wait where they are, each in its own loop.
+            let paused = shared.is_paused();
+            if paused != was_paused {
+                if paused {
+                    session.paused();
+                } else {
+                    session.resumed();
+                }
+            }
+            while !paused
+                && !worker_cancel.load(Ordering::Relaxed)
+                && active.len() < session.total_limit()
+            {
                 let Some((_, lane)) = (0..2)
                     .filter(|&lane| lane_active[lane] < session.concurrency(lane))
                     .filter_map(|lane| ready[lane].front().map(|&index| (index, lane)))
@@ -1605,11 +1636,30 @@ fn copy_files_streaming_with_sink(
                 last_retries[lane] = retries;
                 report
             });
-            session.observe(reports);
+            // Nothing moves while the task is paused, and that is no reading
+            // of the drives.
+            if !paused {
+                session.observe(reports);
+            }
             if let Some(file) = active.values().next() {
                 last_item.clone_from(&file.path);
             }
-            if last_display.elapsed() >= Duration::from_millis(200) || active.is_empty() {
+            if paused || was_paused {
+                // Said when the task is paused, again when a file that was
+                // in flight got further before it stopped, and "running"
+                // at once when the task goes on: the row follows these.
+                if paused != was_paused || current != said_while_paused {
+                    let status = if paused { "paused" } else { "running" };
+                    let total = ctx.total_bytes.load(Ordering::Relaxed).max(current);
+                    ctx.emit_now(current, total, last_item.clone(), status, None);
+                    said_while_paused = current;
+                }
+                was_paused = paused;
+                if !active.is_empty() {
+                    session.display(active.values().cloned().collect(), false);
+                }
+                last_display = Instant::now();
+            } else if last_display.elapsed() >= Duration::from_millis(200) || active.is_empty() {
                 // With one file at a time nothing is in flight between two
                 // files; the update names the file just done instead of none,
                 // which the Transfers window showed as "Preparing transfer".

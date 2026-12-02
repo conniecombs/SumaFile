@@ -46,8 +46,8 @@ scenarios: `large-folder` and `navigate-during-loading` for each folder size,
 `interrupted-transfer`, `transfer-preflight`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
-`transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`
-and `adaptive-bulk-copy`.
+`transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
+`transfer-pause` and `adaptive-bulk-copy`.
 
 | Mode | Switch | Plugins loaded | Additional scenarios | Needs |
 | --- | --- | --- | --- | --- |
@@ -152,6 +152,12 @@ run folder by hand.
   it is retrying, keeps the original file until the reader lets go, and then
   completes without a manual retry. A bulk copy of the smallest fixture folder
   must match its source byte for byte.
+- A copy slowed to 4 MB/s is paused and resumed with its row's own button in
+  the Transfers window, found by the name a screen reader reads (the
+  `transfer-pause` scenario). After Pause the row says Paused and its button
+  Resume, it shows no speed and no time left, and for a second and a half its
+  percentage stands still and no further file arrives. After Resume the copy
+  completes, and each of its six files has the bytes of its source.
 - Pane-local filters remain visible across pane/omnibar changes; Clear filter
   affects only its pane. A real search exposes Return to folder and that button
   restores the listing.

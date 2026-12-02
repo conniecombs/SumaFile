@@ -1795,3 +1795,36 @@ fn the_small_lane_grows_past_sixteen_beside_a_large_lane_on_a_cloud_to_nas_route
     let plan = job.plan();
     assert_eq!(plan[0] + plan[1], 6, "{plan:?}");
 }
+
+/// A paused task moves nothing. The time it was paused is taken out of the
+/// window that was open, so that the scheduler does not read the pause as a
+/// slow drive, nor as a lane that was full all the while.
+#[test]
+fn a_pause_is_not_part_of_a_measuring_window() {
+    let start = Instant::now();
+    // So much work is asked for that only the two-second cap closes a window.
+    let mut sampler = Sampler::new(start, 0, 1_000_000);
+    assert_eq!(sampler.observe(start, 0, false, false), None);
+    // The lane fills up 1.4 seconds in, and the task is paused right then.
+    assert_eq!(
+        sampler.observe(start + Duration::from_millis(1_400), 10, true, false),
+        None
+    );
+
+    sampler.skip(Duration::from_secs(60));
+
+    let window = sampler
+        .observe(
+            start + Duration::from_secs(60) + Duration::from_millis(2_000),
+            30,
+            true,
+            false,
+        )
+        .expect("the window closes at its cap");
+    assert_eq!(window.elapsed, Duration::from_millis(2_000));
+    assert_eq!(window.bytes, 30);
+    assert!(
+        !window.saturated,
+        "the lane was full for 0.6 of 2 seconds, not for the minute of the pause"
+    );
+}

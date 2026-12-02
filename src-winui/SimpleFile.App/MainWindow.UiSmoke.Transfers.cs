@@ -231,6 +231,10 @@ public sealed partial class MainWindow
         results.Add(new { scenario = "storage-pressure-recovery", waitingRendered = true, originalProtected = true,
             automaticRecovery = true, customConcurrencyRespected = true, noHiddenBandwidthCap = true, contentsMatch = true, completedRowsRemoved = true });
 
+        // Pause and Resume, with the row's own button, while the limit above still slows the copy.
+        await checkpoint("transfer-pause");
+        await SmokeTransferPauseAsync(root, view, results);
+
         await TransferPolicyStore.SaveAsync(backend, new TransferPolicy());
         var bulkDestination = Path.Combine(root, "adaptive-bulk");
         Directory.CreateDirectory(bulkDestination);

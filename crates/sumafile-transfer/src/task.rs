@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 /// Where a file that a Replace replaces goes instead of being deleted: the
 /// Recycle Bin, which the engine knows only through this.
@@ -53,7 +54,15 @@ pub struct Task {
     /// Whether the log has said that this task's copies are verified
     /// through the cache.
     told_read_back_through_cache: AtomicBool,
+    /// Whether the user paused the task. The threads that copy for it wait
+    /// at `resumed` while it is set.
+    paused: AtomicBool,
+    gate: Mutex<()>,
+    resumed: Condvar,
 }
+
+/// How often a thread held by a pause looks whether its task was cancelled.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 impl Task {
     /// Says what the destination's file system is, once, when the task
@@ -84,6 +93,46 @@ impl Task {
         }
         let recycler = self.recycler.get().or_else(|| RECYCLER.get())?;
         recycler.takes(path).then_some(recycler.as_ref())
+    }
+
+    /// Pauses the task: its threads stop at their next pause point, each
+    /// with the file it is copying open. True when the task was running.
+    pub fn pause(&self) -> bool {
+        !self.paused.swap(true, Ordering::SeqCst)
+    }
+
+    /// Lets a paused task go on. True when it was paused.
+    pub fn resume(&self) -> bool {
+        let was_paused = {
+            // Under the gate, so that no thread decides to wait between the
+            // change and the wake-up.
+            let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+            self.paused.swap(false, Ordering::SeqCst)
+        };
+        self.resumed.notify_all();
+        was_paused
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// A pause point: returns at once while the task runs, and holds the
+    /// calling thread while it is paused. `cancel` ends the wait, so that a
+    /// paused task can be cancelled; the caller's own loop then finds the
+    /// cancellation.
+    pub fn wait_while_paused(&self, cancel: &AtomicBool) {
+        if !self.is_paused() {
+            return;
+        }
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        while self.paused.load(Ordering::SeqCst) && !cancel.load(Ordering::Relaxed) {
+            gate = self
+                .resumed
+                .wait_timeout(gate, CANCEL_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// True the first time it is asked of a task, when a copy was verified
@@ -165,6 +214,53 @@ pub fn find(id: &str) -> Option<Arc<Task>> {
         .and_then(|tasks| tasks.get(id).cloned())
 }
 
+/// Pauses the running task with this ID. False when there is none: the
+/// pass has not begun, or has ended.
+pub fn pause(id: &str) -> bool {
+    find(id).map(|task| task.pause()).is_some()
+}
+
+/// Lets the running task with this ID go on. False when there is none.
+pub fn resume(id: &str) -> bool {
+    find(id).map(|task| task.resume()).is_some()
+}
+
+thread_local! {
+    /// The task this thread copies for, and the flag that cancels its work.
+    static WORKING_FOR: std::cell::Cell<Option<(*const Task, *const AtomicBool)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `work` as work for `task`: every [`pause_point`] the thread passes
+/// meanwhile is one of that task's.
+pub fn working_for<T>(task: &Task, cancel: &AtomicBool, work: impl FnOnce() -> T) -> T {
+    /// Puts back what the thread worked for before, also when `work` panics.
+    struct Before(Option<(*const Task, *const AtomicBool)>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            WORKING_FOR.with(|current| current.set(self.0));
+        }
+    }
+    let _before = Before(WORKING_FOR.with(|current| {
+        current.replace(Some((std::ptr::from_ref(task), std::ptr::from_ref(cancel))))
+    }));
+    work()
+}
+
+/// Holds the thread while the task it works for is paused; see
+/// [`Task::wait_while_paused`]. A thread that works for no task goes on.
+///
+/// For the loops of this crate that read a whole file (a verification) and
+/// are handed no task.
+pub fn pause_point() {
+    if let Some((task, cancel)) = WORKING_FOR.with(std::cell::Cell::get) {
+        // SAFETY: the two were borrowed by `working_for`, which is still on
+        // this thread's stack: it takes them out again before it returns.
+        let (task, cancel) = unsafe { (&*task, &*cancel) };
+        task.wait_while_paused(cancel);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +309,100 @@ mod tests {
             Task::default().first_read_back_through_cache(),
             "another task says it for itself"
         );
+    }
+
+    fn flag() -> std::sync::atomic::AtomicBool {
+        std::sync::atomic::AtomicBool::new(false)
+    }
+
+    #[test]
+    fn a_task_that_is_not_paused_holds_nobody() {
+        let task = Task::default();
+        assert!(!task.is_paused());
+        task.wait_while_paused(&flag());
+        assert!(!task.resume(), "there was nothing to resume");
+    }
+
+    #[test]
+    fn a_paused_task_holds_whoever_asks_until_it_is_resumed() {
+        let task = Arc::new(Task::default());
+        assert!(task.pause(), "it was running");
+        assert!(!task.pause(), "a second pause changes nothing");
+        assert!(task.is_paused());
+
+        let waiter = {
+            let task = task.clone();
+            std::thread::spawn(move || task.wait_while_paused(&flag()))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!waiter.is_finished(), "a paused task let its thread go on");
+
+        assert!(task.resume());
+        waiter.join().unwrap();
+        assert!(!task.is_paused());
+    }
+
+    /// A paused task can be cancelled: whoever waits is let go, and finds
+    /// the cancellation in its own loop.
+    #[test]
+    fn a_wait_ends_when_the_task_is_cancelled() {
+        let task = Arc::new(Task::default());
+        task.pause();
+        let cancel = Arc::new(flag());
+        let waiter = {
+            let (task, cancel) = (task.clone(), cancel.clone());
+            std::thread::spawn(move || task.wait_while_paused(&cancel))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!waiter.is_finished());
+
+        cancel.store(true, Ordering::Relaxed);
+        waiter.join().unwrap();
+        assert!(task.is_paused(), "cancelling does not resume the task");
+    }
+
+    #[test]
+    fn a_task_is_paused_and_resumed_by_its_id() {
+        let id = format!("task-test-{}", crate::ids::generate_transfer_operation_id());
+        assert!(!pause(&id), "no task has this ID yet");
+        assert!(!resume(&id));
+
+        let running = begin(&id);
+        assert!(pause(&id));
+        assert!(running.is_paused());
+        assert!(pause(&id), "the task is there, paused already");
+        assert!(resume(&id));
+        assert!(!running.is_paused());
+
+        drop(running);
+        assert!(!pause(&id), "the pass ended");
+    }
+
+    /// Code that reads a file for a task, deep in this crate, has no task in
+    /// its hands: it asks for the one its thread works for.
+    #[test]
+    fn a_thread_waits_at_a_pause_point_for_the_task_it_works_for() {
+        pause_point(); // works for no task: goes on
+
+        let task = Arc::new(Task::default());
+        task.pause();
+        let cancel = flag();
+        let waiter = {
+            let task = task.clone();
+            std::thread::spawn(move || {
+                let cancel = flag();
+                working_for(&task, &cancel, pause_point);
+                pause_point(); // the work is done: no task any more
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!waiter.is_finished());
+        // Another thread, working for the same task and cancelled, goes on.
+        cancel.store(true, Ordering::Relaxed);
+        working_for(&task, &cancel, pause_point);
+
+        task.resume();
+        waiter.join().unwrap();
     }
 
     #[test]

@@ -141,6 +141,24 @@
                                     Spacing="6">
                                     <!-- Each row's buttons say which transfer they act on: a screen reader would
                                          otherwise read "Cancel" once for every row. -->
+                                    <!-- Pause reads Resume while the task is paused. It is enabled for a running
+                                         transfer of the file service once its pass has reported. -->
+                                    <Button
+                                        MinWidth="92"
+                                        AutomationProperties.Name="{Binding PauseAutomationName}"
+                                        Click="OnPauseOperationClicked"
+                                        IsEnabled="{Binding CanPause}"
+                                        Style="{StaticResource SfGhostButtonStyle}"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Pause this transfer, or let it go on">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon
+                                                FontFamily="{StaticResource SfIconFont}"
+                                                FontSize="11"
+                                                Glyph="{Binding PauseGlyph}" />
+                                            <TextBlock Text="{Binding PauseLabel}" />
+                                        </StackPanel>
+                                    </Button>
                                     <Button
                                         MinWidth="88"
                                         AutomationProperties.Name="{Binding CancelLabel}"

@@ -685,6 +685,8 @@ fn copy_file_overlapped_with_hash(
     }
 
     let cancel = ctx.progress.cancel;
+    // A paused task reads and writes no further buffer.
+    let task = ctx.progress.task;
     let mut copied = resume_from;
     let mut next_emit_at = ((resume_from / PROGRESS_BYTE_STEP) + 1) * PROGRESS_BYTE_STEP;
     let mut emitted_at = Instant::now();
@@ -694,6 +696,7 @@ fn copy_file_overlapped_with_hash(
         scope.spawn(move || {
             let mut remaining = file_len.saturating_sub(resume_from);
             while remaining > 0 {
+                task.wait_while_paused(cancel);
                 if cancel.load(Ordering::Relaxed) {
                     let _ = full_tx.send(Err(Failure::new("Operation cancelled", false)));
                     break;
@@ -729,6 +732,7 @@ fn copy_file_overlapped_with_hash(
         });
 
         while copied < file_len {
+            task.wait_while_paused(cancel);
             if let Err(err) = ctx.progress.check_cancelled() {
                 write_result = Err(Failure::new(err, false));
                 break;
@@ -835,6 +839,8 @@ pub(crate) fn copy_file_multistream(
     let copied_atomic = AtomicU64::new(0);
     let (done_tx, done_rx) = mpsc::sync_channel::<Result<u64, Failure>>(stream_count);
     let cancel = ctx.progress.cancel;
+    // A paused task copies no further buffer, in any of its streams.
+    let task = ctx.progress.task;
     let rate_limit = ctx.progress.rate_limit;
     let write_latency = ctx.progress.write_latency;
     let transferred = ctx.progress.transferred;
@@ -883,6 +889,7 @@ pub(crate) fn copy_file_multistream(
                 let mut offset = start;
                 let mut stripe_copied = 0u64;
                 while offset < end {
+                    task.wait_while_paused(cancel);
                     if cancel.load(Ordering::Relaxed) {
                         let _ = tx.send(Err(Failure::cancelled()));
                         return;
@@ -1177,6 +1184,7 @@ fn copy_file_stream_with_hash(
     let mut next_emit_at = ((resume_from / PROGRESS_BYTE_STEP) + 1) * PROGRESS_BYTE_STEP;
     let mut emitted_at = Instant::now();
     while copied < file_len {
+        ctx.progress.task.wait_while_paused(ctx.progress.cancel);
         ctx.progress.check_cancelled()?;
         let requested = buffer_size.min((file_len - copied) as usize);
         if let Some(limiter) = ctx.progress.rate_limit {
@@ -1473,6 +1481,8 @@ pub(crate) fn copy_file_with_progress_versioned(
     // does not make the bytes trusted again.
     let mut distrusted = false;
     let copy_result = loop {
+        // A try is not begun while the task is paused.
+        ctx.progress.task.wait_while_paused(ctx.progress.cancel);
         if ctx.progress.check_cancelled().is_err() {
             break Err(Failure::cancelled());
         }

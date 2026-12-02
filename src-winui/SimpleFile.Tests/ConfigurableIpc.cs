@@ -34,6 +34,8 @@ internal sealed class ConfigurableIpc : NullIpc
     public Func<string[], string, string?, string, CancellationToken, Task<TransferResult[]>>? MoveWithProgressHandler { get; set; }
     public Func<string[], CancellationToken, Task<Dictionary<string, string?>>>? GetDbSettingsHandler { get; set; }
     public Func<string, CancellationToken, Task>? CancelOperationHandler { get; set; }
+    public Func<string, CancellationToken, Task<bool>>? PauseOperationHandler { get; set; }
+    public Func<string, CancellationToken, Task<bool>>? ResumeOperationHandler { get; set; }
     public Func<string[], string, string, CancellationToken, Task<TransferPreflight>>? PreflightTransferHandler { get; set; }
     public Func<SearchOptions, Action<SearchResult[]>?, Action<int>?, CancellationToken, Task<SearchResult[]>>? SearchFilesHandler { get; set; }
     public Func<string, CancellationToken, Task>? CancelSearchHandler { get; set; }
@@ -277,6 +279,12 @@ internal sealed class ConfigurableIpc : NullIpc
     public override Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default)
         => PreflightTransferHandler?.Invoke(sources, destination, operation, ct)
             ?? Task.FromResult(new TransferPreflight { Complete = true });
+
+    public override Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default)
+        => PauseOperationHandler?.Invoke(operationId, ct) ?? Task.FromResult(false);
+
+    public override Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default)
+        => ResumeOperationHandler?.Invoke(operationId, ct) ?? Task.FromResult(false);
 
     public override async Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default)
     {

@@ -193,6 +193,7 @@ public static class TransferProgressFormatter
             return status switch
             {
                 "finalizing" => "Finishing transfer",
+                "paused" => "Paused",
                 "completed" => "Transfer complete",
                 "cancelled" => "Transfer cancelled",
                 "error" => "Transfer failed",

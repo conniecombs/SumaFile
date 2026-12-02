@@ -460,6 +460,17 @@ public sealed class FileOperationService : ISettingsBackend
         await _ipc.CancelOperationAsync(operationId, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Pauses a running copy or move. True when the service paused it; false when it runs no transfer with this
+    /// ID (its pass has not begun, or has ended).
+    /// </summary>
+    public Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default) =>
+        _ipc.PauseOperationAsync(operationId, ct);
+
+    /// <summary>Lets a paused copy or move go on. False when the service runs no transfer with this ID.</summary>
+    public Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default) =>
+        _ipc.ResumeOperationAsync(operationId, ct);
+
     public async Task<SearchResult[]> SearchAsync(
         SearchOptions options,
         Action<SearchResult[]>? onBatch = null,

@@ -14,6 +14,8 @@ public sealed class TransferProgressRateTracker
     private readonly MovingRate _transferred = new();
     private readonly MovingRate _done = new();
     private DateTimeOffset _startedAt;
+    // Since when the task has been paused, while it is.
+    private DateTimeOffset? _pausedAt;
 
     public TransferProgressRateTracker(Func<DateTimeOffset>? now = null)
     {
@@ -24,6 +26,7 @@ public sealed class TransferProgressRateTracker
     public void Reset()
     {
         _startedAt = _now();
+        _pausedAt = null;
         _transferred.Reset();
         _done.Reset();
     }
@@ -46,6 +49,22 @@ public sealed class TransferProgressRateTracker
     /// </summary>
     private (double? Speed, double? Progress) Track(ProgressUpdate update)
     {
+        if (update.Status == "paused")
+        {
+            _pausedAt ??= _now();
+            return (null, null);
+        }
+
+        if (_pausedAt is { } pausedAt && update.Status is "running" or "finalizing")
+        {
+            // The task goes on. The time it was paused is no part of its speed, nor of its average of files a
+            // second; the first bytes after it start a new measurement.
+            _startedAt += _now() - pausedAt;
+            _pausedAt = null;
+            _transferred.Reset();
+            _done.Reset();
+        }
+
         if (update.Status != "running")
         {
             return (_transferred.Rate, _done.Rate);

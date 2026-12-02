@@ -395,6 +395,8 @@ pub fn hash_file_contents(file: &mut fs::File) -> Result<[u8; 32], String> {
     let mut buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
     let mut hasher = ContentHasher::new();
     loop {
+        // A paused task reads no further piece of a file it verifies.
+        crate::task::pause_point();
         let read = file
             .read(buffer.as_mut_slice())
             .map_err(|e| format!("Failed to read source file for hashing: {e}"))?;
@@ -449,6 +451,7 @@ pub fn hash_file_from_disk(path: &Path) -> Result<([u8; 32], ReadBack), String> 
         let mut hasher = ContentHasher::new();
         let mut hashed = 0u64;
         let read_to_the_end = loop {
+            crate::task::pause_point();
             crate::ops::record(crate::ops::Op::Read, path);
             match file.read(buffer.as_mut_slice()) {
                 Ok(0) => break true,

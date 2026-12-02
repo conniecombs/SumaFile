@@ -2,11 +2,11 @@ use super::params::parse_nullable_params;
 use super::params::{
     parse_params, BatchRenameParams, CompareParams, CopyMoveParams, CreateArchiveParams,
     DriveListParams, ExternalUrlParams, ExtractArchiveParams, GetFilesWithTagParams,
-    HandshakeParams, NameParams, OpenWithParams, PathParams, PathsParams, PluginIdParams,
-    PreflightTransferParams, PreviewParams, RegisterArchiveEngineParams, RenameParams,
-    ResolvedCopyMoveParams, SetTagsForPathParams, SettingKeyParams, SettingKeysParams,
-    SettingValueParams, ShortcutParams, SmartFolderIdParams, SmartFolderParams, TagCreateParams,
-    TagForPathParams, TagIdParams, TagUpdateParams,
+    HandshakeParams, NameParams, OpenWithParams, OperationIdParams, PathParams, PathsParams,
+    PluginIdParams, PreflightTransferParams, PreviewParams, RegisterArchiveEngineParams,
+    RenameParams, ResolvedCopyMoveParams, SetTagsForPathParams, SettingKeyParams,
+    SettingKeysParams, SettingValueParams, ShortcutParams, SmartFolderIdParams, SmartFolderParams,
+    TagCreateParams, TagForPathParams, TagIdParams, TagUpdateParams,
 };
 use super::{
     async_ops, ArchiveOperation, BlockingJob, BlockingLane, Dispatch, SessionState, APP_VERSION,
@@ -682,6 +682,22 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         METHOD_COPY_WITH_PROGRESS => async_ops::copy_with_progress(request),
         METHOD_MOVE_WITH_PROGRESS => async_ops::move_with_progress(request),
         METHOD_CANCEL_OPERATION => async_ops::cancel_operation(request),
+        // Answered at once: the transfer is told through what its threads
+        // share, and stops at their next pause points.
+        METHOD_PAUSE_OPERATION => match parse_params::<OperationIdParams>(request) {
+            Ok(params) => reply_ok(
+                request,
+                sumafile_transfer::task::pause(&params.operation_id),
+            ),
+            Err(response) => Dispatch::Reply(response),
+        },
+        METHOD_RESUME_OPERATION => match parse_params::<OperationIdParams>(request) {
+            Ok(params) => reply_ok(
+                request,
+                sumafile_transfer::task::resume(&params.operation_id),
+            ),
+            Err(response) => Dispatch::Reply(response),
+        },
         METHOD_SEARCH_FILES => async_ops::search_files(request),
         METHOD_CANCEL_SEARCH => async_ops::cancel_search(request),
         METHOD_WATCH_DIRECTORY => async_ops::watch_directory(request),

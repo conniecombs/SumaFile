@@ -72,8 +72,8 @@ try {
 } catch (error) {
   fail(error.message);
 }
-if (commands.length !== 88) {
-  fail(`expected 88 domain commands, found ${commands.length}.`);
+if (commands.length !== 90) {
+  fail(`expected 90 domain commands, found ${commands.length}.`);
 }
 
 for (const command of commands) {

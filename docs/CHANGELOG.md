@@ -309,6 +309,14 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
 ### Transfers
 
+- **Pause and Resume.** Each row of the Transfers window has a **Pause**
+  button. A paused copy or move starts no further file, and the files it was
+  copying stop where they are, with their partial files kept. The row says
+  Paused and shows no speed; **Resume** goes on from the same byte. A paused
+  task leaves its place to the next task in the queue, and a resumed one
+  never waits. Cancel works on a paused task. The pause is left out of the
+  speed, the time remaining and what the automatic modes measure. A pause
+  does not survive closing SumaFile.
 - **A transfer that cannot work says so before it starts.** When a task
   starts, SumaFile looks at the selection and the destination first. A
   destination it cannot write to, too little free space, and files larger

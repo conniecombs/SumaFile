@@ -156,6 +156,13 @@ on-demand column values have shipped. What remains:
 - Recovery at start runs once for as long as the file service runs. A task
   that ends later and leaves something it could not remove is cleaned up at
   the next start of SumaFile, or by the next transfer into its folder.
+- A paused task keeps its files open and does not survive closing SumaFile:
+  the task is cancelled then. A pause that closes its files, and a queue that
+  is kept across a restart, would let a paused task wait for days.
+- A task can be paused once it has reported progress, not while it is queued
+  or between two passes (while the retry prompt is open).
+- A verification read in Checksum mode pauses, but Cancel is still seen only
+  when that file's read is done.
 - A replaced file goes to the Recycle Bin only on a fixed local drive. A
   removable drive that has a bin (an external hard disk Windows reports as
   removable) is treated as having none, and a file too large for the bin is

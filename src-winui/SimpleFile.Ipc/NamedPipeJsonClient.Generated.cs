@@ -203,6 +203,12 @@ public sealed partial class NamedPipeJsonClient
     public Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default)
         => InvokeAsync<bool>(Protocol.CancelOperationMethod, new { operationId }, ct);
 
+    public Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default)
+        => InvokeAsync<bool>(Protocol.PauseOperationMethod, new { operationId }, ct);
+
+    public Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default)
+        => InvokeAsync<bool>(Protocol.ResumeOperationMethod, new { operationId }, ct);
+
     public Task CancelSearchAsync(string searchId, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.CancelSearchMethod, new { searchId }, ct);
 

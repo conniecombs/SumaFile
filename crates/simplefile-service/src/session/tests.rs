@@ -1235,6 +1235,37 @@ async fn preflight_transfer_counts_the_sources_and_describes_the_destination() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Pause and Resume travel the pipe like any request: they find a running
+/// transfer by its ID and answer whether there was one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pause_and_resume_answer_whether_a_transfer_with_that_id_runs() {
+    let (mut client, _server) = serve_test_session().await;
+    let id = format!(
+        "session-pause-{}",
+        crate::progress::generate_transfer_operation_id()
+    );
+    let params = json!({ "operationId": id });
+
+    let nobody =
+        call_skipping_notifications(&mut client, "pause_operation", 2, params.clone()).await;
+    assert_eq!(nobody["result"], false, "{nobody}");
+
+    let running = sumafile_transfer::task::begin(&id);
+    let paused =
+        call_skipping_notifications(&mut client, "pause_operation", 3, params.clone()).await;
+    assert_eq!(paused["result"], true, "{paused}");
+    assert!(running.is_paused());
+
+    let resumed =
+        call_skipping_notifications(&mut client, "resume_operation", 4, params.clone()).await;
+    assert_eq!(resumed["result"], true, "{resumed}");
+    assert!(!running.is_paused());
+
+    drop(running);
+    let ended = call_skipping_notifications(&mut client, "resume_operation", 5, params).await;
+    assert_eq!(ended["result"], false, "{ended}");
+}
+
 /// After its first folder is shown the app asks whether an interrupted
 /// transfer left anything, and gets the counts of what was cleaned up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -4,7 +4,11 @@ use std::time::Duration;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 const MIN_GENERAL_BLOCKING_PERMITS: usize = 2;
-const DEFAULT_TRANSFER_PERMITS: usize = 2;
+/// How many transfer tasks the service runs at a time. The app's queue is
+/// what the user sees and decides how many it starts; a task it paused keeps
+/// its place here while another starts, so this stands above the app's
+/// number and only stops a runaway client.
+const DEFAULT_TRANSFER_PERMITS: usize = 8;
 /// How many thumbnails and previews wait on the media process at a time: the
 /// numbers its client lets through.
 const MEDIA_THUMBNAIL_PERMITS: usize = 4;
@@ -290,13 +294,14 @@ mod tests {
         assert!(scheduler.transfer.available_permits() >= 1);
     }
 
+    /// The app's queue decides how many tasks run, and a paused task keeps
+    /// its place here while the app starts another: the service's own limit
+    /// is a backstop above both.
     #[test]
-    fn default_allows_two_concurrent_transfer_jobs() {
+    fn default_allows_eight_concurrent_transfer_jobs() {
         let scheduler = BlockingScheduler::default();
-        assert_eq!(
-            scheduler.transfer.available_permits(),
-            DEFAULT_TRANSFER_PERMITS
-        );
+        assert_eq!(scheduler.transfer.available_permits(), 8);
+        assert_eq!(DEFAULT_TRANSFER_PERMITS, 8);
     }
 
     /// A thumbnail the media process makes waits on that process, not on a

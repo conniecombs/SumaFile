@@ -32,6 +32,8 @@ pub(crate) struct Session<'a> {
     destination: String,
     policy_at: Instant,
     displayed_at: Instant,
+    /// Since when the task has been paused, while it is.
+    paused_at: Option<Instant>,
 }
 
 /// Drive root (`c:\`) or UNC share that a path's volume facts are cached by.
@@ -97,6 +99,7 @@ impl<'a> Session<'a> {
             destination,
             policy_at: now,
             displayed_at: now,
+            paused_at: None,
         }
     }
 
@@ -183,6 +186,20 @@ impl<'a> Session<'a> {
             .start(lane, controller, Instant::now(), moved, finished);
         self.routes[lane] = route;
         self.buffers[lane] = buffer_size;
+    }
+
+    /// The task is paused from now on. Until [`Self::resumed`] it moves
+    /// nothing, and nothing it does not move is measured.
+    pub fn paused(&mut self) {
+        self.paused_at.get_or_insert_with(Instant::now);
+    }
+
+    /// The task goes on. The time it was paused is taken out of the lanes'
+    /// measuring windows: a pause is not a slow drive.
+    pub fn resumed(&mut self) {
+        if let Some(since) = self.paused_at.take() {
+            self.lanes.skip(since.elapsed());
+        }
     }
 
     pub fn observe(&mut self, reports: [LaneReport; 2]) {

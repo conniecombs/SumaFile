@@ -32,6 +32,10 @@ public sealed class TransferOperationViewModel : ObservableObject
 
     private TransferOperationStatus _status = TransferOperationStatus.Queued;
     private bool _isWaitingForDestination;
+    private bool _isPaused;
+    // Whether the pass that runs now has reported progress. The file service knows a task from when its pass
+    // begins, and a pass that reports has begun.
+    private bool _passReported;
     private bool _isIndeterminate = true;
     private string? _operationId;
     private double _progressPercent;
@@ -180,6 +184,26 @@ public sealed class TransferOperationViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// The user paused the task. It is still <see cref="TransferOperationStatus.Running"/>: the file service
+    /// keeps its files open where they are, and the queue starts the next task in its place.
+    /// </summary>
+    public bool IsPaused
+    {
+        get => _isPaused;
+        private set
+        {
+            if (SetProperty(ref _isPaused, value))
+            {
+                RaiseStatusDerivedProperties();
+                PausedChanged?.Invoke(this);
+            }
+        }
+    }
+
+    /// <summary>Tells the queue that the row was paused or resumed, so that it can start the next task.</summary>
+    internal Action<TransferOperationViewModel>? PausedChanged { get; set; }
+
     public bool IsIndeterminate
     {
         get => _isIndeterminate;
@@ -322,6 +346,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     {
         TransferOperationStatus.Queued when IsWaitingForDestination => "Waiting",
         TransferOperationStatus.Queued => "Queued",
+        TransferOperationStatus.Running when IsPaused => "Paused",
         TransferOperationStatus.Running => "Running",
         TransferOperationStatus.Cancelling => "Cancelling",
         TransferOperationStatus.Completed => "Complete",
@@ -339,6 +364,17 @@ public sealed class TransferOperationViewModel : ObservableObject
                 : SummaryText;
 
     public bool CanCancel => Status is TransferOperationStatus.Queued or TransferOperationStatus.Running;
+
+    /// <summary>
+    /// The row's Pause button, which reads Resume while the task is paused. Only a transfer of the file service
+    /// can be paused, and only once its pass has reported: before that the service has no task to pause.
+    /// </summary>
+    public bool CanPause => Status == TransferOperationStatus.Running && !IsExternal && _passReported;
+
+    public string PauseLabel => IsPaused ? "Resume" : "Pause";
+
+    /// <summary>The icon beside <see cref="PauseLabel"/>: Pause, or Play for Resume.</summary>
+    public string PauseGlyph => IsPaused ? "\uE768" : "\uE769";
 
     /// <summary>
     /// The per-task Options button. Only the service's local engine reads <c>transfer.overrides.v1</c>, so an external
@@ -365,6 +401,8 @@ public sealed class TransferOperationViewModel : ObservableObject
 
     public string OptionsLabel => "Transfer options for: " + RowLabel;
 
+    public string PauseAutomationName => (IsPaused ? "Resume: " : "Pause: ") + RowLabel;
+
     private string RowLabel => IsExternal || string.IsNullOrWhiteSpace(Destination) ? Title : $"{Title} to {Destination}";
 
     internal CancellationToken CancellationToken => _cts.Token;
@@ -379,7 +417,39 @@ public sealed class TransferOperationViewModel : ObservableObject
             _rateTracker.Reset();
         }
 
+        if (!string.Equals(_operationId, operationId, StringComparison.Ordinal))
+        {
+            // A new pass is a new task for the file service: it has not begun, and it is not paused.
+            SetPassReported(false);
+            IsPaused = false;
+        }
+
         OperationId = operationId;
+    }
+
+    private void SetPassReported(bool reported)
+    {
+        if (_passReported != reported)
+        {
+            _passReported = reported;
+            OnPropertyChanged(nameof(CanPause));
+        }
+    }
+
+    /// <summary>
+    /// Marks the row as paused or running again: from the file service's answer to the button, and from what the
+    /// task then reports. Only a running row is paused.
+    /// </summary>
+    internal void SetPaused(bool paused)
+    {
+        paused &= Status == TransferOperationStatus.Running;
+        if (paused)
+        {
+            SpeedText = "";
+            EtaText = "";
+        }
+
+        IsPaused = paused;
     }
 
     public void SetErrorMessage(string message)
@@ -408,6 +478,12 @@ public sealed class TransferOperationViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(update.Error))
         {
             ErrorMessage = update.Error;
+        }
+
+        if (update.Status is "running" or "finalizing" or "paused")
+        {
+            SetPassReported(true);
+            SetPaused(update.Status == "paused");
         }
 
         var display = _rateTracker.Format(Context, update);
@@ -453,6 +529,8 @@ public sealed class TransferOperationViewModel : ObservableObject
     internal void MarkRunning()
     {
         IsWaitingForDestination = false;
+        SetPassReported(false);
+        IsPaused = false;
         Status = TransferOperationStatus.Running;
         IsIndeterminate = true;
         PercentText = "";
@@ -473,6 +551,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         _cts.Cancel();
         IsWaitingForDestination = false;
         Status = TransferOperationStatus.Cancelling;
+        IsPaused = false;
         IsIndeterminate = true;
         PercentText = "";
         SpeedText = "";
@@ -489,6 +568,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         TuningText = "";
         IsWaitingForDestination = false;
         Status = status;
+        IsPaused = false;
         SpeedText = "";
         EtaText = "";
         switch (status)
@@ -569,6 +649,10 @@ public sealed class TransferOperationViewModel : ObservableObject
         OnPropertyChanged(nameof(StatusLabel));
         OnPropertyChanged(nameof(StatusDetailText));
         OnPropertyChanged(nameof(CanCancel));
+        OnPropertyChanged(nameof(CanPause));
+        OnPropertyChanged(nameof(PauseLabel));
+        OnPropertyChanged(nameof(PauseGlyph));
+        OnPropertyChanged(nameof(PauseAutomationName));
         OnPropertyChanged(nameof(CanChangeOptions));
         OnPropertyChanged(nameof(IsTerminal));
         OnPropertyChanged(nameof(CanRemove));
@@ -676,6 +760,7 @@ public sealed class TransferManagerViewModel : ObservableObject
     private int _maxConcurrentTransfers = DefaultMaxConcurrentTransfers;
     private int _activeCount;
     private int _queuedCount;
+    private int _pausedCount;
     private bool _hasTerminalOperations;
 
     public TransferManagerViewModel()
@@ -727,6 +812,19 @@ public sealed class TransferManagerViewModel : ObservableObject
         }
     }
 
+    /// <summary>How many of the running tasks the user paused. They are counted in <see cref="ActiveCount"/>.</summary>
+    public int PausedCount
+    {
+        get => _pausedCount;
+        private set
+        {
+            if (SetProperty(ref _pausedCount, value))
+            {
+                OnPropertyChanged(nameof(HeaderText));
+            }
+        }
+    }
+
     public bool HasTerminalOperations
     {
         get => _hasTerminalOperations;
@@ -743,6 +841,11 @@ public sealed class TransferManagerViewModel : ObservableObject
             }
 
             var active = ActiveCount == 1 ? "1 active" : $"{ActiveCount} active";
+            if (PausedCount > 0)
+            {
+                active += $" ({PausedCount} paused)";
+            }
+
             var queued = QueuedCount == 1 ? "1 queued" : $"{QueuedCount} queued";
             return $"{active}, {queued}";
         }
@@ -759,10 +862,58 @@ public sealed class TransferManagerViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(runner);
 
         var operation = new TransferOperationViewModel(move, sources, destination, runner, _now);
+        operation.PausedChanged = OnPausedChanged;
         Operations.Insert(0, operation);
         _queued.Add(operation);
         PumpQueue();
         return operation;
+    }
+
+    /// <summary>
+    /// Marks a running transfer as paused, or as running again. A paused task leaves its place to the next one
+    /// in the queue; a task that runs again is not made to wait, also when one more task then runs than the
+    /// queue starts on its own.
+    /// </summary>
+    public void SetPaused(TransferOperationViewModel operation, bool paused)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        operation.SetPaused(paused);
+    }
+
+    /// <summary>
+    /// What a row's Pause button does: asks the file service to pause the task, or to let a paused one go on.
+    /// The row is paused only when the service says that it paused the task. After a resume the row runs
+    /// whatever the answer: a task the service no longer has is not paused either.
+    /// </summary>
+    public async Task TogglePauseAsync(
+        TransferOperationViewModel operation,
+        Func<string, CancellationToken, Task<bool>> pause,
+        Func<string, CancellationToken, Task<bool>> resume,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(pause);
+        ArgumentNullException.ThrowIfNull(resume);
+        if (!operation.CanPause || operation.OperationId is not { } operationId)
+        {
+            return;
+        }
+
+        if (operation.IsPaused)
+        {
+            await resume(operationId, cancellationToken);
+            SetPaused(operation, false);
+        }
+        else if (await pause(operationId, cancellationToken))
+        {
+            SetPaused(operation, true);
+        }
+    }
+
+    private void OnPausedChanged(TransferOperationViewModel operation)
+    {
+        RefreshCounts();
+        PumpQueue();
     }
 
     /// <summary>
@@ -881,7 +1032,8 @@ public sealed class TransferManagerViewModel : ObservableObject
     private void PumpQueue()
     {
         RefreshQueuedDestinationState();
-        while (_running.Count(operation => !operation.IsExternal) < MaxConcurrentTransfers)
+        // A paused task takes no place: the next one starts while it waits.
+        while (_running.Count(operation => !operation.IsExternal && !operation.IsPaused) < MaxConcurrentTransfers)
         {
             var next = _queued.FirstOrDefault(operation => !_running.Any(operation.DestinationOverlaps));
             if (next is null)
@@ -911,6 +1063,7 @@ public sealed class TransferManagerViewModel : ObservableObject
     {
         ActiveCount = _running.Count;
         QueuedCount = _queued.Count;
+        PausedCount = _running.Count(operation => operation.IsPaused);
         HasTerminalOperations = Operations.Any(operation => operation.IsTerminal);
     }
 }

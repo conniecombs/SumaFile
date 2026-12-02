@@ -33,6 +33,7 @@ public sealed partial class TransferProgressWindow : Window
     public bool IsClosed { get; private set; }
 
     public event Action<TransferOperationViewModel>? CancelRequested;
+    public event Action<TransferOperationViewModel>? PauseRequested;
     public event Action<TransferOperationViewModel>? RemoveRequested;
     public event Action? ClearCompletedRequested;
     public event Action? CloseRequested;
@@ -84,6 +85,14 @@ public sealed partial class TransferProgressWindow : Window
         menu.Items.Add(copy);
         menu.ShowAt(line, new FlyoutShowOptions { Position = e.GetPosition(line) });
         e.Handled = true;
+    }
+
+    private void OnPauseOperationClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: TransferOperationViewModel operation })
+        {
+            PauseRequested?.Invoke(operation);
+        }
     }
 
     private void OnCancelOperationClicked(object sender, RoutedEventArgs e)

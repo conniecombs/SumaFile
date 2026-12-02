@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 88,
+  "domainMethodCount": 90,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -154,6 +154,16 @@
       "progressEvent": "operation-progress"
     },
     "cancel_operation": { "params": { "operationId": "string" }, "result": "bool", "cancellation": true },
+    "pause_operation": {
+      "params": { "operationId": "string" },
+      "result": "bool",
+      "notes": "Pauses the running copy or move with this ID: it starts no further file, and each file in flight stops before its next buffer, open as it is. The task then reports `operation-progress` with the status `paused`. Answers false when no transfer with this ID runs (its pass has not begun, or has ended), which is not an error. `cancel_operation` ends a paused task."
+    },
+    "resume_operation": {
+      "params": { "operationId": "string" },
+      "result": "bool",
+      "notes": "Lets a paused transfer go on from where it stopped; it reports `operation-progress` with the status `running` again. Answers false when no transfer with this ID runs."
+    },
     "watch_directory": { "params": { "path": "string" }, "result": "null" },
     "unwatch_directory": { "params": null, "result": "null" },
     "read_file_preview": { "params": { "path": "string", "maxSize": "number?" }, "result": "FilePreview" },

@@ -428,6 +428,13 @@ impl Sampler {
         }
     }
 
+    /// Takes `paused` out of the open window: the task was paused for that
+    /// long and moved nothing.
+    pub fn skip(&mut self, paused: Duration) {
+        self.started += paused;
+        self.observed += paused;
+    }
+
     /// `current` is the lane's cumulative byte count; `saturated` whether the
     /// lane is full right now; `force` closes the window at once (an I/O retry).
     pub fn observe(
@@ -1329,6 +1336,13 @@ impl Lanes {
 
     pub fn two(&self) -> bool {
         self.two
+    }
+
+    /// The task was paused for `paused`: no lane counts that time.
+    pub fn skip(&mut self, paused: Duration) {
+        for lane in &mut self.lanes {
+            lane.sampler.skip(paused);
+        }
     }
 
     pub fn started(&self, lane: usize) -> bool {

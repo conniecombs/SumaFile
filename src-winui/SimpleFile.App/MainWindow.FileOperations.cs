@@ -300,6 +300,34 @@ public sealed partial class MainWindow
         SetStatusText($"Cancelling {operation.Title.ToLowerInvariant()}");
     }
 
+    /// <summary>
+    /// A row's Pause button: the file service pauses the task or lets it go on, and the row follows its answer.
+    /// </summary>
+    private async void OnTransferPauseRequested(TransferOperationViewModel operation)
+    {
+        if (_transfer is null || _workspace?.FileOps is not { } fileOps)
+        {
+            return;
+        }
+
+        var resuming = operation.IsPaused;
+        try
+        {
+            await _transfer.TogglePauseAsync(operation, fileOps.PauseOperationAsync, fileOps.ResumeOperationAsync);
+            if (operation.IsPaused != resuming)
+            {
+                SetStatusText($"{(operation.IsPaused ? "Paused" : "Resumed")} {operation.Title.ToLowerInvariant()}");
+            }
+        }
+        catch (Exception error) when (error is IpcException or IOException or InvalidOperationException or OperationCanceledException)
+        {
+            ShowMessage(
+                resuming ? "Could not resume the transfer" : "Could not pause the transfer",
+                error.Message,
+                InfoBarSeverity.Warning);
+        }
+    }
+
     private void OnTransferClearCompletedRequested()
     {
         _transfer?.ClearCompleted();
@@ -327,6 +355,7 @@ public sealed partial class MainWindow
 
         var window = new TransferProgressWindow();
         window.CancelRequested += OnFileProgressCancelRequested;
+        window.PauseRequested += OnTransferPauseRequested;
         window.ClearCompletedRequested += OnTransferClearCompletedRequested;
         window.RemoveRequested += OnTransferRemoveRequested;
         window.CloseRequested += OnTransferWindowCloseRequested;
@@ -340,6 +369,7 @@ public sealed partial class MainWindow
         if (sender is TransferProgressWindow window)
         {
             window.CancelRequested -= OnFileProgressCancelRequested;
+            window.PauseRequested -= OnTransferPauseRequested;
             window.RemoveRequested -= OnTransferRemoveRequested;
             window.ClearCompletedRequested -= OnTransferClearCompletedRequested;
             window.CloseRequested -= OnTransferWindowCloseRequested;
@@ -361,6 +391,7 @@ public sealed partial class MainWindow
         }
 
         window.CancelRequested -= OnFileProgressCancelRequested;
+        window.PauseRequested -= OnTransferPauseRequested;
         window.ClearCompletedRequested -= OnTransferClearCompletedRequested;
         window.CloseRequested -= OnTransferWindowCloseRequested;
         window.Closed -= OnTransferProgressWindowClosed;

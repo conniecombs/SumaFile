@@ -147,6 +147,15 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task<TransferResult[]> CopyItemsWithProgressAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default);
     Task<TransferResult[]> MoveItemsWithProgressAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default);
     Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Pauses the running copy or move with this ID: it starts no further file, and its files in flight stop
+    /// before their next buffer. False when the service runs no transfer with this ID.
+    /// </summary>
+    Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default);
+
+    /// <summary>Lets a paused transfer go on. False when the service runs no transfer with this ID.</summary>
+    Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default);
     Task<SearchResult[]> SearchFilesAsync(SearchOptions options, Action<SearchResult[]>? onBatch = null, Action<int>? onComplete = null, CancellationToken ct = default);
     Task CancelSearchAsync(string searchId, CancellationToken ct = default);
     Task WatchDirectoryAsync(string path, CancellationToken ct = default);

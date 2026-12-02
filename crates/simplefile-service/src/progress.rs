@@ -4,6 +4,8 @@ mod adaptive;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
+mod control;
+#[cfg(test)]
 mod crash;
 mod execute;
 #[cfg(test)]
