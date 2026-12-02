@@ -180,3 +180,43 @@ section differs from the text above, this section is right.
   when the unpack was stopped before it changed anything. For a single folder the message does not name the
   folder again. Each answer of the question is a radio button with a name a screen reader reads (its words
   and its example), and the group is named by the question; that has not been heard on Windows yet.
+
+## Decisions made while building
+
+These were decided during the build and the review without asking; each can
+be overruled. CI passed on the result (run 46345396273, commit `f79370f`).
+
+- **Undo and Redo are all or nothing.** When a step of an Undo or Redo fails,
+  what the run moved is moved back and the step stays where it was. Otherwise
+  the items that had already moved could not be undone with Ctrl+Z. If the
+  rollback itself fails, the step's record stays true per item but the step
+  is on its old side; this should be rare.
+- **A folder that moved only in part** (its rename was refused and the
+  service copied what it could) is undone only once the leftover in its
+  original place has been dealt with by hand. Until then Undo changes nothing
+  and says so. Merging back would need an undo file by file.
+- **Hidden items still collide and move**, since a folder cannot be removed
+  while they are in it. The question counts them ("3 of them hidden") and
+  shows a visible item as its example when there is one.
+- **Nothing is said after a Cancel that changed nothing.** A cancelled
+  question, or a move stopped before its first item, shows no message.
+- **Items the user stopped are not "could not be moved".** After a stop, only
+  items the service refused are counted as not moved.
+- **For one folder, the folder is not named again** in the result: "The
+  folder is still there." says it.
+- **Items no name fits** are reported with "because their names are taken":
+  their own name is taken, and the longer names would not fit.
+- **The example beside an answer is cut at 280 pixels** with an ellipsis; the
+  whole name is in the tooltip. A name can be 255 characters long.
+- **With nothing selected the menu has no unpack entry at all**; it is the
+  menu of the pane's empty part.
+- **The Undo step of the one-folder unpack inside an archive** is named
+  "Unpack folder" like the others.
+- The question is shown from the window's thread, because the unpack lists
+  the folders off it. The numbering of "Keep both" is the transfer conflict
+  prompt's own rule, so both number alike.
+- The review ran before the CI run was asked for, so that one run on the
+  final commit was enough.
+
+Not checked on a PC: the dialog read by Narrator, and manual case 16 of the
+1.2.0 release notes.
