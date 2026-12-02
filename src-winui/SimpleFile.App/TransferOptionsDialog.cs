@@ -156,6 +156,18 @@ internal static class TransferOptionsDialog
                 Margin = new Thickness(28, -8, 0, 0),
                 Text = "Off by default. A file of 64 MiB or more is read and written without the Windows cache, so a big copy does not fill memory and slow other programs down. Whether the copy itself gets faster depends on the drives: measure before you leave it on.",
             };
+            var serverSideCopy = new CheckBox
+            {
+                Content = "Let a file server copy between its own folders",
+                IsChecked = policy.ServerSideCopy,
+            };
+            var serverSideCopyNote = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Margin = new Thickness(28, -8, 0, 0),
+                Text = "When both ends of a copy are on the same file server (a NAS), the server copies the file itself instead of sending it through this PC, as Windows' own copy does. A server that cannot is copied to the usual way. Checksum mode never uses it. Turn it off if a server copies files wrongly.",
+            };
             var lowLevelRetries = Number("Retry a failing file up to", policy.LowLevelRetries, 1, 50);
             var highLevelRetries = Number("Retry rounds for the whole task", policy.HighLevelRetries, 1, 20);
             var retryWait = new NumberBox
@@ -223,6 +235,8 @@ internal static class TransferOptionsDialog
             tuning.Children.Add(multiThreadStreams);
             tuning.Children.Add(highLevelRetries);
             tuning.Children.Add(retryWait);
+            tuning.Children.Add(serverSideCopy);
+            tuning.Children.Add(serverSideCopyNote);
             advanced.Children.Add(new Expander
             {
                 Header = "Engine tuning",
@@ -326,6 +340,7 @@ internal static class TransferOptionsDialog
                 if ((flushOnClose.IsChecked != false) != policy.FlushOnClose) next = next with { FlushOnClose = flushOnClose.IsChecked != false };
                 if ((recycleReplaced.IsChecked != false) != policy.RecycleReplaced) next = next with { RecycleReplaced = recycleReplaced.IsChecked != false };
                 if ((directIo.IsChecked == true) != policy.DirectIo) next = next with { DirectIo = directIo.IsChecked == true };
+                if ((serverSideCopy.IsChecked != false) != policy.ServerSideCopy) next = next with { ServerSideCopy = serverSideCopy.IsChecked != false };
                 if (Changed(lowLevelRetries, policy.LowLevelRetries, out var retries)) next = next with { LowLevelRetries = retries };
                 if (Changed(highLevelRetries, policy.HighLevelRetries, out var rounds)) next = next with { HighLevelRetries = rounds };
                 var waitMs = double.IsFinite(retryWait.Value) ? (int)Math.Round(retryWait.Value * 1000) : policy.RetrySleepMs;

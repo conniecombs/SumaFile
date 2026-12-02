@@ -16,6 +16,7 @@ pub mod paths;
 pub mod policy;
 pub mod reliability;
 pub mod resources;
+pub mod server_copy;
 pub mod staging;
 pub mod task;
 #[cfg(any(test, feature = "test-support"))]

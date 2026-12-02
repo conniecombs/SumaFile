@@ -61,6 +61,10 @@ pub struct Policy {
     /// Windows cache. Off unless the user turns it on: whether it helps
     /// depends on the drives.
     pub direct_io: bool,
+    /// Between two folders of one file server, the server is asked to copy
+    /// a file's bytes itself, so that they do not pass through this PC. On
+    /// unless the user turns it off.
+    pub server_side_copy: bool,
     pub bandwidth_mib: usize,
     pub low_level_retries: u32,
     pub high_level_retries: u32,
@@ -89,6 +93,7 @@ impl Default for Policy {
             flush_on_close: true,
             recycle_replaced: true,
             direct_io: false,
+            server_side_copy: true,
             bandwidth_mib: 0,
             low_level_retries: 10,
             high_level_retries: 3,
@@ -250,6 +255,17 @@ mod tests {
         assert!(serde_json::to_string(&asked)
             .unwrap()
             .contains(r#""directIo":true"#));
+    }
+
+    /// A file server copies between its own folders unless the stored
+    /// policy says no: a policy stored before the setting existed has it on.
+    #[test]
+    fn a_server_copies_for_its_clients_unless_told_otherwise() {
+        assert!(Policy::default().server_side_copy);
+        let stored: Policy = serde_json::from_str(r#"{"checkMode":"checksum"}"#).unwrap();
+        assert!(stored.server_side_copy);
+        let off: Policy = serde_json::from_str(r#"{"serverSideCopy":false}"#).unwrap();
+        assert!(!off.server_side_copy);
     }
 }
 

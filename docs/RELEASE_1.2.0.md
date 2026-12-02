@@ -131,6 +131,10 @@ of changes is in the [changelog](CHANGELOG.md).
 - **A faster checksum.** Checksum mode hashes with BLAKE3 in place of
   SHA-256, which took about half the processor time for each byte where it
   was measured.
+- **A file server copies between its own folders.** A copy between two
+  folders of the same NAS or server no longer sends every byte through this
+  PC: the server is asked to copy the file itself, as Windows' own copy
+  does. On by default; Checksum mode does not use it.
 - **Large files can bypass the Windows cache.** A switch under Advanced, off
   by default: a file of 64 MiB or more is copied without the Windows cache,
   as `robocopy /J` does. It keeps a very large copy from filling memory;
@@ -351,6 +355,14 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     "Cached" does not grow by the size of the file as it does with the
     switch off. Copy the same file to a network share: it arrives too. Turn
     the switch off again.
+24. On a NAS or another PC's share, copy a file of a few gigabytes from one
+    folder of the share to another, over Wi-Fi if you can, with Task
+    Manager's network graph open: the copy runs at the speed of the server's
+    disks, and the graph stays near zero. The copy is the same as the source
+    (compare the two). Turn on **Verify copies with a checksum** and copy it
+    again: the graph now shows the file going down and up. Turn **Let a file
+    server copy between its own folders** off under Engine tuning and copy
+    once more without the checksum: the graph shows it again.
 17. Copy a folder to a drive with less free space than the folder needs. A
     dialog titled "Before copying" names the drive and both figures; Cancel
     copies nothing. Copy a file larger than 4 GB to a FAT32 stick: the dialog

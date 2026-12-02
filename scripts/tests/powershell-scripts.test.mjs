@@ -98,3 +98,90 @@ test('the measuring script runs from its first line to its report', { skip: miss
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+// The script that shares a folder of the machine with itself and runs the server-side copy tests on it. A share
+// needs Windows and an administrator; here the commands that make and remove it, and cargo, are stand-ins of the
+// same names, so that the script's own lines run: what it tells the tests, what it cleans up, how it fails.
+function runShareScript(work, stubs) {
+  const driver = path.join(work, 'run.ps1');
+  writeFileSync(driver, `
+    $ErrorActionPreference = 'Stop'
+    $env:TEMP = '${work}'; $env:TMPDIR = '${work}'
+    $global:calls = @()
+    function global:Remove-SmbShare { $global:calls += 'unshare ' + ($args -join ' ') }
+    function global:Test-Path {
+      if ("$args" -match 'localhost') { return ${stubs.answers ? '$true' : '$false'} }
+      Microsoft.PowerShell.Management\\Test-Path @args
+    }
+    function global:New-SmbShare { ${stubs.share ? "$global:calls += 'share ' + ($args -join ' ')" : "throw 'the Server service is not running'"} }
+    function global:cargo {
+      $global:calls += "cargo $($args -join ' ') with $env:SUMAFILE_SMB_SHARE"
+      $global:LASTEXITCODE = ${stubs.cargo}
+    }
+    try {
+      & '${path.join(root, 'scripts', 'test-on-smb-share.ps1')}' -Name 'sumafile-test-1'
+      'ended well'
+    } catch {
+      "failed: $_"
+    } finally {
+      $global:calls
+      "env after: [$env:SUMAFILE_SMB_SHARE]"
+    }
+  `);
+  const run = pwsh(['-File', driver]);
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  return run.stdout.replaceAll('\r', '').replaceAll('\\', '/');
+}
+
+test('the share script tells the tests where the share is and takes it away again', { skip: missing }, () => {
+  const work = mkdtempSync(path.join(tmpdir(), 'sumafile-share-test-'));
+  try {
+    const out = runShareScript(work, { share: true, answers: true, cargo: 0 });
+    assert.match(out, /^share -Name sumafile-test-1 -Path \S*sumafile-test-1 -FullAccess /mu);
+    // PowerShell takes "--" away from a function's arguments; the real cargo, a program, is handed it.
+    assert.match(
+      out,
+      /^cargo test --locked --all-features --no-fail-fast (-- )?--nocapture on_a_real_share a_real_server with \/\/localhost\/sumafile-test-1$/mu,
+    );
+    assert.match(readFileSync(path.join(root, 'scripts', 'test-on-smb-share.ps1'), 'utf8'),
+      /& cargo test --locked --all-features --no-fail-fast -- --nocapture on_a_real_share a_real_server\n/u);
+    assert.match(out, /^unshare -Name sumafile-test-1 -Force$/mu);
+    assert.match(out, /^ended well$/mu);
+    assert.match(out, /^env after: \[\]$/mu, 'the variable does not outlive the script');
+    assert.deepEqual(readdirSync(work).filter(name => name.startsWith('sumafile-test-')), [], 'the shared folder is gone');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the share script fails when no share can be made, and when a test fails', { skip: missing }, () => {
+  const work = mkdtempSync(path.join(tmpdir(), 'sumafile-share-test-'));
+  try {
+    const none = runShareScript(work, { share: false, answers: true, cargo: 0 });
+    assert.match(none, /^failed: A share for the tests could not be made on this machine: the Server service is not running$/mu);
+    assert.doesNotMatch(none, /^cargo /mu, 'no test is run without a share');
+    assert.doesNotMatch(none, /^unshare /mu, 'and nothing is there to take away');
+
+    const silent = runShareScript(work, { share: true, answers: false, cargo: 0 });
+    assert.match(silent, /^failed: A share for the tests could not be made on this machine: \S*localhost\S* does not answer$/mu);
+    assert.match(silent, /^unshare -Name sumafile-test-1 -Force$/mu, 'a share that was made is taken away');
+
+    const failing = runShareScript(work, { share: true, answers: true, cargo: 101 });
+    assert.match(failing, /^failed: The tests of the copy a file server makes fail on \S+ \(exit code 101\)/mu);
+    assert.match(failing, /^unshare -Name sumafile-test-1 -Force$/mu);
+    assert.deepEqual(readdirSync(work).filter(name => name.startsWith('sumafile-test-')), []);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('CI runs the server-side copy tests on a share of the runner', () => {
+  const workflow = readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(workflow, /- name: Server-side copy on a share of the runner\n\s+if: [^\n]+\n\s+timeout-minutes: 20\n\s+run: \.\/scripts\/test-on-smb-share\.ps1\n/u);
+  // The two tests it names are there, and ask for the share by the variable the script sets.
+  const engine = readFileSync(path.join(root, 'crates', 'simplefile-service', 'src', 'progress', 'on_server.rs'), 'utf8');
+  assert.match(engine, /fn on_a_real_share_the_server_copies_the_file\(\)/u);
+  const wire = readFileSync(path.join(root, 'crates', 'sumafile-transfer', 'src', 'server_copy.rs'), 'utf8');
+  assert.match(wire, /fn a_real_server_copies_ranges_between_two_of_its_files\(\)/u);
+  assert.match(wire, /var_os\("SUMAFILE_SMB_SHARE"\)/u);
+});

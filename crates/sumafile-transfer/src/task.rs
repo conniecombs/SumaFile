@@ -72,6 +72,14 @@ pub struct Task {
     drive_poll: AtomicU64,
     /// When the task's drives were last looked at as it went.
     looked: Mutex<Option<Instant>>,
+    /// A file server refused to copy for this task, or stopped in the
+    /// middle of a file: no server is asked again.
+    server_copy_refused: AtomicBool,
+    /// The task's server takes one range a request, and said so.
+    server_copy_one_range: AtomicBool,
+    /// The file server each drive of the task is on, by the drive's root;
+    /// `None` for a drive of this PC.
+    servers: Mutex<HashMap<PathBuf, Option<String>>>,
 }
 
 /// How a wait for a drive ended.
@@ -237,6 +245,56 @@ impl Task {
             0 => DRIVE_POLL,
             millis => Duration::from_millis(millis),
         }
+    }
+
+    /// Whether a file server refused to copy for this task: none is asked
+    /// again, so that a server that does not copy is asked once and not
+    /// once for every file.
+    pub fn server_copy_refused(&self) -> bool {
+        self.server_copy_refused.load(Ordering::Relaxed)
+    }
+
+    /// A file server refused to copy, or stopped in the middle of a file.
+    pub fn refuse_server_copy(&self) {
+        self.server_copy_refused.store(true, Ordering::Relaxed);
+    }
+
+    /// How many ranges a request to the task's server names:
+    /// [`crate::server_copy::CHUNKS_PER_REQUEST`], or one once the server
+    /// refused more.
+    pub fn server_copy_ranges(&self) -> usize {
+        if self.server_copy_one_range.load(Ordering::Relaxed) {
+            1
+        } else {
+            crate::server_copy::CHUNKS_PER_REQUEST
+        }
+    }
+
+    /// The task's server refused a request of several ranges: from now on
+    /// it is asked for one at a time.
+    pub fn ask_servers_for_one_range(&self) {
+        self.server_copy_one_range.store(true, Ordering::Relaxed);
+    }
+
+    /// The file server the drive at `root` is on, asked of `find` the first
+    /// time and remembered for the task: for a mapped letter the answer
+    /// takes a call to Windows.
+    pub fn server_of(&self, root: &Path, find: impl FnOnce() -> Option<String>) -> Option<String> {
+        if let Some(known) = self
+            .servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(root)
+        {
+            return known.clone();
+        }
+        let found = find();
+        self.servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(root.to_path_buf())
+            .or_insert(found)
+            .clone()
     }
 
     /// The drive the task waits for, while one of its threads does.
@@ -654,6 +712,46 @@ mod tests {
         assert!(!task.drive_look_is_due(), "it was looked at a moment ago");
         std::thread::sleep(Duration::from_millis(30));
         assert!(task.drive_look_is_due());
+    }
+
+    /// What a task learns of its file server it keeps for its other files:
+    /// that the server does not copy, that it takes one range a request,
+    /// and which server a drive is on.
+    #[test]
+    fn a_task_remembers_what_its_server_said() {
+        let task = fast();
+        assert!(!task.server_copy_refused());
+        assert_eq!(
+            task.server_copy_ranges(),
+            crate::server_copy::CHUNKS_PER_REQUEST
+        );
+
+        task.ask_servers_for_one_range();
+        assert_eq!(task.server_copy_ranges(), 1);
+        task.refuse_server_copy();
+        assert!(task.server_copy_refused());
+
+        let asked = std::cell::Cell::new(0);
+        let find = |server: Option<&str>| {
+            asked.set(asked.get() + 1);
+            server.map(str::to_string)
+        };
+        let (z, c) = (Path::new("Z:\\"), Path::new("C:\\"));
+        assert_eq!(
+            task.server_of(z, || find(Some("nas"))).as_deref(),
+            Some("nas")
+        );
+        assert_eq!(
+            task.server_of(z, || find(Some("other"))).as_deref(),
+            Some("nas")
+        );
+        assert_eq!(task.server_of(c, || find(None)), None);
+        assert_eq!(
+            task.server_of(c, || find(Some("nas"))),
+            None,
+            "a drive of this PC stays one"
+        );
+        assert_eq!(asked.get(), 2);
     }
 
     /// A thread that waits because the task is paused is let go when its

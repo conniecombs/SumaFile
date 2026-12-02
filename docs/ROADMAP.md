@@ -133,9 +133,21 @@ on-demand column values have shipped. What remains:
 - Block cloning on ReFS and Dev Drive (a copy within one such volume that
   shares the file's blocks) is not built. It needs a ReFS disk in CI to be
   tested at all, and none is set up.
-- A copy between two folders of one network share still sends every byte
-  through this PC. Asking the server to copy (SMB server-side copy) is not
-  built.
+- The copy a file server makes between its own folders (SMB server-side
+  copy) is tested on a share the CI runner makes of one of its own folders,
+  which is Windows' own file server. It has not been tried on a NAS, whose
+  server is another program (usually Samba), nor across two shares of one
+  server. A server that is reached once by its name and once by its address
+  is taken for two and copied through this PC; so is a share behind a DFS
+  name. Between two folders of one ReFS share, the server could share the
+  file's blocks instead of copying them; that is not asked for.
+- After a server reported a complete copy, the copy's length is checked. A
+  server that wrote nothing at all of a new file and reported it whole is
+  not told apart from Windows answering the length it knew before (nothing),
+  so it passes that check; Checksum mode, which copies through this PC, is
+  the check of every byte. Which of the two lengths Windows answers on the
+  CI runner is printed in the log of the step "Server-side copy on a share
+  of the runner".
 - On a FAT32 drive, the original that an interrupted Replace moved aside is
   not recognised when the clock's offset changed between the interruption and
   the next start (daylight saving time, another time zone), because FAT32

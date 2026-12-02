@@ -46,6 +46,9 @@ public sealed class TransferPolicyTests
         // Large files go past the Windows cache only when the user said so, on both sides.
         Assert.False(policy.DirectIo);
         Assert.Contains("directio: false,", source);
+        // A file server copies between its own folders unless the user said otherwise, on both sides.
+        Assert.True(policy.ServerSideCopy);
+        Assert.Contains("serversidecopy: true,", source);
     }
 
     private static string RepoRoot()
@@ -82,6 +85,7 @@ public sealed class TransferPolicyTests
             "flushOnClose":false,
             "recycleReplaced":false,
             "directIo":true,
+            "serverSideCopy":false,
             "bandwidthMib":-1,
             "lowLevelRetries":0,
             "highLevelRetries":999,
@@ -104,6 +108,7 @@ public sealed class TransferPolicyTests
         Assert.False(policy.FlushOnClose);
         Assert.False(policy.RecycleReplaced);
         Assert.True(policy.DirectIo);
+        Assert.False(policy.ServerSideCopy);
         Assert.Equal(0, policy.BandwidthMib);
         Assert.Equal(1, policy.LowLevelRetries);
         Assert.Equal(20, policy.HighLevelRetries);
@@ -130,6 +135,7 @@ public sealed class TransferPolicyTests
             Preallocate = false,
             FlushOnClose = false,
             DirectIo = true,
+            ServerSideCopy = false,
             BandwidthMib = 12,
             LowLevelRetries = 15,
             HighLevelRetries = 5,

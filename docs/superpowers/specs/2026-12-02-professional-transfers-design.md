@@ -60,9 +60,6 @@ whatever the drives, and conflicts that know only Replace, Skip and Keep both.
   the clean-up trustworthy, and keeping partial files for an offer the user
   may never take needs a design of its own. A continued transfer copies such
   a file again from its first byte.
-* Copies inside a NAS without the data passing through the PC (SMB
-  server-side copy). It cannot be tested without a share; it stays on the
-  roadmap.
 * Replacing Explorer's copy dialog system-wide.
 
 ## Anti-goals
@@ -210,6 +207,25 @@ within one such volume shares the file's blocks instead of copying them, and
 falls back to an ordinary copy on any refusal. Built last, and only as far
 as it can be tested on a ReFS disk in CI.
 
+**D5. Copies inside a file server, done by the server.** (Added after the
+first build, at the user's request; it was a non-goal for want of a share to
+test on. CI makes one: a folder of the runner shared with itself.) When the
+source and the destination of a file are on the same file server, the
+service asks the server to copy the file's bytes (`FSCTL_SRV_COPYCHUNK`, as
+Windows' own copy does) instead of reading them to this PC and writing them
+back. A server that refuses gets the ordinary copy, for the file and for the
+rest of the task. Checksum mode does not use it: that mode promises that
+this PC saw the bytes. On by default, with a switch under Engine tuning.
+The destination is not given its full length first, as Windows' own copy
+gives it: the engine goes by the length of a partial file, here and in
+recovery. The price is that this PC may not know, for some seconds, the
+length the server gave the file. So a file is copied by its server or
+written by this PC, never both through one handle: a server that stops in
+the middle of a file fails the attempt, and the next one writes the file
+from its first byte. A complete copy is checked by its length, and the
+length the file was opened at is let pass, because Windows may still answer
+it.
+
 ### E. Usability
 
 **E1. Conflict rules.** Two new conflict actions in the service:
@@ -242,8 +258,7 @@ does.
   run in all.
 * Cache bypass ships off; block cloning ships only if a ReFS disk in CI can
   test it.
-* Not built: resuming one large file after a crash, and server-side copy on
-  a NAS (see Non-goals).
+* Not built: resuming one large file after a crash (see Non-goals).
 * BLAKE3 is a new Rust dependency (`blake3`, pure-Rust build).
 
 ## Left to the builder

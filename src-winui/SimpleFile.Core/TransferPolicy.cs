@@ -47,6 +47,12 @@ public sealed record TransferPolicy
     /// </summary>
     [JsonPropertyName("directIo")]
     public bool DirectIo { get; init; }
+    /// <summary>
+    /// Between two folders of one file server, the server is asked to copy a file's bytes itself, so that they
+    /// do not pass through this PC. On unless the user turns it off.
+    /// </summary>
+    [JsonPropertyName("serverSideCopy")]
+    public bool ServerSideCopy { get; init; } = true;
     [JsonPropertyName("bandwidthMib")]
     public int BandwidthMib { get; init; }
     [JsonPropertyName("lowLevelRetries")]

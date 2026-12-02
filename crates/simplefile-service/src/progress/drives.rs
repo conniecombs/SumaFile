@@ -84,6 +84,23 @@ fn serial_of(_: &Path) -> Option<String> {
     None
 }
 
+/// The file server `path` is on (`nas` for `\\nas\media\…` and for a letter
+/// mapped to it), remembered for the task by the path's drive. `None` for a
+/// path on a drive of this PC.
+pub(crate) fn server_of(task: &Task, path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let find = || {
+        sumafile_transfer::server_copy::server_of(
+            &text,
+            &simplefile_core::drives::network_letter_leads_to,
+        )
+    };
+    match root_in(&text) {
+        Some(root) => task.server_of(Path::new(&root), find),
+        None => find(),
+    }
+}
+
 /// What a look at the two drives of a file finds.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Drives {

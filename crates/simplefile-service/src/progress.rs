@@ -11,6 +11,8 @@ mod drives;
 mod execute;
 #[cfg(test)]
 mod fidelity;
+#[cfg(test)]
+mod on_server;
 mod parallel;
 #[cfg(test)]
 mod past_cache;

@@ -323,6 +323,13 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   one hard disk no longer slow each other down; an SSD or a network share
   takes two; four tasks run at most. A waiting task says which drive it waits
   for, and a task on other drives starts ahead of it.
+- **A file server copies between its own folders.** When both ends of a copy
+  are on the same file server (two folders of a NAS, two shares of one
+  server, letters mapped to them), SumaFile asks the server to copy the
+  file's bytes itself, as Windows' own copy does, instead of bringing them to
+  this PC and sending them back. A server that does not do it gets the
+  ordinary copy. Checksum mode does not use it. The switch, **Let a file
+  server copy between its own folders**, is under Engine tuning and is on.
 - **Large files can bypass the Windows cache.** A new switch under
   Advanced, **Bypass the Windows cache for large files**, is off by default.
   With it on, a file of 64 MiB or more is read and written without the

@@ -142,6 +142,24 @@ pub(crate) mod test_faults {
             .push((root.to_path_buf(), file_system.to_string(), limit));
     }
 
+    type FileServer = &'static dyn sumafile_transfer::server_copy::Server;
+    static SERVERS: Mutex<Vec<(PathBuf, FileServer)>> = Mutex::new(Vec::new());
+
+    /// The folders under `root` are folders of one file server, `server`:
+    /// a file copied between two of them is that server's to copy.
+    pub(crate) fn server_under(root: &Path, server: FileServer) {
+        SERVERS.lock().unwrap().push((root.to_path_buf(), server));
+    }
+
+    pub(super) fn server_of(source: &Path, destination: &Path) -> Option<FileServer> {
+        SERVERS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(root, _)| source.starts_with(root) && destination.starts_with(root))
+            .map(|(_, server)| *server)
+    }
+
     type BeforeReading = Box<dyn Fn(&Path) + Send>;
     static BEFORE_READING: Mutex<Vec<(PathBuf, BeforeReading)>> = Mutex::new(Vec::new());
 
@@ -594,6 +612,41 @@ pub(crate) fn copy_file_attempt_versioned(
     // what the explicit checksum mode asks for.
     let need_hash = verify_checksum;
     let mut stream_hasher = ContentHasher::new();
+    // Between two folders of one file server, the server copies the bytes
+    // itself. What it does not take (it refused, or stopped part-way) is
+    // copied the ordinary way below, from where the server stopped. Not in
+    // Checksum mode, which promises that this PC saw the bytes.
+    let resume_from = match (!need_hash
+        && ctx.policy.server_side_copy
+        && file_len.saturating_sub(resume_from) >= ON_ITS_SERVER_FROM
+        && !ctx.progress.task.server_copy_refused())
+    .then(|| server_of_both(src, dst, ctx))
+    .flatten()
+    {
+        Some(server) => {
+            let upto = copy_file_on_its_server(
+                server,
+                &src_file,
+                &dst_file,
+                src,
+                dst,
+                ctx,
+                completed_bytes,
+                resume_from,
+                file_len,
+            )?;
+            // The requests named their offsets; the two handles stand
+            // where they stood. The ordinary copy goes on at `upto`.
+            src_file
+                .seek(SeekFrom::Start(upto))
+                .map_err(|e| Failure::io("Resume source", src, e))?;
+            dst_file
+                .seek(SeekFrom::Start(upto))
+                .map_err(|e| Failure::io("Seek temporary destination", dst, e))?;
+            upto
+        }
+        None => resume_from,
+    };
     let remaining = file_len.saturating_sub(resume_from);
     let multi_streams = ctx.policy.budgeted_streams(ctx.network);
     let multi_cutoff = ctx.policy.multi_thread_cutoff_bytes();
@@ -1008,6 +1061,167 @@ fn copy_file_overlapped_with_hash(
         .flush()
         .map_err(|e| Failure::io("Flush temporary destination", dst, e))?;
     Ok(copied)
+}
+
+/// From this length a file is copied by its server, when it has one: below
+/// it, asking the server takes as many round trips as copying the file.
+const ON_ITS_SERVER_FROM: u64 = 64 * 1024;
+
+/// The file server both `src` and `dst` are on, when they are on one.
+fn server_of_both(
+    src: &Path,
+    dst: &Path,
+    ctx: &CopyContext<'_>,
+) -> Option<&'static dyn sumafile_transfer::server_copy::Server> {
+    #[cfg(test)]
+    if let Some(server) = test_faults::server_of(src, dst) {
+        return Some(server);
+    }
+    let task = ctx.progress.task;
+    let destination = super::drives::server_of(task, dst)?;
+    (super::drives::server_of(task, src)? == destination)
+        .then(sumafile_transfer::server_copy::windows)
+        .flatten()
+}
+
+/// Has the server both files are on copy the source's bytes into the
+/// destination, from `resume_from`, request by request: sixteen megabytes
+/// each, so that the readout moves and Pause and Cancel are not kept
+/// waiting. Answers the offset up to which the server copied: `file_len`
+/// when it copied all, `resume_from` when it took nothing.
+///
+/// A server that refuses is not an error: the caller copies the file the
+/// ordinary way, and the task asks no server again.
+///
+/// A file is copied by its server or written by this PC, never both through
+/// one handle. Windows learns a file's length from what it writes itself
+/// and keeps what it learnt; what a server wrote on its own it may not know
+/// of for some seconds. A write after the server's ranges would then be a
+/// write past the end of the file as this PC knows it. So a server that
+/// stops in the middle of a file fails this attempt, and the next one
+/// writes the file from its first byte.
+#[allow(clippy::too_many_arguments)]
+fn copy_file_on_its_server(
+    server: &dyn sumafile_transfer::server_copy::Server,
+    src_file: &fs::File,
+    dst_file: &fs::File,
+    src: &Path,
+    dst: &Path,
+    ctx: &CopyContext<'_>,
+    completed_bytes: u64,
+    resume_from: u64,
+    file_len: u64,
+) -> Result<u64, Failure> {
+    let task = ctx.progress.task;
+    let refused = |why: &dyn std::fmt::Display| {
+        task.refuse_server_copy();
+        log::info!(
+            "The file server does not copy [{}] itself ({why}); this transfer copies through this PC from here on",
+            src.display()
+        );
+    };
+    count(Op::Query, src);
+    let key = match server.key(src_file) {
+        Ok(key) => key,
+        Err(error) => {
+            refused(&error);
+            return Ok(resume_from);
+        }
+    };
+    let mut at = resume_from;
+    let mut next_emit_at = ((resume_from / PROGRESS_BYTE_STEP) + 1) * PROGRESS_BYTE_STEP;
+    let mut emitted_at = Instant::now();
+    while at < file_len {
+        task.wait_while_paused(ctx.progress.cancel);
+        ctx.progress.check_cancelled()?;
+        let ranges =
+            sumafile_transfer::server_copy::chunks(at, file_len, task.server_copy_ranges());
+        let asked: u64 = ranges.iter().map(|range| u64::from(range.length)).sum();
+        let paced = usize::try_from(asked).unwrap_or(usize::MAX);
+        if let Some(limiter) = ctx.progress.rate_limit {
+            limiter.wait(paced, ctx.progress.cancel)?;
+        }
+        count(Op::Write, dst);
+        crash_point(Op::Write, dst);
+        match server.copy(dst_file, &key, &ranges) {
+            Ok(written) if written == asked => {
+                ctx.progress.wrote(asked);
+                at += asked;
+            }
+            // A server whose limits are lower than the usual ones says
+            // "invalid parameter" to sixteen ranges. One is within any
+            // limit, and is what the task asks for from now on.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput && ranges.len() > 1 => {
+                if let Some(limiter) = ctx.progress.rate_limit {
+                    limiter.refund(paced);
+                }
+                task.ask_servers_for_one_range();
+                continue;
+            }
+            unconfirmed => {
+                if let Some(limiter) = ctx.progress.rate_limit {
+                    limiter.refund(paced);
+                }
+                match unconfirmed {
+                    Ok(written) => {
+                        refused(&format_args!("it answered {written} bytes for {asked}"))
+                    }
+                    Err(error) => refused(&error),
+                }
+                break;
+            }
+        }
+        if at >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
+            ctx.progress.emit(
+                completed_bytes + at,
+                src.to_string_lossy().into(),
+                "running",
+                None,
+            );
+            next_emit_at = at.saturating_add(PROGRESS_BYTE_STEP);
+            emitted_at = Instant::now();
+        }
+    }
+    if at == resume_from {
+        return Ok(at);
+    }
+    if at < file_len {
+        return Err(Failure::new(
+            format!(
+                "The file server stopped copying [{}] after {at} bytes of {file_len}; the file has to be written again from its first byte",
+                src.display()
+            ),
+            true,
+        )
+        .restart_file());
+    }
+    // The server's word is checked where one question does it.
+    count(Op::Query, dst);
+    let length = dst_file
+        .metadata()
+        .map_err(|e| Failure::io("Inspect temporary destination", dst, e))?
+        .len();
+    if is_not_the_copy_reported(length, resume_from, file_len) {
+        task.refuse_server_copy();
+        return Err(Failure::new(
+            format!(
+                "The file server reported a complete copy of [{}], and the copy is {length} bytes of {file_len}; the file has to be written again from its first byte",
+                src.display()
+            ),
+            true,
+        )
+        .restart_file());
+    }
+    Ok(at)
+}
+
+/// Whether a file its server reported as copied whole is not that copy,
+/// going by the `length` this PC is told for it. A file copied whole has
+/// the source's length, `file_len`. The length the file was opened at
+/// proves nothing either way: it is what Windows goes on answering for a
+/// while after a server wrote on its own.
+pub(super) fn is_not_the_copy_reported(length: u64, opened_at: u64, file_len: u64) -> bool {
+    length != file_len && length != opened_at
 }
 
 /// From this length a file goes past the Windows cache when the task's

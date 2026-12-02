@@ -88,6 +88,14 @@ jobs:
         timeout-minutes: 20
         run: ./scripts/test-on-filesystem.ps1 -FileSystem fat32
 
+      # Between two folders of one file server, the server is asked to copy a file's bytes itself. What a server does
+      # when asked shows only on a server: a folder of the runner is shared with the runner, and the tests copy on
+      # that share, from the build of the test step.
+      - name: Server-side copy on a share of the runner
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        timeout-minutes: 20
+        run: ./scripts/test-on-smb-share.ps1
+
       # A dry run: both crates are packaged from the clean checkout and built from their packaged sources against a
       # temporary local registry. Nothing is published. `npm run pack:crates` is the local form (with --allow-dirty).
       - name: Package the plugin crates (dry run)

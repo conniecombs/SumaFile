@@ -465,4 +465,25 @@ public class DialogsAndTransfersUxTests
         var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
         Assert.Matches(new Regex(@"finally\s+\{\s+(//[^\n]*\n\s+)*operation\.PassEnded\(\);\s+\}"), transfer);
     }
+
+    /// <summary>
+    /// "Let a file server copy between its own folders" is a switch that is on unless the user turns it off. It
+    /// sits with the engine's numbers, in the section that is closed when the dialog opens: it is there for a
+    /// server that copies wrongly, not for everyday use.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_KeepTheServerSideCopySwitchInEngineTuning()
+    {
+        var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
+        var section = Slice(options, "var tuning = new StackPanel", "var content = new StackPanel");
+        Assert.Contains("Content = \"Let a file server copy between its own folders\"", options);
+        Assert.Contains("IsChecked = policy.ServerSideCopy,", options);
+        Assert.Contains("tuning.Children.Add(serverSideCopy);", section);
+        Assert.Contains("tuning.Children.Add(serverSideCopyNote);", section);
+        Assert.DoesNotContain("advanced.Children.Add(serverSideCopy);", options);
+        Assert.Contains("next = next with { ServerSideCopy = serverSideCopy.IsChecked != false }", options);
+        var note = Slice(options, "var serverSideCopyNote = new TextBlock", "};");
+        Assert.Contains("Checksum", note);
+        Assert.True(new TransferPolicy().ServerSideCopy);
+    }
 }

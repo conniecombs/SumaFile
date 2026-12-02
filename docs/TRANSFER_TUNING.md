@@ -48,8 +48,9 @@ its own when a transfer is still running after three seconds.
 The first five rows are the controls shown at once; the rest are under
 Advanced. Of those, Folder scanners, Maximum queued items, Stream buffer
 size, Copy buffer budget, Multi-thread cutoff, Streams per large file, Retry
-rounds for the whole task and Wait before retrying are in its Engine tuning
-section. Defaults are the file service's.
+rounds for the whole task, Wait before retrying and "Let a file server copy
+between its own folders" are in its Engine tuning section. Defaults are the
+file service's.
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
@@ -73,6 +74,7 @@ section. Defaults are the file service's.
 | Bypass the Windows cache for large files | Off | | A file of 64 MiB or more is read and written without the Windows cache. See [Large files past the Windows cache](#large-files-past-the-windows-cache). |
 | Retry a failing file up to | 10 | 1–50 | Tries one file gets in one round, the first included. |
 | Retry rounds for the whole task | 3 | 1–20 | Rounds one failing file gets, the first included. The count is kept per file, not per task. |
+| Let a file server copy between its own folders | On | | When both ends of a file are on one file server, the server copies the bytes itself. See [Copies inside a file server](#copies-inside-a-file-server). |
 | Wait before retrying (seconds) | 1 | 0.01–60 | Wait after the first failed try. Later waits are longer; see [Failures and retries](#failures-and-retries). |
 
 **Custom is capped.** "Files at once" cannot exceed "Most files at once in
@@ -513,6 +515,55 @@ cache" row with `robocopy /J`, which reads the same way.
 * Checksum mode, the flush before a file gets its name, pre-allocation,
   pause, cancel and the bandwidth limit work as they do for any other file.
 * The FTP/SFTP plugin does not use the setting.
+
+### Copies inside a file server
+
+A copy between two folders of a NAS normally brings every byte to this PC
+and sends it back: twice across the network, at the speed of the slower leg.
+When the source and the destination of a file are on the same file server,
+SumaFile asks the server to copy the file's bytes itself (SMB's server-side
+copy, which is what Windows' own copy and `robocopy` ask for too). The bytes
+then do not leave the server, and a copy over Wi-Fi is as fast as the
+server's disks.
+
+* **When.** Both paths are on one server: two folders of one share, two
+  shares of one server, or letters mapped to them. The server is told from
+  the names (`\\nas\media` and `\\NAS\backup` are one server; a server
+  reached once by name and once by its address counts as two, and is copied
+  through this PC). A file of less than 64 KiB is copied the ordinary way:
+  asking takes as long as copying it.
+* **How.** The server is asked for sixteen megabytes at a time, so the
+  readout moves, and Pause and Cancel take effect between two requests. The
+  bandwidth limit counts those bytes although they do not pass through this
+  PC: a limit is a limit on what the task moves.
+* **A server that does not do it.** A server that refuses the first request
+  gets the ordinary copy, and is not asked again in that task; `service.log`
+  says so once. A server that takes fewer bytes in a request than usual is
+  asked for a megabyte at a time.
+* **A server that stops in the middle of a file.** The file is not finished
+  from where the server stopped: the attempt fails, and the next one writes
+  the file from its first byte, the ordinary way, as after any failed
+  write. A file is copied by its server or written by this PC, never both
+  in one go: for some seconds Windows may not know the length of what a
+  server wrote on its own, and a write after it would be a write past the
+  end of the file as this PC knows it. The task asks no server again.
+* **A server's word is checked by the file's length.** After a server
+  reported a complete copy, a file that is shorter or longer than its source
+  is written again through this PC. One length proves nothing and is let
+  pass: the length the file had when it was opened (nothing, for a new
+  file), which is what Windows may still answer. For a check of every byte,
+  use Checksum mode, which does not ask the server at all.
+* **Not in Checksum mode.** That mode hashes the bytes this PC read and the
+  bytes the destination holds afterwards. With Checksum on, the file is
+  copied through this PC as ever.
+* **Everything after the bytes is the same.** The file is written under its
+  partial name, its times and attributes are set, it is flushed where the
+  flush setting says so, and it is renamed into place; conflicts, Undo,
+  recovery and the Recycle Bin work as for any other copy. A move between
+  two shares of one server copies this way and then removes the source.
+* **Turning it off.** "Let a file server copy between its own folders",
+  under Engine tuning. It is there in case a server copies wrongly. The
+  FTP/SFTP plugin does not use it.
 
 ### Write directly to the destination
 
@@ -1498,7 +1549,8 @@ The fields of `transfer.policy`, in the order of the settings table: `mode`
 `maxConcurrency`, `checkers`, `maxBacklog`, `orderBy` (`default`, `size_asc`, `size_desc`,
 `name`), `bufferSizeKib`, `memoryBudgetMb`, `multiThreadCutoffMib`,
 `multiThreadStreams`, `inplace`, `preallocate`, `flushOnClose`, `directIo`,
-`lowLevelRetries`, `highLevelRetries` and `retrySleepMs` (milliseconds). The
+`serverSideCopy`, `lowLevelRetries`, `highLevelRetries` and `retrySleepMs`
+(milliseconds). The
 service gives a missing field its default, reads an unknown mode, order or
 check mode as the default, and brings a number outside its range to the
 nearest limit.
