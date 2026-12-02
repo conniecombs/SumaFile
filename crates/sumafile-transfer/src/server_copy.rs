@@ -305,19 +305,19 @@ mod tests {
             assert_eq!(server.copy(&destination, &key, &ranges).unwrap(), asked);
             at += asked;
         }
-        // What Windows answers for the length of a file its server has just
-        // written, asked through the handle the requests went through: the
-        // true length, or the length it knew of when the file was opened.
-        // The engine takes either (`is_not_the_copy_reported` in the
-        // service); the log says which it was.
+        // Windows knows the length of a file its server has just written,
+        // asked through the handle the requests went through. The engine
+        // checks a server's word by it, so a Windows that answers the
+        // length it knew before must show here.
         let known = destination.metadata().unwrap().len();
         println!(
             "the length Windows knows of after the server's copy: {known} of {}",
             bytes.len()
         );
-        assert!(
-            known == bytes.len() as u64 || known == 0,
-            "neither the file's length nor the one it was opened at: {known}"
+        assert_eq!(
+            known,
+            bytes.len() as u64,
+            "Windows does not know what its server wrote"
         );
         drop(destination);
 
@@ -327,6 +327,8 @@ mod tests {
         let none = |_: &str| None;
         let server_of = |path: &std::path::Path| server_of(&path.to_string_lossy(), &none);
         assert!(server_of(&from).is_some() && server_of(&from) == server_of(&to));
+        // A share does not give up a folder with a file still open in it.
+        drop(source);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -548,11 +548,10 @@ server's disks.
   server wrote on its own, and a write after it would be a write past the
   end of the file as this PC knows it. The task asks no server again.
 * **A server's word is checked by the file's length.** After a server
-  reported a complete copy, a file that is shorter or longer than its source
-  is written again through this PC. One length proves nothing and is let
-  pass: the length the file had when it was opened (nothing, for a new
-  file), which is what Windows may still answer. For a check of every byte,
-  use Checksum mode, which does not ask the server at all.
+  reported a complete copy, a file that has not the length of its source is
+  written again through this PC, and the task asks no server again. For a
+  check of every byte, use Checksum mode, which does not ask the server at
+  all.
 * **Not in Checksum mode.** That mode hashes the bytes this PC read and the
   bytes the destination holds afterwards. With Checksum on, the file is
   copied through this PC as ever.

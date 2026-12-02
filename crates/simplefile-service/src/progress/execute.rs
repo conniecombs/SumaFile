@@ -1195,13 +1195,15 @@ fn copy_file_on_its_server(
         )
         .restart_file());
     }
-    // The server's word is checked where one question does it.
+    // The server's word is checked where one question does it: a file it
+    // copied whole has the source's length. Windows knows that length when
+    // the last request has been answered (a test on a real share says so).
     count(Op::Query, dst);
     let length = dst_file
         .metadata()
         .map_err(|e| Failure::io("Inspect temporary destination", dst, e))?
         .len();
-    if is_not_the_copy_reported(length, resume_from, file_len) {
+    if length != file_len {
         task.refuse_server_copy();
         return Err(Failure::new(
             format!(
@@ -1213,15 +1215,6 @@ fn copy_file_on_its_server(
         .restart_file());
     }
     Ok(at)
-}
-
-/// Whether a file its server reported as copied whole is not that copy,
-/// going by the `length` this PC is told for it. A file copied whole has
-/// the source's length, `file_len`. The length the file was opened at
-/// proves nothing either way: it is what Windows goes on answering for a
-/// while after a server wrote on its own.
-pub(super) fn is_not_the_copy_reported(length: u64, opened_at: u64, file_len: u64) -> bool {
-    length != file_len && length != opened_at
 }
 
 /// From this length a file goes past the Windows cache when the task's

@@ -222,9 +222,9 @@ recovery. The price is that this PC may not know, for some seconds, the
 length the server gave the file. So a file is copied by its server or
 written by this PC, never both through one handle: a server that stops in
 the middle of a file fails the attempt, and the next one writes the file
-from its first byte. A complete copy is checked by its length, and the
-length the file was opened at is let pass, because Windows may still answer
-it.
+from its first byte. A complete copy is checked by its length: on the
+share CI makes, Windows knew the length of the file as soon as the server
+had written it, so a file of any other length is a copy that was not made.
 
 ### E. Usability
 

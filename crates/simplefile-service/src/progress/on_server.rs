@@ -27,6 +27,8 @@ enum Refuses {
     /// It says it copied every range, and leaves the last one of each
     /// request unwritten.
     ToWriteTheLastRange,
+    /// It says it copied every range, and writes none.
+    ToWriteAnything,
 }
 
 /// A server as the engine sees one: it copies ranges between two files it
@@ -145,7 +147,9 @@ impl Server for Nas {
                 "a range longer than a server takes"
             );
             written += u64::from(chunk.length);
-            if self.refuses == Refuses::ToWriteTheLastRange && index + 1 == chunks.len() {
+            if self.refuses == Refuses::ToWriteAnything
+                || (self.refuses == Refuses::ToWriteTheLastRange && index + 1 == chunks.len())
+            {
                 continue;
             }
             let mut bytes = vec![0u8; chunk.length as usize];
@@ -382,46 +386,32 @@ fn a_file_its_server_stopped_copying_is_written_again_from_its_first_byte() {
 
 /// A server's word is checked where it costs one question: after it said
 /// it copied the whole file, the file must have the source's length. A
-/// server that left the end unwritten is not believed; the file is written
-/// again from its first byte, through this PC, and arrives whole.
+/// server that left the end unwritten, or wrote nothing at all, is not
+/// believed; the file is written again from its first byte, through this
+/// PC, and arrives whole.
 #[test]
 fn a_server_that_reports_a_copy_it_did_not_make_is_not_believed() {
-    let shares = Shares::on("lied", Refuses::ToWriteTheLastRange);
-    shares.file("film.bin", 3 * MIB + 9);
-    shares.file("next.bin", 2 * MIB);
-    let fast_retry = Policy {
-        retry_sleep_ms: 10,
-        ..one_at_a_time()
-    };
+    for (name, refuses) in [
+        ("lied_about_the_end", Refuses::ToWriteTheLastRange),
+        ("lied_about_all", Refuses::ToWriteAnything),
+    ] {
+        let shares = Shares::on(name, refuses);
+        shares.file("film.bin", 3 * MIB + 9);
+        shares.file("next.bin", 2 * MIB);
+        let fast_retry = Policy {
+            retry_sleep_ms: 10,
+            ..one_at_a_time()
+        };
 
-    shares.copy(fast_retry);
+        shares.copy(fast_retry);
 
-    assert!(
-        shares.arrived("film.bin"),
-        "a short file was taken for whole"
-    );
-    assert!(shares.arrived("next.bin"));
-    assert_eq!(shares.nas.requests().len(), 1, "it was asked again");
-}
-
-/// What the length of a file says about a copy its server reported as
-/// whole. The source's length: the copy is whole. Any other length is a
-/// copy the server did not make, except the length the file was opened at:
-/// that is what Windows may go on answering for a file a server has just
-/// written, so it proves nothing.
-#[test]
-fn a_length_tells_a_whole_copy_from_one_that_was_not_made() {
-    use super::execute::is_not_the_copy_reported as not_made;
-    let (opened_at, file_len) = (4 * MIB as u64, 20 * MIB as u64);
-    assert!(!not_made(file_len, opened_at, file_len));
-    assert!(
-        !not_made(opened_at, opened_at, file_len),
-        "an old answer was taken for a short file"
-    );
-    assert!(!not_made(0, 0, file_len));
-    assert!(not_made(opened_at + 1, opened_at, file_len));
-    assert!(not_made(file_len - 9, 0, file_len));
-    assert!(not_made(file_len + 1, 0, file_len));
+        assert!(
+            shares.arrived("film.bin"),
+            "{name}: a file that is not the source was taken for it"
+        );
+        assert!(shares.arrived("next.bin"), "{name}");
+        assert_eq!(shares.nas.requests().len(), 1, "{name}: it was asked again");
+    }
 }
 
 /// Checksum mode promises that this PC hashed the bytes it read and the

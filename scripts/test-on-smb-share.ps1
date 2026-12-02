@@ -14,8 +14,8 @@ has running unless it was turned off. A share that cannot be made, or a test tha
 happened is in the log and in the run summary.
 
 The tests are run as CI's test step runs them, with the names of the tests added, so that cargo builds nothing a
-second time. What they print is shown (--nocapture): one of them says what Windows knows of a file its server has
-just written, which the log then holds.
+second time. What they print is shown (--nocapture): one of them says what length Windows knows of for a file its
+server has just written, which the engine goes by.
 
 .EXAMPLE
 ./scripts/test-on-smb-share.ps1

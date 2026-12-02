@@ -141,13 +141,13 @@ on-demand column values have shipped. What remains:
   is taken for two and copied through this PC; so is a share behind a DFS
   name. Between two folders of one ReFS share, the server could share the
   file's blocks instead of copying them; that is not asked for.
-- After a server reported a complete copy, the copy's length is checked. A
-  server that wrote nothing at all of a new file and reported it whole is
-  not told apart from Windows answering the length it knew before (nothing),
-  so it passes that check; Checksum mode, which copies through this PC, is
-  the check of every byte. Which of the two lengths Windows answers on the
-  CI runner is printed in the log of the step "Server-side copy on a share
-  of the runner".
+- After a server reported a complete copy, the copy's length is checked
+  through the handle the requests went through. On the CI runner Windows
+  knows that length at once (the step "Server-side copy on a share of the
+  runner" tests it). A Windows that answered an older length would fail
+  every such check: the file is then written again through this PC, and the
+  rest of the task is copied the ordinary way, which is slower and not
+  wrong.
 - On a FAT32 drive, the original that an interrupted Replace moved aside is
   not recognised when the clock's offset changed between the interruption and
   the next start (daylight saving time, another time zone), because FAT32
