@@ -323,9 +323,10 @@ fn a_rule_that_cannot_look_at_the_destination_replaces_nothing() {
     let root = unique_root("cannot_look");
     let source = root.join("incoming.txt");
     write(&source, "incoming", at(100));
-    // A path through a file: asking for it fails, and not with "not found".
-    let through_a_file = root.join("a file").join("existing.txt");
-    write(&root.join("a file"), "in the way", at(10));
+    // A name no drive takes: asking for it fails, and not with "not found".
+    // (A path through a file would do on Linux; Windows calls that "not
+    // found".)
+    let no_such_name = root.join("exist\0ing.txt");
     let nothing_there = root.join("out").join("incoming.txt");
     let mode = CheckMode::SizeAndModTime;
 
@@ -333,7 +334,7 @@ fn a_rule_that_cannot_look_at_the_destination_replaces_nothing() {
         ConflictAction::ReplaceOlder,
         ConflictAction::ReplaceDifferent,
     ] {
-        let unknown = rule.for_file(&source, &through_a_file, mode);
+        let unknown = rule.for_file(&source, &no_such_name, mode);
         assert!(
             unknown.is_err(),
             "{rule:?} decided without seeing the file: {unknown:?}"
@@ -347,7 +348,7 @@ fn a_rule_that_cannot_look_at_the_destination_replaces_nothing() {
     // Any other action is itself, and looks at nothing.
     assert_eq!(
         ConflictAction::Skip
-            .for_file(&source, &through_a_file, mode)
+            .for_file(&source, &no_such_name, mode)
             .unwrap(),
         ConflictAction::Skip
     );

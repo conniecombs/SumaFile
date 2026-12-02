@@ -136,7 +136,7 @@ impl Server for Nas {
             }
             _ => {}
         }
-        let sources = self.sources.lock().unwrap();
+        let mut sources = self.sources.lock().unwrap();
         let source = sources.get(key).ok_or(io::ErrorKind::NotFound)?;
         let mut written = 0u64;
         for (index, chunk) in chunks.iter().enumerate() {
@@ -151,6 +151,17 @@ impl Server for Nas {
             let mut bytes = vec![0u8; chunk.length as usize];
             read_at(source, &mut bytes, chunk.offset)?;
             write_at(destination, &bytes, chunk.offset)?;
+        }
+        // A real server holds nothing of its client's: a key is good for as
+        // long as the client has the source open. This one has a handle of
+        // its own, and lets go of it with the file's last range, or Windows
+        // would not let a move take the source away.
+        let ends = source.metadata()?.len();
+        if chunks
+            .last()
+            .is_some_and(|last| last.offset + u64::from(last.length) >= ends)
+        {
+            sources.remove(key);
         }
         drop(sources);
         let taken = self.taken.fetch_add(1, Ordering::Relaxed) + 1;
@@ -219,6 +230,8 @@ impl Shares {
 
 impl Drop for Shares {
     fn drop(&mut self) {
+        // The handles of files the server did not finish.
+        self.nas.sources.lock().unwrap().clear();
         let _ = fs::remove_dir_all(&self.root);
     }
 }

@@ -1213,9 +1213,19 @@ mod tests {
             volume.join("$Recycle.Bin"),
         ];
 
-        assert_eq!(bins_above(&folder.join("notes.txt")), both);
+        // Nearest first. On a real drive its own bin lies further up, and
+        // comes after these two.
+        let above = |path: &Path| {
+            let found = bins_above(path);
+            assert!(
+                found.iter().skip(2).all(|bin| !bin.starts_with(&volume)),
+                "{found:?}"
+            );
+            found.into_iter().take(2).collect::<Vec<_>>()
+        };
+        assert_eq!(above(&folder.join("notes.txt")), both);
         // A file at the top of a volume lies beside that volume's bin.
-        assert_eq!(bins_above(&volume.join("a").join("notes.txt")), both);
+        assert_eq!(above(&volume.join("a").join("notes.txt")), both);
         let _ = fs::remove_dir_all(&volume);
     }
 

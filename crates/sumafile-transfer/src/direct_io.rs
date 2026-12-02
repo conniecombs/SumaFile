@@ -115,9 +115,13 @@ impl DirectFile {
 impl Read for DirectFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.whole_sectors(buffer)?;
+        // The handle is asked for the whole buffer, which is all it takes;
+        // a test's short answer is the start of what came.
         #[cfg(any(test, feature = "test-support"))]
-        let buffer = self.faults.cut_short(buffer);
+        let at_most = self.faults.cut_short(buffer.len());
         let read = self.file.read(buffer)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let read = read.min(at_most);
         self.position += read as u64;
         Ok(read)
     }
@@ -346,14 +350,12 @@ pub mod seam {
             }
         }
 
-        /// The part of `buffer` this read may fill.
-        pub(super) fn cut_short<'a>(&mut self, buffer: &'a mut [u8]) -> &'a mut [u8] {
+        /// How many bytes this read, which asks for `asked`, may answer.
+        pub(super) fn cut_short(&mut self, asked: usize) -> usize {
             self.reads += 1;
             match self.short_read {
-                Some((reads, bytes)) if self.reads == reads + 1 && bytes < buffer.len() => {
-                    &mut buffer[..bytes]
-                }
-                _ => buffer,
+                Some((reads, bytes)) if self.reads == reads + 1 && bytes < asked => bytes,
+                _ => asked,
             }
         }
     }

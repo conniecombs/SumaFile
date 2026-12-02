@@ -141,23 +141,41 @@ mod smb {
     use std::fs::File;
     use std::io;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Wdk::Storage::FileSystem::NtFsControlFile;
+    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
     /// `FSCTL_SRV_REQUEST_RESUME_KEY`: asked of the source's handle.
     const REQUEST_RESUME_KEY: u32 = 0x0014_0078;
     /// `FSCTL_SRV_COPYCHUNK_WRITE`: asked of the destination's handle, which
     /// needs no more than the right to write.
     const COPYCHUNK_WRITE: u32 = 0x0014_80F2;
+    /// `STATUS_PENDING`: the request goes on after the call. Not answered
+    /// for a handle opened as `std` opens files.
+    const PENDING: i32 = 0x103;
 
     pub(super) struct Smb;
 
+    /// Asks the file system `file` is on, which for a file on a share is the
+    /// network's, and answers how many bytes of `output` it filled.
+    ///
+    /// Through `NtFsControlFile`, not `DeviceIoControl`: that one sends a
+    /// code to the file system only when the code carries the device type
+    /// of a disk file system. These carry the network file system's, and
+    /// would go out as requests to a device, which Windows answers with
+    /// "Incorrect function".
     fn control(file: &File, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<usize> {
-        let mut returned = 0u32;
+        let mut answered = IO_STATUS_BLOCK::default();
         // SAFETY: the handle is open for the life of `file`; the two buffers
-        // are valid for the lengths given, and `returned` outlives the call.
-        let done = unsafe {
-            DeviceIoControl(
+        // are valid for the lengths given, and `answered` outlives the
+        // call, which is over when it returns: the handle is one that waits.
+        let status = unsafe {
+            NtFsControlFile(
                 file.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null(),
+                &mut answered,
                 code,
                 if input.is_empty() {
                     std::ptr::null()
@@ -167,14 +185,19 @@ mod smb {
                 input.len() as u32,
                 output.as_mut_ptr().cast(),
                 output.len() as u32,
-                &mut returned,
-                std::ptr::null_mut(),
             )
         };
-        if done == 0 {
-            return Err(io::Error::last_os_error());
+        if status == PENDING {
+            return Err(io::Error::other(
+                "the file is open for requests that are not waited for",
+            ));
         }
-        Ok(returned as usize)
+        if status < 0 {
+            // SAFETY: a function of a number.
+            let code = unsafe { RtlNtStatusToDosError(status) };
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        Ok(answered.Information)
     }
 
     impl Server for Smb {
