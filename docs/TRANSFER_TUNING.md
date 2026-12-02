@@ -848,12 +848,18 @@ used up. The task waits for the drive:
 **Another drive under the same name.** When the task starts, the service
 notes the volume serial number of each drive it uses. If a drive comes back
 with another serial number (a different stick in the same socket, a different
-disk under the same letter), nothing is written to it. The task stops as a
-full destination stops it: the file it was at fails with "The drive at E:\
-was replaced by another drive while the transfer waited for it", the items
+disk under the same letter), nothing more is written to it. The task stops as
+a full destination stops it: each file it was at fails with "The drive at E:\
+was replaced by another drive; nothing more is written to it", the items
 that were not finished are left for **Retry**, and Retry starts a new pass
 that takes the drive that is there as it is. A drive that gives no serial
 number is taken for the one that left.
+
+The serial number is compared whenever a file fails, before the file is tried
+again, and every two seconds while the task runs. So a stick that is swapped
+while files are being written gets none of them. A swap that fails no file
+at all (between two files, with nothing open on the stick) is noticed within
+two seconds; files that were begun in between are on the other stick.
 
 What the first drive held of the interrupted files stays on it: partial files
 and their records, which [recovery](#recovery) removes the next time SumaFile

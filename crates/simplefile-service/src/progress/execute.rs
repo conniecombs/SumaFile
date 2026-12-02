@@ -262,6 +262,40 @@ pub(crate) mod test_faults {
         })
     }
 
+    static SWAPS: Mutex<Vec<(PathBuf, String, String)>> = Mutex::new(Vec::new());
+
+    /// The drive at `root` is pulled out while the file named `name` is
+    /// written to it, and another one, which says it is `identity`, is in
+    /// its place at once: the file's write fails as on a drive that left,
+    /// and the root answers again by the time anyone looks. Once.
+    pub(crate) fn swap_drive_while_writing(root: &Path, name: &str, identity: &str) {
+        SWAPS
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), name.to_string(), identity.to_string()));
+    }
+
+    fn swapped_under(written: &Path) -> Option<crate::transfer_reliability::Failure> {
+        let name = written.file_name()?.to_string_lossy().into_owned();
+        let (root, _, identity) = {
+            let mut swaps = SWAPS.lock().unwrap();
+            let found = swaps
+                .iter()
+                .position(|(root, file, _)| written.starts_with(root) && name.contains(file))?;
+            swaps.remove(found)
+        };
+        plug_drive(&root, &identity);
+        // One the engine tries again: on the drive that is there now, a
+        // second try would work.
+        Some(crate::transfer_reliability::Failure::new(
+            format!(
+                "Write destination [{}]: the device is not ready",
+                written.display()
+            ),
+            true,
+        ))
+    }
+
     type BeforeNaming = Box<dyn Fn(&Path) + Send>;
     static BEFORE_NAMING: Mutex<Vec<(PathBuf, BeforeNaming)>> = Mutex::new(Vec::new());
 
@@ -322,6 +356,9 @@ pub(crate) mod test_faults {
     pub(super) fn injected_failure(written: &Path) -> Option<crate::transfer_reliability::Failure> {
         if let Some(gone) = unplugged(written) {
             return Some(gone);
+        }
+        if let Some(swapped) = swapped_under(written) {
+            return Some(swapped);
         }
         if let Some(full) = full_drive(written) {
             return Some(full);
@@ -1707,8 +1744,15 @@ fn wait_to_retry(
     source: &Path,
     destination: &Path,
 ) -> Result<(), Failure> {
-    if super::drives::lost(source, destination).is_some() {
-        return Err(error);
+    // A file that fails has its drives looked at before it is tried again.
+    // One that left is waited for by the caller. One that is another than
+    // the task started on (a stick pulled out and another put in, before
+    // anyone waited) gets nothing: tried again, the file would be written
+    // to the other drive and reported as copied.
+    match super::drives::look(ctx.progress.task, source, destination) {
+        super::drives::Drives::Here => {}
+        super::drives::Drives::Lost(_) => return Err(error),
+        super::drives::Drives::Another(root) => return Err(Failure::another_drive(&root)),
     }
     let reason = error.to_string();
     let transport_retry = error.kind == FailureKind::Retryable;
@@ -1766,8 +1810,10 @@ fn open_source(
 fn drive_came_back(src: &Path, dst: &Path, ctx: &CopyContext) -> Result<bool, Failure> {
     use sumafile_transfer::task::DriveWait;
 
-    let Some(root) = super::drives::lost(src, dst) else {
-        return Ok(false);
+    let root = match super::drives::look(ctx.progress.task, src, dst) {
+        super::drives::Drives::Here => return Ok(false),
+        super::drives::Drives::Another(root) => return Err(Failure::another_drive(&root)),
+        super::drives::Drives::Lost(root) => root,
     };
     log::warn!(
         "The drive at {} does not answer; the transfer waits for it [{}]",
@@ -1804,6 +1850,15 @@ pub(crate) fn copy_file_with_progress_versioned(
     in_new_folder: bool,
 ) -> Result<FileOutcome, Failure> {
     loop {
+        // The swap that fails no file (one stick out and another in between
+        // two files) is found by looking at the drives once in a while.
+        if ctx.progress.task.drive_look_is_due() {
+            if let super::drives::Drives::Another(root) =
+                super::drives::look(ctx.progress.task, src, planned_dst)
+            {
+                return Err(Failure::another_drive(&root));
+            }
+        }
         // Nothing more is begun on a drive that came back as another one.
         if let Some(changed) = ctx.progress.task.changed_drive() {
             let on_it = |path: &Path| super::drives::root_of(path).as_ref() == Some(&changed);
@@ -1934,12 +1989,33 @@ fn copy_file_once(
         )?
         .in_list(ctx.records.list())
     } else {
-        ctx.records.begin(
-            &src.to_string_lossy(),
-            dst,
-            &staged_path,
-            moving.then_some(file_len),
-        )?
+        let begin = || {
+            ctx.records.begin(
+                &src.to_string_lossy(),
+                dst,
+                &staged_path,
+                moving.then_some(file_len),
+            )
+        };
+        match begin() {
+            Ok(lease) => lease,
+            // The folder's record may have died with a drive that dropped
+            // out and came back while nothing was written to the folder (the
+            // task was paused, or was reading its source): nobody waited for
+            // the drive then, and nobody let go of its records. With both
+            // drives there, and the same, the folder gets a fresh record,
+            // once. A drive that is away or another is the caller's to find.
+            Err(first) => {
+                match super::drives::look(ctx.progress.task, src, dst) {
+                    super::drives::Drives::Here => {}
+                    _ => return Err(first.into()),
+                }
+                if let Some(folder) = staged_path.parent() {
+                    ctx.records.forget_under(folder);
+                }
+                begin()?
+            }
+        }
     });
     let must_sync = ctx.policy.flush_on_close || moving;
     // Set by a failure that leaves the partial file's bytes in doubt, and

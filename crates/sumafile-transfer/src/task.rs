@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where a file that a Replace replaces goes instead of being deleted: the
 /// Recycle Bin, which the engine knows only through this.
@@ -70,6 +70,8 @@ pub struct Task {
     /// Milliseconds between two looks at a drive that is away; 0 for the
     /// usual two seconds.
     drive_poll: AtomicU64,
+    /// When the task's drives were last looked at as it went.
+    looked: Mutex<Option<Instant>>,
 }
 
 /// How a wait for a drive ended.
@@ -148,11 +150,19 @@ impl Task {
     /// paused task can be cancelled; the caller's own loop then finds the
     /// cancellation.
     pub fn wait_while_paused(&self, cancel: &AtomicBool) {
+        self.wait_while_paused_until(&|| cancel.load(Ordering::Relaxed));
+    }
+
+    /// [`Self::wait_while_paused`] for a thread with more than the user's
+    /// Cancel to end its wait: `ended` also says when the thread's own pass
+    /// is over. A pass that is stopped while the task is paused (a write
+    /// under way met a full drive) would otherwise wait for Resume.
+    pub fn wait_while_paused_until(&self, ended: &dyn Fn() -> bool) {
         if !self.is_paused() {
             return;
         }
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        while self.paused.load(Ordering::SeqCst) && !cancel.load(Ordering::Relaxed) {
+        while self.paused.load(Ordering::SeqCst) && !ended() {
             gate = self
                 .resumed
                 .wait_timeout(gate, CANCEL_POLL)
@@ -170,6 +180,63 @@ impl Task {
             .unwrap_or_else(PoisonError::into_inner)
             .entry(root.to_path_buf())
             .or_insert(identity);
+    }
+
+    /// Whether the drive that answers at `root` now, and says it is `now`,
+    /// is another than the one the task was told of when it started: a
+    /// different stick in the same socket. A drive that does not say what it
+    /// is, and one the task was never told of, are taken for the same.
+    ///
+    /// The first drive found to be another is remembered
+    /// ([`Self::changed_drive`]): nothing more is begun on it.
+    pub fn is_another_drive(&self, root: &Path, now: &Option<String>) -> bool {
+        let known = self
+            .drives
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(root)
+            .cloned()
+            .flatten();
+        match (known, now) {
+            (Some(known), Some(now)) if known != *now => {
+                let _ = self.changed.set(root.to_path_buf());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether it is time to look at the task's drives as it goes: true at
+    /// most once in the time between two looks for a lost drive, and never
+    /// for a task that knows no drive.
+    ///
+    /// A file that fails has its drives looked at there and then. This is
+    /// for the swap that fails nothing: one stick out and another in between
+    /// two files.
+    pub fn drive_look_is_due(&self) -> bool {
+        if self
+            .drives
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .all(Option::is_none)
+        {
+            return false;
+        }
+        let every = self.drive_poll_interval();
+        let mut looked = self.looked.lock().unwrap_or_else(PoisonError::into_inner);
+        if looked.is_some_and(|at| at.elapsed() < every) {
+            return false;
+        }
+        *looked = Some(Instant::now());
+        true
+    }
+
+    fn drive_poll_interval(&self) -> Duration {
+        match self.drive_poll.load(Ordering::Relaxed) {
+            0 => DRIVE_POLL,
+            millis => Duration::from_millis(millis),
+        }
     }
 
     /// The drive the task waits for, while one of its threads does.
@@ -225,28 +292,16 @@ impl Task {
             .push(root.to_path_buf());
         let _awaited = Awaited(self, root);
 
-        let poll = match self.drive_poll.load(Ordering::Relaxed) {
-            0 => DRIVE_POLL,
-            millis => Duration::from_millis(millis),
-        };
+        let poll = self.drive_poll_interval();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return DriveWait::Cancelled;
             }
             if let Some(now) = ask(root) {
-                let known = self
-                    .drives
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(root)
-                    .cloned()
-                    .flatten();
-                return match (known, now) {
-                    (Some(known), Some(now)) if known != now => {
-                        let _ = self.changed.set(root.to_path_buf());
-                        DriveWait::Another
-                    }
-                    _ => DriveWait::Back,
+                return if self.is_another_drive(root, &now) {
+                    DriveWait::Another
+                } else {
+                    DriveWait::Back
                 };
             }
             // In short steps, so that Cancel is not kept waiting.
@@ -551,6 +606,64 @@ mod tests {
         let task = Arc::new(Task::default());
         task.poll_drives_every(Duration::from_millis(10));
         task
+    }
+
+    /// A drive is another one when it says something else than the task was
+    /// told when it started. One that does not say, or one the task was
+    /// never told about, is taken for the same. The first drive found to be
+    /// another is remembered.
+    #[test]
+    fn a_drive_is_another_when_it_says_it_is() {
+        let task = fast();
+        let (stick, share, silent) = (Path::new("E:\\"), Path::new("Z:\\"), Path::new("F:\\"));
+        task.knows_drive(stick, Some("stick".into()));
+        task.knows_drive(silent, None);
+
+        assert!(!task.is_another_drive(stick, &Some("stick".into())));
+        assert!(!task.is_another_drive(stick, &None));
+        assert!(!task.is_another_drive(silent, &Some("anything".into())));
+        assert!(!task.is_another_drive(share, &Some("never told".into())));
+        assert_eq!(task.changed_drive(), None);
+
+        assert!(task.is_another_drive(stick, &Some("other".into())));
+        assert_eq!(task.changed_drive().as_deref(), Some(stick));
+    }
+
+    /// The drives of a task are looked at as it goes, no more often than a
+    /// lost drive is looked for, and not at all while it knows none.
+    #[test]
+    fn a_look_at_the_drives_is_due_once_in_a_while() {
+        let unknown = fast();
+        assert!(!unknown.drive_look_is_due(), "the task knows no drive");
+
+        let task = fast();
+        task.knows_drive(Path::new("E:\\"), Some("stick".into()));
+        assert!(task.drive_look_is_due());
+        assert!(!task.drive_look_is_due(), "it was looked at a moment ago");
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(task.drive_look_is_due());
+    }
+
+    /// A thread that waits because the task is paused is let go when its
+    /// own pass has ended, not only when the user cancels: a pass that is
+    /// stopped while paused must not wait for Resume.
+    #[test]
+    fn a_paused_wait_ends_when_the_pass_ends() {
+        let task = fast();
+        task.pause();
+        let ended = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let (task, ended) = (task.clone(), ended.clone());
+            std::thread::spawn(move || {
+                task.wait_while_paused_until(&|| ended.load(Ordering::Relaxed));
+            })
+        };
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(!waiter.is_finished(), "the task is paused");
+
+        ended.store(true, Ordering::Relaxed);
+        waiter.join().unwrap();
+        assert!(task.is_paused(), "nobody resumed it");
     }
 
     /// A drive that dropped out is waited for: whoever needs it is held

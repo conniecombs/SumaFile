@@ -497,8 +497,11 @@ pub(crate) fn copy_selection(
                 let delete_source = root.delete_source;
 
                 let step_res = (|| -> Result<(), Failure> {
-                    // A paused task reads no further folder.
-                    shared.wait_while_paused(cancel);
+                    // A paused task reads no further folder. A pass that
+                    // ended meanwhile is not kept waiting for Resume.
+                    let ended =
+                        || cancel.load(Ordering::Relaxed) || march_stop.load(Ordering::Acquire);
+                    shared.wait_while_paused_until(&ended);
                     if cancel.load(Ordering::Relaxed) {
                         return Err(Failure::cancelled());
                     }
@@ -543,7 +546,10 @@ pub(crate) fn copy_selection(
                         if march_stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
-                        shared.wait_while_paused(cancel);
+                        shared.wait_while_paused_until(&ended);
+                        if march_stop.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
                         if cancel.load(Ordering::Relaxed) {
                             return Err(Failure::cancelled());
                         }

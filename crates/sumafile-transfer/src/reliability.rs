@@ -32,7 +32,7 @@ pub const BUSY_ATTEMPTS: u32 = 3;
 pub const CANCELLED_MESSAGE: &str = "Operation cancelled";
 pub const CONFLICT_PREFIX: &str = "CONFLICT:";
 /// What the failure of a task says whose drive came back as another one.
-const ANOTHER_DRIVE: &str = "was replaced by another drive while the transfer waited for it";
+const ANOTHER_DRIVE: &str = "was replaced by another drive";
 /// Legacy marker used by resource errors that should be retried at a higher level.
 pub const RETRYABLE_PREFIX: &str = "RETRYABLE:";
 
@@ -117,7 +117,7 @@ impl Failure {
     pub fn another_drive(root: &Path) -> Self {
         Self::with_kind(
             format!(
-                "The drive at {} {ANOTHER_DRIVE}; nothing was written to it",
+                "The drive at {} {ANOTHER_DRIVE}; nothing more is written to it",
                 root.display()
             ),
             FailureKind::Permanent,
@@ -408,7 +408,7 @@ mod storage_full_tests {
         let failure = Failure::another_drive(Path::new(r"E:\"));
         assert_eq!(
             failure.message,
-            r"The drive at E:\ was replaced by another drive while the transfer waited for it; nothing was written to it"
+            r"The drive at E:\ was replaced by another drive; nothing more is written to it"
         );
         assert!(failure.is_another_drive());
         assert_eq!(failure.kind, FailureKind::Permanent);

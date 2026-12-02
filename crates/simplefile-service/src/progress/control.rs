@@ -486,6 +486,119 @@ fn a_drive_that_comes_back_as_another_stops_the_task_and_gets_nothing() {
     );
 }
 
+/// A stick is pulled out and another put in while a file is being written.
+/// The write fails on the stick that left, and by the time the file is
+/// looked at, the other stick answers under the name. No thread waited for
+/// the drive, so none compared the two: the file must not be tried again on
+/// the other stick, and nothing more may go there.
+#[test]
+fn a_file_that_failed_on_a_swapped_drive_is_not_tried_on_the_other() {
+    const FILES: usize = 40;
+    // With one file at a time, and with several under way when it happens.
+    let several = Policy {
+        mode: Mode::Manual,
+        manual_concurrency: 4,
+        ..Policy::default()
+    };
+    for (name, policy) in [("swapped_one", one_at_a_time()), ("swapped_four", several)] {
+        let stick = Stick::with_files(name, FILES);
+        test_faults::swap_drive_while_writing(&stick.destination, "0007.bin", "stick-2");
+
+        let error = super::bench::transfer(
+            "copy",
+            vec![stick.source.clone()],
+            &stick.destination,
+            "error",
+            policy,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.outcome.status, "failed", "{name}");
+        assert!(
+            error.message.contains("another drive") && error.message.contains("stick"),
+            "{name}: {}",
+            error.message
+        );
+        assert!(
+            !stick.destination.join("album").join("0007.bin").exists(),
+            "{name}: the file was copied to the other stick"
+        );
+        // The files that were under way say why, and no other fails.
+        let failed = &error.outcome.failed;
+        assert!(
+            (1..=4).contains(&failed.len())
+                && failed
+                    .iter()
+                    .all(|failure| failure.error.contains("another drive")),
+            "{name}: {failed:?}"
+        );
+        assert_eq!(
+            error.outcome.pending,
+            vec![stick.source.to_string_lossy().into_owned()],
+            "{name}: the folder is left for a retry"
+        );
+    }
+}
+
+/// A drive that dropped out and came back while no file was being written
+/// (the task was paused, or was reading its source) was waited for by
+/// nobody, so nobody let go of the records of its folders, whose handles
+/// died with it. The next file of such a folder gets a fresh record: no file
+/// fails for it.
+#[test]
+fn a_folder_record_that_died_unnoticed_fails_no_file() {
+    const FILES: usize = 60;
+    let stick = Stick::with_files("record_died", FILES);
+    let drive = stick.destination.clone();
+    // One try, one round: a file that failed would stay failed.
+    let once = Policy {
+        low_level_retries: 1,
+        high_level_retries: 1,
+        ..one_at_a_time()
+    };
+    let run = Run::start_and(
+        &stick.source,
+        &stick.destination,
+        once,
+        |update| update.current_files >= 3,
+        move |_| sumafile_transfer::journal::kill_open_records_under(&drive),
+    );
+
+    run.finish().expect("no file fails for a record that died");
+
+    assert_eq!(stick.copies(), FILES);
+}
+
+/// The same swap between two files, where no write fails: the task looks at
+/// its drives as it goes, and stops when one of them is another.
+#[test]
+fn a_drive_swapped_between_two_files_gets_no_more_files() {
+    const FILES: usize = 400;
+    let stick = Stick::with_files("swapped_between_files", FILES);
+    let swapped = stick.destination.clone();
+    let run = Run::start_and(
+        &stick.source,
+        &stick.destination,
+        one_at_a_time(),
+        |update| update.current_files >= 3,
+        move |_| test_faults::plug_drive(&swapped, "stick-2"),
+    );
+
+    let error = run.finish().unwrap_err();
+
+    assert_eq!(error.outcome.status, "failed");
+    assert!(error.message.contains("another drive"), "{}", error.message);
+    let copied = stick.copies();
+    assert!(
+        (3..FILES).contains(&copied),
+        "{copied} of {FILES} files: the rest went to the other stick"
+    );
+    assert_eq!(
+        error.outcome.pending,
+        vec![stick.source.to_string_lossy().into_owned()]
+    );
+}
+
 /// Cancel reaches a task that waits for a drive.
 #[test]
 fn a_task_that_waits_for_a_drive_can_be_cancelled() {

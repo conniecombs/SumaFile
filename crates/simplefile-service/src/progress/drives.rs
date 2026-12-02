@@ -84,14 +84,35 @@ fn serial_of(_: &Path) -> Option<String> {
     None
 }
 
-/// The drive of `destination` or of `source` that does not answer now.
-pub(crate) fn lost(source: &Path, destination: &Path) -> Option<PathBuf> {
+/// What a look at the two drives of a file finds.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Drives {
+    /// Both answer, and are the drives the task started on as far as they
+    /// say.
+    Here,
+    /// This one does not answer.
+    Lost(PathBuf),
+    /// Another drive answers under this one's name: a different stick in
+    /// the same socket. The task is told, and begins nothing more on it.
+    Another(PathBuf),
+}
+
+/// Looks at the drive of `destination` and at that of `source`, for `task`.
+///
+/// A drive that is away may be back as another one before anyone waited for
+/// it, so whoever sees a file fail compares what answers now with what the
+/// task was told when it started, and not only whether something answers.
+pub(crate) fn look(task: &Task, source: &Path, destination: &Path) -> Drives {
     let destination = root_of(destination);
     let source = root_of(source).filter(|root| Some(root) != destination.as_ref());
-    [destination, source]
-        .into_iter()
-        .flatten()
-        .find(|root| ask(root).is_none())
+    for root in [destination, source].into_iter().flatten() {
+        match ask(&root) {
+            None => return Drives::Lost(root),
+            Some(now) if task.is_another_drive(&root, &now) => return Drives::Another(root),
+            Some(_) => {}
+        }
+    }
+    Drives::Here
 }
 
 /// Tells a task that starts what its drives are, so that a drive that comes
@@ -151,13 +172,20 @@ mod tests {
 
         assert_eq!(root_of(&destination), Some(stick.clone()));
         assert_eq!(ask(&stick), Some(Some("stick-1".to_string())));
-        assert_eq!(lost(&source, &destination), None);
+        let stranger = Task::default();
+        assert_eq!(look(&stranger, &source, &destination), Drives::Here);
 
         test_faults::unplug_drive(&stick);
         assert_eq!(ask(&stick), None);
-        assert_eq!(lost(&source, &destination), Some(stick.clone()));
+        assert_eq!(
+            look(&stranger, &source, &destination),
+            Drives::Lost(stick.clone())
+        );
         // The other way round, it is the source's drive that is gone.
-        assert_eq!(lost(&destination, &source), Some(stick.clone()));
+        assert_eq!(
+            look(&stranger, &destination, &source),
+            Drives::Lost(stick.clone())
+        );
 
         let task = Task::default();
         test_faults::plug_drive(&stick, "stick-2");
@@ -165,6 +193,7 @@ mod tests {
             &task,
             [destination.as_path(), source.as_path(), source.as_path()],
         );
+        assert_eq!(look(&task, &source, &destination), Drives::Here);
         task.poll_drives_every(std::time::Duration::from_millis(5));
         let cancel = std::sync::atomic::AtomicBool::new(false);
         assert_eq!(
@@ -172,6 +201,15 @@ mod tests {
             sumafile_transfer::task::DriveWait::Back
         );
         test_faults::plug_drive(&stick, "stick-3");
+        // Whoever looks sees that it is another drive, without waiting; a
+        // task that was told nothing takes it for the same.
+        assert_eq!(look(&stranger, &source, &destination), Drives::Here);
+        assert_eq!(task.changed_drive(), None);
+        assert_eq!(
+            look(&task, &source, &destination),
+            Drives::Another(stick.clone())
+        );
+        assert_eq!(task.changed_drive(), Some(stick.clone()));
         assert_eq!(
             task.wait_for_drive(&stick, &cancel, &ask),
             sumafile_transfer::task::DriveWait::Another

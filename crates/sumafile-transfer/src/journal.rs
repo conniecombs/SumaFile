@@ -864,6 +864,28 @@ struct FolderRecord {
     /// The list of the pass's folders, told when the record could not be
     /// deleted.
     list: Option<Arc<crate::open_list::OpenList>>,
+    /// When the record was opened, in the count of [`kill_open_records_under`]:
+    /// a test can say that the records open at a moment died with their
+    /// drive.
+    #[cfg(any(test, feature = "test-support"))]
+    born: u64,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static KILLED: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+#[cfg(any(test, feature = "test-support"))]
+static KILLS: AtomicU64 = AtomicU64::new(0);
+
+/// The folder records under `root` that are open now take no further line,
+/// as after their drive dropped out and came back: their handles died with
+/// it. Records opened from now on are sound. For a test.
+#[cfg(any(test, feature = "test-support"))]
+pub fn kill_open_records_under(root: &Path) {
+    let kill = KILLS.fetch_add(1, Ordering::SeqCst) + 1;
+    KILLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((root.to_path_buf(), kill));
 }
 
 impl FolderRecord {
@@ -889,6 +911,8 @@ impl FolderRecord {
                         unsettled: AtomicUsize::new(0),
                         torn: AtomicBool::new(false),
                         list,
+                        #[cfg(any(test, feature = "test-support"))]
+                        born: KILLS.load(Ordering::SeqCst),
                     }))
                 }
                 Err(_) if path_exists_no_follow(&path) => continue,
@@ -928,6 +952,18 @@ impl FolderRecord {
             return Err(
                 "Transfer ownership record is full; artifacts retained for recovery".into(),
             );
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if KILLED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(root, kill)| self.born < *kill && self.path.starts_with(root))
+        {
+            return Err(format!(
+                "Write transfer ownership [{}]: the drive left (a test says so)",
+                self.path.display()
+            ));
         }
         // Nothing else writes to this file, so it is always at its end.
         crate::ops::record(crate::ops::Op::Write, &self.path);
@@ -3288,6 +3324,40 @@ mod tests {
 
         drop(records);
         assert_eq!(record_count(&album) + record_count(&disk), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A drive that dropped out and came back while nothing was written to
+    /// a folder (the task was paused, or was reading its source) leaves the
+    /// folder's record with a handle that died. A file begun through it
+    /// fails and leaves no partial file; once the pass lets go of the
+    /// folder's records, the next file gets a fresh one.
+    #[test]
+    fn a_record_that_died_fails_a_file_until_the_pass_lets_go_of_it() {
+        let root = root();
+        let records = FolderRecords::new("pass");
+        let (first, first_stage, first_destination) = begin_in(&records, &root, "first", b"whole");
+        fs::rename(&first_stage, &first_destination).unwrap();
+        first.finish().unwrap();
+
+        kill_open_records_under(&root);
+
+        let destination = root.join("second");
+        let stage = crate::staging::staging_path_for(&destination, "pass").unwrap();
+        let refused = records
+            .begin("source", &destination, &stage, None)
+            .err()
+            .expect("the record takes no line");
+        assert!(refused.contains("Write transfer ownership"), "{refused}");
+        assert!(!stage.exists(), "a partial file nobody recorded was left");
+
+        records.forget_under(&root);
+        let (second, second_stage, _) = begin_in(&records, &root, "second", b"whole");
+        fs::rename(&second_stage, &destination).unwrap();
+        second.finish().unwrap();
+
+        drop(records);
+        assert_eq!(record_count(&root), 0);
         fs::remove_dir_all(root).unwrap();
     }
 

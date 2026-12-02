@@ -62,7 +62,7 @@ test('a task that waits for a drive says so with a status of its own', () => {
   const guide = read('docs/TRANSFER_TUNING.md');
   assert.match(guide, /^## A drive that drops out$/mu);
   assert.match(guide, /\*\*Waiting for drive\*\*/u);
-  assert.match(guide, /was replaced by another drive while the transfer waited for it/u);
+  assert.match(guide, /was replaced by another drive; nothing more is written to it/u);
 });
 
 test('the guides describe it', () => {
