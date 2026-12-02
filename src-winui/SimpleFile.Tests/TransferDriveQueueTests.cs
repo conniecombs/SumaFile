@@ -81,7 +81,7 @@ public class TransferDriveQueueTests
 
     /// <summary>Two copies onto one hard disk make its head travel between them: the second waits, and says for what.</summary>
     [Fact]
-    public async Task TwoTasksOnOneHardDiskRunOneAfterTheOther()
+    public Task TwoTasksOnOneHardDiskRunOneAfterTheOther() => FakeUiThread.Run(async () =>
     {
         var manager = QueueByLetters();
         var held = new[] { new Held(), new Held(), new Held() };
@@ -105,11 +105,11 @@ public class TransferDriveQueueTests
         held[2].Release();
         await second.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await elsewhere.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     /// <summary>A task waits for every drive it touches: the one it reads from as much as the one it writes to.</summary>
     [Fact]
-    public async Task ATaskWaitsForTheDriveItReadsFromToo()
+    public Task ATaskWaitsForTheDriveItReadsFromToo() => FakeUiThread.Run(async () =>
     {
         var manager = QueueByLetters();
         var held = new[] { new Held(), new Held() };
@@ -124,10 +124,10 @@ public class TransferDriveQueueTests
         await WaitUntilAsync(() => second.Status == TransferOperationStatus.Running);
         held[1].Release();
         await second.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task AnSsdTakesTwoTasksAndAThirdWaits()
+    public Task AnSsdTakesTwoTasksAndAThirdWaits() => FakeUiThread.Run(async () =>
     {
         var manager = QueueByLetters();
         var held = new[] { new Held(), new Held(), new Held() };
@@ -140,11 +140,11 @@ public class TransferDriveQueueTests
 
         foreach (var hold in held) hold.Release();
         foreach (var task in tasks) await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     /// <summary>Whatever the drives, no more than four tasks run: each takes memory, threads and a share of the PC.</summary>
     [Fact]
-    public async Task NoMoreThanFourTasksRunWhateverTheirDrives()
+    public Task NoMoreThanFourTasksRunWhateverTheirDrives() => FakeUiThread.Run(async () =>
     {
         var manager = QueueByLetters();
         var held = Enumerable.Range(0, 5).Select(_ => new Held()).ToArray();
@@ -158,11 +158,11 @@ public class TransferDriveQueueTests
 
         foreach (var hold in held) hold.Release();
         foreach (var task in tasks) await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     /// <summary>A paused task does not use its drive: the next task on it starts.</summary>
     [Fact]
-    public async Task APausedTaskLeavesItsDriveToTheNext()
+    public Task APausedTaskLeavesItsDriveToTheNext() => FakeUiThread.Run(async () =>
     {
         var manager = QueueByLetters();
         var held = new[] { new Held(), new Held() };
@@ -179,14 +179,14 @@ public class TransferDriveQueueTests
         foreach (var hold in held) hold.Release();
         await first.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await second.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     /// <summary>
     /// Without an answer about the drives (no file service to ask, or one that fails), tasks run two at a time,
     /// as they did before the queue knew about drives.
     /// </summary>
     [Fact]
-    public async Task WithoutAnAnswerTasksRunTwoAtATime()
+    public Task WithoutAnAnswerTasksRunTwoAtATime() => FakeUiThread.Run(async () =>
     {
         foreach (var manager in new[]
         {
@@ -206,11 +206,30 @@ public class TransferDriveQueueTests
             foreach (var hold in held) hold.Release();
             foreach (var task in tasks) await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         }
-    }
+    });
+
+    /// <summary>
+    /// Tasks that end at the same moment all end, and the queue starts the next ones. The queue is the window's
+    /// and does its work on the window's thread, as here: a change that let it resume on another thread would race
+    /// with itself and fail this test (as the tests did on CI while xUnit's context, which resumes awaits on
+    /// several threads at once, drove the queue). A race shows rarely, so the test runs many rounds.
+    /// </summary>
+    [Fact]
+    public Task TasksThatEndTogetherAllEndAndTheNextStart() => FakeUiThread.Run(async () =>
+    {
+        for (var round = 0; round < 3000; round++)
+        {
+            var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 4 };
+            var held = Enumerable.Range(0, 8).Select(_ => new Held()).ToArray();
+            var tasks = held.Select((hold, index) => Copy(manager, hold, $@"C:\src{index}", $@"{"DEFGJKLM"[index]}:\out")).ToArray();
+            foreach (var hold in held) hold.Release();
+            foreach (var task in tasks) await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    });
 
     /// <summary>A task starts once its drives are known, and is not kept waiting by a service that never answers.</summary>
     [Fact]
-    public async Task ATaskStartsWhenItsDrivesAreKnown()
+    public Task ATaskStartsWhenItsDrivesAreKnown() => FakeUiThread.Run(async () =>
     {
         var answer = new TaskCompletionSource<TransferDrive[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var manager = new TransferManagerViewModel { DriveResolver = (_, _, _) => answer.Task };
@@ -232,7 +251,7 @@ public class TransferDriveQueueTests
 
         held.Release();
         await task.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
     public async Task TheRequestNamesThePathsAndItsAnswerIsRead()
@@ -285,7 +304,7 @@ public class TransferDriveQueueTests
     /// word. The queue hands it no ninth, and the row says what it waits for.
     /// </summary>
     [Fact]
-    public async Task PausedTasksCountAgainstTheLimitOfTheFileService()
+    public Task PausedTasksCountAgainstTheLimitOfTheFileService() => FakeUiThread.Run(async () =>
     {
         Assert.Equal(8, TransferManagerViewModel.ServiceTaskLimit);
         var manager = QueueByLetters();
@@ -322,7 +341,7 @@ public class TransferDriveQueueTests
         }
 
         await Task.WhenAll(copies.Select(copy => copy.CompletionTask));
-    }
+    });
 
     /// <summary>The app's number is the service's: its limit on transfers at once.</summary>
     [Fact]

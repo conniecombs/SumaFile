@@ -46,7 +46,7 @@ public class TransferPauseTests
     }
 
     [Fact]
-    public async Task APausedRowSaysSoAndShowsNoSpeedOrTimeLeft()
+    public Task APausedRowSaysSoAndShowsNoSpeedOrTimeLeft() => FakeUiThread.Run(async () =>
     {
         var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
         var manager = new TransferManagerViewModel(() => now);
@@ -82,14 +82,14 @@ public class TransferPauseTests
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(operation.IsPaused);
         Assert.False(operation.CanPause);
-    }
+    });
 
     /// <summary>
     /// The minute a task was paused is not part of its speed: measured over it, the speed would read a sixtieth
     /// of what the drive does, and the time left sixty times too long.
     /// </summary>
     [Fact]
-    public async Task ThePauseIsLeftOutOfTheSpeedAndTheTimeLeft()
+    public Task ThePauseIsLeftOutOfTheSpeedAndTheTimeLeft() => FakeUiThread.Run(async () =>
     {
         var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
         var manager = new TransferManagerViewModel(() => now);
@@ -110,14 +110,14 @@ public class TransferPauseTests
 
         held.Release();
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     /// <summary>
     /// The service knows a task from when its pass begins. Until the pass has reported, the row offers no Pause:
     /// the service would answer that there is no such task.
     /// </summary>
     [Fact]
-    public async Task ARowCanBePausedOnceItsPassHasReported()
+    public Task ARowCanBePausedOnceItsPassHasReported() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 1 };
         var held = new Held();
@@ -152,14 +152,14 @@ public class TransferPauseTests
         waiting.Release();
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await queued.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     /// <summary>
     /// A paused task does not hold up the queue: the next one starts. A resumed task goes on at once, also when
     /// that puts one more task to work than the queue starts on its own.
     /// </summary>
     [Fact]
-    public async Task APausedTaskLeavesItsPlaceToTheNextAndAResumedOneNeverWaits()
+    public Task APausedTaskLeavesItsPlaceToTheNextAndAResumedOneNeverWaits() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 2 };
         var held = new[] { new Held(), new Held(), new Held(), new Held() };
@@ -199,11 +199,11 @@ public class TransferPauseTests
         await third.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await fourth.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, manager.PausedCount);
-    }
+    });
 
     /// <summary>A task whose destination a paused task is writing into still waits for it.</summary>
     [Fact]
-    public async Task ATaskIntoThePausedTasksFolderStillWaits()
+    public Task ATaskIntoThePausedTasksFolderStillWaits() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 2 };
         var held = new[] { new Held(), new Held() };
@@ -220,7 +220,7 @@ public class TransferPauseTests
         await WaitUntilAsync(() => into.Status == TransferOperationStatus.Running);
         held[1].Release();
         await into.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     /// <summary>
     /// The button asks the service. The row is paused when the service says that it paused the task, and stays
@@ -228,7 +228,7 @@ public class TransferPauseTests
     /// the service no longer has is not paused either.
     /// </summary>
     [Fact]
-    public async Task TheButtonAsksTheServiceAndTheRowFollowsItsAnswer()
+    public Task TheButtonAsksTheServiceAndTheRowFollowsItsAnswer() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var held = new Held();
@@ -257,11 +257,11 @@ public class TransferPauseTests
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await manager.TogglePauseAsync(operation, Pause, Resume);
         Assert.Equal(3, asked.Count);
-    }
+    });
 
     /// <summary>A service that fails leaves the row as it was, and the caller hears of it.</summary>
     [Fact]
-    public async Task AServiceThatFailsLeavesTheRowAsItWas()
+    public Task AServiceThatFailsLeavesTheRowAsItWas() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var held = new Held();
@@ -273,7 +273,7 @@ public class TransferPauseTests
         Assert.False(operation.IsPaused);
         held.Release();
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
     public async Task TheRequestsNameTheTaskAndTheirAnswerIsRead()

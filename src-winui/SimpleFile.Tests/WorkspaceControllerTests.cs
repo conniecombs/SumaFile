@@ -242,78 +242,11 @@ public class WorkspaceControllerTests
             }
         };
 
-        using var ui = new SingleThreadContext();
+        using var ui = new FakeUiThread();
         await ui.RunAsync(() => workspace.ApplyWorkspaceProfileAsync(WorkspaceProfileTemplates.DeveloperId))
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(WorkspaceProfileTemplates.DeveloperId, workspace.ActiveProfileId);
         Assert.Equal(ui.ThreadId, Assert.Single(themeWriteThreads));
-    }
-
-    /// <summary>One dedicated thread with its own synchronization context, so awaits resume on it as on a dispatcher.</summary>
-    private sealed class SingleThreadContext : IDisposable
-    {
-        private readonly System.Collections.Concurrent.BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = new();
-        private readonly Thread _thread;
-
-        public SingleThreadContext()
-        {
-            _thread = new Thread(() =>
-            {
-                SynchronizationContext.SetSynchronizationContext(new Context(this));
-                foreach (var (callback, state) in _queue.GetConsumingEnumerable())
-                {
-                    callback(state);
-                }
-            })
-            {
-                IsBackground = true,
-                Name = "Fake UI thread",
-            };
-            _thread.Start();
-        }
-
-        public int ThreadId => _thread.ManagedThreadId;
-
-        public Task RunAsync(Func<Task> work)
-        {
-            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Post(async _ =>
-            {
-                try
-                {
-                    await work();
-                    completion.TrySetResult();
-                }
-                catch (Exception exception)
-                {
-                    completion.TrySetException(exception);
-                }
-            }, null);
-            return completion.Task;
-        }
-
-        public void Dispose() => _queue.CompleteAdding();
-
-        private void Post(SendOrPostCallback callback, object? state)
-        {
-            try
-            {
-                _queue.Add((callback, state));
-            }
-            catch (InvalidOperationException)
-            {
-                // Disposed: nothing runs any more.
-            }
-        }
-
-        private sealed class Context(SingleThreadContext owner) : SynchronizationContext
-        {
-            public override void Post(SendOrPostCallback d, object? state) => owner.Post(d, state);
-
-            public override void Send(SendOrPostCallback d, object? state) => throw new NotSupportedException();
-
-            public override SynchronizationContext CreateCopy() => this;
-        }
     }
 }

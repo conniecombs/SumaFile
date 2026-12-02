@@ -8,7 +8,7 @@ namespace SimpleFile.Tests;
 public class TransferManagerViewModelTests
 {
     [Fact]
-    public async Task Remove_TakesOneFinishedRowOutAndLeavesARunningOneAlone()
+    public Task Remove_TakesOneFinishedRowOutAndLeavesARunningOneAlone() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 2 };
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -37,7 +37,7 @@ public class TransferManagerViewModelTests
         Assert.True(running.CanRemove);
         Assert.True(manager.Remove(running));
         Assert.Empty(manager.Operations);
-    }
+    });
 
     [Fact]
     public void ARowsButtons_SayWhichTransferTheyActOn()
@@ -74,7 +74,7 @@ public class TransferManagerViewModelTests
     }
 
     [Fact]
-    public async Task Enqueue_StartsTwoIndependentTransfersAndLeavesThirdQueued()
+    public Task Enqueue_StartsTwoIndependentTransfersAndLeavesThirdQueued() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 2 };
         var started = new ConcurrentQueue<string>();
@@ -102,10 +102,10 @@ public class TransferManagerViewModelTests
         await first.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await second.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await third.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task Enqueue_SerializesSameDestinationTreeButStartsUnrelatedTransfer()
+    public Task Enqueue_SerializesSameDestinationTreeButStartsUnrelatedTransfer() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 2 };
         var started = new ConcurrentQueue<string>();
@@ -133,10 +133,10 @@ public class TransferManagerViewModelTests
         await first.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await blocked.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await unrelated.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task Cancel_QueuedTransferCompletesWithoutStartingRunner()
+    public Task Cancel_QueuedTransferCompletesWithoutStartingRunner() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 1 };
         var started = new ConcurrentQueue<string>();
@@ -159,10 +159,10 @@ public class TransferManagerViewModelTests
 
         firstRelease.SetResult();
         await first.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task ApplyProgress_IgnoresUpdatesForOtherOperationIds()
+    public Task ApplyProgress_IgnoresUpdatesForOtherOperationIds() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -195,10 +195,10 @@ public class TransferManagerViewModelTests
 
         release.SetResult();
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task ApplyProgress_DropsLateUpdatesAfterTransferCompletes()
+    public Task ApplyProgress_DropsLateUpdatesAfterTransferCompletes() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -223,10 +223,10 @@ public class TransferManagerViewModelTests
         Assert.Equal(TransferOperationStatus.Completed, operation.Status);
         Assert.Equal("100%", operation.PercentText);
         Assert.Equal("Transfer complete", operation.SummaryText);
-    }
+    });
 
     [Fact]
-    public async Task SummaryText_NotifiesDerivedStatusDetailText()
+    public Task SummaryText_NotifiesDerivedStatusDetailText() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -258,10 +258,10 @@ public class TransferManagerViewModelTests
 
         release.SetResult();
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task ApplyProgress_AddsLiveSpeedAndEtaToStatusDetail()
+    public Task ApplyProgress_AddsLiveSpeedAndEtaToStatusDetail() => FakeUiThread.Run(async () =>
     {
         var now = new DateTimeOffset(2026, 9, 18, 12, 0, 0, TimeSpan.Zero);
         var manager = new TransferManagerViewModel(() => now);
@@ -298,10 +298,10 @@ public class TransferManagerViewModelTests
 
         release.SetResult();
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task SetOperationId_ForRetryPassResetsSpeedBaselineWithoutSpike()
+    public Task SetOperationId_ForRetryPassResetsSpeedBaselineWithoutSpike() => FakeUiThread.Run(async () =>
     {
         var now = new DateTimeOffset(2026, 9, 18, 12, 0, 0, TimeSpan.Zero);
         var manager = new TransferManagerViewModel(() => now);
@@ -367,10 +367,10 @@ public class TransferManagerViewModelTests
 
         release.SetResult();
         await operation.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task SkippedTransfer_CompletesAtFullProgress()
+    public Task SkippedTransfer_CompletesAtFullProgress() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var operation = manager.Enqueue(
@@ -385,10 +385,10 @@ public class TransferManagerViewModelTests
         Assert.Equal(100, operation.ProgressPercent);
         Assert.Equal("100%", operation.PercentText);
         Assert.False(operation.IsIndeterminate);
-    }
+    });
 
     [Fact]
-    public async Task EnqueueExternal_RunsAtOnceWithItsOwnTitleAndLeavesTransferSlotsFree()
+    public Task EnqueueExternal_RunsAtOnceWithItsOwnTitleAndLeavesTransferSlotsFree() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel { MaxConcurrentTransfers = 1 };
         var started = new ConcurrentQueue<string>();
@@ -409,10 +409,10 @@ public class TransferManagerViewModelTests
         transferRelease.SetResult();
         Assert.Equal(TransferOperationStatus.Completed, await external.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5)));
         await transfer.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task ApplyExternalProgress_ShowsCountsAndDetailInsteadOfBytes()
+    public Task ApplyExternalProgress_ShowsCountsAndDetailInsteadOfBytes() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -431,10 +431,10 @@ public class TransferManagerViewModelTests
 
         release.SetResult();
         await external.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task ExternalRow_ApplyProgress_ShowsBytePercent()
+    public Task ExternalRow_ApplyProgress_ShowsBytePercent() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -469,10 +469,10 @@ public class TransferManagerViewModelTests
 
         release.SetResult();
         await external.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 
     [Fact]
-    public async Task Cancel_ExternalOperationCancelsItsRunner()
+    public Task Cancel_ExternalOperationCancelsItsRunner() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var external = manager.EnqueueExternal(
@@ -483,10 +483,10 @@ public class TransferManagerViewModelTests
         manager.Cancel(external);
 
         Assert.Equal(TransferOperationStatus.Cancelled, await external.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5)));
-    }
+    });
 
     [Fact]
-    public async Task ExternalOperation_OffersNoPerTaskOptions()
+    public Task ExternalOperation_OffersNoPerTaskOptions() => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var externalRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -514,7 +514,7 @@ public class TransferManagerViewModelTests
         await external.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         await local.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(external.CanChangeOptions);
-    }
+    });
 
     private static TransferOperationRunner Runner(
         string name,

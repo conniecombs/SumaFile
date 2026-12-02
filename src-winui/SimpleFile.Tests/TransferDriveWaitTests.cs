@@ -37,7 +37,7 @@ public class TransferDriveWaitTests
     }
 
     [Fact]
-    public async Task ARowThatWaitsForItsDriveSaysWhichAndShowsNoSpeed()
+    public Task ARowThatWaitsForItsDriveSaysWhichAndShowsNoSpeed() => FakeUiThread.Run(async () =>
     {
         var now = new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero);
         var (manager, row, release) = Start(() => now);
@@ -73,7 +73,7 @@ public class TransferDriveWaitTests
         release.SetResult();
         await row.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(row.IsWaitingForDrive);
-    }
+    });
 
     /// <summary>A share is named as the user names it, and a wait that names no drive still says what it is.</summary>
     [Theory]
@@ -97,7 +97,7 @@ public class TransferDriveWaitTests
 
     /// <summary>Paused while it waits, the row says Paused: that is what the user did last.</summary>
     [Fact]
-    public async Task ARowPausedWhileItWaitsSaysPaused()
+    public Task ARowPausedWhileItWaitsSaysPaused() => FakeUiThread.Run(async () =>
     {
         var (manager, row, release) = Start(() => DateTimeOffset.UtcNow);
         row.ApplyProgress(Update("running", 0));
@@ -112,5 +112,5 @@ public class TransferDriveWaitTests
 
         release.SetResult();
         await row.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    });
 }
