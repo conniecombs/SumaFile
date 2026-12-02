@@ -1769,6 +1769,12 @@ fn files_have_same_contents(left: &Path, right: &Path) -> Result<bool, String> {
     let mut right_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
 
     loop {
+        // Two large files take minutes to compare: a paused task reads no
+        // further piece of them, and a cancelled one stops.
+        crate::task::pause_point();
+        if crate::task::cancelled() {
+            return Err(crate::reliability::CANCELLED_MESSAGE.to_string());
+        }
         let left_read = read_fully(&mut left, left_buffer.as_mut_slice())
             .map_err(|error| format!("Failed to read source file: {error}"))?;
         let right_read = read_fully(&mut right, right_buffer.as_mut_slice())
@@ -1917,6 +1923,53 @@ mod tests {
             }
             assert_eq!(partitioned.finish(), expected, "chunk size {size}");
         }
+    }
+
+    /// Two files are compared byte for byte for a retry, and for the rule
+    /// "replace if different" in Checksum mode, which can take minutes for
+    /// a large pair. The comparison stops reading while its task is paused
+    /// and ends when the task is cancelled.
+    #[test]
+    fn comparing_two_files_waits_for_a_pause_and_ends_on_cancel() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let root = unique_temp_dir("compare_paused");
+        let (left, right) = (root.join("left.bin"), root.join("right.bin"));
+        let bytes = vec![7u8; 3 * super::VERIFY_CHUNK + 5];
+        fs::write(&left, &bytes).unwrap();
+        fs::write(&right, &bytes).unwrap();
+
+        let task = Arc::new(crate::task::Task::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        task.pause();
+        let compare = {
+            let (task, cancel, left, right) =
+                (task.clone(), cancel.clone(), left.clone(), right.clone());
+            std::thread::spawn(move || {
+                crate::task::working_for(&task, &cancel, || {
+                    super::files_have_same_contents(&left, &right)
+                })
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(
+            !compare.is_finished(),
+            "it read on while the task was paused"
+        );
+        task.resume();
+        assert_eq!(compare.join().unwrap(), Ok(true));
+
+        cancel.store(true, Ordering::Relaxed);
+        let cancelled = crate::task::working_for(&task, &cancel, || {
+            super::files_have_same_contents(&left, &right)
+        });
+        assert_eq!(
+            cancelled,
+            Err(crate::reliability::CANCELLED_MESSAGE.to_string())
+        );
+        // With no task behind the thread it compares as ever.
+        assert_eq!(super::files_have_same_contents(&left, &right), Ok(true));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

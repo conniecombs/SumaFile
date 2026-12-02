@@ -137,6 +137,18 @@ fn replace_different_leaves_what_counts_as_the_same() {
     merge.both("same.txt", ("12345", at(50)), ("abcde", at(50)));
     merge.both("other time.txt", ("12345", at(10)), ("abcde", at(90)));
     merge.both("other size.txt", ("123456789", at(50)), ("abcde", at(50)));
+    // A stick keeps times in steps of two seconds (FAT) or ten milliseconds
+    // (exFAT): the copy made last time is "the same" although its time is
+    // not the source's to the nanosecond.
+    merge.both("a moment.txt", ("12345", at(51)), ("abcde", at(50)));
+    merge.both("a moment earlier.txt", ("12345", at(50)), ("abcde", at(52)));
+    write(
+        &merge.source.join("half a second.txt"),
+        "12345",
+        at(50) + Duration::from_millis(500),
+    );
+    write(&merge.there("half a second.txt"), "abcde", at(50));
+    merge.both("moments later.txt", ("12345", at(53)), ("abcde", at(50)));
 
     merge.transfer("copy", "replace-different", one_at_a_time());
 
@@ -144,6 +156,10 @@ fn replace_different_leaves_what_counts_as_the_same() {
     assert_eq!(read(&merge.there("same.txt")), "abcde");
     assert_eq!(read(&merge.there("other time.txt")), "12345");
     assert_eq!(read(&merge.there("other size.txt")), "123456789");
+    for same in ["a moment.txt", "a moment earlier.txt", "half a second.txt"] {
+        assert_eq!(read(&merge.there(same)), "abcde", "{same} was replaced");
+    }
+    assert_eq!(read(&merge.there("moments later.txt")), "12345");
 
     // In Checksum mode it is the bytes that count.
     let merge = Merge::new("different_bytes");
@@ -295,4 +311,45 @@ fn the_rules_are_read_under_their_names() {
     ] {
         assert!(!action.may_replace(), "{action:?}");
     }
+}
+
+/// A rule protects files that are newer, or the same. When the file at the
+/// destination cannot be looked at, the rule cannot say that it is neither:
+/// the file fails with the reason, and nothing is replaced. With nothing at
+/// the destination there is nothing to protect, and the file is copied.
+#[test]
+fn a_rule_that_cannot_look_at_the_destination_replaces_nothing() {
+    use super::ConflictAction;
+    let root = unique_root("cannot_look");
+    let source = root.join("incoming.txt");
+    write(&source, "incoming", at(100));
+    // A path through a file: asking for it fails, and not with "not found".
+    let through_a_file = root.join("a file").join("existing.txt");
+    write(&root.join("a file"), "in the way", at(10));
+    let nothing_there = root.join("out").join("incoming.txt");
+    let mode = CheckMode::SizeAndModTime;
+
+    for rule in [
+        ConflictAction::ReplaceOlder,
+        ConflictAction::ReplaceDifferent,
+    ] {
+        let unknown = rule.for_file(&source, &through_a_file, mode);
+        assert!(
+            unknown.is_err(),
+            "{rule:?} decided without seeing the file: {unknown:?}"
+        );
+        assert_eq!(
+            rule.for_file(&source, &nothing_there, mode).unwrap(),
+            ConflictAction::Replace,
+            "{rule:?}"
+        );
+    }
+    // Any other action is itself, and looks at nothing.
+    assert_eq!(
+        ConflictAction::Skip
+            .for_file(&source, &through_a_file, mode)
+            .unwrap(),
+        ConflictAction::Skip
+    );
+    fs::remove_dir_all(root).unwrap();
 }

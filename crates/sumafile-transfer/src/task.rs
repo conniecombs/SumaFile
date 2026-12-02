@@ -440,6 +440,18 @@ pub fn pause_point() {
     }
 }
 
+/// Whether the task this thread works for was cancelled; false for a thread
+/// that works for none. For a long read that is nobody's copy loop: a
+/// comparison of two files.
+pub fn cancelled() -> bool {
+    WORKING_FOR
+        .with(std::cell::Cell::get)
+        .is_some_and(|(_, cancel)| {
+            // SAFETY: as in `pause_point`.
+            unsafe { &*cancel }.load(Ordering::Relaxed)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

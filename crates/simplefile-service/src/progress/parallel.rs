@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use sumafile_transfer::tuning::{lane_index, LaneReport};
 
 /// Up to this many tasks are gathered before the first dispatch so the adaptive
@@ -93,48 +93,68 @@ impl ConflictAction {
     /// by what is at `destination` now, and any other action is itself.
     ///
     /// With nothing at the destination a rule is Replace, which then copies
-    /// as it would anyway. So it is when one of the two cannot be looked at
-    /// or the destination is no file: Replace reports that itself, and
-    /// replaces no folder.
-    pub(crate) fn for_file(self, source: &Path, destination: &Path, check: CheckMode) -> Self {
-        match self {
-            Self::ReplaceOlder => {
-                let modified = |path: &Path| {
-                    sumafile_transfer::ops::record(sumafile_transfer::ops::Op::Stat, path);
-                    fs::symlink_metadata(path)
-                        .ok()
-                        .filter(|meta| !meta.is_dir())
-                        .and_then(|meta| meta.modified().ok())
-                };
-                match (modified(source), modified(destination)) {
-                    (Some(incoming), Some(existing)) => {
-                        let newer = incoming
-                            .duration_since(existing)
-                            .is_ok_and(|by| by > SAME_TIME_WITHIN);
-                        if newer {
-                            Self::Replace
-                        } else {
-                            Self::Skip
-                        }
-                    }
-                    _ => Self::Replace,
-                }
-            }
-            Self::ReplaceDifferent => {
-                if !path_exists_no_follow(destination) {
-                    return Self::Replace;
-                }
-                match crate::transfer_staging::existing_file_matches_source_with_mode(
-                    source,
-                    destination,
-                    check,
-                ) {
-                    Ok(true) => Self::Skip,
-                    _ => Self::Replace,
-                }
-            }
-            other => other,
+    /// as it would anyway; so it is when the destination is a folder, which
+    /// Replace reports itself and never replaces. A file that is there and
+    /// cannot be looked at is an error: a rule protects files that are newer
+    /// or the same, and cannot say of an unseen file that it is neither.
+    pub(crate) fn for_file(
+        self,
+        source: &Path,
+        destination: &Path,
+        check: CheckMode,
+    ) -> Result<Self, Failure> {
+        if !matches!(self, Self::ReplaceOlder | Self::ReplaceDifferent) {
+            return Ok(self);
         }
+        sumafile_transfer::ops::record(sumafile_transfer::ops::Op::Stat, destination);
+        let existing = match fs::symlink_metadata(destination) {
+            Ok(existing) if existing.is_dir() => return Ok(Self::Replace),
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::Replace),
+            Err(error) => return Err(Failure::io("Compare with destination", destination, error)),
+        };
+        sumafile_transfer::ops::record(sumafile_transfer::ops::Op::Stat, source);
+        let Ok(incoming) = fs::symlink_metadata(source) else {
+            // The copy says what is wrong with its source.
+            return Ok(Self::Replace);
+        };
+        let times = || -> Result<(SystemTime, SystemTime), Failure> {
+            let existing = existing
+                .modified()
+                .map_err(|error| Failure::io("Compare with destination", destination, error))?;
+            let incoming = incoming
+                .modified()
+                .map_err(|error| Failure::io("Compare with source", source, error))?;
+            Ok((incoming, existing))
+        };
+        let same = match (self, check) {
+            (Self::ReplaceOlder, _) => {
+                let (incoming, existing) = times()?;
+                !incoming
+                    .duration_since(existing)
+                    .is_ok_and(|by| by > SAME_TIME_WITHIN)
+            }
+            // By size and time, a copy made earlier is the same although
+            // its drive keeps times more coarsely than the source's: FAT in
+            // steps of two seconds, exFAT of ten milliseconds. Compared to
+            // the nanosecond, every file on a stick would be "different".
+            (_, CheckMode::SizeAndModTime) => {
+                incoming.is_file() && existing.is_file() && incoming.len() == existing.len() && {
+                    let (incoming, existing) = times()?;
+                    let apart = incoming
+                        .duration_since(existing)
+                        .unwrap_or_else(|earlier| earlier.duration());
+                    apart <= SAME_TIME_WITHIN
+                }
+            }
+            (_, _) => crate::transfer_staging::existing_file_matches_source_with_mode(
+                source,
+                destination,
+                check,
+            )
+            .map_err(Failure::from)?,
+        };
+        Ok(if same { Self::Skip } else { Self::Replace })
     }
 }
 
@@ -856,7 +876,7 @@ fn copy_task(
     // Skip, by what is at the destination now.
     let conflict =
         task.conflict
-            .for_file(&task.source, &task.destination, context.policy.check_mode);
+            .for_file(&task.source, &task.destination, context.policy.check_mode)?;
     let already_copied = task.retry
         && task.conflict == ConflictAction::Error
         && !task.symlink

@@ -356,11 +356,26 @@ reuses the answer for subsequent conflicts in the same transfer.
   seconds either way count as the same time, because FAT keeps a file's time
   in steps of two seconds. An incoming file that has no file of its name at
   the destination is copied.
+
+  FAT also keeps a file's time as the PC's local time. After the clocks
+  change (daylight saving) the files on a FAT stick read an hour off, so for
+  an hour's worth of changes this rule can take an older file for the newer
+  one. For the first sync to a FAT stick after a clock change, use "Replace
+  if the files are different" with Checksum, or Replace.
 * **Replace if the files are different.** A rule as well: an existing file is
   skipped when the two count as the same by the
   [check mode](#check-modes) (the same size and modification time by default,
   the same bytes with Checksum), and replaced otherwise, whichever of the two
-  is newer.
+  is newer. By size and time, two seconds either way count as the same time
+  here as well: a copy on a stick keeps its time more coarsely than the
+  source, and would otherwise be "different" on every run. With Checksum,
+  comparing two large files takes as long as reading both; Pause and Cancel
+  reach the comparison.
+
+  A file at the destination that cannot be looked at (its folder cannot be
+  read, for example) fails under either rule with the reason, and is not
+  replaced: a rule that cannot see a file cannot say that it is the older or
+  a different one.
 
   With **Do this for all remaining conflicts**, either rule answers a whole
   merge: SumaFile then asks nothing more and takes from each pair what the
