@@ -620,6 +620,10 @@ fn transfer_with_policy_blocking(
     if let Some((file_system, limit)) = destination_file_size_limit(Path::new(&destination)) {
         task.limit_file_size(&file_system, Some(limit));
     }
+    #[cfg(test)]
+    if let Some(bin) = execute::test_faults::bin_under(Path::new(&destination)) {
+        task.recycle_into(bin);
+    }
     let progress = ProgressContext {
         emit,
         operation_id: &operation_id,

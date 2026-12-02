@@ -43,7 +43,7 @@ rendering performance measurement.
 
 The plugin switches select one of three modes. Every mode runs the common
 scenarios: `large-folder` and `navigate-during-loading` for each folder size,
-`interrupted-transfer`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
+`interrupted-transfer`, `transfer-preflight`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`
@@ -185,6 +185,15 @@ run folder by hand.
   the partial file and the list are gone, and the folder's other file is
   untouched. It runs before any scenario that transfers files, because the
   service does this once in its life.
+- The check before a transfer starts is asked of the real file service (the
+  `transfer-preflight` scenario): for a small tree it answers two files and
+  their bytes, nothing in the way, the drive's file system and free space,
+  and leaves nothing in the destination; a move within the drive needs no
+  room. The dialog a full FAT32 stick would bring is then opened with the
+  window's own code: it shows a line for each finding, Cancel is its default
+  button and ends the transfer, and "Continue anyway" goes on. A full drive
+  and a FAT32 drive themselves are not in the smoke; the file service's
+  tests cover what the engine does on them.
 - Two folders that both hold `cover.txt` are unpacked through the window's own
   question and the real file service (the `unpack-folders` scenario): the
   question opens with three answers, the first selected, each with its name

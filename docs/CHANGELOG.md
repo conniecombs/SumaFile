@@ -309,6 +309,33 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
 ### Transfers
 
+- **A transfer that cannot work says so before it starts.** When a task
+  starts, SumaFile looks at the selection and the destination first. A
+  destination it cannot write to, too little free space, and files larger
+  than a FAT32 drive can hold (4 GB) are shown in a dialog, "Before copying",
+  with **Cancel** and **Continue anyway**. With nothing in the way nothing is
+  shown. The look takes at most two seconds; a selection too large to count
+  in that time is reported as "at least" what was counted.
+- A file too large for the destination's file system is refused before its
+  first byte is written. It used to fail after 4 GB had been copied.
+- **A full destination stops the task.** When a write fails because the drive
+  is full, no further file is started, and the prompt says how many selected
+  items were not copied; Retry, after room was made, goes on with them.
+  Every remaining file used to fail one by one with the same error.
+- **Replaced files go to the Recycle Bin.** A file that Replace replaces is
+  sent to the Recycle Bin instead of being deleted, where its drive has one
+  (a fixed local drive; not a network share, and not most memory sticks). The
+  switch, **Send files that are replaced to the Recycle Bin**, is in the
+  transfer options and is on. If the new file cannot take the name, the old
+  one is taken back out of the bin. After a crash between the two steps, the
+  message at the next start says that the file is in the Recycle Bin. A file
+  the bin does not take is replaced as before. Recycling takes a few
+  milliseconds for each replaced file.
+- **Verification reads the drive.** In Checksum mode the copy is read back
+  without the Windows cache, so that what is compared is what the drive
+  returns. It used to be read through the cache, which could answer from
+  memory. Where a drive does not allow such a read, the cache is used as
+  before and `service.log` says so.
 - **After a crash, a kill or a power cut, SumaFile cleans up when it next
   starts.** A transfer keeps a small list of the folders it writes into, and
   one that did not end leaves the list behind. Once the first folder is shown

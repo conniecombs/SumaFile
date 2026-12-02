@@ -156,11 +156,17 @@ on-demand column values have shipped. What remains:
 - Recovery at start runs once for as long as the file service runs. A task
   that ends later and leaves something it could not remove is cleaned up at
   the next start of SumaFile, or by the next transfer into its folder.
-- Replace deletes the file it replaces, and a transfer does not check the
-  free space of its destination before it starts. Both are planned as the
-  second part of the safety work, which has no design yet: a replaced file
-  goes to the Recycle Bin where there is one, and a transfer that cannot fit
-  says so before it copies.
+- A replaced file goes to the Recycle Bin only on a fixed local drive. A
+  removable drive that has a bin (an external hard disk Windows reports as
+  removable) is treated as having none, and a file too large for the bin is
+  replaced without it; in both cases the old file is deleted as before, and
+  only `service.log` says so for the second.
+- The check before a transfer starts counts the selection for two seconds at
+  most and compares it with the free space. It does not subtract what a
+  Replace frees, does not know the cluster size of the destination, and is
+  not asked again before a Retry.
+- An FTP/SFTP download that replaces a local file deletes it; it does not
+  use the Recycle Bin.
 - A small file copied into a new folder costs 15 Windows calls (see
   [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer)). A plain
   copy makes none of these: the file's line in its folder's record, the query

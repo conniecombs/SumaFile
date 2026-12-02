@@ -1057,6 +1057,9 @@ fn transfer_file(
                     progress.cancel,
                     &policy_snapshot,
                     &mut lease,
+                    // A download that replaces a local file deletes it, as
+                    // before: the plugin has no Recycle Bin of its own.
+                    None,
                     None,
                     |delay, reason| {
                         progress.limiter.retrying(delay, reason);

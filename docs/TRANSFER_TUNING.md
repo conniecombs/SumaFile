@@ -23,9 +23,9 @@ opens from two places:
 * the **Transfer defaults** button at the bottom of the Transfers window;
 * **Settings > Behavior > Transfers > Open transfer options...**.
 
-The dialog shows Mode, the bandwidth limit and the checksum checkbox, and
-"Files at once" when the mode is Custom. Every other setting is under
-**Advanced**, which is collapsed when the dialog opens. **Forget learned
+The dialog shows Mode, the bandwidth limit, the checksum checkbox and the
+Recycle Bin checkbox, and "Files at once" when the mode is Custom. Every other
+setting is under **Advanced**, which is collapsed when the dialog opens. **Forget learned
 settings** is at the bottom of this dialog only.
 
 One task can have settings of its own. Each row of the Transfers window has a
@@ -43,7 +43,7 @@ its own when a transfer is still running after three seconds.
 
 ## Settings
 
-The first four rows are the controls shown at once; the rest are under
+The first five rows are the controls shown at once; the rest are under
 Advanced. Defaults are the file service's.
 
 | Setting | Default | Range | What it does |
@@ -52,6 +52,7 @@ Advanced. Defaults are the file service's.
 | Files at once | 4 | 1–32 | Shown only in Custom mode: the fixed number of files copied at once, within the caps listed below the table. |
 | Bandwidth limit (MB/s, 0 = unlimited) | 0 | 0–1,048,576 | Byte-rate limit for one task, shared with the other tasks running at the same time (see [Limits](#limits)). The unit is mebibytes: 1 means 1,048,576 bytes per second. 0 means no limit, in every mode. |
 | Verify copies with a checksum (slower) | Off | | The same setting as **Checksum** under "Decide a file is already up to date by"; changing one changes the other. See [Check modes](#check-modes). |
+| Send files that are replaced to the Recycle Bin | On | | A file that Replace replaces goes to the Recycle Bin instead of being deleted, where its drive has one. See [When the destination exists](#when-the-destination-exists). |
 | Most files at once in automatic modes | 16 | 1–32 | Ceiling for Automatic and Maximum throughput. Conservative never exceeds 4. It also caps Custom. |
 | Folder scanners | 8 | 1–64; the engine uses at most 32 | Threads that read source folders and create destination folders while files are copied. |
 | Maximum queued items | 10,000 | 128–100,000 | How many discovered files may be queued, in progress or waiting for another round before folder scanning pauses. |
@@ -86,9 +87,9 @@ not.
 **When a change takes effect.** A running task reads its settings again every
 five seconds, and at once when a file is retried after an I/O error. Mode, the
 two file limits, the bandwidth limit and the buffer budget then apply to the
-running task. The check mode, write-directly, pre-allocation, flushing, buffer
-size, the stream settings, and the tries and wait are taken by each file when
-it starts; a file already being copied finishes with the settings it started
+running task. The check mode, write-directly, pre-allocation, flushing, the
+Recycle Bin setting, buffer size, the stream settings, and the tries and wait
+are taken by each file when it starts; a file already being copied finishes with the settings it started
 with. Folder scanners, Maximum queued items, Transfer order and the number of
 rounds are fixed when a pass starts copying. A task with settings of its own
 ignores the defaults; its settings are honored for 24 hours after they were
@@ -106,6 +107,43 @@ last saved, and after that the task follows the defaults.
 Zero bandwidth means unlimited in every mode; no mode adds a rate limit of its
 own. A slow drive, a slow cloud read or a long flush is not an error and never
 caps the speed.
+
+## The check before a transfer starts
+
+When a task starts, the file service looks at the selection and at the
+destination before anything is copied. It walks the selected items for at
+most two seconds (links are not followed), asks the destination's volume for
+its file system and free space, and creates and deletes one empty file in the
+destination folder. When nothing is in the way, nothing is shown and the
+transfer starts. Otherwise a dialog titled **Before copying** (or **Before
+moving**) says what was found:
+
+| Found | When |
+| --- | --- |
+| "SumaFile cannot write to *folder*" with the reason | The empty file could not be created: the folder is read-only, the drive is write-protected, you have no permission. |
+| "There is not enough free space on *drive*: *x* is needed and *y* is free." | The bytes of the selection exceed the free space. A move within one volume needs none. When the two seconds ran out first, the figure is "at least *x*". |
+| "*n* files are larger than 4 GB, the most a FAT32 drive can hold, and will not be copied", with the first three names | The destination's file system is FAT, FAT12, FAT16 or FAT32, where a file holds at most 4 GiB less one byte. exFAT and NTFS have no such limit. |
+
+**Cancel** is the default button and ends the task as cancelled, with nothing
+copied. **Continue anyway** starts the transfer; it is there for every
+finding, for the case that you are making room meanwhile. The check is asked
+for the first pass of a task only, not for a Retry. A file service that does
+not answer is not waited for: the transfer starts.
+
+The engine holds on its own to what the check found, whatever was answered:
+
+* **A file too large for the destination's file system** is refused before
+  its first byte is written, with "The file is too large for the
+  destination", instead of failing when 4 GiB have been written. It is a
+  permanent failure of that file; the others are copied.
+* **A full destination stops the task.** When a write fails because the
+  drive is full (Windows errors 39 and 112, or 1295 for a quota), the task
+  hands out no further file. The files being copied at that moment end, and
+  the task ends as failed with that error and with the items that were not
+  finished. The retry prompt then says how many selected items were not
+  copied; **Retry**, after room was made, goes on with them and with the
+  file that failed. Before this, every remaining file failed one by one with
+  the same error.
 
 ## How a file is copied
 
@@ -260,21 +298,39 @@ inside a folder or created during a transfer are reported after the pass.
 An answer applies to that path. **Do this for all remaining conflicts**
 reuses the answer for subsequent conflicts in the same transfer.
 
-* **Replace.** The new file is written to its partial file first. Then the
-  existing file is renamed to
-  `.<name>.<process id>.<number>.sumafile-replace-backup`, the partial file is
-  renamed into place, and the backup is deleted. The backup's name is written
-  to the ownership record before the first rename. If the second rename fails,
-  the backup is renamed back and the file is reported as failed. Replace never
-  puts a file in place of a folder or a folder in place of a file: such an
-  item is reported as a conflict, and nothing is deleted to make room.
+* **Replace.** The new file is written to its partial file first. What then
+  happens to the existing file depends on **Send files that are replaced to
+  the Recycle Bin**:
+  * *On, and the drive has a Recycle Bin* (a fixed local drive). The file's
+    record first says, on disk, that the existing file is being recycled.
+    The existing file goes to the Recycle Bin under its own name, and the
+    partial file is renamed into place. If that rename fails, the existing
+    file is taken back out of the bin and the file is reported as failed. If
+    another program put a file under the name in between, that file is left
+    alone, and the error says that the earlier file is in the Recycle Bin. A
+    file the bin does not take (one too large for it, for example) is
+    replaced the other way, and `service.log` says so. Recycling takes a few
+    milliseconds for each replaced file, so replacing tens of thousands of
+    files takes minutes longer than with the setting off.
+  * *Off, or a drive without a Recycle Bin* (a network share, most memory
+    sticks and cards). The existing file is renamed to
+    `.<name>.<process id>.<number>.sumafile-replace-backup`, the partial file
+    is renamed into place, and the backup is deleted. The backup's name is
+    written to the ownership record before the first rename. If the second
+    rename fails, the backup is renamed back and the file is reported as
+    failed.
+
+  Replace never puts a file in place of a folder or a folder in place of a
+  file: such an item is reported as a conflict, and nothing is deleted or
+  recycled to make room.
 * **Skip.** The existing file stays and the item is reported as skipped.
 * **Keep both.** The new file is written as `name (1).ext`, or with the first
   free number.
 * **Undo and Redo.** A merge records the files it added and the folders it
   created. Undo recycles copied files or moves files back to their source
   paths. It removes a newly created directory only while it is empty. Redo
-  replays the recorded additions. A replaced file cannot be restored by Undo.
+  replays the recorded additions. Undo does not bring a replaced file back;
+  with the Recycle Bin setting on, it is in the Recycle Bin.
   Skipping all files in a copy into an existing folder creates no Undo entry
   unless the copy also created a directory. The files go to the service 500 at a
   time. A file that is no longer where the transfer put it counts as undone,
@@ -309,7 +365,11 @@ reuses the answer for subsequent conflicts in the same transfer.
   anything else, such as a file added during the move, stays and is reported.
   Resolving a conflict in a later pass moves the selected file. Its source
   parent can remain empty because that pass processes only the file.
-* A same-drive move with Replace renames the existing file to a
+* A same-drive move with Replace, with the Recycle Bin setting on and a bin
+  on the drive, writes its own record to disk, sends the existing file to the
+  Recycle Bin and renames the source into place. When that rename fails, the
+  existing file is taken back out of the bin, as in a copy. Otherwise the
+  move renames the existing file to a
   `.sumafile-replace-backup` name, renames the source into place and deletes
   the backup. Before the first rename it writes the destination's own
   ownership record to disk, which costs one flush for each replaced file.
@@ -471,6 +531,14 @@ is. "The source no longer exists" means that no file of the recorded length
 has the source's name; another file that has taken the name since is not the
 source.
 
+**A Replace through the Recycle Bin.** A stop after the existing file went
+to the bin, and before the new file had the name, leaves the name empty.
+Recovery does with the new file what it does after any stop: it removes a
+copy's partial file, finishes a move whose file is complete, and leaves the
+source of a same-drive move where it is. When the name is still empty
+afterwards, it reports the file as being in the Recycle Bin, where it can be
+restored under its name. Recovery takes nothing out of the bin itself.
+
 When a recorded file has been replaced by a different file, recovery keeps
 that file and the record, deals with the other files the record names, and
 goes on to the next record; what it kept stays until someone removes it. The
@@ -537,9 +605,10 @@ wrote is left for that version.
 When something was done, or could not be, the message bar says so once: how
 many moved files were finished, leftovers removed and originals put back;
 the folders that could not be cleaned up (as a warning; `service.log` says
-why); the transfers whose folders cannot be reached, by where they went; and
-which files were kept because they may be the only copy (the first three,
-then a count). A transfer that cannot be finished is named at one start
+why); the transfers whose folders cannot be reached, by where they went; the
+replaced files that are in the Recycle Bin with nothing under their names
+(as a warning); and which files were kept because they may be the only copy
+(the first three, then a count). A transfer that cannot be finished is named at one start
 only: recovery adds a line to its list that says it was, looks again at
 every start, and says nothing more until it can do something. The message
 is shown in the window that asked even when it shows another folder by then.
@@ -657,7 +726,8 @@ as failed with that error, so that Retry offers them.
 | Transient | Timeouts; interrupted and would-block calls; connection reset or aborted; not connected; broken pipe; Windows errors 21 (device not ready), 54 (network busy), 64 (network name no longer available), 121 (semaphore timeout), 170 (resource in use), 995 (I/O aborted), 1117 (I/O device error), 1231 (network unreachable), 1450 and 1453 (insufficient system resources or quota); a checksum mismatch in Checksum mode | Tried again, up to "Retry a failing file up to" |
 | Busy | Windows errors 32 (sharing violation) and 33 (lock violation): another program holds the file | 3 tries while copying; the full number of tries for the rename that gives the file its final name |
 | Conflict | The destination exists, or exists as a different type | Not tried again; you are asked |
-| Permanent | Everything else, including access denied, file not found, invalid data, a full disk, and a source that changed or shrank during the copy | Not tried again |
+| Permanent | Everything else, including access denied, file not found, invalid data, a file too large for the destination's file system, and a source that changed or shrank during the copy | Not tried again |
+| Full destination | Windows errors 39 and 112 (the disk is full) and 1295 (a quota is used up) on a write | Not tried again, and the task stops; see [The check before a transfer starts](#the-check-before-a-transfer-starts) |
 
 ### Tries and rounds
 
@@ -706,6 +776,11 @@ reason; the raw error is in each row's tooltip. It offers:
   original destination.
 * **Skip.** The failed items are left as they are and counted as skipped.
 * **Cancel.** The task ends as cancelled. What was copied stays.
+
+After a task that a full destination stopped, the dialog also says how many
+selected items were not copied. Retry goes on with those and with the failed
+file. Skip ends the task as failed with that message: the items that were not
+reached are not copied without the file that did not fit.
 
 Conflicts are asked one file at a time, as described under
 [When the destination exists](#when-the-destination-exists), and the answered
@@ -777,7 +852,12 @@ cannot be removed either, the file's failure says both.
 * Checksum also verifies each copy. While a file is copied, a SHA-256 hash of
   the bytes read from the source is computed. After the last write the partial
   file is flushed to disk, whatever the flush setting says, then read back and
-  hashed. A difference fails the try as a transient error, and the next try
+  hashed. The read-back asks the drive, not the Windows cache: the file is
+  opened without buffering, so that what is hashed is what the drive returns.
+  Where a file cannot be opened or read that way (some network and virtual
+  drives), it is read through the cache as before, and `service.log` says so
+  once for the task's first such file. A difference fails the try as a
+  transient error, and the next try
   copies the file again from its first byte. In a move, the source is read
   once more and must still have that hash before it is deleted. Checksum turns
   copying in several streams off. The extra reads and the flush cost time,

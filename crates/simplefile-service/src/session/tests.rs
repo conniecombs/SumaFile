@@ -1253,10 +1253,11 @@ async fn recover_interrupted_transfers_answers_the_counts() {
         "keptCount",
         "unreachableCount",
         "failedCount",
+        "recycledCount",
     ] {
         assert!(result[count].is_u64(), "{count}: {reply}");
     }
-    for names in ["kept", "unreachable", "failed"] {
+    for names in ["kept", "unreachable", "failed", "recycled"] {
         assert!(result[names].is_array(), "{names}: {reply}");
     }
 }

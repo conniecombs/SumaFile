@@ -65,6 +65,19 @@ internal static class TransferOptionsDialog
                 IsChecked = policy.CheckMode == ChecksumMode,
             };
 
+            var recycleReplaced = new CheckBox
+            {
+                Content = "Send files that are replaced to the Recycle Bin",
+                IsChecked = policy.RecycleReplaced,
+            };
+            var recycleNote = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Margin = new Thickness(28, -8, 0, 0),
+                Text = "A file that a transfer replaces can then be restored. A drive without a Recycle Bin (a network share, most memory sticks) and a file too large for the bin are replaced as before: the old file is deleted.",
+            };
+
             void UpdateCustomVisibility() =>
                 filesAtOnce.Visibility = modes[Math.Clamp(mode.SelectedIndex, 0, modes.Length - 1)] == "manual"
                     ? Visibility.Visible
@@ -189,6 +202,8 @@ internal static class TransferOptionsDialog
             content.Children.Add(filesAtOnce);
             content.Children.Add(bandwidth);
             content.Children.Add(verify);
+            content.Children.Add(recycleReplaced);
+            content.Children.Add(recycleNote);
             content.Children.Add(status);
             content.Children.Add(new TextBlock
             {
@@ -274,6 +289,7 @@ internal static class TransferOptionsDialog
                 if ((inplace.IsChecked == true) != policy.Inplace) next = next with { Inplace = inplace.IsChecked == true };
                 if ((preallocate.IsChecked != false) != policy.Preallocate) next = next with { Preallocate = preallocate.IsChecked != false };
                 if ((flushOnClose.IsChecked != false) != policy.FlushOnClose) next = next with { FlushOnClose = flushOnClose.IsChecked != false };
+                if ((recycleReplaced.IsChecked != false) != policy.RecycleReplaced) next = next with { RecycleReplaced = recycleReplaced.IsChecked != false };
                 if (Changed(lowLevelRetries, policy.LowLevelRetries, out var retries)) next = next with { LowLevelRetries = retries };
                 if (Changed(highLevelRetries, policy.HighLevelRetries, out var rounds)) next = next with { HighLevelRetries = rounds };
                 var waitMs = double.IsFinite(retryWait.Value) ? (int)Math.Round(retryWait.Value * 1000) : policy.RetrySleepMs;

@@ -46,6 +46,16 @@ struct Record {
     /// Set with `backup` on a volume that gives a renamed file a new ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     look: Option<ReplaceLook>,
+    /// The file that had the destination's name was sent to the Recycle Bin
+    /// for this one to take the name, or was about to be. A stop before the
+    /// new file had the name leaves the name free and the original in the
+    /// bin: recovery says so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    recycled: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What the two files of a Replace looked like just before it renamed them.
@@ -315,6 +325,7 @@ impl StagingLease {
                 committed: false,
                 moved,
                 look: None,
+                recycled: false,
             },
             staged_file,
             home: Home::Own { path, file },
@@ -395,6 +406,22 @@ impl StagingLease {
         );
         if let Err(error) = self.persist() {
             (self.record.backup, self.record.look) = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Records that the existing destination goes to the Recycle Bin, before
+    /// it goes. Written to disk whichever kind of record the lease has: a
+    /// stop before the new file has the name leaves the name free, and this
+    /// is what tells recovery where the original is.
+    pub fn recycle_intent(&mut self) -> Result<(), String> {
+        if self.record.recycled {
+            return Ok(());
+        }
+        self.record.recycled = true;
+        if let Err(error) = self.persist() {
+            self.record.recycled = false;
             return Err(error);
         }
         Ok(())
@@ -700,6 +727,7 @@ impl FolderRecords {
                 committed: false,
                 moved,
                 look: None,
+                recycled: false,
             };
             let home = self.record_for(directory)?;
             home.append(&record, false)?;
@@ -1034,6 +1062,49 @@ impl SwapRecord {
             look: destination_look
                 .zip(source_look)
                 .and_then(|(original, placed)| ReplaceLook::of(original, placed.size)),
+            recycled: false,
+        };
+        let mut file = match open_locked(&path, true) {
+            Ok(file) => file,
+            Err(error) if path_exists_no_follow(&path) => {
+                reclaim_abandoned(&path, destination, error)?
+            }
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = persist_own(&mut file, &path, &record) {
+            drop(file);
+            crate::ops::crash_point(crate::ops::Op::Delete, &path);
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        Ok(Self { path, _file: file })
+    }
+
+    /// Records a swap that sends the existing destination to the Recycle Bin
+    /// instead of moving it aside, before anything is done. There is no
+    /// backup to put back: a stop after the file went to the bin leaves the
+    /// name free and the source where it was, and recovery reports the name.
+    pub fn begin_recycling(source: &Path, destination: &Path) -> Result<Self, String> {
+        let path = record_path(destination).ok_or_else(|| {
+            format!(
+                "Transfer destination has no file name: {}",
+                destination.display()
+            )
+        })?;
+        let (source_id, _) = crate::staging::identity_and_look(source)?;
+        let record = Record {
+            version: OWN_RECORD,
+            source: source.to_string_lossy().into_owned(),
+            destination: destination.into(),
+            // As in `begin`: the destination stands for its own partial
+            // file, and with `committed` recovery never removes it.
+            staged: destination.into(),
+            staged_id: source_id,
+            backup: None,
+            committed: true,
+            moved: None,
+            look: None,
+            recycled: true,
         };
         let mut file = match open_locked(&path, true) {
             Ok(file) => file,
@@ -1186,10 +1257,18 @@ fn keep_only_copy(record: &Record, report: &mut Report) -> Result<(), String> {
 /// after a crash or a power loss: the only copy of a moved file is kept,
 /// and anything else is cleaned up.
 fn recover(record: &Record, report: &mut Report) -> Result<(), String> {
-    if is_only_copy(record) {
-        return keep_only_copy(record, report);
+    let done = if is_only_copy(record) {
+        keep_only_copy(record, report)
+    } else {
+        clean_up(record, report)
+    };
+    // The original went to the Recycle Bin and the new file never got the
+    // name (a move whose file was complete has been given it just now). The
+    // name is free and the user is told where the file that had it is.
+    if record.recycled && !path_exists_no_follow(&record.destination) {
+        report.recycled.push(record.destination.clone());
     }
-    clean_up(record, report)
+    done
 }
 
 /// What a pass that is still running does with a file it gives up: a file a
@@ -2181,6 +2260,102 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// A Replace that sends the original to the Recycle Bin frees the name
+    /// before the new file takes it. A stop in between leaves the name free:
+    /// recovery removes the copy's partial file, as always, and says that
+    /// the name's file is in the bin.
+    #[test]
+    fn a_copy_stopped_after_its_original_went_to_the_bin_is_reported() {
+        let root = root();
+        let destination = root.join("report.txt");
+        let stage = crate::staging::staging_path_for(&destination, "binned").unwrap();
+        fs::write(&destination, b"old").unwrap();
+        let records = FolderRecords::listed("binned", None);
+        let mut lease = records.begin("source", &destination, &stage, None).unwrap();
+        drop(lease.take_staged_file());
+        fs::write(&stage, b"new").unwrap();
+        lease.recycle_intent().unwrap();
+        // The bin took the original, and then the power went.
+        fs::remove_file(&destination).unwrap();
+        drop(lease);
+        drop(records);
+
+        let mut report = Report::default();
+        recover_directory_into(&root, &mut report).unwrap();
+
+        assert_eq!(report.recycled, vec![destination.clone()]);
+        assert_eq!(report.removed, vec![stage.clone()]);
+        assert!(!stage.exists() && !destination.exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The stop came before the bin took the original, or after the new
+    /// file had the name: something is under the name, and there is nothing
+    /// to tell.
+    #[test]
+    fn a_name_that_holds_a_file_is_not_reported_as_recycled() {
+        let root = root();
+        let destination = root.join("report.txt");
+        let stage = crate::staging::staging_path_for(&destination, "kept").unwrap();
+        fs::write(&destination, b"old").unwrap();
+        let records = FolderRecords::listed("kept", None);
+        let mut lease = records.begin("source", &destination, &stage, None).unwrap();
+        drop(lease.take_staged_file());
+        lease.recycle_intent().unwrap();
+        drop(lease);
+        drop(records);
+
+        let mut report = Report::default();
+        recover_directory_into(&root, &mut report).unwrap();
+
+        assert!(report.recycled.is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), b"old");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The same-drive move: its record says the original is recycled. After
+    /// a stop with the name free, the source is where it was and the name is
+    /// reported; the record goes.
+    #[test]
+    fn a_swap_stopped_after_its_original_went_to_the_bin_is_reported() {
+        let root = root();
+        let source = root.join("source");
+        let folder = root.join("folder");
+        fs::create_dir_all(&folder).unwrap();
+        let destination = folder.join("file");
+        fs::write(&source, b"new").unwrap();
+        fs::write(&destination, b"old").unwrap();
+        let record = SwapRecord::begin_recycling(&source, &destination).unwrap();
+        fs::remove_file(&destination).unwrap();
+        drop(record);
+
+        let mut report = Report::default();
+        recover_directory_into(&folder, &mut report).unwrap();
+
+        assert_eq!(report.recycled, vec![destination.clone()]);
+        assert_eq!(
+            fs::read(&source).unwrap(),
+            b"new",
+            "the source is not touched"
+        );
+        assert_eq!(
+            fs::read_dir(&folder).unwrap().count(),
+            0,
+            "the record is gone"
+        );
+
+        // Stopped before the bin took it, or after the rename: nothing to say.
+        fs::write(&destination, b"old").unwrap();
+        drop(SwapRecord::begin_recycling(&source, &destination).unwrap());
+        let mut report = Report::default();
+        recover_directory_into(&folder, &mut report).unwrap();
+        assert!(report.recycled.is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// A swap in progress holds its record, so recovery by another transfer
     /// into the folder does not act on a state that is still changing.
     #[test]
@@ -2346,6 +2521,7 @@ mod tests {
             committed: false,
             moved: None,
             look: None,
+            recycled: false,
         };
         // A name of the 1.1.5 form whose hash is not this version's.
         let old_name = root.join(".report.txt.0123456789abcdef.sumafile-partial.state");
@@ -2379,6 +2555,7 @@ mod tests {
             committed: false,
             moved: None,
             look: None,
+            recycled: false,
         };
         let other_name = root.join(".notes.txt.0123456789abcdef.sumafile-partial.state");
         let mut line = serde_json::to_vec(&record).unwrap();
@@ -2838,6 +3015,7 @@ mod tests {
                 &AtomicBool::new(false),
                 &crate::policy::Policy::default(),
                 lease,
+                None,
                 handle,
                 |_, _| {},
             )
@@ -3258,6 +3436,7 @@ mod tests {
             committed: false,
             moved: None,
             look: None,
+            recycled: false,
         };
         let mut name = crate::staging::staging_path_for(&folder, "ownership")
             .unwrap()
@@ -3289,6 +3468,7 @@ mod tests {
                 committed: false,
                 moved: None,
                 look: None,
+                recycled: false,
             };
             plant_record(
                 &root.join(".x.0000000000000000.sumafile-partial.state"),

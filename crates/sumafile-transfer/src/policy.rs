@@ -54,6 +54,9 @@ pub struct Policy {
     pub inplace: bool,
     pub preallocate: bool,
     pub flush_on_close: bool,
+    /// A file that a Replace replaces goes to the Recycle Bin, where its
+    /// volume has one, instead of being deleted.
+    pub recycle_replaced: bool,
     pub bandwidth_mib: usize,
     pub low_level_retries: u32,
     pub high_level_retries: u32,
@@ -80,6 +83,7 @@ impl Default for Policy {
             inplace: false,
             preallocate: true,
             flush_on_close: true,
+            recycle_replaced: true,
             bandwidth_mib: 0,
             low_level_retries: 10,
             high_level_retries: 3,

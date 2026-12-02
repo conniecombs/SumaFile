@@ -35,6 +35,12 @@ public sealed record TransferPolicy
     public bool Preallocate { get; init; } = true;
     [JsonPropertyName("flushOnClose")]
     public bool FlushOnClose { get; init; } = true;
+    /// <summary>
+    /// A file that a Replace replaces goes to the Recycle Bin instead of being deleted, where its drive has
+    /// one.
+    /// </summary>
+    [JsonPropertyName("recycleReplaced")]
+    public bool RecycleReplaced { get; init; } = true;
     [JsonPropertyName("bandwidthMib")]
     public int BandwidthMib { get; init; }
     [JsonPropertyName("lowLevelRetries")]

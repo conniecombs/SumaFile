@@ -158,6 +158,24 @@ pub(crate) mod test_faults {
         FAIL.lock().unwrap().push(name.to_string());
     }
 
+    type Bin = std::sync::Arc<dyn sumafile_transfer::task::Recycler>;
+    static BINS: Mutex<Vec<(PathBuf, Bin)>> = Mutex::new(Vec::new());
+
+    /// A transfer into a destination under `root` has this bin for the
+    /// files it replaces. The last one named for a root counts.
+    pub(crate) fn recycle_under(root: &Path, bin: Bin) {
+        BINS.lock().unwrap().push((root.to_path_buf(), bin));
+    }
+
+    pub(crate) fn bin_under(destination: &Path) -> Option<Bin> {
+        BINS.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(root, _)| destination.starts_with(root))
+            .map(|(_, bin)| bin.clone())
+    }
+
     static FULL: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
 
     /// The destination under `root` has room for `files` more files: the
@@ -539,9 +557,12 @@ pub(crate) fn copy_file_attempt_versioned(
                     true,
                 )
             })?;
-        if cfg!(windows) && read_back == crate::transfer_staging::ReadBack::ThroughCache {
+        if cfg!(windows)
+            && read_back == crate::transfer_staging::ReadBack::ThroughCache
+            && ctx.progress.task.first_read_back_through_cache()
+        {
             log::warn!(
-                "Verified through the Windows cache, which this drive does not let a read bypass [{}]",
+                "This transfer's copies are verified through the Windows cache, which the drive does not let a read bypass; the first such file is [{}]",
                 dst.display()
             );
         }
@@ -1523,6 +1544,7 @@ pub(crate) fn copy_file_with_progress_versioned(
                     ctx.progress.cancel,
                     &ctx.policy,
                     lease.as_mut().expect("staged copy has an ownership lease"),
+                    ctx.progress.task.bin_for(dst, ctx.policy.recycle_replaced),
                     written_file.take(),
                     |delay, reason| {
                         if let Some(limiter) = ctx.progress.rate_limit {
@@ -1727,6 +1749,9 @@ pub(crate) fn copy_symlink_with_progress(
         ctx.progress.cancel,
         &ctx.policy,
         &mut lease,
+        ctx.progress
+            .task
+            .bin_for(dst_path, ctx.policy.recycle_replaced),
         None,
         |delay, reason| {
             if let Some(limiter) = ctx.progress.rate_limit {
@@ -1820,7 +1845,8 @@ pub(crate) fn move_by_rename(
                 if ctx.progress.check_cancelled().is_err() {
                     return Some(Err(Failure::cancelled()));
                 }
-                match swap_source_into_place(source, &dst, ctx.records) {
+                let bin = ctx.progress.task.bin_for(&dst, ctx.policy.recycle_replaced);
+                match swap_source_into_place(source, &dst, ctx.records, bin) {
                     Ok(Swapped::Yes) => return Some(Ok(renamed_outcome(&dst))),
                     // The existing file is back under its name; the item is
                     // copied over it instead.
@@ -1874,13 +1900,104 @@ enum Swapped {
     OtherVolume,
 }
 
+/// Renames `source` over `dst` by sending the file at `dst` to the Recycle
+/// Bin first, under its own name. `None` when the bin was not used and the
+/// swap through a backup name is to be made instead: nothing has changed.
+///
+/// The swap's record says, on disk, that the original is recycled before it
+/// goes. A stop after that leaves the name free, the original in the bin and
+/// the source where it was; recovery reports the name.
+fn swap_through_the_bin(
+    source: &Path,
+    dst: &Path,
+    records: &crate::transfer_journal::FolderRecords,
+    bin: &dyn sumafile_transfer::task::Recycler,
+) -> Option<Result<Swapped, Failure>> {
+    use crate::transfer_journal::SwapRecord;
+    use simplefile_core::path_conflict::{is_already_exists_error, rename_exclusive};
+
+    // A folder that has taken the name is somebody's data: the swap without
+    // a bin reports it.
+    if is_real_directory(dst) {
+        return None;
+    }
+    if let Some(folder) = dst.parent() {
+        records.enter(folder);
+    }
+    let record = match SwapRecord::begin_recycling(source, dst) {
+        Ok(record) => record,
+        Err(error) => {
+            log::warn!(
+                "The replaced file is not sent to the Recycle Bin, as its record could not be written [{}]: {error}",
+                dst.display()
+            );
+            return None;
+        }
+    };
+    // The folder is in the task's list on disk before the name is freed, or
+    // recovery at start would not look here after a power loss.
+    if let Some(list) = records.list() {
+        list.settle();
+    }
+    count(Op::Delete, dst);
+    crash_point(Op::Delete, dst);
+    if let Err(error) = bin.recycle(dst) {
+        record.finish();
+        log::warn!(
+            "The replaced file could not be sent to the Recycle Bin and is replaced without it [{}]: {error}",
+            dst.display()
+        );
+        return None;
+    }
+    let error = match rename_exclusive(source, dst) {
+        Ok(()) => {
+            record.finish();
+            return Some(Ok(Swapped::Yes));
+        }
+        Err(error) => error,
+    };
+    // Another program took the name in that moment: its file is left alone,
+    // and the original stays where the user can get it back.
+    if is_already_exists_error(&error) || path_exists_no_follow(dst) {
+        record.finish();
+        return Some(Err(Failure::conflict(format!(
+            "destination already exists: {}; the file that had the name before is in the Recycle Bin",
+            dst.display()
+        ))));
+    }
+    let restored = bin.restore(dst);
+    record.finish();
+    Some(match (crosses_volumes(&error), restored) {
+        // The source is on another volume after all, and the file is copied.
+        // With the original back, as if nothing had been tried; without, the
+        // copy finds the name free and the original is where it was to go.
+        (true, _) => Ok(Swapped::OtherVolume),
+        (false, Ok(())) => Err(Failure::io(
+            "Finalize destination (original destination was restored)",
+            dst,
+            error,
+        )),
+        (false, Err(restore)) => Err(Failure::from(format!(
+            "Finalize destination [{}]: {error}; the original is in the Recycle Bin, and putting it back failed: {restore}",
+            dst.display()
+        ))),
+    })
+}
+
 fn swap_source_into_place(
     source: &Path,
     dst: &Path,
     records: &crate::transfer_journal::FolderRecords,
+    bin: Option<&dyn sumafile_transfer::task::Recycler>,
 ) -> Result<Swapped, Failure> {
     use crate::transfer_journal::SwapRecord;
     use simplefile_core::path_conflict::rename_exclusive;
+
+    if let Some(bin) = bin {
+        if let Some(swapped) = swap_through_the_bin(source, dst, records, bin) {
+            return swapped;
+        }
+    }
 
     let backup = crate::transfer_staging::unique_backup_path(dst).map_err(Failure::from)?;
     // The swap keeps a record of its own in the destination's folder, and

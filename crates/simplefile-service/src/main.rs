@@ -23,6 +23,9 @@ async fn run() -> Result<(), String> {
             .ok()
             .map(|folder| folder.join("transfers")),
     );
+    // A file that a transfer replaces goes to the Recycle Bin, where its
+    // drive has one.
+    simplefile_service::recycler::install();
     let args = Args::parse(std::env::args().skip(1))?;
     let pipe = pipe_path(&args.pipe_name);
     eprintln!(

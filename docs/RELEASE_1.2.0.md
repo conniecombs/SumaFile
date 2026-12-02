@@ -103,6 +103,18 @@ of changes is in the [changelog](CHANGELOG.md).
 
 ## Transfers
 
+- **Before a transfer starts.** SumaFile checks the destination first and
+  says, in a dialog with Cancel and Continue anyway, when it cannot write
+  there, when the free space is not enough, or when files are larger than a
+  FAT32 drive can hold. Such a file is refused before it is copied instead of
+  failing after 4 GB, and a drive that fills up during a transfer stops the
+  task instead of failing every remaining file; Retry goes on after room was
+  made.
+- **Replaced files can be got back.** A file that Replace replaces goes to
+  the Recycle Bin, where its drive has one. The switch is in the transfer
+  options and is on.
+- **Checksum mode reads the drive.** The copy is read back without the
+  Windows cache.
 - **Bandwidth limit.** Large files no longer stand still until every small file
   is done. The files being copied take turns at the limit, and tasks running
   at the same time share it: two tasks limited to 10 MB/s use 10 together,
@@ -288,6 +300,15 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     destination holds no `.sumafile-partial` file. Do the same with a move to
     another drive: every file is in the source or in the destination, and
     none is in neither.
+17. Copy a folder to a drive with less free space than the folder needs. A
+    dialog titled "Before copying" names the drive and both figures; Cancel
+    copies nothing. Copy a file larger than 4 GB to a FAT32 stick: the dialog
+    names the file, and after Continue anyway the file is reported as too
+    large at once, without 4 GB being written first.
+18. Copy a file over a file of the same name on a local drive and answer
+    Replace. The replaced file is in the Recycle Bin and can be restored. Do
+    the same with **Send files that are replaced to the Recycle Bin** off:
+    nothing is added to the bin.
 16. Make three folders that each hold a file of the same name and one file of
     their own. Select the three, right-click, Archive, **Unpack 3 folders
     here**. The question names the file and the three folders. Answer "Put
@@ -380,6 +401,13 @@ No manual import is needed for normal SimpleFile-to-SumaFile use. SumaFile keeps
   names it.
 - A move to another drive flushes each file a second time. What that costs
   on a hard disk or a USB drive has not been measured.
+- Sending a replaced file to the Recycle Bin, and reading a copy back without
+  the Windows cache, are Windows calls that ran in the automated tests on a
+  CI machine's own drive, not on a hard disk, a USB drive or a share; manual
+  cases 17 and 18 are the runs on a real PC. Which drives have a Recycle Bin
+  is decided by the kind of drive Windows reports (a fixed local drive has
+  one), not by asking the bin. A file the bin holds but that is too large for
+  it is replaced without the bin.
 - A destination that cannot hold alternate data streams (FAT, some shares)
   gets a copied file without them; `service.log` says so.
 - How much faster the smaller number of calls per file makes a transfer has

@@ -33,6 +33,8 @@ public class InterruptedTransfersIpcTests
                 unreachableCount = 2,
                 failed = new[] { @"D:\dest\locked" },
                 failedCount = 1,
+                recycled = new[] { @"D:\dest\report.docx" },
+                recycledCount = 4,
             });
         var result = await call;
 
@@ -48,6 +50,8 @@ public class InterruptedTransfersIpcTests
         Assert.Equal(2, result.UnreachableCount);
         Assert.Equal([@"D:\dest\locked"], result.Failed);
         Assert.Equal(1, result.FailedCount);
+        Assert.Equal([@"D:\dest\report.docx"], result.Recycled);
+        Assert.Equal(4, result.RecycledCount);
     }
 
     /// <summary>A service with nothing to do answers zeros and an empty list, never a missing one.</summary>
@@ -66,13 +70,15 @@ public class InterruptedTransfersIpcTests
             {
                 finishedMoves = 0, removed = 0, restored = 0, kept = Array.Empty<string>(), keptCount = 0,
                 unreachable = Array.Empty<string>(), unreachableCount = 0, failed = Array.Empty<string>(), failedCount = 0,
+                recycled = Array.Empty<string>(), recycledCount = 0,
             });
         var result = await call;
 
         Assert.Equal(
             0,
             result.FinishedMoves + result.Removed + result.Restored + result.KeptCount + result.UnreachableCount
-            + result.FailedCount);
+            + result.FailedCount + result.RecycledCount);
+        Assert.Empty(result.Recycled);
         Assert.Empty(result.Kept);
         Assert.Empty(result.Unreachable);
         Assert.Empty(result.Failed);

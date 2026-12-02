@@ -13,8 +13,8 @@ public static class InterruptedTransfersText
 
     /// <summary>
     /// One text for the message bar, or null when there is nothing to say. First what was done, then the
-    /// folders that could not be cleaned up, then the transfers whose folders cannot be reached, and last the
-    /// files that were kept: their paths end the text.
+    /// folders that could not be cleaned up, then the transfers whose folders cannot be reached, then the
+    /// replaced files that are in the Recycle Bin, and last the files that were kept: their paths end the text.
     /// </summary>
     public static string? Message(InterruptedTransfers result)
     {
@@ -64,6 +64,14 @@ public static class InterruptedTransfersText
             sentences.Add(transfers + " SumaFile will look again at each start.");
         }
 
+        var recycled = RecycledCount(result);
+        if (recycled > 0)
+        {
+            var files = recycled == 1
+                ? "1 file that was being replaced is in the Recycle Bin and can be restored from there"
+                : $"{recycled} files that were being replaced are in the Recycle Bin and can be restored from there";
+            sentences.Add(result.Recycled.Length > 0 ? $"{files} ({Named(result.Recycled, recycled)})." : files + ".");
+        }
 
         var kept = KeptCount(result);
         if (kept > 0)
@@ -85,11 +93,11 @@ public static class InterruptedTransfersText
     }
 
     /// <summary>
-    /// Whether a file was kept, or a folder could not be cleaned up: the message is then a warning, and the user
-    /// has something to look at.
+    /// Whether a file was kept, a folder could not be cleaned up, or a replaced file is in the Recycle Bin with
+    /// nothing under its name: the message is then a warning, and the user has something to look at.
     /// </summary>
     public static bool IsWarning(InterruptedTransfers result) =>
-        KeptCount(result) > 0 || Math.Max(result.FailedCount, result.Failed.Length) > 0;
+        KeptCount(result) > 0 || Math.Max(result.FailedCount, result.Failed.Length) > 0 || RecycledCount(result) > 0;
 
     /// <summary>The first three of <paramref name="paths"/>, and how many more of <paramref name="count"/> there are.</summary>
     private static string Named(string[] paths, int count)
@@ -101,6 +109,10 @@ public static class InterruptedTransfersText
 
     /// <summary>The service's count; the list alone when a service does not send one.</summary>
     private static int KeptCount(InterruptedTransfers result) => Math.Max(result.KeptCount, result.Kept.Length);
+
+    /// <summary>As <see cref="KeptCount"/>, for the replaced files that are in the Recycle Bin.</summary>
+    private static int RecycledCount(InterruptedTransfers result) =>
+        Math.Max(result.RecycledCount, result.Recycled.Length);
 
     private static string Counted(int count, string one, string many) => count == 1 ? $"1 {one}" : $"{count} {many}";
 }

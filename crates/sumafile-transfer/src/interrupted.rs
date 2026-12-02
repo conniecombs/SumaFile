@@ -40,6 +40,10 @@ pub struct Report {
     /// Files recovery could not safely act on and left where they are: they
     /// may be the only copy.
     pub kept: Vec<PathBuf>,
+    /// Names a Replace had freed by sending their file to the Recycle Bin
+    /// when it was stopped, before the new file had the name: nothing is
+    /// under the name now, and the file that had it is in the bin.
+    pub recycled: Vec<PathBuf>,
     /// The destinations of interrupted transfers with folders that cannot be
     /// reached now. Each transfer is named once: at later starts recovery
     /// looks again and says nothing until it can do something.

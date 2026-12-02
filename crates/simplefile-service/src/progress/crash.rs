@@ -135,6 +135,21 @@ struct Fixture {
     hidden: Vec<PathBuf>,
     /// Whether the request is made again after recovery (invariant 6).
     rerun: bool,
+    /// Whether the destination's volume has a Recycle Bin, which the files a
+    /// Replace replaces go to: a folder beside the destination stands in
+    /// for it.
+    bin: bool,
+}
+
+impl Fixture {
+    /// The bin of a fixture that has one: the same in the child that is
+    /// stopped and in the parent that checks what it left.
+    fn bin(&self) -> Option<std::sync::Arc<super::safety::FolderBin>> {
+        self.bin.then(|| {
+            let folder = self.destination.with_file_name("recycle bin");
+            super::safety::FolderBin::serving(&self.destination, &folder)
+        })
+    }
 }
 
 struct Scenario {
@@ -200,6 +215,7 @@ fn one_small_file_copied_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: Vec::new(),
         rerun: true,
+        bin: false,
     }
 }
 
@@ -221,6 +237,7 @@ fn three_files_copied_with_replace_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: Vec::new(),
         rerun: true,
+        bin: false,
     }
 }
 
@@ -239,6 +256,7 @@ fn files_moved_to_another_volume_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: Vec::new(),
         rerun: true,
+        bin: false,
     }
 }
 
@@ -264,6 +282,7 @@ fn a_folder_moved_on_the_same_volume_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: Vec::new(),
         rerun: true,
+        bin: false,
     }
 }
 
@@ -287,6 +306,7 @@ fn a_copy_that_keeps_both_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         // A second run would make "a (2).txt": it means something else here.
         rerun: false,
+        bin: false,
     }
 }
 
@@ -324,6 +344,22 @@ fn a_move_on_the_same_volume_with_replace_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: Vec::new(),
         rerun: true,
+        bin: false,
+    }
+}
+
+/// The two Replace scenarios again, on a volume with a Recycle Bin.
+fn three_files_copied_with_replace_through_the_bin_fixture(root: &Path) -> Fixture {
+    Fixture {
+        bin: true,
+        ..three_files_copied_with_replace_fixture(root)
+    }
+}
+
+fn a_move_on_the_same_volume_with_replace_through_the_bin_fixture(root: &Path) -> Fixture {
+    Fixture {
+        bin: true,
+        ..a_move_on_the_same_volume_with_replace_fixture(root)
     }
 }
 
@@ -359,6 +395,7 @@ fn a_file_copied_in_several_streams_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: Vec::new(),
         rerun: true,
+        bin: false,
     }
 }
 
@@ -385,6 +422,7 @@ fn a_tree_two_levels_deep_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: Vec::new(),
         rerun: true,
+        bin: false,
     }
 }
 
@@ -407,6 +445,7 @@ fn a_hidden_source_file_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: vec![source],
         rerun: true,
+        bin: false,
     }
 }
 
@@ -441,10 +480,19 @@ fn two_files_at_once_fixture(root: &Path) -> Fixture {
         untouched: Vec::new(),
         hidden: Vec::new(),
         rerun: true,
+        bin: false,
     }
 }
 
-const SCENARIOS: [Scenario; 13] = [
+const SCENARIOS: [Scenario; 15] = [
+    Scenario {
+        name: "three_files_copied_with_replace_through_the_bin",
+        describe: three_files_copied_with_replace_through_the_bin_fixture,
+    },
+    Scenario {
+        name: "a_move_on_the_same_volume_with_replace_through_the_bin",
+        describe: a_move_on_the_same_volume_with_replace_through_the_bin_fixture,
+    },
     Scenario {
         name: "one_small_file_copied_into_an_empty_folder",
         describe: one_small_file_copied_fixture,
@@ -537,6 +585,9 @@ fn hide(path: &Path) {
 fn run(fixture: &Fixture) -> Result<(), String> {
     if let Some(volume) = &fixture.other_volume {
         declare_other_volume(volume);
+    }
+    if let Some(bin) = fixture.bin() {
+        super::execute::test_faults::recycle_under(&fixture.destination, bin);
     }
     transfer(
         fixture.operation,
@@ -751,11 +802,25 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], clean: Cl
                 found.len(),
                 file.content.len()
             )),
-            None if old.is_some() => fail(format!(
+            // With a Recycle Bin the name is free for a moment: the file
+            // that had it is in the bin by then, which the next check sees.
+            None if old.is_some() && !fixture.bin => fail(format!(
                 "{} held a file before the Replace and holds nothing now",
                 file.destination.display()
             )),
             None => {}
+        }
+        // With a Recycle Bin, a replaced file is never lost: it is under its
+        // name still, or in the bin.
+        if let (Some(old), Some(bin)) = (old, fixture.bin()) {
+            let kept = at_destination.as_ref() == Some(old)
+                || bin.held(&file.destination).iter().any(|held| held == old);
+            if !kept {
+                fail(format!(
+                    "the file {} held before the Replace is neither there nor in the Recycle Bin",
+                    file.destination.display()
+                ));
+            }
         }
         // 1 and 2: nothing is lost.
         let whole_at_source = at_source.as_ref() == Some(&file.content);
@@ -820,6 +885,16 @@ fn check_finished(fixture: &Fixture, root: &Path, context: &str) {
                 None,
                 "{context}: the moved source {}",
                 file.source.display()
+            );
+        }
+    }
+    // On a volume with a Recycle Bin, what was replaced is in it.
+    if let Some(bin) = fixture.bin() {
+        for (path, old) in &fixture.replaced {
+            assert!(
+                bin.held(path).iter().any(|held| held == old),
+                "{context}: {} was replaced and is not in the Recycle Bin",
+                path.display()
             );
         }
     }
@@ -1046,6 +1121,16 @@ fn a_move_to_another_volume_with_replace() {
 #[test]
 fn a_move_on_the_same_volume_with_replace() {
     sweep("a_move_on_the_same_volume_with_replace");
+}
+
+#[test]
+fn three_files_copied_with_replace_through_the_bin() {
+    sweep("three_files_copied_with_replace_through_the_bin");
+}
+
+#[test]
+fn a_move_on_the_same_volume_with_replace_through_the_bin() {
+    sweep("a_move_on_the_same_volume_with_replace_through_the_bin");
 }
 
 #[test]

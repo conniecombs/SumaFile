@@ -45,6 +45,12 @@ pub struct InterruptedTransfersReply {
     failed: Vec<String>,
     /// How many folders could not be cleaned up.
     failed_count: usize,
+    /// The first of the names a stopped Replace had freed by sending their
+    /// file to the Recycle Bin: nothing is under the name, and the file
+    /// that had it is in the bin.
+    recycled: Vec<String>,
+    /// How many such names there are.
+    recycled_count: usize,
 }
 
 fn named(paths: &[std::path::PathBuf]) -> Vec<String> {
@@ -67,6 +73,8 @@ impl From<&Report> for InterruptedTransfersReply {
             unreachable_count: report.unreachable.len(),
             failed: named(&report.failed),
             failed_count: report.failed.len(),
+            recycled: named(&report.recycled),
+            recycled_count: report.recycled.len(),
         }
     }
 }
@@ -136,14 +144,21 @@ fn write_to_log(report: &Report) {
     log::info!(
         "interrupted transfers: {} moved file(s) finished, {} leftover(s) removed, \
          {} original(s) put back, {} file(s) kept, {} transfer(s) not reachable, \
-         {} folder(s) failed",
+         {} folder(s) failed, {} replaced file(s) in the Recycle Bin",
         report.finished_moves.len(),
         report.removed.len(),
         report.restored.len(),
         report.kept.len(),
         report.unreachable.len(),
         report.failed.len(),
+        report.recycled.len(),
     );
+    for path in &report.recycled {
+        log::warn!(
+            "interrupted transfers: nothing is at {} now; the file a Replace was replacing there is in the Recycle Bin",
+            path.display()
+        );
+    }
     for path in &report.kept {
         log::warn!(
             "interrupted transfers: kept {}: it may be the only copy",
@@ -258,6 +273,7 @@ mod tests {
                 .map(|index| PathBuf::from(format!("/away/{index}")))
                 .collect(),
             failed: vec![PathBuf::from("/failed")],
+            recycled: vec![PathBuf::from("/out/report.txt")],
         };
 
         let reply = InterruptedTransfersReply::from(&report);
@@ -273,6 +289,8 @@ mod tests {
         assert_eq!(reply.unreachable[0], "/away/0");
         assert_eq!(reply.failed, vec!["/failed".to_string()]);
         assert_eq!(reply.failed_count, 1);
+        assert_eq!(reply.recycled, vec!["/out/report.txt".to_string()]);
+        assert_eq!(reply.recycled_count, 1);
     }
 
     #[test]
@@ -290,6 +308,7 @@ mod tests {
                 "finishedMoves": 1, "removed": 0, "restored": 0,
                 "kept": ["/kept"], "keptCount": 1,
                 "unreachable": [], "unreachableCount": 0, "failed": [], "failedCount": 0,
+                "recycled": [], "recycledCount": 0,
             })
         );
     }

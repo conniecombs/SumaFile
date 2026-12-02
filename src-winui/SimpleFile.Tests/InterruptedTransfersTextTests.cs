@@ -142,7 +142,35 @@ public class InterruptedTransfersTextTests
             InterruptedTransfersText.Message(new InterruptedTransfers { FailedCount = 1 }));
     }
 
-    /// <summary>Everything at once: what was done, what failed, what cannot be reached, and last the files that were kept.</summary>
+    /// <summary>
+    /// A Replace that stopped after the file it replaces went to the Recycle Bin, and before the new file had
+    /// the name, leaves the name empty. The user is told where the file is, as a warning: it is theirs to
+    /// restore.
+    /// </summary>
+    [Fact]
+    public void AReplacedFileThatIsInTheRecycleBinIsNamed()
+    {
+        var one = new InterruptedTransfers { Recycled = [@"D:\dest\report.docx"], RecycledCount = 1 };
+        Assert.Equal(
+            @"1 file that was being replaced is in the Recycle Bin and can be restored from there (D:\dest\report.docx).",
+            InterruptedTransfersText.Message(one));
+        Assert.True(InterruptedTransfersText.IsWarning(one));
+        Assert.Equal(
+            @"5 files that were being replaced are in the Recycle Bin and can be restored from there (D:\a, D:\b, D:\c and 2 more).",
+            InterruptedTransfersText.Message(
+                new InterruptedTransfers { Recycled = [@"D:\a", @"D:\b", @"D:\c", @"D:\d"], RecycledCount = 5 }));
+        Assert.Equal(
+            "2 files that were being replaced are in the Recycle Bin and can be restored from there.",
+            InterruptedTransfersText.Message(new InterruptedTransfers { RecycledCount = 2 }));
+        Assert.Equal(
+            @"1 file that was being replaced is in the Recycle Bin and can be restored from there (D:\a).",
+            InterruptedTransfersText.Message(new InterruptedTransfers { Recycled = [@"D:\a"] }));
+    }
+
+    /// <summary>
+    /// Everything at once: what was done, what failed, what cannot be reached, what is in the Recycle Bin, and
+    /// last the files that were kept.
+    /// </summary>
     [Fact]
     public void TheKeptFilesComeLast()
     {
@@ -151,6 +179,7 @@ public class InterruptedTransfersTextTests
             Restored = 1,
             Failed = [@"D:\f"], FailedCount = 1,
             Unreachable = [@"E:\u"], UnreachableCount = 1,
+            Recycled = [@"D:\r"], RecycledCount = 1,
             Kept = [@"D:\x"], KeptCount = 1,
         };
 
@@ -158,6 +187,7 @@ public class InterruptedTransfersTextTests
             "An interrupted transfer was cleaned up: 1 original put back. "
             + @"Cleaning up after an interrupted transfer failed in D:\f; service.log says why. SumaFile will try again at the next start. "
             + @"An interrupted transfer into E:\u cannot be cleaned up now: its folders cannot be reached. SumaFile will look again at each start. "
+            + @"1 file that was being replaced is in the Recycle Bin and can be restored from there (D:\r). "
             + @"1 file was kept because it may be the only copy: D:\x",
             InterruptedTransfersText.Message(result));
     }

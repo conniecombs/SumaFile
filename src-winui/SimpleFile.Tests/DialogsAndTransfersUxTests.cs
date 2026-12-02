@@ -93,6 +93,27 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("Wait before retrying (seconds)", options);
     }
 
+    /// <summary>
+    /// Whether a replaced file can be got back is a question for every user, so its switch is in the main
+    /// part of the dialog, not under Advanced, and what it is set to is saved.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_OfferTheRecycleBinForReplacedFilesInTheMainPart()
+    {
+        var options = Read("TransferOptionsDialog.cs");
+        Assert.Contains("Content = \"Send files that are replaced to the Recycle Bin\"", options);
+        Assert.Contains("IsChecked = policy.RecycleReplaced", options);
+        Assert.Contains("content.Children.Add(recycleReplaced);", options);
+        Assert.DoesNotContain("advanced.Children.Add(recycleReplaced);", options);
+        Assert.True(
+            options.IndexOf("content.Children.Add(verify);", StringComparison.Ordinal)
+            < options.IndexOf("content.Children.Add(recycleReplaced);", StringComparison.Ordinal),
+            "the Recycle Bin switch follows the verify switch");
+        Assert.Contains("next = next with { RecycleReplaced = recycleReplaced.IsChecked != false }", options);
+        // It says where it does not apply, so that a file gone for good is no surprise.
+        Assert.Contains("A drive without a Recycle Bin", options);
+    }
+
     [Fact]
     public void DuplicateChecker_UsesThemedButtonAndAdvancedExpander()
     {

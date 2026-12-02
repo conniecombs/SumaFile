@@ -209,3 +209,311 @@ fn a_full_destination_stops_the_task_and_a_retry_goes_on() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+/// What a test has done in the moment after the bin took a file, with the
+/// path the file had.
+type AfterTaking = Box<dyn Fn(&std::path::Path) + Send>;
+
+/// A folder that stands in for the Recycle Bin: a file sent there is moved
+/// into it, with a note of where it was, and can be put back.
+pub(super) struct FolderBin {
+    folder: PathBuf,
+    serves: PathBuf,
+    refuses: std::sync::atomic::AtomicBool,
+    /// Run after a file was taken, with the path it had: what another
+    /// program does in the moment before the new file gets the name.
+    then: std::sync::Mutex<Option<AfterTaking>>,
+}
+
+impl FolderBin {
+    /// A bin in `folder` for the files under `serves`.
+    pub(super) fn serving(
+        serves: &std::path::Path,
+        folder: &std::path::Path,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            folder: folder.to_path_buf(),
+            serves: serves.to_path_buf(),
+            refuses: std::sync::atomic::AtomicBool::new(false),
+            then: std::sync::Mutex::new(None),
+        })
+    }
+
+    fn entries(&self) -> Vec<(PathBuf, PathBuf)> {
+        let mut notes: Vec<PathBuf> = fs::read_dir(&self.folder)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension().is_some_and(|end| end == "origin"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        notes.sort();
+        notes
+            .into_iter()
+            .filter_map(|note| {
+                let origin = PathBuf::from(fs::read_to_string(&note).ok()?);
+                Some((origin, note.with_extension("data")))
+            })
+            .collect()
+    }
+
+    /// What the bin holds of the files sent from `original`, oldest first.
+    pub(super) fn held(&self, original: &std::path::Path) -> Vec<Vec<u8>> {
+        self.entries()
+            .into_iter()
+            .filter(|(origin, _)| origin == original)
+            .filter_map(|(_, data)| fs::read(data).ok())
+            .collect()
+    }
+}
+
+impl sumafile_transfer::task::Recycler for FolderBin {
+    fn takes(&self, path: &std::path::Path) -> bool {
+        path.starts_with(&self.serves)
+    }
+
+    fn recycle(&self, path: &std::path::Path) -> Result<(), String> {
+        if self.refuses.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("the bin refuses the file".into());
+        }
+        fs::create_dir_all(&self.folder).map_err(|error| error.to_string())?;
+        let number = self.entries().len();
+        let note = self.folder.join(format!("{number:04}.origin"));
+        fs::write(&note, path.to_string_lossy().as_bytes()).map_err(|error| error.to_string())?;
+        fs::rename(path, note.with_extension("data")).map_err(|error| error.to_string())?;
+        if let Some(then) = self.then.lock().unwrap().as_ref() {
+            then(path);
+        }
+        Ok(())
+    }
+
+    fn restore(&self, path: &std::path::Path) -> Result<(), String> {
+        let (_, data) = self
+            .entries()
+            .into_iter()
+            .rev()
+            .find(|(origin, data)| origin == path && data.exists())
+            .ok_or_else(|| "the bin does not hold the file".to_string())?;
+        fs::rename(&data, path).map_err(|error| error.to_string())?;
+        let _ = fs::remove_file(data.with_extension("origin"));
+        Ok(())
+    }
+}
+
+/// A report that is replaced: the old one at the destination, the new one
+/// at the source, and a bin for the destination's folder.
+struct Replacing {
+    root: PathBuf,
+    source: PathBuf,
+    destination: PathBuf,
+    bin: std::sync::Arc<FolderBin>,
+}
+
+impl Replacing {
+    fn new(name: &str) -> Self {
+        let root = unique_root(name);
+        let source = root.join("in").join("report.txt");
+        let destination = root.join("out").join("report.txt");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(&source, b"the new report").unwrap();
+        fs::write(&destination, b"the old report").unwrap();
+        let bin = FolderBin::serving(&root.join("out"), &root.join("bin"));
+        super::execute::test_faults::recycle_under(&root.join("out"), bin.clone());
+        Self {
+            root,
+            source,
+            destination,
+            bin,
+        }
+    }
+
+    fn transfer(
+        &self,
+        operation: &'static str,
+        policy: Policy,
+    ) -> Result<Vec<super::TransferResult>, super::TransferBatchError> {
+        super::bench::transfer(
+            operation,
+            vec![self.source.clone()],
+            self.destination.parent().unwrap(),
+            "replace",
+            policy,
+        )
+    }
+
+    fn at_destination(&self) -> Option<Vec<u8>> {
+        fs::read(&self.destination).ok()
+    }
+
+    fn in_the_bin(&self) -> Vec<Vec<u8>> {
+        self.bin.held(&self.destination)
+    }
+
+    /// Nothing but the report is in the destination's folder: no backup, no
+    /// partial file, no record.
+    fn nothing_else_is_left(&self) {
+        assert_eq!(names_in(self.destination.parent().unwrap()), ["report.txt"]);
+    }
+}
+
+impl Drop for Replacing {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Replace used to delete the file it replaced. It goes to the Recycle Bin
+/// under its own name, where the user can get it back.
+#[test]
+fn a_replaced_file_goes_to_the_bin() {
+    let case = Replacing::new("bin_copy");
+
+    case.transfer("copy", one_at_a_time()).unwrap();
+
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the new report"[..])
+    );
+    assert_eq!(case.in_the_bin(), [b"the old report".to_vec()]);
+    assert_eq!(fs::read(&case.source).unwrap(), b"the new report");
+    case.nothing_else_is_left();
+}
+
+/// A move within one volume renames the file over the other. The other goes
+/// to the bin there too.
+#[test]
+fn a_file_replaced_by_a_move_on_its_own_volume_goes_to_the_bin() {
+    let case = Replacing::new("bin_move");
+
+    case.transfer("move", one_at_a_time()).unwrap();
+
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the new report"[..])
+    );
+    assert_eq!(case.in_the_bin(), [b"the old report".to_vec()]);
+    assert!(!case.source.exists(), "a moved file leaves its source");
+    case.nothing_else_is_left();
+}
+
+/// The setting can be turned off, and a volume without a bin (a share, a
+/// USB stick) has none to send to: the file is replaced as it always was.
+#[test]
+fn without_the_setting_or_without_a_bin_the_replaced_file_is_deleted() {
+    let off = Replacing::new("bin_off");
+    off.transfer(
+        "copy",
+        Policy {
+            recycle_replaced: false,
+            ..one_at_a_time()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        off.at_destination().as_deref(),
+        Some(&b"the new report"[..])
+    );
+    assert!(off.in_the_bin().is_empty());
+    off.nothing_else_is_left();
+
+    // A bin for another volume.
+    let elsewhere = Replacing::new("bin_elsewhere");
+    let other = FolderBin::serving(
+        &elsewhere.root.join("another volume"),
+        &elsewhere.root.join("bin 2"),
+    );
+    super::execute::test_faults::recycle_under(&elsewhere.root.join("out"), other.clone());
+    elsewhere.transfer("copy", one_at_a_time()).unwrap();
+    assert_eq!(
+        elsewhere.at_destination().as_deref(),
+        Some(&b"the new report"[..])
+    );
+    assert!(other.held(&elsewhere.destination).is_empty());
+    elsewhere.nothing_else_is_left();
+}
+
+/// A bin that will not take the file (full, switched off for the drive)
+/// does not stop the Replace the user asked for.
+#[test]
+fn a_bin_that_refuses_the_file_does_not_stop_the_replace() {
+    for operation in ["copy", "move"] {
+        let case = Replacing::new("bin_refuses");
+        case.bin
+            .refuses
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+
+        case.transfer(operation, one_at_a_time()).unwrap();
+
+        assert_eq!(
+            case.at_destination().as_deref(),
+            Some(&b"the new report"[..]),
+            "{operation}"
+        );
+        assert!(case.in_the_bin().is_empty());
+        case.nothing_else_is_left();
+    }
+}
+
+/// The original is in the bin and the new file cannot be given the name:
+/// the original is put back, and the failure says what happened.
+#[test]
+fn a_replace_that_cannot_finish_puts_the_original_back() {
+    let case = Replacing::new("bin_back");
+    // In the moment between the two steps the partial file goes missing.
+    *case.bin.then.lock().unwrap() = Some(Box::new(|taken: &std::path::Path| {
+        for entry in fs::read_dir(taken.parent().unwrap()).unwrap().flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".sumafile-partial")
+            {
+                fs::remove_file(entry.path()).unwrap();
+            }
+        }
+    }));
+
+    let error = case.transfer("copy", one_at_a_time()).unwrap_err();
+
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the old report"[..])
+    );
+    assert!(
+        case.in_the_bin().is_empty(),
+        "it was taken out of the bin again"
+    );
+    assert!(
+        error.outcome.failed[0]
+            .error
+            .contains("original destination was restored"),
+        "{}",
+        error.outcome.failed[0].error
+    );
+    case.nothing_else_is_left();
+}
+
+/// Another program took the name in that moment. Its file is not touched,
+/// the original stays in the bin, and the failure says where it is.
+#[test]
+fn a_name_taken_meanwhile_leaves_the_original_in_the_bin_and_says_so() {
+    let case = Replacing::new("bin_taken");
+    *case.bin.then.lock().unwrap() = Some(Box::new(|taken: &std::path::Path| {
+        fs::write(taken, b"a stranger's file").unwrap();
+    }));
+
+    let error = case.transfer("copy", one_at_a_time()).unwrap_err();
+
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"a stranger's file"[..])
+    );
+    assert_eq!(case.in_the_bin(), [b"the old report".to_vec()]);
+    assert!(
+        error.outcome.failed[0].error.contains("Recycle Bin"),
+        "{}",
+        error.outcome.failed[0].error
+    );
+}

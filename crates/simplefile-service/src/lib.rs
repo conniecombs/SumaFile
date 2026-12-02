@@ -10,6 +10,7 @@ pub mod media_status;
 pub mod plugin_archive;
 pub mod preflight;
 pub mod progress;
+pub mod recycler;
 mod scheduler;
 pub mod search;
 pub mod session;

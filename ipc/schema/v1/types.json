@@ -171,7 +171,7 @@
     },
     "InterruptedTransfers": {
       "source": "crates/simplefile-service/src/interrupted_transfers.rs",
-      "fields": ["finishedMoves", "removed", "restored", "kept", "keptCount", "unreachable", "unreachableCount", "failed", "failedCount"]
+      "fields": ["finishedMoves", "removed", "restored", "kept", "keptCount", "unreachable", "unreachableCount", "failed", "failedCount", "recycled", "recycledCount"]
     },
     "ImageMetadata": {
       "source": "crates/simplefile-core/src/models.rs",

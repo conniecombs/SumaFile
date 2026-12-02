@@ -39,6 +39,10 @@ public sealed class TransferPolicyTests
         {
             Assert.Contains($"{field}: {value},", source);
         }
+
+        // Replaced files go to the Recycle Bin unless the user said otherwise, on both sides.
+        Assert.True(policy.RecycleReplaced);
+        Assert.Contains("recyclereplaced: true,", source);
     }
 
     private static string RepoRoot()
@@ -73,6 +77,7 @@ public sealed class TransferPolicyTests
             "inplace":true,
             "preallocate":false,
             "flushOnClose":false,
+            "recycleReplaced":false,
             "bandwidthMib":-1,
             "lowLevelRetries":0,
             "highLevelRetries":999,
@@ -93,6 +98,7 @@ public sealed class TransferPolicyTests
         Assert.True(policy.Inplace);
         Assert.False(policy.Preallocate);
         Assert.False(policy.FlushOnClose);
+        Assert.False(policy.RecycleReplaced);
         Assert.Equal(0, policy.BandwidthMib);
         Assert.Equal(1, policy.LowLevelRetries);
         Assert.Equal(20, policy.HighLevelRetries);

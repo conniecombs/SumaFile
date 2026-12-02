@@ -6,8 +6,32 @@
 //! ends, as the task's list of folders is (`open_list`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+/// Where a file that a Replace replaces goes instead of being deleted: the
+/// Recycle Bin, which the engine knows only through this.
+///
+/// The file service supplies the real one. The engine's tests use a folder.
+pub trait Recycler: Send + Sync {
+    /// Whether a file at `path` can go to a bin: its volume has one.
+    fn takes(&self, path: &Path) -> bool;
+    /// Sends the file at `path` to the bin. After `Ok` nothing is under
+    /// `path`.
+    fn recycle(&self, path: &Path) -> Result<(), String>;
+    /// Puts the file that [`Self::recycle`] took from `path` back under it,
+    /// for a Replace that could not put the new file there.
+    fn restore(&self, path: &Path) -> Result<(), String>;
+}
+
+static RECYCLER: OnceLock<Arc<dyn Recycler>> = OnceLock::new();
+
+/// Names the bin of the process, once: the file service does when it starts.
+/// Without one, a replaced file is deleted, as before there was a bin.
+pub fn use_recycler(recycler: Arc<dyn Recycler>) {
+    let _ = RECYCLER.set(recycler);
+}
 
 /// The largest file a file system of this name can hold, when it has a limit
 /// a file can meet. The FAT family keeps a file's length in 32 bits; NTFS,
@@ -23,6 +47,12 @@ pub struct Task {
     /// The largest file the destination's file system holds; 0 for none known.
     max_file_size: AtomicU64,
     file_system: OnceLock<String>,
+    /// The bin replaced files go to; the process's own unless a test gave
+    /// the task another.
+    recycler: OnceLock<Arc<dyn Recycler>>,
+    /// Whether the log has said that this task's copies are verified
+    /// through the cache.
+    told_read_back_through_cache: AtomicBool,
 }
 
 impl Task {
@@ -38,6 +68,31 @@ impl Task {
             let _ = self.file_system.set(file_system.trim().to_string());
             self.max_file_size.store(limit, Ordering::Relaxed);
         }
+    }
+
+    /// Gives the task a bin of its own, in place of the process's: for a
+    /// test. Only the first call counts.
+    pub fn recycle_into(&self, recycler: Arc<dyn Recycler>) {
+        let _ = self.recycler.set(recycler);
+    }
+
+    /// The bin for the file a Replace finds at `path`, when replaced files
+    /// are recycled (`wanted`, the task's setting) and the volume has one.
+    pub fn bin_for(&self, path: &Path, wanted: bool) -> Option<&dyn Recycler> {
+        if !wanted {
+            return None;
+        }
+        let recycler = self.recycler.get().or_else(|| RECYCLER.get())?;
+        recycler.takes(path).then_some(recycler.as_ref())
+    }
+
+    /// True the first time it is asked of a task, when a copy was verified
+    /// through the Windows cache because its drive lets no read bypass it.
+    /// The log says so once for a task, not for each of its files.
+    pub fn first_read_back_through_cache(&self) -> bool {
+        !self
+            .told_read_back_through_cache
+            .swap(true, Ordering::Relaxed)
     }
 
     /// For a file of `length` bytes the destination cannot hold: the file
@@ -145,6 +200,19 @@ mod tests {
         );
         assert_eq!(task.too_large(limit + 1), Some(("FAT32", limit)));
         assert_eq!(detached().too_large(u64::MAX), None);
+    }
+
+    /// What would be said of every file of a task is said of its first.
+    #[test]
+    fn a_task_says_once_that_its_copies_are_verified_through_the_cache() {
+        let task = Task::default();
+        assert!(task.first_read_back_through_cache());
+        assert!(!task.first_read_back_through_cache());
+        assert!(!task.first_read_back_through_cache());
+        assert!(
+            Task::default().first_read_back_through_cache(),
+            "another task says it for itself"
+        );
     }
 
     #[test]

@@ -103,6 +103,104 @@ pub fn delete_recycle_item(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Sends the file a transfer is about to replace to the Recycle Bin. After
+/// `Ok` nothing is under `path`. A file the bin refuses (too large for it,
+/// a volume without one) is an error and stays where it is.
+pub fn recycle_replaced(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!(
+            "{}: the Recycle Bin did not take the file",
+            path.display()
+        )),
+    }
+}
+
+/// Puts the file that [`recycle_replaced`] took from `original` back under
+/// exactly that name: of the bin's items that came from it, the one deleted
+/// last. A name that is in use is not taken over; the error then says under
+/// which name the file lies in the bin.
+pub fn restore_replaced(original: &Path) -> Result<(), String> {
+    let mut roots = Vec::new();
+    for spelling in spellings_of(original) {
+        for bin in bins_above(&spelling) {
+            if !roots.contains(&bin) {
+                roots.push(bin);
+            }
+        }
+    }
+    restore_replaced_from_roots(&roots, original)
+}
+
+fn restore_replaced_from_roots(roots: &[PathBuf], original: &Path) -> Result<(), String> {
+    let spellings = spellings_of(original);
+    let mut last: Option<(SystemTime, PathBuf, PathBuf)> = None;
+    for root in roots {
+        for_each_item(root, |info, data, parsed| {
+            let from_here = spellings
+                .iter()
+                .any(|spelling| same_original(&parsed.original_path, spelling));
+            if from_here && last.as_ref().is_none_or(|(at, ..)| parsed.deleted > *at) {
+                last = Some((parsed.deleted, info.to_path_buf(), data.to_path_buf()));
+            }
+        });
+    }
+    let Some((_, info, data)) = last else {
+        return Err(format!(
+            "The Recycle Bin does not hold {}",
+            original.display()
+        ));
+    };
+    // The bin of a volume lies on that volume, so a rename is all it takes,
+    // and one that takes no name in use.
+    crate::path_conflict::rename_exclusive(&data, original).map_err(|error| {
+        format!(
+            "{} is in the Recycle Bin as {}: {error}",
+            original.display(),
+            data.display()
+        )
+    })?;
+    let _ = fs::remove_file(&info);
+    Ok(())
+}
+
+/// The path as it was given and as the bin records it: with the folder under
+/// its own full name, where the given path may reach it through a short name
+/// (`C:\Users\RUNNER~1`) or a link.
+fn spellings_of(original: &Path) -> Vec<PathBuf> {
+    let mut all = vec![original.to_path_buf()];
+    if let (Some(folder), Some(name)) = (original.parent(), original.file_name()) {
+        if let Ok(folder) = folder.canonicalize() {
+            let full = folder.join(name);
+            if full != original {
+                all.push(full);
+            }
+        }
+    }
+    all
+}
+
+/// The bins a file deleted from `path` can lie in, nearest first: that of
+/// its drive, and that of a volume mounted in a folder above it.
+fn bins_above(path: &Path) -> Vec<PathBuf> {
+    path.ancestors()
+        .skip(1)
+        .map(|folder| folder.join("$Recycle.Bin"))
+        .filter(|bin| bin.is_dir())
+        .collect()
+}
+
+/// Whether a bin item's record names `wanted` as where it came from. Windows
+/// records the path without the `\\?\` prefix and in the spelling it was
+/// deleted under.
+fn same_original(recorded: &str, wanted: &Path) -> bool {
+    fn key(path: &str) -> String {
+        path.strip_prefix(r"\\?\").unwrap_or(path).to_lowercase()
+    }
+    key(recorded) == key(&wanted.to_string_lossy())
+}
+
 pub(crate) fn recycle_bin_data_path_set() -> HashSet<String> {
     list_recycle_bin()
         .map(|listing| {
@@ -374,7 +472,10 @@ fn recycle_bin_roots() -> Vec<PathBuf> {
     roots
 }
 
-fn collect_sid_entries(recycle_root: &Path, entries: &mut Vec<FileEntry>) {
+/// Calls `found` for every item of one volume's bin, of every user: the
+/// item's record (`$I…`), its contents (`$R…`), and what the record says.
+/// A record without contents, or one that cannot be read, is passed over.
+fn for_each_item(recycle_root: &Path, mut found: impl FnMut(&Path, &Path, RecycleInfo)) {
     let Ok(sids) = fs::read_dir(recycle_root) else {
         return;
     };
@@ -413,41 +514,47 @@ fn collect_sid_entries(recycle_root: &Path, entries: &mut Vec<FileEntry>) {
             if !data_path.exists() {
                 continue;
             }
-            let original = PathBuf::from(&parsed.original_path);
-            let display_name = original
-                .file_name()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_else(|| parsed.original_path.clone());
-            let is_dir = data_path.is_dir();
-            let extension = if is_dir {
-                String::new()
-            } else {
-                original
-                    .extension()
-                    .map(|value| value.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            };
-            entries.push(FileEntry {
-                name: display_name,
-                path: data_path.to_string_lossy().to_string(),
-                is_dir,
-                is_symlink: false,
-                is_hidden: Path::new(&parsed.original_path)
-                    .file_name()
-                    .is_some_and(|name| name_looks_hidden(&name.to_string_lossy())),
-                is_system: false,
-                size: if is_dir { 0 } else { parsed.size },
-                modified: format_system_time(parsed.deleted),
-                extension,
-                permissions: None,
-                symlink_target: Some(parsed.original_path),
-                git_status: None,
-                created: String::new(),
-                accessed: String::new(),
-                attributes: String::new(),
-            });
+            found(&info_path, &data_path, parsed);
         }
     }
+}
+
+fn collect_sid_entries(recycle_root: &Path, entries: &mut Vec<FileEntry>) {
+    for_each_item(recycle_root, |_, data_path, parsed| {
+        let original = PathBuf::from(&parsed.original_path);
+        let display_name = original
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| parsed.original_path.clone());
+        let is_dir = data_path.is_dir();
+        let extension = if is_dir {
+            String::new()
+        } else {
+            original
+                .extension()
+                .map(|value| value.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        entries.push(FileEntry {
+            name: display_name,
+            path: data_path.to_string_lossy().to_string(),
+            is_dir,
+            is_symlink: false,
+            is_hidden: Path::new(&parsed.original_path)
+                .file_name()
+                .is_some_and(|name| name_looks_hidden(&name.to_string_lossy())),
+            is_system: false,
+            size: if is_dir { 0 } else { parsed.size },
+            modified: format_system_time(parsed.deleted),
+            extension,
+            permissions: None,
+            symlink_target: Some(parsed.original_path),
+            git_status: None,
+            created: String::new(),
+            accessed: String::new(),
+            attributes: String::new(),
+        });
+    });
 }
 
 fn paired_data_path(info_path: &Path) -> PathBuf {
@@ -505,11 +612,16 @@ mod tests {
     }
 
     fn write_info_v2(path: &Path, original: &str, size: u64) {
+        write_info_v2_at(path, original, size, 132_000_000_000_000_000);
+    }
+
+    /// As [`write_info_v2`], with the time of deletion (a Windows file time).
+    fn write_info_v2_at(path: &Path, original: &str, size: u64, deleted: u64) {
         let utf16: Vec<u16> = original.encode_utf16().chain(std::iter::once(0)).collect();
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&2u64.to_le_bytes());
         bytes.extend_from_slice(&size.to_le_bytes());
-        bytes.extend_from_slice(&132_000_000_000_000_000u64.to_le_bytes());
+        bytes.extend_from_slice(&deleted.to_le_bytes());
         bytes.extend_from_slice(&(utf16.len() as u32).to_le_bytes());
         for unit in utf16 {
             bytes.extend_from_slice(&unit.to_le_bytes());
@@ -697,6 +809,197 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&original_dir);
+    }
+
+    /// One volume's bin with one user's folder in it, and the folder its
+    /// items were deleted from.
+    struct Bin {
+        root: PathBuf,
+        sid: PathBuf,
+        folder: PathBuf,
+    }
+
+    impl Bin {
+        fn new(label: &str) -> Self {
+            let root = unique_temp(label);
+            let sid = root.join("S-1-5-21-7");
+            fs::create_dir_all(&sid).unwrap();
+            let folder = unique_temp(&format!("{label}-from"));
+            Self { root, sid, folder }
+        }
+
+        /// Puts an item in the bin as Windows does: its contents under
+        /// `$R<id>` and where it came from under `$I<id>`.
+        fn holds(&self, id: &str, original: &Path, contents: &str, deleted: u64) -> PathBuf {
+            let data = self.sid.join(format!("$R{id}.txt"));
+            fs::write(&data, contents).unwrap();
+            write_info_v2_at(
+                &self.sid.join(format!("$I{id}.txt")),
+                &original.to_string_lossy(),
+                contents.len() as u64,
+                deleted,
+            );
+            data
+        }
+
+        fn roots(&self) -> &[PathBuf] {
+            std::slice::from_ref(&self.root)
+        }
+    }
+
+    impl Drop for Bin {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+            let _ = fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    const EARLIER: u64 = 132_000_000_000_000_000;
+    const LATER: u64 = 133_000_000_000_000_000;
+
+    #[test]
+    fn a_replaced_file_comes_back_under_its_name_and_it_is_the_one_deleted_last() {
+        let bin = Bin::new("replaced");
+        let original = bin.folder.join("notes.txt");
+        let later = bin.holds("later", &original, "replaced today", LATER);
+        let earlier = bin.holds("earlier", &original, "replaced last week", EARLIER);
+        let other = bin.holds(
+            "other",
+            &bin.folder.join("other.txt"),
+            "another file",
+            LATER,
+        );
+
+        restore_replaced_from_roots(bin.roots(), &original).unwrap();
+
+        assert_eq!(fs::read_to_string(&original).unwrap(), "replaced today");
+        assert!(!later.exists(), "the item left the bin");
+        assert!(!paired_info_path(&later).exists(), "and its record with it");
+        assert_eq!(
+            fs::read_to_string(&earlier).unwrap(),
+            "replaced last week",
+            "an earlier file of the same name stays in the bin"
+        );
+        assert!(paired_info_path(&earlier).exists());
+        assert!(other.exists(), "a file of another name stays in the bin");
+    }
+
+    #[test]
+    fn a_replaced_file_is_not_put_back_over_a_file_that_has_its_name() {
+        let bin = Bin::new("taken");
+        let original = bin.folder.join("notes.txt");
+        let item = bin.holds("item", &original, "the replaced file", LATER);
+        fs::write(&original, "someone else's file").unwrap();
+
+        let error = restore_replaced_from_roots(bin.roots(), &original).unwrap_err();
+
+        assert_eq!(
+            fs::read_to_string(&original).unwrap(),
+            "someone else's file"
+        );
+        assert_eq!(fs::read_to_string(&item).unwrap(), "the replaced file");
+        assert!(
+            paired_info_path(&item).exists(),
+            "the item can still be restored by hand"
+        );
+        assert!(
+            error.contains(&item.to_string_lossy().to_string()),
+            "the error says where the file is: {error}"
+        );
+    }
+
+    #[test]
+    fn a_file_the_bin_does_not_hold_cannot_be_put_back() {
+        let bin = Bin::new("absent");
+        let original = bin.folder.join("notes.txt");
+        bin.holds(
+            "other",
+            &bin.folder.join("other.txt"),
+            "another file",
+            LATER,
+        );
+
+        let error = restore_replaced_from_roots(bin.roots(), &original).unwrap_err();
+
+        assert!(!original.exists());
+        assert!(error.contains("notes.txt"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_is_found_when_its_folder_was_reached_by_another_name() {
+        let bin = Bin::new("linked");
+        let link = bin.folder.with_extension("link");
+        std::os::unix::fs::symlink(&bin.folder, &link).unwrap();
+        // The bin records the folder under its own full name, whatever name
+        // the file was deleted through: a short name, a link.
+        let recorded = bin.folder.canonicalize().unwrap().join("notes.txt");
+        bin.holds("item", &recorded, "the replaced file", LATER);
+
+        let restored = restore_replaced_from_roots(bin.roots(), &link.join("notes.txt"));
+        let _ = fs::remove_file(&link);
+
+        restored.unwrap();
+        assert_eq!(
+            fs::read_to_string(bin.folder.join("notes.txt")).unwrap(),
+            "the replaced file"
+        );
+    }
+
+    /// The Recycle Bin of this PC takes a file and gives it back. The file
+    /// lies in the temporary folder, which a short name can lead to.
+    #[cfg(windows)]
+    #[test]
+    fn the_recycle_bin_takes_a_replaced_file_and_gives_it_back() {
+        let folder = unique_temp("real");
+        let file = folder.join("replaced by a transfer.txt");
+        fs::write(&file, "the replaced file").unwrap();
+
+        recycle_replaced(&file).unwrap();
+        assert!(!file.exists(), "the name is free for the new file");
+
+        restore_replaced(&file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "the replaced file");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_bin_item_is_matched_to_its_name_whatever_the_spelling_of_the_path() {
+        let recorded = r"C:\Users\a\Notes.txt";
+        for wanted in [
+            r"C:\Users\a\Notes.txt",
+            r"c:\users\A\notes.TXT",
+            r"\\?\C:\Users\a\Notes.txt",
+            r"\\?\c:\users\a\notes.txt",
+        ] {
+            assert!(same_original(recorded, Path::new(wanted)), "{wanted}");
+        }
+        for wanted in [
+            r"C:\Users\a\Notes.txt.bak",
+            r"C:\Users\b\Notes.txt",
+            r"D:\Users\a\Notes.txt",
+        ] {
+            assert!(!same_original(recorded, Path::new(wanted)), "{wanted}");
+        }
+    }
+
+    #[test]
+    fn the_bins_searched_for_a_file_are_those_of_the_folders_above_it() {
+        let volume = unique_temp("volume");
+        let folder = volume.join("a").join("b");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(volume.join("$Recycle.Bin")).unwrap();
+        // A volume mounted in a folder has its own bin there.
+        fs::create_dir_all(volume.join("a").join("$Recycle.Bin")).unwrap();
+        let both = vec![
+            volume.join("a").join("$Recycle.Bin"),
+            volume.join("$Recycle.Bin"),
+        ];
+
+        assert_eq!(bins_above(&folder.join("notes.txt")), both);
+        // A file at the top of a volume lies beside that volume's bin.
+        assert_eq!(bins_above(&volume.join("a").join("notes.txt")), both);
+        let _ = fs::remove_dir_all(&volume);
     }
 
     #[test]

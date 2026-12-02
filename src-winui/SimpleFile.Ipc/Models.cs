@@ -784,6 +784,18 @@ public sealed class InterruptedTransfers
     /// <summary>How many folders could not be cleaned up.</summary>
     [JsonPropertyName("failedCount")]
     public int FailedCount { get; set; }
+
+    /// <summary>
+    /// The first of the names a Replace left empty when it stopped: the file that had the name is in the
+    /// Recycle Bin, and the new file did not get there. At most twenty; <see cref="RecycledCount"/> counts
+    /// them all.
+    /// </summary>
+    [JsonPropertyName("recycled")]
+    public string[] Recycled { get; set; } = [];
+
+    /// <summary>How many replaced files are in the Recycle Bin with nothing under their names.</summary>
+    [JsonPropertyName("recycledCount")]
+    public int RecycledCount { get; set; }
 }
 
 /// <summary>

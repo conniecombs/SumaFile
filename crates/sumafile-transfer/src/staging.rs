@@ -1324,7 +1324,7 @@ fn promote_attempt(
     final_path: &Path,
     replace_existing: bool,
 ) -> Result<(), Failure> {
-    promote_attempt_leased(staged_path, final_path, replace_existing, None)
+    promote_attempt_leased(staged_path, final_path, replace_existing, None, None)
 }
 
 /// Gives a fully written partial file its final name.
@@ -1346,6 +1346,9 @@ pub fn promote_leased_with_policy(
     cancel: &std::sync::atomic::AtomicBool,
     policy: &crate::policy::Policy,
     lease: &mut crate::journal::StagingLease,
+    // Where the file a Replace replaces goes instead of being deleted, when
+    // replaced files are recycled and its volume has a bin.
+    bin: Option<&dyn crate::task::Recycler>,
     handle: Option<fs::File>,
     mut waiting: impl FnMut(std::time::Duration, &str),
 ) -> Result<Option<fs::File>, Failure> {
@@ -1386,7 +1389,7 @@ pub fn promote_leased_with_policy(
         if !lease.owns_staged() {
             return Err("Transfer staging identity changed; artifact retained".into());
         }
-        match promote_attempt_leased(staged, destination, replace, Some(lease)) {
+        match promote_attempt_leased(staged, destination, replace, Some(lease), bin) {
             Ok(()) => return Ok(None),
             Err(error) => {
                 let reason = error.to_string();
@@ -1453,11 +1456,90 @@ pub fn rename_handle_exclusive(_file: &fs::File, _destination: &Path) -> std::io
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
+/// What sending the replaced file to the Recycle Bin came to.
+enum ThroughTheBin {
+    /// The new file has the name and the old one is in the bin.
+    Replaced,
+    /// The bin was not used: the Replace goes on as it does without one.
+    NotUsed,
+    /// The old file went to the bin and the new one could not take the name.
+    Failed(Failure),
+}
+
+/// Replaces the file at `final_path` with the complete partial file by
+/// sending the old one to the Recycle Bin, under its own name, and then
+/// giving the new one the name.
+///
+/// The record says first, on disk, that the original is being recycled: a
+/// stop between the two steps leaves the name free and the original in the
+/// bin, and recovery reports it. When the new file cannot take the name the
+/// original is put back, unless another program took the name meanwhile:
+/// its file is left alone and the failure says where the original is.
+fn replace_through_the_bin(
+    staged_path: &Path,
+    final_path: &Path,
+    lease: Option<&mut crate::journal::StagingLease>,
+    bin: &dyn crate::task::Recycler,
+) -> ThroughTheBin {
+    // A folder under the name is somebody's data; the Replace without a bin
+    // reports it.
+    if is_real_directory(final_path) {
+        return ThroughTheBin::NotUsed;
+    }
+    if let Some(owner) = lease {
+        if let Err(error) = owner.recycle_intent() {
+            log::warn!(
+                "The replaced file is not sent to the Recycle Bin, as its record could not say so [{}]: {error}",
+                final_path.display()
+            );
+            return ThroughTheBin::NotUsed;
+        }
+    }
+    crate::ops::record(crate::ops::Op::Delete, final_path);
+    crate::ops::crash_point(crate::ops::Op::Delete, final_path);
+    if let Err(error) = bin.recycle(final_path) {
+        // The user asked for the Replace; the bin is where the old file goes
+        // when it can.
+        log::warn!(
+            "The replaced file could not be sent to the Recycle Bin and is replaced without it [{}]: {error}",
+            final_path.display()
+        );
+        return ThroughTheBin::NotUsed;
+    }
+    let error = match rename_exclusive(staged_path, final_path) {
+        Ok(()) => return ThroughTheBin::Replaced,
+        Err(error) => error,
+    };
+    if is_already_exists_error(&error) || path_exists_no_follow(final_path) {
+        return ThroughTheBin::Failed(Failure::conflict(format!(
+            "{}; the file that had the name before is in the Recycle Bin",
+            conflict_for_existing_destination(final_path)
+                .trim_start_matches(crate::reliability::CONFLICT_PREFIX)
+                .trim()
+        )));
+    }
+    ThroughTheBin::Failed(match bin.restore(final_path) {
+        Ok(()) => Failure::io(
+            "Finalize destination (original destination was restored)",
+            final_path,
+            error,
+        ),
+        Err(restore) => Failure::new(
+            format!(
+                "Finalize destination [{}]: {error}; the original is in the Recycle Bin, and putting it back failed: {restore}",
+                final_path.display()
+            ),
+            false,
+        ),
+    })
+}
+
 fn promote_attempt_leased(
     staged_path: &Path,
     final_path: &Path,
     replace_existing: bool,
-    lease: Option<&mut crate::journal::StagingLease>,
+    mut lease: Option<&mut crate::journal::StagingLease>,
+    bin: Option<&dyn crate::task::Recycler>,
 ) -> Result<(), Failure> {
     if !replace_existing {
         // The exclusive rename reports an existing destination itself; no
@@ -1481,6 +1563,14 @@ fn promote_attempt_leased(
         Err(e) if path_exists_no_follow(final_path) => Some(e),
         Err(e) => return Err(Failure::io("Finalize destination", final_path, e)),
     };
+
+    if let Some(bin) = bin {
+        match replace_through_the_bin(staged_path, final_path, lease.as_deref_mut(), bin) {
+            ThroughTheBin::Replaced => return Ok(()),
+            ThroughTheBin::Failed(failure) => return Err(failure),
+            ThroughTheBin::NotUsed => {}
+        }
+    }
 
     let backup_path = move_existing_to_backup_leased(final_path, lease)
         .map_err(|error| with_first_refusal(error, first_refusal.as_ref()))?;
