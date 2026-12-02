@@ -726,6 +726,12 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
 ### Maintenance, CI and releases
 
+- **Measuring on your own drives.** `scripts/measure-transfers.ps1` runs the
+  transfer benchmark between two folders, copies trees of the same shape with
+  robocopy and with Windows' own copy, and writes the times side by side to a
+  report. A PC without the Rust toolchain gets the benchmark as a program
+  from the new "Transfer benchmark kit" workflow. See
+  [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer).
 - Removed code nothing reached: the staged-folder path of the transfer
   engine with its completion manifest, an unused transfer view model, the
   old folder-metrics controller, fourteen unwired event handlers and several

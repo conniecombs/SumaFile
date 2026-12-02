@@ -1,0 +1,45 @@
+name: Transfer benchmark kit
+
+# Builds the transfer benchmark as a program, for measuring copies on a PC that has no Rust toolchain: download
+# the artifact, and run measure-transfers.ps1 from it (see docs/TRANSFER_TUNING.md, "Measuring a transfer").
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: transfer-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kit:
+    name: Build the benchmark kit
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Build the benchmark and gather the kit
+        shell: pwsh
+        run: ./scripts/build-transfer-benchmark-kit.ps1 -Output dist/transfer-benchmark
+
+      - name: Upload the kit
+        uses: actions/upload-artifact@v7
+        with:
+          name: sumafile-transfer-benchmark
+          path: dist/transfer-benchmark
+          if-no-files-found: error

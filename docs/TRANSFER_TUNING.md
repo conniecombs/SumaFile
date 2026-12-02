@@ -1066,11 +1066,34 @@ from the defaults, and keeps them in a database of its own (in
 app's. It deletes what it built when it ends.
 
 To compare two commits that both have the benchmark, run the same cases on
-the same drive with each checked out. To compare with robocopy, build a tree of
-the same shape and time
-`robocopy <source> <destination> /E /MT:8 /NFL /NDL /NP` with
-`Measure-Command` in PowerShell. Robocopy does not force each file to disk, so
-compare it with the flush-off line.
+the same drive with each checked out.
+
+**On your own drives, beside robocopy and Windows.** What a copy costs depends
+on the drives, and CI has one virtual SSD. `scripts/measure-transfers.ps1`
+measures on the PC it runs on:
+
+```powershell
+./scripts/measure-transfers.ps1 -Source D:\ -Destination E:\
+```
+
+It runs the benchmark between the two folders (within one drive when
+`-Destination` is left out), then copies trees of the same shape with
+`robocopy /E /MT:8` and with `Copy-Item`, which uses the copy function of
+Windows, and writes `sumafile-transfer-report.md`: the drives (file system,
+hard disk or SSD, how they are attached) and, for each case, the median
+seconds, files per second and MiB per second of each. The large file is also
+copied with `robocopy /J`, which bypasses the Windows cache. Robocopy and
+`Copy-Item` do not force each file to disk, so compare them with the
+flush-off line. Everything the script creates is in one folder beside each
+path and is deleted when it ends; each drive needs a few GiB free.
+
+The script works in the Windows PowerShell every PC has. It gets the
+benchmark from `cargo` when it runs inside the repository on a PC with the
+Rust toolchain. A PC without one uses the **Transfer benchmark kit**: start
+that workflow on GitHub (Actions, "Transfer benchmark kit", Run workflow),
+download its `sumafile-transfer-benchmark` artifact, and run the
+`measure-transfers.ps1` in it; the benchmark program lies beside the script.
+`scripts/build-transfer-benchmark-kit.ps1` builds the same folder locally.
 
 ## Limits
 

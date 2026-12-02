@@ -72,9 +72,11 @@ on-demand column values have shipped. What remains:
 
 ## Transfers
 
-- Run the transfer benchmark on SSD, HDD, USB, a network share and a physical
-  NAS, and compare it with Windows Explorer and robocopy. No numbers have been
-  recorded yet.
+- Run `scripts/measure-transfers.ps1` on SSD, HDD, USB, a network share and
+  a physical NAS, and record what it reports beside robocopy and Windows' own
+  copy. No numbers have been recorded yet; the script and the "Transfer
+  benchmark kit" workflow are there, and a PC with those drives is what is
+  missing. Explorer itself is not measured, only the copy function it uses.
   The 1.2.0 notes quote one figure, the move clean-up of 8,000 folders with
   80,000 skipped files going from 43 seconds to 0.1. It came from a single
   run and the benchmark has no case for it; add one.
