@@ -14,6 +14,8 @@ mod plan;
 mod readout;
 mod registry;
 mod reporting;
+#[cfg(test)]
+mod safety;
 mod tuning;
 
 // Moved to the leaf crate `sumafile-transfer`; re-exported under the old names.
@@ -571,6 +573,24 @@ fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) ->
     RenameOutcome::Fallback
 }
 
+/// Whether a move of `source` into `destination` stays on one volume, where
+/// it is a rename and needs no room.
+pub(crate) fn same_volume_for_move(source: &Path, destination: &Path) -> bool {
+    plan::same_volume(source, destination)
+}
+
+/// The largest file the destination's file system holds, with its name, when
+/// it has a limit a file can meet (the FAT family: 4 GiB less one byte).
+fn destination_file_size_limit(destination: &Path) -> Option<(String, u64)> {
+    #[cfg(test)]
+    if let Some(planted) = execute::test_faults::file_size_limit(destination) {
+        return Some(planted);
+    }
+    let file_system = simplefile_core::utils::volume_facts(destination).file_system?;
+    let limit = sumafile_transfer::task::max_file_size_on(&file_system)?;
+    Some((file_system, limit))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn transfer_with_policy_blocking(
     operation_type: &'static str,
@@ -595,6 +615,11 @@ fn transfer_with_policy_blocking(
     let total_files = Arc::new(AtomicU64::new(0));
     let completed_files = Arc::new(AtomicU64::new(0));
     let transferred = AtomicU64::new(0);
+    // Registered under the task's ID for as long as the pass runs.
+    let task = sumafile_transfer::task::begin(&operation_id);
+    if let Some((file_system, limit)) = destination_file_size_limit(Path::new(&destination)) {
+        task.limit_file_size(&file_system, Some(limit));
+    }
     let progress = ProgressContext {
         emit,
         operation_id: &operation_id,
@@ -608,6 +633,7 @@ fn transfer_with_policy_blocking(
         rate_limit: None,
         write_latency: None,
         transferred: Some(&transferred),
+        task: &task,
     };
     // The first event precedes every volume probe and destination scan.
     progress.emit_now(0, 0, "Preparing transfer...".to_string(), "running", None);
@@ -806,6 +832,9 @@ fn transfer_with_policy_blocking(
 
     let cancelled_early = cancel.load(Ordering::Relaxed);
     let mut cancelled = cancelled_early;
+    // The pass stopped itself because the destination is full; see
+    // `CopyResult::stopped`. Like a cancelled pass it leaves work undone.
+    let mut stopped: Option<String> = None;
     let mut partial_roots = HashSet::new();
     let mut failed_bytes = 0u64;
     if !cancelled_early && (!files.is_empty() || !roots.is_empty()) {
@@ -820,6 +849,9 @@ fn transfer_with_policy_blocking(
         let result =
             parallel::copy_selection(&roots, files, &ctx, &mut completed_bytes, &mut session);
         cancelled = result.copy.cancelled || cancel.load(Ordering::Relaxed);
+        stopped = result.copy.stopped.clone().filter(|_| !cancelled);
+        // Either way, folders may hold files that were never started.
+        let interrupted = cancelled || stopped.is_some();
         failed_bytes = result.copy.failed_bytes;
 
         for index in &result.copy.completed {
@@ -882,7 +914,8 @@ fn transfer_with_policy_blocking(
         for (root, mut outcome) in roots.iter().zip(result.roots) {
             let mut record_root = false;
             match outcome.error {
-                Some(error) if error.is_cancelled() => cancelled = true,
+                Some(error) if error.is_cancelled() && stopped.is_none() => cancelled = true,
+                Some(error) if error.is_cancelled() => {}
                 Some(error) => {
                     failed.push(TransferFailure::new(
                         &root.source,
@@ -890,7 +923,7 @@ fn transfer_with_policy_blocking(
                         &error,
                     ));
                 }
-                None if cancelled => {}
+                None if interrupted => {}
                 None => {
                     if is_move {
                         if let Err(error) =
@@ -926,7 +959,7 @@ fn transfer_with_policy_blocking(
                 }
             }
             // A cancelled merge can have both committed additions and work left at the root.
-            if cancelled && !record_root {
+            if (cancelled || interrupted) && !record_root {
                 partial_roots.insert(root.source.to_string_lossy().into_owned());
             }
             // A partial merge has individually undoable additions even after cancellation.
@@ -982,6 +1015,38 @@ fn transfer_with_policy_blocking(
             operation_id,
             transferred,
             skipped,
+            pending,
+        ));
+    }
+
+    if let Some(message) = stopped {
+        // Files the stop interrupted are pending, not failed.
+        failed.retain(|item| item.kind != "cancelled");
+        progress.emit_with_total(
+            completed_bytes.saturating_add(failed_bytes),
+            final_total,
+            String::new(),
+            "error",
+            Some(message.clone()),
+        );
+        let settled: HashSet<&str> = transferred
+            .iter()
+            .chain(skipped.iter())
+            .map(|item| item.source.as_str())
+            .collect();
+        let pending = requested_sources
+            .iter()
+            .filter(|source| {
+                !settled.contains(source.as_str()) || partial_roots.contains(source.as_str())
+            })
+            .cloned()
+            .collect();
+        return Err(TransferBatchError::failed(
+            operation_id,
+            message,
+            transferred,
+            skipped,
+            failed,
             pending,
         ));
     }
@@ -1936,6 +2001,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let ctx = CopyContext {
             progress: &progress,
@@ -1991,6 +2057,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let ctx = CopyContext {
             progress: &progress,
@@ -2050,6 +2117,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let ctx = CopyContext {
             progress: &progress,
@@ -2137,6 +2205,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let ctx = CopyContext {
             progress: &progress,
@@ -3267,6 +3336,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
 
         progress.emit_with_total(1, 100, "first".to_string(), "running", None);

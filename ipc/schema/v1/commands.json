@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 87,
+  "domainMethodCount": 88,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -195,6 +195,11 @@
       "params": null,
       "result": "MediaStatus",
       "notes": "The video thumbnails decoded since the service started, by who decoded them. Answered from the service's own counts, without asking the video process. A thumbnail that came from the disk cache was not decoded and is not counted."
+    },
+    "preflight_transfer": {
+      "params": { "sources": "string[]", "destination": "string", "operation": "string" },
+      "result": "TransferPreflight",
+      "notes": "What can be told about a transfer before its first byte: `operation` is `copy` or `move`. The service walks the sources for at most two seconds (`complete` says whether it reached the end), asks the destination's volume for its file system and free space, and lists what is in the way as `findings`: `no_space`, `too_large` (files larger than the file system holds; `maxFileBytes` is its limit) and `not_writable` (`detail` is the system's reason). `neededBytes` leaves out what a move within one volume renames. Nothing is changed, apart from a probe file created and deleted in the destination."
     },
     "recover_interrupted_transfers": {
       "params": null,

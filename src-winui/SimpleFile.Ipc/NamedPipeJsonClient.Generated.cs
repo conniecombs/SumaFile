@@ -116,6 +116,9 @@ public sealed partial class NamedPipeJsonClient
     public Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default)
         => InvokeAsync<MediaStatus>(Protocol.GetMediaStatusMethod, new { }, ct);
 
+    public Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default)
+        => InvokeAsync<TransferPreflight>(Protocol.PreflightTransferMethod, new { sources, destination, operation }, ct);
+
     public Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default)
         => InvokeAsync<InterruptedTransfers>(Protocol.RecoverInterruptedTransfersMethod, new { }, ct);
 

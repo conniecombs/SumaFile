@@ -91,6 +91,25 @@ impl Failure {
         Self::with_kind(CANCELLED_MESSAGE, FailureKind::Cancelled)
     }
 
+    /// Whether the failure is the drive being full, or the user's quota on
+    /// it. The next file would meet the same answer, so the task stops
+    /// instead of failing every file it has left.
+    ///
+    /// Told from the system's error code, which every failure made from an
+    /// I/O error carries in its text whatever layer worded the rest.
+    pub fn storage_full(&self) -> bool {
+        // Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL,
+        // ERROR_DISK_QUOTA_EXCEEDED. Elsewhere: ENOSPC, EDQUOT.
+        let codes: &[u32] = if cfg!(windows) {
+            &[39, 112, 1295]
+        } else {
+            &[28, 122]
+        };
+        codes
+            .iter()
+            .any(|code| self.message.contains(&format!("(os error {code})")))
+    }
+
     pub fn conflict(message: impl Into<String>) -> Self {
         let message = message.into();
         let message = if message.starts_with(CONFLICT_PREFIX) {
@@ -327,6 +346,38 @@ pub fn wait(duration: Duration, cancel: &AtomicBool) -> Result<(), String> {
             return Ok(());
         }
         std::thread::sleep(left.min(Duration::from_millis(25)));
+    }
+}
+
+#[cfg(test)]
+mod storage_full_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_drive_is_told_from_the_systems_error_code() {
+        let codes: &[i32] = if cfg!(windows) {
+            &[39, 112, 1295]
+        } else {
+            &[28, 122]
+        };
+        for code in codes {
+            let failure = Failure::io(
+                "Write destination",
+                "E:/stick/a.bin",
+                io::Error::from_raw_os_error(*code),
+            );
+            assert!(failure.storage_full(), "{}", failure.message);
+            assert_eq!(failure.kind, FailureKind::Permanent);
+            // Also when a layer in between kept only the text.
+            assert!(Failure::from(format!("Persist record: {}", failure.message)).storage_full());
+        }
+        let denied = Failure::io(
+            "Write destination",
+            "E:/stick/a.bin",
+            io::Error::from_raw_os_error(5),
+        );
+        assert!(!denied.storage_full());
+        assert!(!Failure::new("os error 112 without its brackets", false).storage_full());
     }
 }
 

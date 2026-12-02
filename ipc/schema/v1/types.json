@@ -160,6 +160,15 @@
       "source": "crates/simplefile-service/src/media_status.rs",
       "fields": ["videoHardware", "videoSoftware", "lastSoftwareReason"]
     },
+    "TransferPreflight": {
+      "source": "crates/simplefile-service/src/preflight.rs",
+      "fields": ["files", "bytes", "complete", "neededBytes", "freeBytes", "fileSystem", "maxFileBytes", "findings"],
+      "optional": ["freeBytes", "maxFileBytes"]
+    },
+    "TransferFinding": {
+      "source": "crates/simplefile-service/src/preflight.rs",
+      "fields": ["kind", "count", "bytes", "examples", "detail"]
+    },
     "InterruptedTransfers": {
       "source": "crates/simplefile-service/src/interrupted_transfers.rs",
       "fields": ["finishedMoves", "removed", "restored", "kept", "keptCount", "unreachable", "unreachableCount", "failed", "failedCount"]

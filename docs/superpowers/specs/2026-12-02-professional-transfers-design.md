@@ -113,7 +113,7 @@ one volume), and findings:
 | Finding | When |
 | --- | --- |
 | `no_space` | the bytes needed exceed the free space |
-| `too_large` | files larger than the destination's file system can hold (FAT32: 4 GiB less one byte; FAT: 2 GiB less one byte) |
+| `too_large` | files larger than the destination's file system can hold (the FAT family: 4 GiB less one byte) |
 | `not_writable` | a probe file cannot be created in the destination |
 
 The app calls it at the start of each task. With no findings the transfer

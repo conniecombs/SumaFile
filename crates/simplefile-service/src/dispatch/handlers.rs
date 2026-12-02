@@ -3,10 +3,10 @@ use super::params::{
     parse_params, BatchRenameParams, CompareParams, CopyMoveParams, CreateArchiveParams,
     DriveListParams, ExternalUrlParams, ExtractArchiveParams, GetFilesWithTagParams,
     HandshakeParams, NameParams, OpenWithParams, PathParams, PathsParams, PluginIdParams,
-    PreviewParams, RegisterArchiveEngineParams, RenameParams, ResolvedCopyMoveParams,
-    SetTagsForPathParams, SettingKeyParams, SettingKeysParams, SettingValueParams, ShortcutParams,
-    SmartFolderIdParams, SmartFolderParams, TagCreateParams, TagForPathParams, TagIdParams,
-    TagUpdateParams,
+    PreflightTransferParams, PreviewParams, RegisterArchiveEngineParams, RenameParams,
+    ResolvedCopyMoveParams, SetTagsForPathParams, SettingKeyParams, SettingKeysParams,
+    SettingValueParams, ShortcutParams, SmartFolderIdParams, SmartFolderParams, TagCreateParams,
+    TagForPathParams, TagIdParams, TagUpdateParams,
 };
 use super::{
     async_ops, ArchiveOperation, BlockingJob, BlockingLane, Dispatch, SessionState, APP_VERSION,
@@ -476,6 +476,18 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         // Answered here, from the service's own counts: it must not wait on
         // a media process that is starting, busy or hung.
         METHOD_GET_MEDIA_STATUS => reply_ok(request, crate::media_provider::video_status().reply()),
+        // Not on the transfer lane: the check of a task that is about to
+        // start must not wait for the tasks that run.
+        METHOD_PREFLIGHT_TRANSFER => match parse_params::<PreflightTransferParams>(request) {
+            Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                Ok::<_, String>(crate::preflight::check(
+                    &params.sources,
+                    &params.destination,
+                    &params.operation,
+                ))
+            }),
+            Err(response) => Dispatch::Reply(response),
+        },
         // It reads folders on drives that may be slow or asleep, so it runs
         // beside the transfers and the session keeps reading.
         METHOD_RECOVER_INTERRUPTED_TRANSFERS => {

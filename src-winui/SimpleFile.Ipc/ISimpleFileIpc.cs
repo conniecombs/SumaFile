@@ -113,6 +113,12 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default);
 
     /// <summary>
+    /// Asks what is in the way of a transfer before it starts: too little room, files the destination's file
+    /// system cannot hold, a destination that takes no file. <paramref name="operation"/> is "copy" or "move".
+    /// </summary>
+    Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default);
+
+    /// <summary>
     /// Cleans up what transfers that were cut short left in their destination folders, and answers what was
     /// done. The service does the work once in its life; every later request answers that nothing was done.
     /// </summary>

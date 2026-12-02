@@ -366,6 +366,12 @@ public sealed partial class MainWindow
 
         try
         {
+            // What cannot work is said before the first question and the first byte.
+            if (!await ConfirmPreflightAsync(fileOps, sources, destination, move, cancellationToken))
+            {
+                return TransferOperationStatus.Cancelled;
+            }
+
             var action = await ChooseConflictActionAsync(
                 sources,
                 destination,
@@ -574,6 +580,21 @@ public sealed partial class MainWindow
                     {
                         return TransferOperationStatus.Cancelled;
                     }
+
+                    // A pass the service stopped (a full destination) left selections it never started.
+                    // Retry goes on with them. Letting the failed file go ends the task here: going on
+                    // would only meet the same answer.
+                    var pending = exception.Outcome.Pending;
+                    if (pending.Length > 0 && items.Length == 0)
+                    {
+                        PushUndoIfAny();
+                        var (reason, _) = TransferFailureText.Describe(failures[0].Kind, failures[0].Error, failures[0].Source);
+                        ShowMessage(
+                            move ? "Move stopped" : "Copy stopped",
+                            TransferRetryPlan.StoppedMessage(reason, pending.Length, move),
+                            InfoBarSeverity.Warning);
+                        return TransferOperationStatus.Failed;
+                    }
                     var retrySources = items.Select(item => item.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     var skippedFailures = failures.Where(f => !retrySources.Contains(f.Source)).ToArray();
                     foreach (var failure in skippedFailures)
@@ -598,7 +619,8 @@ public sealed partial class MainWindow
                             TransferProgressAccumulator.MeasureSourceItem),
                         cancellationToken);
 
-                    retryItems = items;
+                    // Counted above by what the user chose; the pending selections join them only now.
+                    retryItems = TransferRetryPlan.WithPending(items, pending, destination, retryItems);
                     // The service marks replaced files ineligible. Other additions in this merge
                     // remain undoable, including files copied before the conflict was reported.
                     replacedOnRetry |= items.Any(item => item.Action == "replace");
@@ -918,6 +940,76 @@ public sealed partial class MainWindow
     }
 
     /// <summary>True = retry the failed files, false = skip them, null = cancel the operation.</summary>
+    /// <summary>
+    /// Asks the file service what is in the way of the transfer (too little room, files the destination's file
+    /// system cannot hold, a destination that takes no file) and, when something is, asks the user whether to go
+    /// on. Nothing found shows nothing. False ends the task before it started.
+    /// </summary>
+    private async Task<bool> ConfirmPreflightAsync(
+        FileOperationService fileOps,
+        string[] sources,
+        string destination,
+        bool move,
+        CancellationToken cancellationToken)
+    {
+        TransferPreflight result;
+        try
+        {
+            // Off the UI thread: the service walks the sources for up to two seconds.
+            result = await Task.Run(
+                () => fileOps.PreflightTransferAsync(sources, destination, move, cancellationToken),
+                cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // A file service that cannot be asked: the transfer starts, and the engine refuses what it must.
+            return true;
+        }
+
+        var lines = TransferPreflightText.Lines(result, destination, move);
+        return lines.Count == 0 || await AskAboutPreflightAsync(lines, move, cancellationToken);
+    }
+
+    /// <summary>
+    /// The dialog for what the check before a transfer found: a line for each finding, Cancel as the default and
+    /// "Continue anyway". True when the user goes on.
+    /// </summary>
+    private async Task<bool> AskAboutPreflightAsync(IReadOnlyList<string> lines, bool move, CancellationToken cancellationToken)
+    {
+        await _transferPromptGate.WaitAsync(cancellationToken);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var rows = new StackPanel { Spacing = 8 };
+            foreach (var line in lines)
+            {
+                rows.Children.Add(new TextBlock { Text = line, TextWrapping = TextWrapping.Wrap });
+            }
+
+            var dialog = new ContentDialog
+            {
+                Title = TransferPreflightText.Title(move),
+                Content = rows,
+                PrimaryButtonText = "Continue anyway",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot,
+            };
+            using var cancelDialog = cancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
+            var answer = await DialogHost.ShowAsync(dialog);
+            cancellationToken.ThrowIfCancellationRequested();
+            return answer == ContentDialogResult.Primary;
+        }
+        finally
+        {
+            _transferPromptGate.Release();
+        }
+    }
+
     private async Task<bool?> PromptRetryFailedTransfersAsync(
         IReadOnlyList<TransferFailure> errors,
         bool move,

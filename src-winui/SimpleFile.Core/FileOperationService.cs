@@ -839,6 +839,15 @@ public sealed class FileOperationService : ISettingsBackend
     }
 
     /// <summary>
+    /// Asks the file service what is in the way of a transfer before it starts. Nothing is when the answer has
+    /// no findings.
+    /// </summary>
+    public Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, bool move, CancellationToken ct = default)
+    {
+        return _ipc.PreflightTransferAsync(sources, destination, move ? "move" : "copy", ct);
+    }
+
+    /// <summary>
     /// Asks the file service to clean up what transfers that were cut short left, and answers what it did.
     /// Nothing was done when every count is zero.
     /// </summary>

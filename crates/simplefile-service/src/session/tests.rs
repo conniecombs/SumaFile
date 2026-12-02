@@ -1191,6 +1191,50 @@ async fn get_media_status_answers_the_counts() {
     );
 }
 
+/// Before a transfer starts the app asks what is in its way, and gets the
+/// sources counted and the destination's volume described.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preflight_transfer_counts_the_sources_and_describes_the_destination() {
+    let (mut client, _server) = serve_test_session().await;
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_preflight_ipc_{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    let source = root.join("album");
+    let destination = root.join("out");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&destination).unwrap();
+    std::fs::write(source.join("a.bin"), vec![0u8; 1234]).unwrap();
+
+    let reply = call_skipping_notifications(
+        &mut client,
+        "preflight_transfer",
+        2,
+        json!({
+            "sources": [source.to_string_lossy()],
+            "destination": destination.to_string_lossy(),
+            "operation": "copy",
+        }),
+    )
+    .await;
+
+    let result = &reply["result"];
+    assert_eq!(result["files"], 1, "{reply}");
+    assert_eq!(result["bytes"], 1234, "{reply}");
+    assert_eq!(result["neededBytes"], 1234, "{reply}");
+    assert_eq!(result["complete"], true, "{reply}");
+    assert!(
+        result["findings"].as_array().is_some_and(Vec::is_empty),
+        "{reply}"
+    );
+    assert!(result["fileSystem"].is_string(), "{reply}");
+    // A destination is required: without one the request is refused.
+    let refused =
+        call_skipping_notifications(&mut client, "preflight_transfer", 3, json!({})).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// After its first folder is shown the app asks whether an interrupted
 /// transfer left anything, and gets the counts of what was cleaned up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

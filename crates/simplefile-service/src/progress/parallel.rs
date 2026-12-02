@@ -185,6 +185,10 @@ pub(crate) struct CopyResult {
     pub failed: Vec<(usize, TaskFailure)>,
     /// A directory walk failed; nothing after it was scheduled.
     pub scan_error: Option<String>,
+    /// The destination is full: the pass handed out no file after the one
+    /// that met it, and this is that file's error. What was not started is
+    /// neither copied nor failed; the caller reports it as pending.
+    pub stopped: Option<String>,
     pub cancelled: bool,
     #[cfg(test)]
     pub retained_tasks_peak: usize,
@@ -203,6 +207,7 @@ impl CopyResult {
             skipped: Vec::new(),
             failed: Vec::new(),
             scan_error: None,
+            stopped: None,
             cancelled: false,
             #[cfg(test)]
             retained_tasks_peak: 0,
@@ -968,6 +973,8 @@ fn copy_files_streaming_with_sink(
     let need_scan_wake = Arc::new(AtomicBool::new(false));
     let operation_id = ctx.operation_id;
     let operation_type = ctx.operation_type;
+    // What the task's threads share ("task" is a file's task below).
+    let shared = ctx.task;
     // Created before the scope: worker threads borrow the receiver for the
     // whole scope, so it must outlive it.
     let (work_tx, work_rx) =
@@ -1185,6 +1192,7 @@ fn copy_files_streaming_with_sink(
                             write_latency: (policy.mode != super::tuning::Mode::Manual)
                                 .then_some(&*latency[lane]),
                             transferred,
+                            task: shared,
                         };
                         let context = CopyContext {
                             progress: &progress,
@@ -1336,6 +1344,12 @@ fn copy_files_streaming_with_sink(
                             if error.is_cancelled() {
                                 worker_cancel.store(true, Ordering::Relaxed);
                                 return;
+                            }
+                            // The next file would be told the same. This one
+                            // is reported; the pass hands out no other.
+                            if error.storage_full() && result.stopped.is_none() {
+                                result.stopped = Some(error.message.clone());
+                                worker_cancel.store(true, Ordering::Relaxed);
                             }
                             let attempts = file_hl_attempts.entry(index).or_insert(0);
                             *attempts += 1;
@@ -1822,6 +1836,7 @@ mod tests {
                 rate_limit: None,
                 write_latency: None,
                 transferred: None,
+                task: sumafile_transfer::task::detached(),
             };
             let mut session = Session::new(
                 "lazy-workers-test",
@@ -1919,6 +1934,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let mut session = Session::new(
             "finalizing-report-test",
@@ -2010,6 +2026,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let mut session = Session::new(
             "bounded-policy-test",
@@ -2122,6 +2139,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let policy = || Policy {
             mode: Mode::Manual,
@@ -2212,6 +2230,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let snapshots = Mutex::new(Vec::new());
         let emit = |update| snapshots.lock().unwrap().push(update);
@@ -2330,6 +2349,7 @@ mod tests {
                 rate_limit: None,
                 write_latency: None,
                 transferred: None,
+                task: sumafile_transfer::task::detached(),
             };
             let snapshots = Mutex::new(Vec::new());
             let emit = |update| snapshots.lock().unwrap().push(update);
@@ -2465,6 +2485,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let policy = || Policy {
             mode: Mode::Manual,
@@ -2569,6 +2590,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let active_policy = Policy {
             mode: Mode::Automatic,
@@ -2675,6 +2697,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let policy = || Policy::default();
         let mut session = Session::new(
@@ -2792,6 +2815,7 @@ mod tests {
                 rate_limit: None,
                 write_latency: None,
                 transferred: None,
+                task: sumafile_transfer::task::detached(),
             };
             let policy = || Policy {
                 mode: Mode::Manual,
@@ -2872,6 +2896,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let policy = || Policy {
             mode: Mode::Manual,
@@ -2945,6 +2970,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let ctx = CopyContext {
             progress: &progress,
@@ -3030,6 +3056,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let ctx = CopyContext {
             progress: &progress,
@@ -3161,6 +3188,7 @@ mod tests {
             rate_limit: None,
             write_latency: None,
             transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let policy = || Policy {
             mode: Mode::Manual,

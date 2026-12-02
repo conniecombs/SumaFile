@@ -63,7 +63,7 @@ Manual host: `npm run dev:winui` or `dist\winui\payload\SumaFile.exe`.
 
 ---
 
-## 2. IPC commands (87)
+## 2. IPC commands (88)
 
 Each command must appear here. Service registry is `crates/simplefile-service/src/dispatch/`. C# names are `SimpleFile.Ipc.Protocol` + `ISimpleFileIpc`.
 
@@ -102,6 +102,7 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `copy_with_progress` | Copy + progress | Paste / drop / pane copy | `FileOperationServiceTests` | Copy large folder; cancel | `PASS` |
 | `move_with_progress` | Move + progress | Cut-paste / drop | `FileOperationServiceTests` | Move across folders | `PASS` |
 | `cancel_operation` | Progress cancel | Progress panel | `FileOperationServiceTests` + transfer cancel guard | Cancel mid-copy | `PASS` |
+| `preflight_transfer` | What is in the way of a transfer before it starts: too little room, files the destination's file system cannot hold, a destination that takes no file (added after the migration) | `PreflightTransferAsync`, asked at the start of each transfer; a dialog only when something was found | `TransferPreflightIpcTests`, `TransferPreflightTextTests`, service tests in `preflight.rs` | Copy a file larger than 4 GB to a FAT32 stick: the dialog names it before anything is copied | `MANUAL` |
 | `recover_interrupted_transfers` | Cleans up what a transfer that was cut short left in its destination folders, once in the life of the service (added after the migration, with recovery at start) | `RecoverInterruptedTransfersAsync`, asked once after the first folder is shown; the message bar says what was done | `InterruptedTransfersIpcTests`, `InterruptedTransfersTextTests`, service tests in `interrupted_transfers.rs` and the session test; UI smoke scenario `interrupted-transfer` | End SumaFile's file service during a large copy; start SumaFile again | `PASS` |
 | `watch_directory` | Live refresh | After navigate | Client + MainWindow watch | Create file in Explorer; pane reloads | `MANUAL` |
 | `unwatch_directory` | Drop watch | Shutdown / navigate | Client | — | `PASS` |

@@ -186,6 +186,17 @@ pub(super) struct ResolvedCopyMoveParams {
     pub(super) conflict_action: String,
 }
 
+/// `preflight_transfer`: what is to be transferred where, and how.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PreflightTransferParams {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub destination: String,
+    /// "copy" or "move".
+    #[serde(default)]
+    pub operation: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProgressCopyMoveParams {
     #[serde(default)]

@@ -786,6 +786,69 @@ public sealed class InterruptedTransfers
     public int FailedCount { get; set; }
 }
 
+/// <summary>
+/// What <c>preflight_transfer</c> answers: the sources counted, the destination's volume described, and what
+/// is in the way of the transfer.
+/// </summary>
+public sealed class TransferPreflight
+{
+    /// <summary>Files found in the sources.</summary>
+    [JsonPropertyName("files")]
+    public ulong Files { get; set; }
+
+    /// <summary>Their bytes.</summary>
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
+
+    /// <summary>Whether the sources were walked to the end; when not, the figures are of what was seen.</summary>
+    [JsonPropertyName("complete")]
+    public bool Complete { get; set; }
+
+    /// <summary>The bytes the destination's volume has to take: none for what a move within one volume renames.</summary>
+    [JsonPropertyName("neededBytes")]
+    public ulong NeededBytes { get; set; }
+
+    /// <summary>The bytes free to the user there; null when the volume did not say.</summary>
+    [JsonPropertyName("freeBytes")]
+    public ulong? FreeBytes { get; set; }
+
+    /// <summary>The destination's file system ("NTFS", "FAT32"); empty when the volume did not say.</summary>
+    [JsonPropertyName("fileSystem")]
+    public string FileSystem { get; set; } = "";
+
+    /// <summary>The largest file that file system holds, when it has such a limit.</summary>
+    [JsonPropertyName("maxFileBytes")]
+    public ulong? MaxFileBytes { get; set; }
+
+    /// <summary>What is in the way; empty when nothing is.</summary>
+    [JsonPropertyName("findings")]
+    public TransferFinding[] Findings { get; set; } = [];
+}
+
+/// <summary>One thing in the way of a transfer.</summary>
+public sealed class TransferFinding
+{
+    /// <summary>"no_space", "too_large" or "not_writable".</summary>
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "";
+
+    /// <summary>The files concerned.</summary>
+    [JsonPropertyName("count")]
+    public ulong Count { get; set; }
+
+    /// <summary>Their bytes.</summary>
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
+
+    /// <summary>The first of them, as paths.</summary>
+    [JsonPropertyName("examples")]
+    public string[] Examples { get; set; } = [];
+
+    /// <summary>For "not_writable", the system's reason.</summary>
+    [JsonPropertyName("detail")]
+    public string Detail { get; set; } = "";
+}
+
 public sealed class Checksums
 {
     [JsonPropertyName("md5")]

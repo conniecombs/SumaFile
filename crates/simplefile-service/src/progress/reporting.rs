@@ -45,6 +45,9 @@ pub(crate) struct ProgressContext<'a> {
     /// The bytes written to destinations in the pass; see
     /// `ProgressUpdate::transferred`.
     pub(crate) transferred: Option<&'a AtomicU64>,
+    /// What every thread of the task shares: what its destination can
+    /// hold, and whether it is paused.
+    pub(crate) task: &'a sumafile_transfer::task::Task,
 }
 
 impl ProgressContext<'_> {

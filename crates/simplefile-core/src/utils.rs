@@ -456,6 +456,64 @@ pub fn is_local_fixed_volume(path: &Path) -> bool {
     }
 }
 
+/// What the volume a path lies on says about itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VolumeFacts {
+    /// The name of its file system, as Windows gives it: "NTFS", "FAT32",
+    /// "exFAT". `None` when the volume does not answer.
+    pub file_system: Option<String>,
+    /// The bytes the caller may still write there, which a quota can make
+    /// fewer than the volume has free. `None` when the volume does not
+    /// answer.
+    pub free_bytes: Option<u64>,
+}
+
+/// Asks the volume that holds `path`, which is a folder that exists or one
+/// that is to be created: the nearest folder above it that exists is asked.
+/// Elsewhere than on Windows nothing is known.
+pub fn volume_facts(path: &Path) -> VolumeFacts {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumePathNameW};
+
+        let Some(folder) = path.ancestors().find(|folder| folder.is_dir()) else {
+            return VolumeFacts::default();
+        };
+        let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: `wide` is nul-terminated and outlives the call; `free`
+        // is a valid place for the answer, and the other two are not asked.
+        let free_bytes = (unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } != 0)
+            .then_some(free);
+        // The root of the volume: a drive's, a share's, or the folder
+        // another volume is mounted in.
+        let mut root = vec![0u16; wide.len().max(260) + 2];
+        // SAFETY: as above; `root` is as long as the call is told.
+        let file_system =
+            (unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) }
+                != 0)
+                .then(|| windows_volume_file_system(&root))
+                .flatten();
+        VolumeFacts {
+            file_system,
+            free_bytes,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        VolumeFacts::default()
+    }
+}
+
 #[cfg(windows)]
 fn windows_volume_file_system(wide_root: &[u16]) -> Option<String> {
     use std::ptr::null_mut;

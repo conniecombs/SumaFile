@@ -406,6 +406,77 @@ pub fn hash_file_contents(file: &mut fs::File) -> Result<[u8; 32], String> {
     Ok(hasher.finish())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+static READ_BACK: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The files [`hash_file_from_disk`] was asked for since the process
+/// started, for a test to see that a copy was read back that way.
+#[cfg(any(test, feature = "test-support"))]
+pub fn read_back_log() -> Vec<PathBuf> {
+    READ_BACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// How a file was read for [`hash_file_from_disk`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadBack {
+    /// Past the Windows cache: the bytes the drive gave.
+    FromDisk,
+    /// Through the cache, which may answer from memory: no handle that
+    /// bypasses it could be opened or read here.
+    ThroughCache,
+}
+
+/// The hash of the file at `path` as its drive holds it.
+///
+/// Checksum mode reads a copy back to see that it arrived. A read through
+/// the Windows cache is answered from the pages the copy itself left in
+/// memory, whatever the drive took, so the file is read through a handle
+/// that bypasses the cache. Where the volume takes no such handle (some
+/// network and virtual drives, a drive with sectors larger than the buffer's
+/// alignment), it is read through the cache and `ThroughCache` says so.
+pub fn hash_file_from_disk(path: &Path) -> Result<([u8; 32], ReadBack), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    READ_BACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(path.to_path_buf());
+    if let Some(Ok(mut file)) = crate::direct_io::open_for_reading(path) {
+        let length = file.metadata().map(|meta| meta.len()).ok();
+        let mut buffer = crate::direct_io::AlignedBuffer::new(VERIFY_CHUNK);
+        let mut hasher = ContentHasher::new();
+        let mut hashed = 0u64;
+        let read_to_the_end = loop {
+            crate::ops::record(crate::ops::Op::Read, path);
+            match file.read(buffer.as_mut_slice()) {
+                Ok(0) => break true,
+                Ok(read) => {
+                    hasher.update(&buffer.as_slice()[..read]);
+                    hashed += read as u64;
+                    // A file ends where it ends: after its last, partial
+                    // sector the position is on no sector boundary, and a
+                    // further read there is refused instead of answered
+                    // with "the end".
+                    if read < buffer.len() {
+                        break true;
+                    }
+                }
+                // Refused part-way or at once: the cached read decides.
+                Err(_) => break false,
+            }
+        };
+        if read_to_the_end && length == Some(hashed) {
+            return Ok((hasher.finish(), ReadBack::FromDisk));
+        }
+    }
+    crate::ops::record(crate::ops::Op::Open, path);
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("Failed to open the file for hashing: {e}"))?;
+    Ok((hash_file_contents(&mut file)?, ReadBack::ThroughCache))
+}
+
 fn modified_timestamp(meta: &fs::Metadata) -> Option<i128> {
     meta.modified()
         .ok()
@@ -1674,6 +1745,49 @@ mod tests {
             std::env::temp_dir().join(format!("simplefile_service_staging_test_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Checksum mode reads the copy back to see what the drive holds. Read
+    /// through the Windows cache, the answer can be what was written to
+    /// memory, whatever the drive took: the read-back bypasses the cache.
+    /// Such a read takes whole sectors, and a file ends where it ends.
+    #[test]
+    fn a_file_is_hashed_as_the_drive_holds_it_whatever_its_length() {
+        let root = unique_temp_dir("from_disk");
+        for length in [
+            0usize,
+            1,
+            511,
+            512,
+            513,
+            4095,
+            4096,
+            4097,
+            super::VERIFY_CHUNK - 1,
+            super::VERIFY_CHUNK,
+            super::VERIFY_CHUNK + 1,
+            3 * super::VERIFY_CHUNK + 7,
+        ] {
+            let path = root.join(format!("file-{length}.bin"));
+            let bytes: Vec<u8> = (0..length).map(|index| (index * 31 % 251) as u8).collect();
+            fs::write(&path, &bytes).unwrap();
+            let mut cached = fs::File::open(&path).unwrap();
+            let expected = super::hash_file_contents(&mut cached).unwrap();
+
+            let (hash, how) = super::hash_file_from_disk(&path).unwrap();
+
+            assert_eq!(hash, expected, "{length} bytes");
+            // A temporary folder on Windows is on a local disk, which takes
+            // such a handle; elsewhere there is only the cached read.
+            let wanted = if cfg!(windows) {
+                super::ReadBack::FromDisk
+            } else {
+                super::ReadBack::ThroughCache
+            };
+            assert_eq!(how, wanted, "{length} bytes");
+        }
+        assert!(super::hash_file_from_disk(&root.join("missing.bin")).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

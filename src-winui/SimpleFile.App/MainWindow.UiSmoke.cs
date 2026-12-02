@@ -141,6 +141,10 @@ public sealed partial class MainWindow
             await CheckpointAsync("unpack-folders");
             await SmokeUnpackFoldersAsync(workspace, root, results);
 
+            // What is in the way of a transfer is said before it starts.
+            await CheckpointAsync("transfer-preflight");
+            await SmokeTransferPreflightAsync(workspace, root, results);
+
             await CheckpointAsync("typing-and-columns");
             await SmokeTypingAndColumnsAsync(results, root);
 

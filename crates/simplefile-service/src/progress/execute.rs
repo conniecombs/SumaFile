@@ -130,6 +130,26 @@ pub(crate) mod test_faults {
 
     static CORRUPT_ONCE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static FAIL: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static FILE_SIZE_LIMITS: Mutex<Vec<(PathBuf, String, u64)>> = Mutex::new(Vec::new());
+
+    /// A destination under `root` is on a file system of this name that
+    /// holds no file larger than `limit`: a FAT32 stick with a limit a test
+    /// can reach.
+    pub(crate) fn limit_file_size_under(root: &Path, file_system: &str, limit: u64) {
+        FILE_SIZE_LIMITS
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), file_system.to_string(), limit));
+    }
+
+    pub(crate) fn file_size_limit(destination: &Path) -> Option<(String, u64)> {
+        FILE_SIZE_LIMITS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(root, _, _)| destination.starts_with(root))
+            .map(|(_, file_system, limit)| (file_system.clone(), *limit))
+    }
 
     /// Every file whose partial file's name holds `name` fails once its
     /// bytes are written, for good: the failure is not retried. For a test
@@ -138,7 +158,41 @@ pub(crate) mod test_faults {
         FAIL.lock().unwrap().push(name.to_string());
     }
 
+    static FULL: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+    /// The destination under `root` has room for `files` more files: the
+    /// write of the next one is refused as a full drive refuses it.
+    pub(crate) fn fill_destination_under(root: &Path, files: usize) {
+        FULL.lock().unwrap().push((root.to_path_buf(), files));
+    }
+
+    /// Room was made on the destination under `root`.
+    pub(crate) fn make_room_under(root: &Path) {
+        FULL.lock().unwrap().retain(|(full, _)| full != root);
+    }
+
+    fn full_drive(written: &Path) -> Option<crate::transfer_reliability::Failure> {
+        let mut full = FULL.lock().unwrap();
+        let (_, room) = full
+            .iter_mut()
+            .find(|(root, _)| written.starts_with(root))?;
+        if *room > 0 {
+            *room -= 1;
+            return None;
+        }
+        // The error of a full drive, as the system words it.
+        let code = if cfg!(windows) { 112 } else { 28 };
+        Some(crate::transfer_reliability::Failure::io(
+            "Write destination",
+            written,
+            std::io::Error::from_raw_os_error(code),
+        ))
+    }
+
     pub(super) fn injected_failure(written: &Path) -> Option<crate::transfer_reliability::Failure> {
+        if let Some(full) = full_drive(written) {
+            return Some(full);
+        }
         let name = written.file_name()?.to_string_lossy().into_owned();
         FAIL.lock()
             .unwrap()
@@ -476,14 +530,21 @@ pub(crate) fn copy_file_attempt_versioned(
     // by then could not be opened for writing by the attempt that follows a
     // mismatch.
     if verify_checksum {
-        let mut verify_dst = open_source_sequential(dst)
-            .map_err(|e| Failure::io("Open destination for checksum", dst, e))?;
-        let dst_hash = hash_file_contents(&mut verify_dst).map_err(|e| {
-            Failure::new(
-                format!("Verify destination checksum [{}]: {e}", dst.display()),
-                true,
-            )
-        })?;
+        // Read back past the Windows cache, which would answer from the
+        // pages this copy left in memory whatever the drive took.
+        let (dst_hash, read_back) =
+            crate::transfer_staging::hash_file_from_disk(dst).map_err(|e| {
+                Failure::new(
+                    format!("Verify destination checksum [{}]: {e}", dst.display()),
+                    true,
+                )
+            })?;
+        if cfg!(windows) && read_back == crate::transfer_staging::ReadBack::ThroughCache {
+            log::warn!(
+                "Verified through the Windows cache, which this drive does not let a read bypass [{}]",
+                dst.display()
+            );
+        }
         if Some(dst_hash) != content_hash {
             return Err(Failure::new(
                 format!(
@@ -1334,6 +1395,18 @@ pub(crate) fn copy_file_with_progress_versioned(
     let mut retry = Retry::from_policy(&ctx.policy);
     let (source_file, source_metadata) = open_source(src, ctx, &mut retry)?;
     let file_len = source_metadata.len();
+    // Refused before its first byte: the drive would take every byte up to
+    // its limit and only then say no.
+    if let Some((file_system, limit)) = ctx.progress.task.too_large(file_len) {
+        return Err(Failure::with_kind(
+            format!(
+                "The file is too large for the destination: {file_len} bytes, and a {file_system} drive \
+                 holds no file larger than {limit} bytes [{}]",
+                src.display()
+            ),
+            crate::transfer_reliability::FailureKind::Permanent,
+        ));
+    }
     let source_modified = source_metadata.modified().ok();
     let known = ctx.progress.total_bytes.load(Ordering::Relaxed);
     let needed = (*completed_bytes).saturating_add(file_len);
