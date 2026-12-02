@@ -259,6 +259,123 @@ fn a_file_written_under_its_own_name_goes_past_the_cache_too() {
     assert!(seam::written_log().contains(&album.copy_of("large.bin")));
 }
 
+/// A drive may take whole buffers past the cache and refuse the last,
+/// shorter write (its sectors are larger than the buffers are counted in).
+/// The bytes written so far are then in doubt, and the file is written again
+/// from its first byte the ordinary way: tried past the cache again, every
+/// try would end the same.
+#[test]
+fn a_write_refused_part_way_is_followed_by_the_ordinary_copy() {
+    let album = Album::new("refused_part_way");
+    seam::refuse_writes_after(&album.destination, 2);
+    album.file("large.bin", 300_001);
+
+    album.transfer(
+        "copy",
+        Policy {
+            check_mode: CheckMode::Checksum,
+            retry_sleep_ms: 10,
+            ..bypassing()
+        },
+    );
+
+    assert_eq!(
+        fs::read(album.copy_of("large.bin")).unwrap(),
+        fs::read(album.source.join("large.bin")).unwrap()
+    );
+}
+
+/// A share may give less than was asked for although the file has not
+/// ended. When such a read ends between two sectors, no further read past
+/// the cache is possible; the try ends, and the next one goes on from what
+/// was written, the ordinary way. The file is not taken for one that got
+/// shorter, and arrives whole.
+#[test]
+fn a_read_that_ends_between_two_sectors_is_tried_again() {
+    let album = Album::new("short_read");
+    seam::cut_a_read_short_under(&album.source, 2, 5_000);
+    album.file("large.bin", 300_001);
+
+    album.transfer(
+        "copy",
+        Policy {
+            check_mode: CheckMode::Checksum,
+            ..bypassing()
+        },
+    );
+
+    assert!(album.went_past_the_cache("large.bin"));
+    assert_eq!(
+        fs::read(album.copy_of("large.bin")).unwrap(),
+        fs::read(album.source.join("large.bin")).unwrap()
+    );
+}
+
+/// The file is read past the cache through a second handle, opened by its
+/// path a moment after the first. A program that replaces the file in that
+/// moment (an editor saving) must not get its bytes into the copy under the
+/// length and times of the file that was there: the copy is of the file
+/// that was opened first, whole.
+#[cfg(unix)]
+#[test]
+fn a_source_replaced_before_it_is_read_past_the_cache_is_not_mixed_in() {
+    let album = Album::new("replaced_source");
+    album.file("large.bin", 300_001);
+    let before = fs::read(album.source.join("large.bin")).unwrap();
+    let other = album.root.join("other.bin");
+    fs::write(&other, vec![0xEEu8; 400_000]).unwrap();
+    test_faults::before_reading_past_the_cache(&album.source, move |source| {
+        fs::rename(&other, source).unwrap();
+    });
+
+    album.transfer("copy", bypassing());
+
+    let copied = fs::read(album.copy_of("large.bin")).unwrap();
+    assert_eq!(copied.len(), before.len());
+    assert!(copied == before, "bytes of the other file are in the copy");
+}
+
+/// Cancel reaches a copy past the cache in the middle of a file: the task
+/// ends as cancelled, and neither the file nor a partial file is left.
+#[test]
+fn a_copy_past_the_cache_can_be_cancelled_in_the_middle_of_a_file() {
+    use super::{transfer_with_policy_blocking, Request};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let album = Album::new("cancelled");
+    album.file("large.bin", 1_000_000);
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let cancel = cancel.clone();
+        seam::after_writes_under(&album.destination, 3, move || {
+            cancel.store(true, Ordering::Relaxed);
+        });
+    }
+    let policy = bypassing();
+
+    let error = transfer_with_policy_blocking(
+        "copy",
+        Request::Selection {
+            sources: vec![album.source.to_string_lossy().into_owned()],
+            conflict_action: "error".into(),
+        },
+        album.destination.to_string_lossy().into_owned(),
+        super::generate_transfer_operation_id(),
+        cancel,
+        &|_| {},
+        &|_| {},
+        &move || policy.clone(),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.outcome.status, "cancelled");
+    let left: Vec<_> = fs::read_dir(album.destination.join("album"))
+        .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}
+
 /// A read past the cache gives what the file has left, and over a network
 /// it may give less than was asked without the file having ended. Whole
 /// sectors are taken and the copy goes on; a read that ends between two
@@ -281,5 +398,9 @@ fn a_short_read_of_whole_sectors_goes_on_and_any_other_ends_the_copy() {
     );
     assert_eq!(piece_of(8_192, 5_000), Some(5_000), "a file that grew");
     assert_eq!(piece_of(0, 300_001), None);
-    assert_eq!(piece_of(5_000, 300_001), None, "it ended early");
+    assert_eq!(
+        piece_of(5_000, 300_001),
+        None,
+        "it ended between two sectors"
+    );
 }

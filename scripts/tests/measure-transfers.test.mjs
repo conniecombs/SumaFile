@@ -69,6 +69,11 @@ test('SumaFile without the Windows cache is a row beside robocopy /J', () => {
   assert.match(text, /\$tool \+= ', no Windows cache'/u);
   assert.match(text, /Case = \$case; Tool = \$tool/u);
   assert.match(text, /Bypass the Windows cache for large files/u, 'the report says which setting the rows are');
+  // The source of the large file was just written and is in memory for the ordinary copy only: the report says
+  // which rows can be compared.
+  assert.match(text, /compare "SumaFile, no Windows cache" with "robocopy \/J"/u);
+  // The benchmark is built like a test; it asks for the drives as they are, as the app sees them.
+  assert.match(benchmark, /schedule_by_the_drives_of_this_machine\(\);/u);
 });
 
 test('it says what the drives are, checks the space first, and takes away what it made', () => {

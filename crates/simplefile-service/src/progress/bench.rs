@@ -405,6 +405,9 @@ fn transfer_benchmark() {
     if std::env::var_os("SIMPLEFILE_APP_DATA_DIR").is_none() {
         std::env::set_var("SIMPLEFILE_APP_DATA_DIR", root.join("app-data"));
     }
+    // What the app does on these drives: one task at a time on a hard disk,
+    // not what a test's "unknown" drive gets.
+    super::adaptive::schedule_by_the_drives_of_this_machine();
     let runs = env_usize("SUMAFILE_BENCH_RUNS", 3).max(1);
     let chosen: Option<Vec<String>> = std::env::var("SUMAFILE_BENCH_CASES").ok().map(|list| {
         list.split(',')

@@ -78,8 +78,9 @@ impl Drop for AlignedBuffer {
 pub struct DirectFile {
     file: File,
     position: u64,
+    /// What a test says of the drive the file is on.
     #[cfg(any(test, feature = "test-support"))]
-    refuses_writes: bool,
+    faults: seam::Faults,
 }
 
 impl DirectFile {
@@ -88,7 +89,7 @@ impl DirectFile {
             file,
             position: 0,
             #[cfg(any(test, feature = "test-support"))]
-            refuses_writes: seam::refuses_writes(_path),
+            faults: seam::faults_of(_path),
         }
     }
 
@@ -114,6 +115,8 @@ impl DirectFile {
 impl Read for DirectFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.whole_sectors(buffer)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let buffer = self.faults.cut_short(buffer);
         let read = self.file.read(buffer)?;
         self.position += read as u64;
         Ok(read)
@@ -124,7 +127,7 @@ impl Write for DirectFile {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.whole_sectors(buffer)?;
         #[cfg(any(test, feature = "test-support"))]
-        if self.refuses_writes {
+        if self.faults.refuses_this_write() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "this drive's sectors are larger (a test says so)",
@@ -132,6 +135,8 @@ impl Write for DirectFile {
         }
         let written = self.file.write(buffer)?;
         self.position += written as u64;
+        #[cfg(any(test, feature = "test-support"))]
+        self.faults.wrote();
         Ok(written)
     }
 
@@ -206,17 +211,20 @@ fn open_file(_path: &Path, _writing: bool) -> Option<io::Result<File>> {
 #[cfg(any(test, feature = "test-support"))]
 pub mod seam {
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError};
 
     static ALLOWED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-    static NO_WRITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static NO_WRITES: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+    static SHORT_READS: Mutex<Vec<(PathBuf, u64, usize)>> = Mutex::new(Vec::new());
+    type Then = Arc<dyn Fn() + Send + Sync>;
+    static AFTER_WRITES: Mutex<Vec<(PathBuf, u64, Then)>> = Mutex::new(Vec::new());
     static WRITTEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-    fn add(list: &Mutex<Vec<PathBuf>>, path: &Path) {
+    fn add<T>(list: &Mutex<Vec<T>>, entry: T) {
         list.lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(path.to_path_buf());
+            .push(entry);
     }
 
     fn under(list: &Mutex<Vec<PathBuf>>, path: &Path) -> bool {
@@ -230,20 +238,40 @@ pub mod seam {
     /// handle, as ordinary files held to the rules of one. On Windows they
     /// open past the cache anyway, and this changes nothing.
     pub fn allow_under(root: &Path) {
-        add(&ALLOWED, root);
+        add(&ALLOWED, root.to_path_buf());
     }
 
     /// No file under `root` opens past the cache, as on a drive that gives
     /// no such handle.
     pub fn refuse_under(root: &Path) {
-        add(&REFUSED, root);
+        add(&REFUSED, root.to_path_buf());
     }
 
     /// A file under `root` opens for writing past the cache and then takes
     /// no write, as on a drive whose sectors are larger than
     /// [`super::ALIGNMENT`].
     pub fn refuse_writes_under(root: &Path) {
-        add(&NO_WRITES, root);
+        refuse_writes_after(root, 0);
+    }
+
+    /// A file under `root` takes `writes` writes past the cache and refuses
+    /// every one after: a drive that takes whole buffers and not the last,
+    /// shorter one.
+    pub fn refuse_writes_after(root: &Path, writes: u64) {
+        add(&NO_WRITES, (root.to_path_buf(), writes));
+    }
+
+    /// Of a file under `root` that is read past the cache, the read after
+    /// the first `reads` gives `bytes` bytes and no more, as a share may:
+    /// less than was asked, and the file has not ended.
+    pub fn cut_a_read_short_under(root: &Path, reads: u64, bytes: usize) {
+        add(&SHORT_READS, (root.to_path_buf(), reads, bytes));
+    }
+
+    /// `then` is run when a file under `root` has taken `writes` writes
+    /// past the cache: for what happens in the middle of a copy.
+    pub fn after_writes_under(root: &Path, writes: u64, then: impl Fn() + Send + Sync + 'static) {
+        add(&AFTER_WRITES, (root.to_path_buf(), writes, Arc::new(then)));
     }
 
     /// The files opened for writing past the cache since the process
@@ -265,12 +293,69 @@ pub mod seam {
         under(&REFUSED, path)
     }
 
-    pub(super) fn refuses_writes(path: &Path) -> bool {
-        under(&NO_WRITES, path)
+    pub(super) fn wrote(path: &Path) {
+        add(&WRITTEN, path.to_path_buf());
     }
 
-    pub(super) fn wrote(path: &Path) {
-        add(&WRITTEN, path);
+    /// What was said of the drive a file is on, as the file meets it.
+    #[derive(Default)]
+    pub(super) struct Faults {
+        writes_taken: Option<u64>,
+        short_read: Option<(u64, usize)>,
+        after_writes: Option<(u64, Then)>,
+        reads: u64,
+        writes: u64,
+    }
+
+    pub(super) fn faults_of(path: &Path) -> Faults {
+        fn of<T: Clone>(list: &Mutex<Vec<(PathBuf, u64, T)>>, path: &Path) -> Option<(u64, T)> {
+            list.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .rev()
+                .find(|(root, ..)| path.starts_with(root))
+                .map(|(_, count, what)| (*count, what.clone()))
+        }
+        Faults {
+            writes_taken: NO_WRITES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .rev()
+                .find(|(root, _)| path.starts_with(root))
+                .map(|(_, writes)| *writes),
+            short_read: of(&SHORT_READS, path),
+            after_writes: of(&AFTER_WRITES, path),
+            ..Faults::default()
+        }
+    }
+
+    impl Faults {
+        pub(super) fn refuses_this_write(&self) -> bool {
+            self.writes_taken.is_some_and(|taken| self.writes >= taken)
+        }
+
+        pub(super) fn wrote(&mut self) {
+            self.writes += 1;
+            if let Some((_, then)) = self
+                .after_writes
+                .as_ref()
+                .filter(|(writes, _)| *writes == self.writes)
+            {
+                then();
+            }
+        }
+
+        /// The part of `buffer` this read may fill.
+        pub(super) fn cut_short<'a>(&mut self, buffer: &'a mut [u8]) -> &'a mut [u8] {
+            self.reads += 1;
+            match self.short_read {
+                Some((reads, bytes)) if self.reads == reads + 1 && bytes < buffer.len() => {
+                    &mut buffer[..bytes]
+                }
+                _ => buffer,
+            }
+        }
     }
 }
 

@@ -142,6 +142,35 @@ pub(crate) mod test_faults {
             .push((root.to_path_buf(), file_system.to_string(), limit));
     }
 
+    type BeforeReading = Box<dyn Fn(&Path) + Send>;
+    static BEFORE_READING: Mutex<Vec<(PathBuf, BeforeReading)>> = Mutex::new(Vec::new());
+
+    /// What another program does to a source under `root` in the moment
+    /// before it is opened to be read past the cache, after it was opened
+    /// the ordinary way: `then` is run once, with the source's path.
+    // Its test replaces an open file by a rename, which Windows refuses.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn before_reading_past_the_cache(
+        root: &Path,
+        then: impl Fn(&Path) + Send + 'static,
+    ) {
+        BEFORE_READING
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), Box::new(then)));
+    }
+
+    pub(super) fn about_to_read_past_the_cache(source: &Path) {
+        let planted = {
+            let mut hooks = BEFORE_READING.lock().unwrap();
+            let found = hooks.iter().position(|(root, _)| source.starts_with(root));
+            found.map(|index| hooks.remove(index))
+        };
+        if let Some((_, then)) = planted {
+            then(source);
+        }
+    }
+
     static LARGE_FROM: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
 
     /// A file copied to a destination under `root` is large enough to go
@@ -590,21 +619,28 @@ pub(crate) fn copy_file_attempt_versioned(
     // "Bypass the Windows cache for large files": a large file that is
     // copied from its first byte. A drive that refuses is copied to the
     // ordinary way, below.
-    let past_the_cache =
-        if ctx.policy.direct_io && resume_from == 0 && file_len >= past_the_cache_from(dst) {
-            copy_file_past_the_cache(
-                &mut dst_file,
-                src,
-                dst,
-                ctx,
-                completed_bytes,
-                file_len,
-                buffer_size,
-                need_hash.then_some(&mut stream_hasher),
-            )?
-        } else {
-            None
-        };
+    // Not after a try that left the file's bytes in doubt (`Discard`): a
+    // write the drive refused past the cache would be refused again, and
+    // the ordinary copy is what is left to try.
+    let past_the_cache = if ctx.policy.direct_io
+        && resume_from == 0
+        && partial != Partial::Discard
+        && file_len >= past_the_cache_from(dst)
+    {
+        copy_file_past_the_cache(
+            &mut dst_file,
+            &source_initial,
+            src,
+            dst,
+            ctx,
+            completed_bytes,
+            file_len,
+            buffer_size,
+            need_hash.then_some(&mut stream_hasher),
+        )?
+    } else {
+        None
+    };
     let copied = if let Some(copied) = past_the_cache {
         copied
     } else if multistream_eligible {
@@ -994,6 +1030,29 @@ enum Piece {
     Refused,
 }
 
+/// Whether the file behind a second handle is the one behind the first, by
+/// what the two say of themselves: where the system tells files apart by a
+/// number, that number; and the length and the times.
+fn is_the_file_that_was_opened(checked: &fs::Metadata, again: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (checked.dev(), checked.ino()) != (again.dev(), again.ino()) {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (checked.creation_time(), checked.last_write_time())
+            != (again.creation_time(), again.last_write_time())
+        {
+            return false;
+        }
+    }
+    checked.len() == again.len() && checked.modified().ok() == again.modified().ok()
+}
+
 /// The bytes of a read past the cache that count, with `remaining` bytes of
 /// the file still to copy. `None`: the source ended before its length.
 ///
@@ -1029,6 +1088,7 @@ pub(super) fn piece_of(read: usize, remaining: u64) -> Option<usize> {
 #[allow(clippy::too_many_arguments)]
 fn copy_file_past_the_cache(
     dst_file: &mut fs::File,
+    source_checked: &fs::Metadata,
     src: &Path,
     dst: &Path,
     ctx: &CopyContext<'_>,
@@ -1039,9 +1099,22 @@ fn copy_file_past_the_cache(
 ) -> Result<Option<u64>, Failure> {
     use sumafile_transfer::direct_io::{self, AlignedBuffer, ALIGNMENT};
 
+    #[cfg(test)]
+    test_faults::about_to_read_past_the_cache(src);
     let Some(Ok(mut reader)) = direct_io::open_for_reading(src) else {
         return Ok(None);
     };
+    // This handle is opened by the path, a moment after the one whose
+    // length and times the copy goes by. A program that replaced the file
+    // in that moment (an editor saving) must not get its bytes into a copy
+    // that is checked against the file that was there: the ordinary copy
+    // reads through the handle that was checked.
+    if !reader
+        .metadata()
+        .is_ok_and(|again| is_the_file_that_was_opened(source_checked, &again))
+    {
+        return Ok(None);
+    }
     let Some(Ok(mut writer)) = direct_io::open_for_writing(dst) else {
         return Ok(None);
     };
@@ -1082,9 +1155,25 @@ fn copy_file_past_the_cache(
                 // A whole buffer is asked for, which is whole sectors, and
                 // the file gives what it has left.
                 match reader.read(buf.as_mut_slice()) {
-                    Ok(read) => {
-                        let Some(read) = piece_of(read, remaining) else {
-                            let _ = full_tx.send(Piece::Failed(shorter()));
+                    Ok(got) => {
+                        let Some(read) = piece_of(got, remaining) else {
+                            // Nothing came: the file ended early. Something
+                            // came and ended between two sectors: a share
+                            // gave less than was asked, and no further read
+                            // past the cache is possible. The next try goes
+                            // on from what was written, the ordinary way.
+                            let failure = if got == 0 {
+                                shorter()
+                            } else {
+                                Failure::new(
+                                    format!(
+                                        "Read source [{}]: a read past the Windows cache ended between two sectors",
+                                        src.display()
+                                    ),
+                                    true,
+                                )
+                            };
+                            let _ = full_tx.send(Piece::Failed(failure));
                             break;
                         };
                         if let Some(hasher) = reading_hash.as_deref_mut() {
@@ -1132,9 +1221,20 @@ fn copy_file_past_the_cache(
                             }
                             refused = true;
                         } else {
-                            write_result =
-                                Err(Failure::io("Write temporary destination", dst, error)
-                                    .restart_file());
+                            // "Invalid parameter" after writes that were
+                            // taken is a drive that takes whole buffers and
+                            // refuses a shorter one: its sectors are larger
+                            // than the buffers are counted in. No fault of
+                            // the file's, so it is tried again, and a try
+                            // after bytes in doubt goes the ordinary way.
+                            let refused_later = error.kind() == std::io::ErrorKind::InvalidInput;
+                            let failure = Failure::io("Write temporary destination", dst, error);
+                            write_result = Err(if refused_later {
+                                Failure::with_kind(failure.message, FailureKind::Retryable)
+                            } else {
+                                failure
+                            }
+                            .restart_file());
                         }
                         break;
                     }

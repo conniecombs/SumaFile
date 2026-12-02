@@ -36,6 +36,28 @@ pub(crate) struct Session<'a> {
     paused_at: Option<Instant>,
 }
 
+/// Set by the benchmark, which is built like a test and measures what the
+/// app does on the drives it runs on.
+static MEASURING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on sessions schedule by the drives of this machine, also in a
+/// test build: the benchmark calls this before it copies.
+#[cfg(test)]
+pub(super) fn schedule_by_the_drives_of_this_machine() {
+    MEASURING.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The kind of drive a session schedules for. Tests exercise scheduling, not
+/// the disks of the machine they run on: in a test build the drives count as
+/// unknown, unless the benchmark asked for them as they are.
+fn scheduled_kind(test_build: bool, measuring: bool, measured: DriveKind) -> DriveKind {
+    if test_build && !measuring {
+        DriveKind::Unknown
+    } else {
+        measured
+    }
+}
+
 /// Drive root (`c:\`) or UNC share that a path's volume facts are cached by.
 fn volume_root(path: &str) -> String {
     let root = normalized_volume_path(path);
@@ -86,12 +108,11 @@ impl<'a> Session<'a> {
             ],
             routes: [String::new(), String::new()],
             buffers: [4 << 20; 2],
-            // Tests exercise scheduling, not the disks of the machine they run on.
-            route_kind: if cfg!(test) {
-                DriveKind::Unknown
-            } else {
-                route_kind
-            },
+            route_kind: scheduled_kind(
+                cfg!(test),
+                MEASURING.load(std::sync::atomic::Ordering::Relaxed),
+                route_kind,
+            ),
             emit,
             policy,
             operation_id,
@@ -635,6 +656,20 @@ mod tests {
         let mapped_deep = [drive(r"Y:\", "Network", "deep", Some(r"\\NAS\Media\Deep\"))];
         let both = [r"Y:\a".to_string(), r"\\nas\media\b".to_string()];
         assert_eq!(transfer_drives_among(&both, &mapped_deep).len(), 1);
+    }
+
+    /// The engine's tests schedule files, and must not depend on the disks
+    /// of the machine they run on: a session there takes its drives for
+    /// "unknown". The benchmark is built like a test and measures what the
+    /// app does on those very disks: it asks for the drives as they are.
+    #[test]
+    fn only_the_benchmark_schedules_by_the_drives_of_the_machine_in_a_test_build() {
+        use DriveKind::{Rotational, Unknown};
+        assert_eq!(scheduled_kind(true, false, Rotational), Unknown);
+        assert_eq!(scheduled_kind(true, true, Rotational), Rotational);
+        // The app is no test build, whatever was asked.
+        assert_eq!(scheduled_kind(false, false, Rotational), Rotational);
+        assert_eq!(scheduled_kind(false, true, Rotational), Rotational);
     }
 
     /// The drive list the queue is answered from leaves out where a network

@@ -486,16 +486,26 @@ lets a write return before the drive has taken it. `robocopy /J` is the same
 trade. Measure before you leave it on: the benchmark's
 `one-large-file-no-cache` case and the "no Windows cache" rows of
 `scripts/measure-transfers.ps1` are for this (see
-[Measuring a transfer](#measuring-a-transfer)).
+[Measuring a transfer](#measuring-a-transfer)). The benchmark has just
+written the file it copies, so the ordinary copy reads it from memory and
+the copy past the cache reads it from the drive: compare the "no Windows
+cache" row with `robocopy /J`, which reads the same way.
 
 * Such handles take whole sectors only. The file is written in whole
   sectors through the one handle, and what is left of its last sector
   through the ordinary one, so the file is at no time longer than what was
   copied of it.
 * A drive that gives no such handle, or refuses the first read or write
-  through it (some network and virtual drives, a drive with sectors larger
-  than 4,096 bytes), gets the ordinary copy. Nothing is reported: the file
-  arrives either way.
+  through it (some network and virtual drives), gets the ordinary copy.
+  Nothing is reported: the file arrives either way. A drive that takes
+  writes and then refuses one (its sectors are larger than 4,096 bytes) has
+  the file written again from its first byte, the ordinary way. A read that
+  a share cuts short between two sectors ends the try, and the next try goes
+  on from what was written, the ordinary way.
+* The file is read through a second handle, opened a moment after the one
+  whose length and times the copy is checked against. If the file was
+  replaced in that moment (an editor saving), it is copied the ordinary way,
+  through the first handle.
 * With this on, a large file is not copied in several streams, whatever
   "Streams per large file" says: it goes past the cache in one.
 * Checksum mode, the flush before a file gets its name, pre-allocation,

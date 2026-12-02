@@ -316,8 +316,10 @@ $text += '  Copy-Item do not do that, so compare them with "SumaFile, flush off"
 $text += '* The files had just been written, so reading them came mostly from memory: the numbers say more about writing'
 $text += '  to the destination than about reading the source.'
 $text += '* "no Windows cache" is SumaFile with "Bypass the Windows cache for large files" on, and robocopy with /J. The'
-$text += '  setting is off by default. Where its rows are the faster ones for the large file, it helps between these two'
-$text += '  drives.'
+$text += '  setting is off by default. Such a copy reads the large file from the drive, while the rows above it read it'
+$text += '  from memory, where it still was. So compare "SumaFile, no Windows cache" with "robocopy /J", which reads the'
+$text += '  same way, and the two ordinary rows with each other. A file that was not just written is read from the drive'
+$text += '  either way, and the ordinary copy is then slower than its row here.'
 $text += '* The cases with only SumaFile rows (a folder for every file, skipping, a move that merges) have no robocopy or'
 $text += '  Copy-Item counterpart here.'
 if ($benchmarkOutput.Count -gt 0) {
