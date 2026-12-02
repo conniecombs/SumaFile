@@ -54,6 +54,13 @@ pub fn list_drive(path: &str) -> Result<Vec<DriveInfo>, String> {
     }
 }
 
+/// Where a network letter leads: `\\server\share` for `Z:\`. The light drive
+/// list leaves this out for every letter; a caller asks for the letters it
+/// needs.
+pub fn network_letter_leads_to(drive_path: &str) -> Option<String> {
+    mapped_network_remote_path(drive_path)
+}
+
 pub fn list_drives_with_mode(mode: DriveListMode) -> Result<Vec<DriveInfo>, String> {
     list_drives_blocking(mode)
 }

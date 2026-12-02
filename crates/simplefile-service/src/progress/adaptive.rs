@@ -271,8 +271,36 @@ pub struct TransferDrive {
 
 /// The drives of `paths`, each once, in the order they are first met.
 pub fn transfer_drives(paths: &[String]) -> Vec<TransferDrive> {
-    let drives = simplefile_core::drives::list_drives_light().unwrap_or_default();
+    let mut drives = simplefile_core::drives::list_drives_light().unwrap_or_default();
+    with_shares(
+        &mut drives,
+        paths,
+        &simplefile_core::drives::network_letter_leads_to,
+    );
     transfer_drives_among(paths, &drives)
+}
+
+/// Fills in where the network letters lead that `paths` are on. The light
+/// drive list leaves it out, and without it a mapped letter and the path of
+/// its share would be two drives to the queue.
+fn with_shares(
+    drives: &mut [simplefile_core::models::DriveInfo],
+    paths: &[String],
+    leads_to: &dyn Fn(&str) -> Option<String>,
+) {
+    let on: Vec<String> = paths
+        .iter()
+        .map(|path| normalized_volume_path(path))
+        .collect();
+    for drive in drives
+        .iter_mut()
+        .filter(|drive| drive.drive_type == "Network" && drive.remote_path.is_none())
+    {
+        let letter = drive.path.to_lowercase();
+        if on.iter().any(|path| path.starts_with(&letter)) {
+            drive.remote_path = leads_to(&drive.path);
+        }
+    }
 }
 
 fn transfer_drives_among(
@@ -280,7 +308,13 @@ fn transfer_drives_among(
     drives: &[simplefile_core::models::DriveInfo],
 ) -> Vec<TransferDrive> {
     let mut touched: Vec<TransferDrive> = Vec::new();
+    // A selection of thousands of files is on a handful of drives: a drive
+    // is asked about once, not once for each file on it.
+    let mut seen = std::collections::HashSet::new();
     for path in paths {
+        if !seen.insert(volume_root(path)) {
+            continue;
+        }
         let id = drive_id(&endpoint(path, drives));
         if id.is_empty() || touched.iter().any(|drive| drive.id == id) {
             continue;
@@ -601,6 +635,58 @@ mod tests {
         let mapped_deep = [drive(r"Y:\", "Network", "deep", Some(r"\\NAS\Media\Deep\"))];
         let both = [r"Y:\a".to_string(), r"\\nas\media\b".to_string()];
         assert_eq!(transfer_drives_among(&both, &mapped_deep).len(), 1);
+    }
+
+    /// The drive list the queue is answered from leaves out where a network
+    /// letter leads, because asking for every letter can wait for the
+    /// network. The letters a transfer touches are asked, and only those: a
+    /// mapped letter and the path of its share are then one drive.
+    #[test]
+    fn a_network_letter_a_transfer_touches_is_asked_where_it_leads() {
+        let mut drives = vec![
+            drive(r"C:\", "Fixed", "System", None),
+            drive(r"Y:\", "Network", "", None),
+            drive(r"Z:\", "Network", "", None),
+        ];
+        let paths = [
+            r"z:\Films\a.mkv".to_string(),
+            r"\\NAS\media\Series".to_string(),
+        ];
+        let asked = std::cell::RefCell::new(Vec::new());
+
+        with_shares(&mut drives, &paths, &|letter| {
+            asked.borrow_mut().push(letter.to_string());
+            (letter == r"Z:\").then(|| r"\\nas\media".to_string())
+        });
+
+        assert_eq!(
+            *asked.borrow(),
+            [r"Z:\"],
+            "a letter the transfer does not touch was asked"
+        );
+        assert_eq!(drives[2].remote_path.as_deref(), Some(r"\\nas\media"));
+        let touched = transfer_drives_among(&paths, &drives);
+        assert_eq!(touched.len(), 1, "{touched:?}");
+        assert_eq!(
+            (touched[0].name.as_str(), touched[0].kind),
+            (r"Z:\", "network")
+        );
+    }
+
+    /// A selection of thousands of files is on a handful of drives: each
+    /// drive is named once, and asked about once.
+    #[test]
+    fn many_paths_on_one_drive_are_one_drive() {
+        let drives = [drive(r"E:\", "Removable", "STICK", None)];
+        let paths: Vec<String> = (0..5_000).map(|n| format!(r"E:\Photos\{n}.jpg")).collect();
+
+        let touched = transfer_drives_among(&paths, &drives);
+
+        assert_eq!(touched.len(), 1);
+        assert_eq!(
+            (touched[0].name.as_str(), touched[0].kind),
+            (r"E:\", "removable")
+        );
     }
 
     /// The kinds are the app's words, and a drive nobody can describe is
