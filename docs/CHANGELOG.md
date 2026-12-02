@@ -375,6 +375,12 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   returns. It used to be read through the cache, which could answer from
   memory. Where a drive does not allow such a read, the cache is used as
   before and `service.log` says so.
+- **A faster checksum.** Checksum mode hashes with BLAKE3 in place of
+  SHA-256. On the machine it was measured on, whose processor has SHA
+  instructions, BLAKE3 hashed 2.4 to 2.9 GiB a second against 1.5 for
+  SHA-256; a processor without those instructions gains more. A verified copy
+  between fast drives is held up less by the processor. No hash is stored, so
+  nothing else changes.
 - **After a crash, a kill or a power cut, SumaFile cleans up when it next
   starts.** A transfer keeps a small list of the folders it writes into, and
   one that did not end leaves the list behind. Once the first folder is shown

@@ -1,7 +1,6 @@
 use crate::path_conflict::{is_already_exists_error, path_exists_no_follow, rename_exclusive};
 use crate::reliability::{Failure, Retry};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -303,9 +302,15 @@ pub struct TreeCopyManifest {
     pub source_dirs: Vec<(PathBuf, SourceVersion)>,
 }
 
-/// SHA-256 is independent of read boundaries, including short and resumed reads.
+/// The checksum of Checksum mode: BLAKE3, which hashes several times faster
+/// than a drive reads, so that a verified copy is held up by its drives and
+/// not by its processor. The hash is independent of read boundaries,
+/// including short and resumed reads.
+///
+/// A hash is compared with another made by the same run and is then
+/// dropped: none is stored or sent, so nothing depends on the algorithm.
 #[derive(Clone, Default)]
-pub struct ContentHasher(Sha256);
+pub struct ContentHasher(blake3::Hasher);
 
 impl ContentHasher {
     pub fn new() -> Self {
@@ -317,7 +322,7 @@ impl ContentHasher {
     }
 
     pub fn finish(self) -> [u8; 32] {
-        self.0.finalize().into()
+        *self.0.finalize().as_bytes()
     }
 }
 
@@ -573,7 +578,7 @@ pub fn capture_source_version_for_path(path: &Path) -> Result<SourceVersion, Str
     ))
 }
 
-/// Like `capture_source_version_for_path`, with a SHA-256 of a regular file's
+/// Like `capture_source_version_for_path`, with a hash of a regular file's
 /// content so a later verification can detect same-size, same-time rewrites.
 #[allow(dead_code)]
 pub fn capture_source_version_for_path_hashed(path: &Path) -> Result<SourceVersion, String> {
@@ -1883,18 +1888,23 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Checksum mode compares a BLAKE3 hash of what was read with one of
+    /// what was written. The hash of a file is the same however its bytes
+    /// were cut into reads, short and resumed ones included.
     #[test]
-    fn sha256_is_independent_of_short_read_boundaries() {
+    fn the_checksum_is_blake3_whatever_the_read_boundaries() {
+        let hex = |hash: [u8; 32]| hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        // The published test values of the algorithm.
+        assert_eq!(
+            hex(super::ContentHasher::new().finish()),
+            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+        );
         let mut abc = super::ContentHasher::new();
         abc.update(b"a");
         abc.update(b"bc");
         assert_eq!(
-            abc.finish(),
-            [
-                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
-                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
-                0xf2, 0x00, 0x15, 0xad,
-            ]
+            hex(abc.finish()),
+            "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
         );
         let bytes: Vec<u8> = (0..65539).map(|i| (i % 251) as u8).collect();
         let mut complete = super::ContentHasher::new();

@@ -994,8 +994,11 @@ cannot be removed either, the file's failure says both.
   content in every mode, because it deletes the source afterwards. An explicit
   Replace or Keep both choice always performs the requested action, even for
   two matching files.
-* Checksum also verifies each copy. While a file is copied, a SHA-256 hash of
-  the bytes read from the source is computed. After the last write the partial
+* Checksum also verifies each copy. While a file is copied, a BLAKE3 hash of
+  the bytes read from the source is computed. (Before 1.2.0 the hash was
+  SHA-256, which takes about twice the processor time for each byte, and more
+  on a processor without SHA instructions. No hash is stored, so files
+  verified by an older version need nothing.) After the last write the partial
   file is flushed to disk, whatever the flush setting says, then read back and
   hashed. The read-back asks the drive, not the Windows cache: the file is
   opened without buffering, so that what is hashed is what the drive returns.
