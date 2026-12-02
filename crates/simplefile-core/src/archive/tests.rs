@@ -342,8 +342,9 @@ fn zip_round_trip_preserves_file_modification_times() {
     let root = unique_temp_dir("zip-mtime");
     let source = root.join("old.txt");
     fs::write(&source, b"vintage").unwrap();
-    let stamp = filetime::FileTime::from_unix_time(1_276_603_200, 0); // 2010-06-15 12:00 UTC
-    filetime::set_file_mtime(&source, stamp).unwrap();
+    // 2010-06-15 12:00 UTC
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_276_603_200);
+    crate::file_ops::set_path_times(&source, fs::FileTimes::new().set_modified(stamp)).unwrap();
 
     let zip_path = root.join("vintage.zip");
     create_archive(

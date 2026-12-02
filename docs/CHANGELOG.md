@@ -23,6 +23,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### CI, releases and maintenance
 
+- CI passes again with Rust 1.100.1 (the toolchain update of #109). The
+  `filetime` crate marks its functions as deprecated when built with Rust 1.99
+  or later, and CI treats every warning as an error, so `simplefile-core` no
+  longer compiled there. It sets file and folder times with the standard
+  library now and no longer depends on `filetime`. On Windows the times of a
+  read-only file can be set by path as well.
 - **Nightly builds.** A new workflow builds the development branch
   (`WorkingBranch`) on each night it changed, after that commit passed the
   branch's CI with the installer verification, and publishes the setup, the
