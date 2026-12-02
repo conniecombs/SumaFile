@@ -175,7 +175,14 @@ impl OpenList {
         })?;
         // A list left by an earlier pass of the task has its first line.
         let taken_up = file.metadata().is_ok_and(|meta| meta.len() > 0);
-        if !taken_up {
+        if taken_up {
+            // That pass may have said that it ended. This one has not.
+            crash_point(Op::Write, &path);
+            file.write_all(&told_line(TOLD_BEGUN))
+                .map_err(|error| refused("Write", error))?;
+            crash_point(Op::Flush, &path);
+            file.sync_all().map_err(|error| refused("Flush", error))?;
+        } else {
             let first = FirstLine {
                 version: LIST_VERSION,
                 task,
@@ -344,10 +351,15 @@ impl OpenList {
             return;
         };
         if self.leaves_something() {
-            if open.unflushed {
-                crash_point(Op::Flush, &self.path);
-                let _ = file.sync_all();
-            }
+            // Kept for the clean-up at the next start, with the word that
+            // the task ran to its end: it told the user how it went, and is
+            // not offered to be continued. A line that does not reach the
+            // disk costs an offer nobody needs.
+            let mut file = file;
+            crash_point(Op::Write, &self.path);
+            let _ = file.write_all(&told_line(TOLD_ENDED));
+            crash_point(Op::Flush, &self.path);
+            let _ = file.sync_all();
             return;
         }
         // Closed first: Windows deletes no file that is open like this.
@@ -360,6 +372,17 @@ impl OpenList {
             );
         }
     }
+}
+
+/// What a list says of its task beside its folders: that the task ran to
+/// its end, and that a later pass began after that.
+pub(crate) const TOLD_ENDED: &str = "ended";
+pub(crate) const TOLD_BEGUN: &str = "begun";
+
+/// A line that says `what` of the list's task; recovery's own words about a
+/// list (see `interrupted`) are lines of the same kind.
+fn told_line(what: &str) -> Vec<u8> {
+    format!("{}\n", serde_json::json!({ "told": what })).into_bytes()
 }
 
 /// Whether a task's ID can be the name of its list: letters, digits, `-`,
@@ -779,8 +802,11 @@ mod tests {
         list.end();
 
         let kept = lines(&path);
-        assert_eq!(kept.len(), 2);
+        assert_eq!(kept.len(), 3);
         assert_eq!(kept[1]["folder"], "/dest/sub");
+        // The task ran to its end and told the user how it went: the list
+        // is kept for the clean-up, not for an offer to continue.
+        assert_eq!(kept[2]["told"], "ended");
         // Nobody holds it any more: recovery can take it.
         assert!(fs::File::options()
             .write(true)
@@ -860,6 +886,13 @@ mod tests {
             .filter_map(|line| line["folder"].as_str().map(str::to_string))
             .collect();
         assert_eq!(folders, vec!["/dest/one", "/dest/two"]);
+        // The earlier pass ended; this one has not. Whichever is said last
+        // counts, should this pass be cut short.
+        let told: Vec<String> = live_lines(&second)
+            .iter()
+            .filter_map(|line| line["told"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(told, vec!["ended", "begun"]);
         second.end();
         assert!(!second.path().exists());
         fs::remove_dir_all(root).unwrap();

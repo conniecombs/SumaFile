@@ -52,6 +52,24 @@ pub struct Report {
     /// failed; `service.log` says why. Named once for each transfer, as
     /// `unreachable` is.
     pub failed: Vec<PathBuf>,
+    /// The transfers that were cut short, were cleaned up now, and can be
+    /// continued.
+    pub resumable: Vec<Resumable>,
+}
+
+/// A transfer that was cut short (a crash, a kill, a power loss) and can be
+/// continued: what is left of what was selected, and where it goes.
+///
+/// It is offered once, at the start at which its folders were cleaned up:
+/// its list is removed then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resumable {
+    pub kind: TaskKind,
+    /// The folder the transfer went into.
+    pub destination: PathBuf,
+    /// Each selected item whose source is still there, with the path it
+    /// goes to. A move's sources that are gone have arrived.
+    pub items: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Report {
@@ -66,6 +84,9 @@ impl Report {
 pub(crate) struct ParsedList {
     pub task: String,
     pub kind: TaskKind,
+    /// Whether the list said "copy" or "move": `kind` is a move for any
+    /// other word.
+    pub kind_known: bool,
     pub destination: PathBuf,
     pub sources: Vec<String>,
     pub pairs: Vec<(String, String)>,
@@ -83,6 +104,9 @@ pub(crate) struct ParsedList {
 pub(crate) struct Told {
     pub unreachable: bool,
     pub failed: bool,
+    /// The task itself said that it ran to its end, and no later pass of it
+    /// began after that: it was not cut short.
+    pub ended: bool,
 }
 
 const TOLD_UNREACHABLE: &str = "unreachable";
@@ -136,6 +160,13 @@ pub(crate) fn parse(text: &str) -> Option<ParsedList> {
             match serde_json::from_str::<ToldLine>(line) {
                 Ok(ToldLine { told: what }) if what == TOLD_UNREACHABLE => told.unreachable = true,
                 Ok(ToldLine { told: what }) if what == TOLD_FAILED => told.failed = true,
+                // The last of the two words counts.
+                Ok(ToldLine { told: what }) if what == crate::open_list::TOLD_ENDED => {
+                    told.ended = true;
+                }
+                Ok(ToldLine { told: what }) if what == crate::open_list::TOLD_BEGUN => {
+                    told.ended = false;
+                }
                 _ => {}
             }
             continue;
@@ -150,6 +181,7 @@ pub(crate) fn parse(text: &str) -> Option<ParsedList> {
         // A kind this version does not know is recovered as a move, the
         // more careful: a file that may be the only copy is kept.
         kind: TaskKind::from_name(&first.kind).unwrap_or(TaskKind::Move),
+        kind_known: TaskKind::from_name(&first.kind).is_some(),
         destination: PathBuf::from(first.destination),
         sources: first.sources,
         pairs: first.pairs,
@@ -334,6 +366,8 @@ pub(crate) fn recover_with(
             }
         }
         if waiting == 0 {
+            // Cleaned up, so that what is continued starts on tidy folders.
+            report.resumable.extend(resumable(&list));
             remove(file);
             continue;
         }
@@ -351,6 +385,32 @@ pub(crate) fn recover_with(
         }
     }
     report
+}
+
+/// What is left to do of the transfer a list is of, when the transfer was
+/// cut short and the list says what was selected.
+fn resumable(list: &ParsedList) -> Option<Resumable> {
+    if list.told.ended || !list.kind_known {
+        return None;
+    }
+    let selected = list.sources.iter().filter_map(|source| {
+        let source = PathBuf::from(source);
+        let goes_to = list.destination.join(source.file_name()?);
+        Some((source, goes_to))
+    });
+    let paired = list
+        .pairs
+        .iter()
+        .map(|(source, destination)| (PathBuf::from(source), PathBuf::from(destination)));
+    let items: Vec<(PathBuf, PathBuf)> = selected
+        .chain(paired)
+        .filter(|(source, _)| crate::path_conflict::path_exists_no_follow(source))
+        .collect();
+    (!items.is_empty()).then(|| Resumable {
+        kind: list.kind,
+        destination: list.destination.clone(),
+        items,
+    })
 }
 
 /// Adds to a list what recovery said about it, so that it is not said again
@@ -1651,6 +1711,7 @@ mod tests {
         let selection = ParsedList {
             task: "task".into(),
             kind: TaskKind::Move,
+            kind_known: true,
             destination: PathBuf::from("/dest"),
             sources: vec!["/src/album".into(), "/other/file.txt".into()],
             pairs: Vec::new(),
@@ -1708,6 +1769,208 @@ mod tests {
     }
 
     /// With no folder of lists there is nothing to do, and that is no error.
+    /// The list a transfer leaves that was cut short: begun, with what was
+    /// selected, and never ended. Nobody holds it.
+    fn cut_short(root: &Path, task: &str, kind: TaskKind, origin: &Origin) -> PathBuf {
+        let destination = root.join("out");
+        fs::create_dir_all(&destination).unwrap();
+        let list = OpenList::begin(&lists(root), task, kind, &destination, origin).unwrap();
+        list.enter(&destination);
+        list.settle();
+        let path = list.path().to_path_buf();
+        // The process is gone: the list's handle with it, and no word of an end.
+        drop(list);
+        path
+    }
+
+    fn selection(sources: &[&Path]) -> Origin {
+        let sources: Vec<String> = sources
+            .iter()
+            .map(|source| source.to_string_lossy().into_owned())
+            .collect();
+        Origin::of_selection(&sources)
+    }
+
+    /// A copy that a crash cut short can be continued: recovery cleans up
+    /// and says what was selected and where it goes.
+    #[test]
+    fn a_copy_that_was_cut_short_can_be_continued() {
+        let root = root("resumable_copy");
+        let (album, file) = (
+            root.join("src").join("album"),
+            root.join("src").join("a.txt"),
+        );
+        fs::create_dir_all(&album).unwrap();
+        fs::write(&file, "a").unwrap();
+        let list = cut_short(&root, "cut", TaskKind::Copy, &selection(&[&album, &file]));
+        let partial = abandoned_partial(&root.join("out"), "a.txt", "cut");
+
+        let report = recover_interrupted(&lists(&root));
+
+        assert!(!list.exists() && !partial.exists(), "cleaned up first");
+        assert_eq!(
+            report.resumable,
+            vec![Resumable {
+                kind: TaskKind::Copy,
+                destination: root.join("out"),
+                items: vec![
+                    (album.clone(), root.join("out").join("album")),
+                    (file.clone(), root.join("out").join("a.txt")),
+                ],
+            }]
+        );
+        assert!(!report.is_empty());
+        // Said once: the list is gone, and with it the offer.
+        assert!(recover_interrupted(&lists(&root)).resumable.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A move deletes each source once its file has arrived. What is still
+    /// at the source is what is left to move; with nothing there, the move
+    /// had finished its work.
+    #[test]
+    fn a_move_is_continued_with_what_is_still_at_its_source() {
+        let root = root("resumable_move");
+        let (moved, left) = (
+            root.join("src").join("moved.txt"),
+            root.join("src").join("left.txt"),
+        );
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(&left, "still here").unwrap();
+        cut_short(&root, "half", TaskKind::Move, &selection(&[&moved, &left]));
+
+        let report = recover_interrupted(&lists(&root));
+
+        assert_eq!(
+            report.resumable,
+            vec![Resumable {
+                kind: TaskKind::Move,
+                destination: root.join("out"),
+                items: vec![(left.clone(), root.join("out").join("left.txt"))],
+            }]
+        );
+
+        fs::remove_file(&left).unwrap();
+        cut_short(&root, "done", TaskKind::Move, &selection(&[&moved, &left]));
+        assert!(recover_interrupted(&lists(&root)).resumable.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A pass that retried exact items is continued item by item.
+    #[test]
+    fn a_list_of_items_is_continued_with_the_items_whose_source_is_there() {
+        let root = root("resumable_items");
+        let (here, gone) = (
+            root.join("src").join("here.txt"),
+            root.join("src").join("gone.txt"),
+        );
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(&here, "x").unwrap();
+        let pair = |source: &Path, name: &str| {
+            (
+                source.to_string_lossy().into_owned(),
+                root.join("out")
+                    .join("deep")
+                    .join(name)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        let origin = Origin::of_items(&[pair(&here, "renamed.txt"), pair(&gone, "gone.txt")]);
+        cut_short(&root, "items", TaskKind::Copy, &origin);
+
+        let report = recover_interrupted(&lists(&root));
+
+        assert_eq!(
+            report.resumable,
+            vec![Resumable {
+                kind: TaskKind::Copy,
+                destination: root.join("out"),
+                items: vec![(
+                    here.clone(),
+                    root.join("out").join("deep").join("renamed.txt")
+                )],
+            }]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A task that ran to its end told the user how it went, and what it
+    /// left is only for the clean-up. A selection too long for the list is
+    /// not known. A list of a kind this version does not know is not its to
+    /// continue.
+    #[test]
+    fn what_ended_or_is_not_known_is_not_offered() {
+        let root = root("not_resumable");
+        let file = root.join("src").join("a.txt");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("out")).unwrap();
+        fs::write(&file, "a").unwrap();
+
+        // Ended, with something left behind.
+        let ended = OpenList::begin(
+            &lists(&root),
+            "ended",
+            TaskKind::Copy,
+            &root.join("out"),
+            &selection(&[&file]),
+        )
+        .unwrap();
+        ended.left_behind();
+        ended.end();
+        // More selected than a list holds.
+        let many: Vec<String> = (0..=crate::open_list::MOST_ORIGINS)
+            .map(|_| file.to_string_lossy().into_owned())
+            .collect();
+        cut_short(&root, "many", TaskKind::Copy, &Origin::of_selection(&many));
+        // A kind of a later SumaFile.
+        fs::write(
+            lists(&root).join("sync.open"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "version": 1, "task": "sync", "kind": "sync",
+                    "destination": root.join("out"), "sources": [file], "pairs": [], "started": now_secs(),
+                })
+            ),
+        )
+        .unwrap();
+
+        let report = recover_interrupted(&lists(&root));
+
+        assert!(report.resumable.is_empty(), "{:?}", report.resumable);
+        assert_eq!(
+            fs::read_dir(lists(&root)).unwrap().count(),
+            0,
+            "all three were dealt with"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// While a folder of the transfer cannot be reached, recovery has not
+    /// finished cleaning up, and the transfer is not offered. It is, at the
+    /// start at which the folder is back.
+    #[test]
+    fn a_transfer_is_offered_once_its_folders_were_cleaned_up() {
+        let root = root("resumable_later");
+        let file = root.join("src").join("a.txt");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(&file, "a").unwrap();
+        let list = cut_short(&root, "away", TaskKind::Copy, &selection(&[&file]));
+
+        let away = recover_with(&lists(&root), SystemTime::now(), &|_| Reach::Unreachable);
+        assert!(away.resumable.is_empty());
+        assert!(list.exists());
+
+        let back = recover_with(&lists(&root), SystemTime::now(), &reach);
+        assert_eq!(back.resumable.len(), 1);
+        assert_eq!(
+            back.resumable[0].items,
+            vec![(file.clone(), root.join("out").join("a.txt"))]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_missing_folder_of_lists_is_nothing_to_do() {
         let root = root("none");

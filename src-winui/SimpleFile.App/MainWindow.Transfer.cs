@@ -300,7 +300,62 @@ public sealed partial class MainWindow
         return items.Select(item => item.Path).Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
     }
 
-    private async Task<TransferRunStatus> TransferWithConflictAsync(string[] sources, string destination, bool move)
+    // The message that has the Continue button, while it is shown.
+    private string? _continueMessage;
+    private bool _continueHooked;
+
+    /// <summary>
+    /// Puts a Continue button on the message about interrupted transfers, when one of them can be continued.
+    /// The button starts each through the queue, like a transfer the user starts, as a pass of the items that
+    /// are left; it goes when another message takes the bar.
+    /// </summary>
+    private void OfferToContinue(string message, IReadOnlyList<InterruptedTransferContinuation> continuations)
+    {
+        if (continuations.Count == 0)
+        {
+            return;
+        }
+
+        var button = new Button { Content = "Continue" };
+        AutomationProperties.SetName(
+            button,
+            continuations.Count == 1 ? "Continue the interrupted transfer" : "Continue the interrupted transfers");
+        button.Click += (_, _) =>
+        {
+            _continueMessage = null;
+            MessageBar.ActionButton = null;
+            MessageBar.IsOpen = false;
+            foreach (var transfer in continuations)
+            {
+                _ = TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items);
+            }
+        };
+        _continueMessage = message;
+        MessageBar.ActionButton = button;
+        if (!_continueHooked)
+        {
+            _continueHooked = true;
+            MessageBar.RegisterPropertyChangedCallback(InfoBar.MessageProperty, (_, _) =>
+            {
+                if (_continueMessage is not null && !string.Equals(MessageBar.Message, _continueMessage, StringComparison.Ordinal))
+                {
+                    _continueMessage = null;
+                    MessageBar.ActionButton = null;
+                }
+            });
+        }
+    }
+
+    /// <param name="startItems">
+    /// For a transfer that is continued after it was cut short: the items that are left, each with its exact
+    /// destination. The transfer then begins as a pass of these items, which recognizes what was already
+    /// transferred, instead of a first pass over <paramref name="sources"/>.
+    /// </param>
+    private async Task<TransferRunStatus> TransferWithConflictAsync(
+        string[] sources,
+        string destination,
+        bool move,
+        TransferItemRequest[]? startItems = null)
     {
         var workspace = _workspace;
         var fileOps = workspace?.FileOps;
@@ -325,7 +380,8 @@ public sealed partial class MainWindow
                 sources,
                 destination,
                 move,
-                token));
+                token,
+                startItems));
         ShowTransferProgressWindow(activate: false);
 
         var status = await operation.CompletionTask;
@@ -356,7 +412,8 @@ public sealed partial class MainWindow
         string[] sources,
         string destination,
         bool move,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TransferItemRequest[]? startItems = null)
     {
         var conflictSession = new TransferConflictSession();
         // Per-name choices made up front when several top-level names conflict; the engine
@@ -366,13 +423,19 @@ public sealed partial class MainWindow
 
         try
         {
-            // What cannot work is said before the first question and the first byte.
-            if (!await ConfirmPreflightAsync(fileOps, sources, destination, move, cancellationToken))
+            // What cannot work is said before the first question and the first byte. A transfer that is
+            // continued is not checked: much of what it counts is at the destination already, and the check
+            // would say that it does not fit.
+            if (startItems is null && !await ConfirmPreflightAsync(fileOps, sources, destination, move, cancellationToken))
             {
                 return TransferOperationStatus.Cancelled;
             }
 
-            var action = await ChooseConflictActionAsync(
+            // A continued transfer asks nothing at the top either: its folders are there, half filled. Its pass
+            // of exact items recognizes what was transferred and reports what differs as a conflict.
+            var action = startItems is not null
+                ? "error"
+                : await ChooseConflictActionAsync(
                 sources,
                 destination,
                 move,
@@ -448,7 +511,7 @@ public sealed partial class MainWindow
 
             // After the first pass, failures are resolved one file at a time and
             // sent back as exact (source, destination, action) items.
-            TransferItemRequest[]? retryItems = null;
+            TransferItemRequest[]? retryItems = startItems;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();

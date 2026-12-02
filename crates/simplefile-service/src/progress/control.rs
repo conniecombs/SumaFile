@@ -500,3 +500,63 @@ fn a_task_that_waits_for_a_drive_can_be_cancelled() {
     assert_eq!(error.outcome.status, "cancelled");
     assert!(cancelled_at.elapsed() < Duration::from_secs(5));
 }
+
+/// A transfer that was cut short is continued as a pass of the items that
+/// are left, each with its own destination. What had arrived is recognized
+/// and neither copied again nor asked about; the rest is copied.
+#[test]
+fn a_continued_transfer_copies_what_was_left_and_asks_nothing_about_the_rest() {
+    let root = unique_root("continued");
+    let (album, destination) = (root.join("album"), root.join("out"));
+    fs::create_dir_all(album.join("disc 1")).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    let write = |name: &str| fs::write(album.join("disc 1").join(name), name.as_bytes()).unwrap();
+    // What the transfer had copied before it stopped.
+    write("01.bin");
+    write("02.bin");
+    super::bench::transfer(
+        "copy",
+        vec![album.clone()],
+        &destination,
+        "error",
+        one_at_a_time(),
+    )
+    .unwrap();
+    // What it had not reached.
+    write("03.bin");
+    write("04.bin");
+    fs::write(album.join("cover.bin"), "cover").unwrap();
+    let ops = sumafile_transfer::ops::Counter::under(&destination);
+
+    let continued = transfer_with_policy_blocking(
+        "copy",
+        Request::Items(vec![super::TransferItem {
+            source: album.to_string_lossy().into_owned(),
+            destination: destination.join("album").to_string_lossy().into_owned(),
+            action: "error".into(),
+        }]),
+        destination.to_string_lossy().into_owned(),
+        super::generate_transfer_operation_id(),
+        Arc::new(AtomicBool::new(false)),
+        &|_| {},
+        &|_| {},
+        &one_at_a_time,
+    )
+    .expect("nothing conflicts: what is there is what was copied");
+
+    assert_eq!(continued.len(), 1);
+    for name in ["01.bin", "02.bin", "03.bin", "04.bin"] {
+        assert_eq!(
+            fs::read(destination.join("album").join("disc 1").join(name)).unwrap(),
+            name.as_bytes()
+        );
+    }
+    assert_eq!(
+        fs::read(destination.join("album").join("cover.bin")).unwrap(),
+        b"cover"
+    );
+    // Three files were written and given their names; the two that had
+    // arrived were not written again.
+    assert_eq!(ops.counts().get(sumafile_transfer::ops::Op::Rename), 3);
+    fs::remove_dir_all(root).unwrap();
+}

@@ -167,6 +167,89 @@ public class InterruptedTransfersTextTests
             InterruptedTransfersText.Message(new InterruptedTransfers { Recycled = [@"D:\a"] }));
     }
 
+    private static ResumableTransfer Resumable(string operation, string destination, params string[] names) => new()
+    {
+        Operation = operation,
+        Destination = destination,
+        Items = names
+            .Select(name => new TransferItemRequest { Source = @"D:\src\" + name, Destination = destination + @"\" + name })
+            .ToArray(),
+    };
+
+    /// <summary>
+    /// A transfer that was cut short and can be continued is said after what was cleaned up: by what it was and
+    /// where it went. The window puts a Continue button beside it.
+    /// </summary>
+    [Fact]
+    public void ATransferThatCanBeContinuedIsNamedByWhereItWent()
+    {
+        var copy = new InterruptedTransfers { Removed = 1, Resumable = [Resumable("copy", @"E:\Backup", "Films")] };
+        Assert.Equal(
+            @"An interrupted transfer was cleaned up: 1 leftover removed. The copy into E:\Backup was cut short and can be continued.",
+            InterruptedTransfersText.Message(copy));
+        Assert.False(InterruptedTransfersText.IsWarning(copy));
+        Assert.True(InterruptedTransfersText.CanContinue(copy));
+
+        // Nothing to clean up: the offer is the message.
+        var move = new InterruptedTransfers { Resumable = [Resumable("move", @"E:\Backup", "a.txt", "b.txt")] };
+        Assert.Equal(
+            @"The move into E:\Backup was cut short and can be continued.",
+            InterruptedTransfersText.Message(move));
+
+        var several = new InterruptedTransfers
+        {
+            Resumable =
+            [
+                Resumable("copy", @"E:\a", "1"), Resumable("move", @"E:\b", "2"), Resumable("copy", @"F:\c", "3"),
+                Resumable("copy", @"F:\d", "4"),
+            ],
+        };
+        Assert.Equal(
+            @"4 transfers were cut short and can be continued (into E:\a, E:\b, F:\c and 1 more).",
+            InterruptedTransfersText.Message(several));
+
+        Assert.False(InterruptedTransfersText.CanContinue(new InterruptedTransfers { Removed = 3 }));
+    }
+
+    /// <summary>
+    /// What Continue starts: the selected items that are left, each to its own path, as a copy or a move. An
+    /// entry this version cannot read (another kind of transfer, an item without a path) starts nothing.
+    /// </summary>
+    [Fact]
+    public void ContinueStartsEachTransferWithTheItemsThatAreLeft()
+    {
+        var result = new InterruptedTransfers
+        {
+            Resumable =
+            [
+                Resumable("copy", @"E:\Backup", "Films", "a.txt"),
+                Resumable("move", @"F:\Out", "b.txt"),
+                Resumable("sync", @"F:\Out", "c.txt"),
+                Resumable("copy", "", "d.txt"),
+                Resumable("copy", @"G:\Empty"),
+                new ResumableTransfer
+                {
+                    Operation = "copy", Destination = @"G:\Out",
+                    Items = [new TransferItemRequest { Source = "", Destination = @"G:\Out\x" }, new TransferItemRequest { Source = @"D:\y", Destination = @"G:\Out\y", Action = "replace" }],
+                },
+            ],
+        };
+
+        var plans = InterruptedTransfersText.Continuations(result);
+
+        Assert.Equal(3, plans.Count);
+        Assert.False(plans[0].Move);
+        Assert.Equal(@"E:\Backup", plans[0].Destination);
+        Assert.Equal([@"D:\src\Films", @"D:\src\a.txt"], plans[0].Sources);
+        Assert.Equal([@"E:\Backup\Films", @"E:\Backup\a.txt"], plans[0].Items.Select(item => item.Destination));
+        Assert.All(plans[0].Items, item => Assert.Equal("error", item.Action));
+        Assert.True(plans[1].Move);
+        Assert.Equal([@"D:\src\b.txt"], plans[1].Sources);
+        // The item without a source is left out; nothing but "error" is ever started from a list.
+        Assert.Equal([@"D:\y"], plans[2].Sources);
+        Assert.Equal("error", plans[2].Items[0].Action);
+    }
+
     /// <summary>
     /// Everything at once: what was done, what failed, what cannot be reached, what is in the Recycle Bin, and
     /// last the files that were kept.
@@ -226,6 +309,39 @@ public class InterruptedTransfersTextTests
 
         // Nothing else in the window asks: the service does the work once.
         Assert.Equal(1, CountOf(window, "RecoverInterruptedTransfersAsync("));
+    }
+
+    /// <summary>
+    /// The window is WinUI code that cannot run in a test, so this reads it: the message gets a Continue button
+    /// when a transfer can be continued, the button starts each transfer through the queue like any other, and
+    /// such a transfer begins as a pass of exact items, without the check before a start and without the
+    /// question about conflicts at the top.
+    /// </summary>
+    [Fact]
+    public void TheMessageOffersContinueAndItStartsAPassOfTheItemsThatAreLeft()
+    {
+        var window = Read("MainWindow.xaml.cs").ReplaceLineEndings("\n");
+        var report = Slice(window, "private async Task ReportInterruptedTransfersAsync(ExplorerWorkspace workspace)", "\n    }\n");
+        Assert.Contains("InterruptedTransfersText.Continuations(result)", report);
+        Assert.True(
+            report.IndexOf("ShowMessage(\"Transfers\"", StringComparison.Ordinal)
+            < report.IndexOf("OfferToContinue(text, continuations)", StringComparison.Ordinal),
+            "the button is put on the message that is shown");
+
+        var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
+        var offer = Slice(transfer, "private void OfferToContinue(", "\n    }\n");
+        Assert.Contains("Content = \"Continue\"", offer);
+        Assert.Contains("AutomationProperties.SetName(", offer);
+        Assert.Contains("MessageBar.ActionButton = ", offer);
+        Assert.Contains("TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items)", offer);
+        // The button goes with its message: a later message does not keep it.
+        Assert.Contains("RegisterPropertyChangedCallback(InfoBar.MessageProperty", offer);
+
+        var run = Slice(transfer, "private async Task<TransferOperationStatus> RunTransferOperationAsync(", "\n    }\n");
+        Assert.Contains("TransferItemRequest[]? startItems", run);
+        Assert.Contains("if (startItems is null && !await ConfirmPreflightAsync(", run);
+        Assert.Contains("var action = startItems is not null\n                ? \"error\"", run);
+        Assert.Contains("TransferItemRequest[]? retryItems = startItems;", run);
     }
 
     private static int CountOf(string text, string part)

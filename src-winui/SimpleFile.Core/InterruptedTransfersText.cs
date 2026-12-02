@@ -13,7 +13,7 @@ public static class InterruptedTransfersText
 
     /// <summary>
     /// One text for the message bar, or null when there is nothing to say. First what was done, then the
-    /// folders that could not be cleaned up, then the transfers whose folders cannot be reached, then the
+    /// transfers that can be continued, then the folders that could not be cleaned up, then the transfers whose folders cannot be reached, then the
     /// replaced files that are in the Recycle Bin, and last the files that were kept: their paths end the text.
     /// </summary>
     public static string? Message(InterruptedTransfers result)
@@ -38,6 +38,18 @@ public static class InterruptedTransfersText
         if (done.Count > 0)
         {
             sentences.Add("An interrupted transfer was cleaned up: " + string.Join(", ", done) + ".");
+        }
+
+        var resumable = Continuations(result);
+        if (resumable.Count == 1)
+        {
+            var what = resumable[0].Move ? "move" : "copy";
+            sentences.Add($"The {what} into {resumable[0].Destination} was cut short and can be continued.");
+        }
+        else if (resumable.Count > 1)
+        {
+            var into = Named(resumable.Select(transfer => transfer.Destination).ToArray(), resumable.Count);
+            sentences.Add($"{resumable.Count} transfers were cut short and can be continued (into {into}).");
         }
 
         var failed = Math.Max(result.FailedCount, result.Failed.Length);
@@ -99,6 +111,41 @@ public static class InterruptedTransfersText
     public static bool IsWarning(InterruptedTransfers result) =>
         KeptCount(result) > 0 || Math.Max(result.FailedCount, result.Failed.Length) > 0 || RecycledCount(result) > 0;
 
+    /// <summary>Whether the message gets a Continue button: a transfer that was cut short can be started again.</summary>
+    public static bool CanContinue(InterruptedTransfers result) => Continuations(result).Count > 0;
+
+    /// <summary>
+    /// What Continue starts, a transfer for each entry this version can read: a copy or a move into a folder, of
+    /// the items that have a source and a destination. Each item is started with the action "error", whatever
+    /// the list says: the file service then recognizes what was already transferred, and asks about the rest.
+    /// </summary>
+    public static IReadOnlyList<InterruptedTransferContinuation> Continuations(InterruptedTransfers result)
+    {
+        var plans = new List<InterruptedTransferContinuation>(result.Resumable.Length);
+        foreach (var transfer in result.Resumable)
+        {
+            if (transfer.Operation is not ("copy" or "move") || string.IsNullOrWhiteSpace(transfer.Destination))
+            {
+                continue;
+            }
+
+            var items = transfer.Items
+                .Where(item => !string.IsNullOrWhiteSpace(item.Source) && !string.IsNullOrWhiteSpace(item.Destination))
+                .Select(item => new TransferItemRequest { Source = item.Source, Destination = item.Destination, Action = "error" })
+                .ToArray();
+            if (items.Length > 0)
+            {
+                plans.Add(new InterruptedTransferContinuation(
+                    transfer.Operation == "move",
+                    transfer.Destination,
+                    items.Select(item => item.Source).ToArray(),
+                    items));
+            }
+        }
+
+        return plans;
+    }
+
     /// <summary>The first three of <paramref name="paths"/>, and how many more of <paramref name="count"/> there are.</summary>
     private static string Named(string[] paths, int count)
     {
@@ -116,3 +163,16 @@ public static class InterruptedTransfersText
 
     private static string Counted(int count, string one, string many) => count == 1 ? $"1 {one}" : $"{count} {many}";
 }
+
+/// <summary>
+/// One transfer that Continue starts: the selected items that are left of a transfer that was cut short.
+/// </summary>
+/// <param name="Move">A move; otherwise a copy.</param>
+/// <param name="Destination">The folder the transfer goes into.</param>
+/// <param name="Sources">The sources of <paramref name="Items"/>, for the row's title and the queue.</param>
+/// <param name="Items">Each item with the exact path it goes to and the action "error".</param>
+public sealed record InterruptedTransferContinuation(
+    bool Move,
+    string Destination,
+    string[] Sources,
+    TransferItemRequest[] Items);

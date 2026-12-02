@@ -35,6 +35,15 @@ public class InterruptedTransfersIpcTests
                 failedCount = 1,
                 recycled = new[] { @"D:\dest\report.docx" },
                 recycledCount = 4,
+                resumable = new[]
+                {
+                    new
+                    {
+                        operation = "move",
+                        destination = @"E:\Backup",
+                        items = new[] { new { source = @"D:\Films", destination = @"E:\Backup\Films" } },
+                    },
+                },
             });
         var result = await call;
 
@@ -52,6 +61,13 @@ public class InterruptedTransfersIpcTests
         Assert.Equal(1, result.FailedCount);
         Assert.Equal([@"D:\dest\report.docx"], result.Recycled);
         Assert.Equal(4, result.RecycledCount);
+        var resumable = Assert.Single(result.Resumable);
+        Assert.Equal("move", resumable.Operation);
+        Assert.Equal(@"E:\Backup", resumable.Destination);
+        var item = Assert.Single(resumable.Items);
+        Assert.Equal(@"D:\Films", item.Source);
+        Assert.Equal(@"E:\Backup\Films", item.Destination);
+        Assert.Equal("error", item.Action);
     }
 
     /// <summary>A service with nothing to do answers zeros and an empty list, never a missing one.</summary>
@@ -79,6 +95,8 @@ public class InterruptedTransfersIpcTests
             result.FinishedMoves + result.Removed + result.Restored + result.KeptCount + result.UnreachableCount
             + result.FailedCount + result.RecycledCount);
         Assert.Empty(result.Recycled);
+        // A service of an earlier version sends no such field: nothing can be continued.
+        Assert.Empty(result.Resumable);
         Assert.Empty(result.Kept);
         Assert.Empty(result.Unreachable);
         Assert.Empty(result.Failed);

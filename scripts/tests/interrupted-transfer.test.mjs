@@ -25,6 +25,21 @@ test('the UI smoke plants an interrupted copy and reads what the message bar say
   assert.match(scenario, /!File\.Exists\(partial\)/u, 'the partial file is gone');
 });
 
+test('the scenario presses Continue and the copy finishes what was left', () => {
+  const scenario = read('src-winui/SimpleFile.App/MainWindow.UiSmoke.InterruptedTransfer.cs');
+  assert.match(scenario, /was cut short and can be continued\./u);
+  assert.match(scenario, /MessageBar\.ActionButton is Button \{ Content: "Continue" \}/u);
+  assert.match(scenario, /SmokeInvoke\(\(Button\)MessageBar\.ActionButton\)/u);
+  assert.match(scenario, /TransferOperationStatus\.Completed/u);
+  assert.match(scenario, /SequenceEqual\(contents\)/u, 'the file arrives with the bytes of its source');
+  // What the button starts is a pass of exact items: the service then recognizes what was already transferred.
+  const transfer = read('src-winui/SimpleFile.App/MainWindow.Transfer.cs');
+  assert.match(transfer, /TransferItemRequest\[\]\? retryItems = startItems;/u);
+  const service = read('crates/sumafile-transfer/src/interrupted.rs');
+  assert.match(service, /pub struct Resumable/u);
+  assert.match(read('docs/TRANSFER_TUNING.md'), /^#### Continuing an interrupted transfer$/mu);
+});
+
 test('the scenario runs before any scenario that transfers files', () => {
   // The service cleans up once in its life, and the message names one leftover: nothing else may have been left.
   const smoke = read('src-winui/SimpleFile.App/MainWindow.UiSmoke.cs');

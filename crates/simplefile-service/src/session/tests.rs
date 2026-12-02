@@ -1288,7 +1288,7 @@ async fn recover_interrupted_transfers_answers_the_counts() {
     ] {
         assert!(result[count].is_u64(), "{count}: {reply}");
     }
-    for names in ["kept", "unreachable", "failed", "recycled"] {
+    for names in ["kept", "unreachable", "failed", "recycled", "resumable"] {
         assert!(result[names].is_array(), "{names}: {reply}");
     }
 }

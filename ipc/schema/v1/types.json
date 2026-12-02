@@ -171,7 +171,15 @@
     },
     "InterruptedTransfers": {
       "source": "crates/simplefile-service/src/interrupted_transfers.rs",
-      "fields": ["finishedMoves", "removed", "restored", "kept", "keptCount", "unreachable", "unreachableCount", "failed", "failedCount", "recycled", "recycledCount"]
+      "fields": ["finishedMoves", "removed", "restored", "kept", "keptCount", "unreachable", "unreachableCount", "failed", "failedCount", "recycled", "recycledCount", "resumable"]
+    },
+    "ResumableTransfer": {
+      "source": "crates/simplefile-service/src/interrupted_transfers.rs",
+      "fields": ["operation", "destination", "items"]
+    },
+    "ResumableItem": {
+      "source": "crates/simplefile-service/src/interrupted_transfers.rs",
+      "fields": ["source", "destination"]
     },
     "ImageMetadata": {
       "source": "crates/simplefile-core/src/models.rs",

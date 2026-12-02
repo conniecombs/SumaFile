@@ -12,7 +12,8 @@ public sealed partial class MainWindow
     /// What a copy leaves when it is cut short between creating a partial file and writing its line: the list
     /// of the task in the file service's data folder, and the partial file in the destination folder. Both
     /// are planted here as the service writes them. Then the window asks as it does after a start, and the
-    /// message bar must say that one leftover was removed.
+    /// message bar must say that one leftover was removed. The file the copy was at is still at its source, so the
+    /// message offers to continue: its Continue button is pressed, and the copy must then finish that file.
     /// <para>
     /// The file service cleans up once in its life, and the smoke leaves the app before the start-up step
     /// that asks: this scenario is the one that asks in a smoke run, and it runs before any transfer.
@@ -33,6 +34,12 @@ public sealed partial class MainWindow
         var final = Path.Combine(folder, "report.bin");
         var partial = Path.Combine(folder, $".report.bin.{SmokePartialHash(final, task):x16}.sumafile-partial");
         await File.WriteAllBytesAsync(partial, new byte[64 * 1024]);
+        // The file that was being copied is still where it was copied from.
+        var source = Path.Combine(root, "elsewhere", "report.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        var contents = new byte[200 * 1024];
+        Random.Shared.NextBytes(contents);
+        await File.WriteAllBytesAsync(source, contents);
         var list = Path.Combine(lists, task + ".open");
         var firstLine = JsonSerializer.Serialize(new
         {
@@ -40,7 +47,7 @@ public sealed partial class MainWindow
             task,
             kind = "copy",
             destination = folder,
-            sources = new[] { Path.Combine(root, "elsewhere", "report.bin") },
+            sources = new[] { source },
             pairs = Array.Empty<string[]>(),
             started = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 120,
         });
@@ -54,14 +61,32 @@ public sealed partial class MainWindow
 
         var message = MessageBar.Message;
         SmokeAssert(
-            message == "An interrupted transfer was cleaned up: 1 leftover removed.",
+            message == $"An interrupted transfer was cleaned up: 1 leftover removed. The copy into {folder} was cut short and can be continued.",
             $"The message bar says: {message}");
         SmokeAssert(MessageBar.Severity == InfoBarSeverity.Informational, "Nothing was kept, so the message is no warning");
         SmokeAssert(!File.Exists(partial), "The partial file of the interrupted copy is still there");
         SmokeAssert(!File.Exists(list), "The list of the interrupted copy is still there");
         SmokeAssert(File.Exists(kept), "A file the transfer did not make was removed");
 
-        results.Add(new { scenario = "interrupted-transfer", message, passed = true });
+        // Continue: the transfer is started again through the queue, and copies what was left.
+        SmokeAssert(!File.Exists(final), "The file the copy was at is there before it was continued");
+        await SmokeWaitAsync(() => MessageBar.ActionButton is Button { Content: "Continue" }, "the Continue button of the message");
+        SmokeInvoke((Button)MessageBar.ActionButton);
+        await SmokeWaitAsync(
+            () => _transfer!.Operations.Any(operation => operation.Sources.Contains(source) && operation.IsTerminal),
+            "the continued copy");
+        var continued = _transfer!.Operations.First(operation => operation.Sources.Contains(source));
+        SmokeAssert(
+            continued.Status == TransferOperationStatus.Completed,
+            $"The continued copy ended as {continued.Status}: {continued.ErrorMessage}");
+        SmokeAssert(File.Exists(final) && (await File.ReadAllBytesAsync(final)).SequenceEqual(contents), "The continued copy did not bring the file");
+        SmokeAssert(!MessageBar.IsOpen || MessageBar.ActionButton is null, "The Continue button stayed after it was pressed");
+        SmokeAssert(File.Exists(kept), "The continued copy touched a file that was there");
+        // Left as the scenarios after this one expect to find things: no row, and no Transfers window yet.
+        _transfer.ClearCompleted();
+        CloseTransferProgressWindow();
+
+        results.Add(new { scenario = "interrupted-transfer", message, continued = true, passed = true });
         MessageBar.IsOpen = false;
     }
 

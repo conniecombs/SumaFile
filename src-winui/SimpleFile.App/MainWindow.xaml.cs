@@ -372,7 +372,12 @@ public sealed partial class MainWindow : Window
                 : InfoBarSeverity.Informational;
             // Shown whatever the window shows by now: the service says this once in its life, and the message
             // is about the transfers, not about this workspace.
-            DispatcherQueue.TryEnqueue(() => ShowMessage("Transfers", text, severity));
+            var continuations = InterruptedTransfersText.Continuations(result);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                ShowMessage("Transfers", text, severity);
+                OfferToContinue(text, continuations);
+            });
         }
         catch (Exception exception)
         {

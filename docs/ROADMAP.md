@@ -156,6 +156,11 @@ on-demand column values have shipped. What remains:
 - Recovery at start runs once for as long as the file service runs. A task
   that ends later and leaves something it could not remove is cleaned up at
   the next start of SumaFile, or by the next transfer into its folder.
+- A transfer that is continued after a crash copies the file it was at again
+  from its first byte, asks again about every conflict, and is offered at one
+  start only. A selection of more than 200 items is not kept and cannot be
+  continued. Keeping partial files across a crash, and the answers given,
+  would need recovery to stop deleting what it now deletes.
 - A transfer waits for a drive that dropped out only while it copies a file.
   The scan of the selection, a move's rename within one drive, a link, a file
   written directly to its destination and the deletion of a moved file's

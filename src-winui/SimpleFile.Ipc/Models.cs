@@ -796,6 +796,32 @@ public sealed class InterruptedTransfers
     /// <summary>How many replaced files are in the Recycle Bin with nothing under their names.</summary>
     [JsonPropertyName("recycledCount")]
     public int RecycledCount { get; set; }
+
+    /// <summary>
+    /// The transfers that were cut short (a crash, a kill, a power cut), were cleaned up now and can be
+    /// continued: at most twenty, each told at one start only.
+    /// </summary>
+    [JsonPropertyName("resumable")]
+    public ResumableTransfer[] Resumable { get; set; } = [];
+}
+
+/// <summary>
+/// A transfer that was cut short and can be continued: what the app sends to start it, with the selected items
+/// that are left.
+/// </summary>
+public sealed class ResumableTransfer
+{
+    /// <summary>"copy" or "move".</summary>
+    [JsonPropertyName("operation")]
+    public string Operation { get; set; } = "";
+
+    /// <summary>The folder the transfer went into.</summary>
+    [JsonPropertyName("destination")]
+    public string Destination { get; set; } = "";
+
+    /// <summary>Each selected item whose source is still there, with the path it goes to.</summary>
+    [JsonPropertyName("items")]
+    public TransferItemRequest[] Items { get; set; } = [];
 }
 
 /// <summary>

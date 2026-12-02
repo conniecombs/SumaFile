@@ -51,6 +51,30 @@ pub struct InterruptedTransfersReply {
     recycled: Vec<String>,
     /// How many such names there are.
     recycled_count: usize,
+    /// The first of the transfers that were cut short, were cleaned up now
+    /// and can be continued. Each is told at one start only.
+    resumable: Vec<ResumableTransfer>,
+}
+
+/// A transfer the app can continue: what it sends to start one, with the
+/// items that are left.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumableTransfer {
+    /// "copy" or "move".
+    operation: &'static str,
+    /// The folder the transfer went into.
+    destination: String,
+    /// Each selected item whose source is still there.
+    items: Vec<ResumableItem>,
+}
+
+/// One item of a [`ResumableTransfer`]: its source, and the path it goes to.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumableItem {
+    source: String,
+    destination: String,
 }
 
 fn named(paths: &[std::path::PathBuf]) -> Vec<String> {
@@ -75,6 +99,23 @@ impl From<&Report> for InterruptedTransfersReply {
             failed_count: report.failed.len(),
             recycled: named(&report.recycled),
             recycled_count: report.recycled.len(),
+            resumable: report
+                .resumable
+                .iter()
+                .take(MOST_NAMED)
+                .map(|transfer| ResumableTransfer {
+                    operation: transfer.kind.name(),
+                    destination: transfer.destination.to_string_lossy().into_owned(),
+                    items: transfer
+                        .items
+                        .iter()
+                        .map(|(source, destination)| ResumableItem {
+                            source: source.to_string_lossy().into_owned(),
+                            destination: destination.to_string_lossy().into_owned(),
+                        })
+                        .collect(),
+                })
+                .collect(),
         }
     }
 }
@@ -144,7 +185,8 @@ fn write_to_log(report: &Report) {
     log::info!(
         "interrupted transfers: {} moved file(s) finished, {} leftover(s) removed, \
          {} original(s) put back, {} file(s) kept, {} transfer(s) not reachable, \
-         {} folder(s) failed, {} replaced file(s) in the Recycle Bin",
+         {} folder(s) failed, {} replaced file(s) in the Recycle Bin, \
+         {} transfer(s) that can be continued",
         report.finished_moves.len(),
         report.removed.len(),
         report.restored.len(),
@@ -152,7 +194,16 @@ fn write_to_log(report: &Report) {
         report.unreachable.len(),
         report.failed.len(),
         report.recycled.len(),
+        report.resumable.len(),
     );
+    for transfer in &report.resumable {
+        log::info!(
+            "interrupted transfers: the {} into {} can be continued ({} item(s) left)",
+            transfer.kind.name(),
+            transfer.destination.display(),
+            transfer.items.len()
+        );
+    }
     for path in &report.recycled {
         log::warn!(
             "interrupted transfers: nothing is at {} now; the file a Replace was replacing there is in the Recycle Bin",
@@ -274,6 +325,7 @@ mod tests {
                 .collect(),
             failed: vec![PathBuf::from("/failed")],
             recycled: vec![PathBuf::from("/out/report.txt")],
+            resumable: Vec::new(),
         };
 
         let reply = InterruptedTransfersReply::from(&report);
@@ -309,8 +361,47 @@ mod tests {
                 "kept": ["/kept"], "keptCount": 1,
                 "unreachable": [], "unreachableCount": 0, "failed": [], "failedCount": 0,
                 "recycled": [], "recycledCount": 0,
+                "resumable": [],
             })
         );
+    }
+
+    /// A transfer that was cut short and can be continued is handed to the
+    /// app as what it would send to start it: copy or move, the folder, and
+    /// each item with where it goes. Twenty at most: a start that finds more
+    /// interrupted transfers than that names the first, and the log counts.
+    #[test]
+    fn a_transfer_that_can_be_continued_is_told_as_the_app_starts_one() {
+        use sumafile_transfer::interrupted::Resumable;
+        use sumafile_transfer::open_list::TaskKind;
+        let transfer = |index: usize, kind| Resumable {
+            kind,
+            destination: PathBuf::from(format!("/out/{index}")),
+            items: vec![(
+                PathBuf::from("/src/album"),
+                PathBuf::from(format!("/out/{index}/album")),
+            )],
+        };
+        let mut report = sumafile_transfer::interrupted::Report::default();
+        report.resumable.push(transfer(0, TaskKind::Move));
+        report
+            .resumable
+            .extend((1..25).map(|index| transfer(index, TaskKind::Copy)));
+        assert!(!report.is_empty());
+
+        let reply = InterruptedTransfersReply::from(&report);
+
+        assert_eq!(reply.resumable.len(), 20);
+        let json = serde_json::to_value(&reply).unwrap();
+        assert_eq!(
+            json["resumable"][0],
+            serde_json::json!({
+                "operation": "move",
+                "destination": "/out/0",
+                "items": [{ "source": "/src/album", "destination": "/out/0/album" }],
+            })
+        );
+        assert_eq!(json["resumable"][1]["operation"], "copy");
     }
 
     /// A minute after the stop: an empty record is left alone for its first

@@ -106,6 +106,8 @@ of changes is in the [changelog](CHANGELOG.md).
 - **Pause and Resume.** A running copy or move can be paused from its row in
   the Transfers window and resumed from where it stopped. A paused task lets
   the next task in the queue start.
+- **Continue after a crash.** The message that an interrupted transfer was
+  cleaned up has a Continue button, which copies or moves what was left.
 - **A drive that drops out.** A transfer waits for a USB drive that was
   pulled out, or a share that went offline, and goes on when it is back. A
   different drive under the same letter gets nothing written to it.
@@ -303,7 +305,9 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     `simplefile-service.exe` in Task Manager, close SumaFile and start it
     again. Soon after the first folder is shown, the message bar says that an
     interrupted transfer was cleaned up, and with hidden files shown the
-    destination holds no `.sumafile-partial` file. Do the same with a move to
+    destination holds no `.sumafile-partial` file. The message has a
+    **Continue** button: press it, and the copy finishes without asking about
+    the files that had arrived; the folder then matches its source. Do the same with a move to
     another drive: every file is in the source or in the destination, and
     none is in neither.
 19. Start a copy of several gigabytes and press **Pause** on its row. The row
@@ -419,6 +423,10 @@ No manual import is needed for normal SimpleFile-to-SumaFile use. SumaFile keeps
   names it.
 - A move to another drive flushes each file a second time. What that costs
   on a hard disk or a USB drive has not been measured.
+- Continue was tested on lists written as a stopped transfer leaves them, in
+  the engine's tests and in the UI smoke, not after a real crash; manual
+  case 15 is that run. It does not remember what the interrupted transfer
+  had been told about conflicts, and it is offered at one start only.
 - The wait for a drive that dropped out was tested by making a folder stand
   for a drive that stops answering, not by pulling a drive out or taking a
   share offline: which errors Windows gives then, and what a drive holds of a

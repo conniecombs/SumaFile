@@ -317,6 +317,12 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   never waits. Cancel works on a paused task. The pause is left out of the
   speed, the time remaining and what the automatic modes measure. A pause
   does not survive closing SumaFile.
+- **An interrupted transfer can be continued.** After a crash, a kill or a
+  power cut, the message at the next start has a **Continue** button. It
+  starts the transfer again for what is left: files that already arrived are
+  recognised and not copied again, and a move removes their sources after
+  comparing them. Offered once, for a transfer of up to 200 selected items
+  whose sources are still there.
 - **A drive that drops out is waited for.** When a USB drive is pulled out
   or a share goes offline in the middle of a transfer, the task no longer
   fails its files one after the other. It says "Waiting for drive", looks

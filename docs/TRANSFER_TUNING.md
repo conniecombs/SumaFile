@@ -604,6 +604,8 @@ wrote is left for that version.
 
 When something was done, or could not be, the message bar says so once: how
 many moved files were finished, leftovers removed and originals put back;
+the transfers that can be [continued](#continuing-an-interrupted-transfer),
+with a Continue button;
 the folders that could not be cleaned up (as a warning; `service.log` says
 why); the transfers whose folders cannot be reached, by where they went; the
 replaced files that are in the Recycle Bin with nothing under their names
@@ -614,6 +616,39 @@ every start, and says nothing more until it can do something. The message
 is shown in the window that asked even when it shows another folder by then.
 `service.log` has the same with every kept file and every unreachable
 transfer named. Nothing is shown when there was nothing to say.
+
+#### Continuing an interrupted transfer
+
+A transfer that was cut short (SumaFile crashed or was killed, the PC lost
+power) can be continued. When recovery at start has cleaned up after such a
+transfer, the message says so ("The copy into E:\Backup was cut short and can
+be continued") and has a **Continue** button.
+
+Continue starts the transfer again through the queue, as a new task, for the
+selected items whose sources are still there:
+
+* It runs like a [retry](#how-a-retried-item-recognizes-what-is-already-there):
+  folders are walked from their top and merged, a file that is already at the
+  destination and matches its source by the check mode counts as copied, and a
+  missing file is copied. A move removes the source of a file that is already
+  there only after it compared the two in full.
+* A file that is at the destination and does not match is a conflict, and you
+  are asked, as in any transfer. That is also how a file the interrupted
+  transfer had replaced, skipped or kept under another name shows up again:
+  the answers of the interrupted transfer are not remembered.
+* The file that was being copied when the transfer stopped is copied again
+  from its first byte. Recovery has removed its partial file.
+* The check before a transfer starts is not made: most of what it would
+  count is at the destination already.
+
+A transfer is offered once, at the start at which its folders were cleaned
+up; the button goes with the message. It is not offered when the transfer
+ran to its end (it failed, was cancelled, or finished and left something
+behind), when more than 200 items were selected (the list then does not hold
+the selection), when none of its sources is there any more, or while one of
+its folders cannot be reached. In each of these cases, starting the same copy
+or move again by hand does the same work, with a question for every file
+that is there already.
 
 After a power loss, folders a copy reached in its last second can be missing
 from its list, and more when the copy then spent long on a single file. The

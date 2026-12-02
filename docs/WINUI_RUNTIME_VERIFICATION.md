@@ -189,8 +189,12 @@ run folder by hand.
   partial file in a folder, written as the service writes them; the message
   bar then says "An interrupted transfer was cleaned up: 1 leftover removed.",
   the partial file and the list are gone, and the folder's other file is
-  untouched. It runs before any scenario that transfers files, because the
-  service does this once in its life.
+  untouched. The file the copy was at is still at its source, so the message
+  goes on "The copy into ... was cut short and can be continued" and has a
+  **Continue** button; the scenario presses it, and the copy must end as
+  completed with the file at the destination, byte for byte. It runs before
+  any scenario that transfers files, because the service does this once in
+  its life.
 - The check before a transfer starts is asked of the real file service (the
   `transfer-preflight` scenario): for a small tree it answers two files and
   their bytes, nothing in the way, the drive's file system and free space,
