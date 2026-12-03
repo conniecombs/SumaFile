@@ -251,6 +251,12 @@ try {
             $case = $case.Substring(0, $case.Length - $noCache.Length)
             $tool += ', no Windows cache'
         }
+        # And once more with a checkpoint for every 64 MiB, which is what lets a large file go on where it stopped.
+        $checkpoints = '-checkpoints'
+        if ($case.EndsWith($checkpoints)) {
+            $case = $case.Substring(0, $case.Length - $checkpoints.Length)
+            $tool += ', a checkpoint every 64 MiB'
+        }
         $results += [pscustomobject]@{
             Case = $case; Tool = $tool
             Files = [int]$found.Groups[3].Value; MiB = [double]$found.Groups[4].Value
@@ -320,6 +326,10 @@ $text += '  setting is off by default. Such a copy reads the large file from the
 $text += '  from memory, where it still was. So compare "SumaFile, no Windows cache" with "robocopy /J", which reads the'
 $text += '  same way, and the two ordinary rows with each other. A file that was not just written is read from the drive'
 $text += '  either way, and the ordinary copy is then slower than its row here.'
+$text += '* "a checkpoint every 64 MiB" is the large file copied the way that lets it go on where it stopped: for every'
+$text += '  64 MiB the file is flushed and a line is written beside it. SumaFile takes such a checkpoint only when 15'
+$text += '  seconds have passed as well, so this row is the most they can cost; the row above it took none. Compare the'
+$text += '  two "flush on" rows, and the two "flush off" rows.'
 $text += '* The cases with only SumaFile rows (a folder for every file, skipping, a move that merges) have no robocopy or'
 $text += '  Copy-Item counterpart here.'
 if ($benchmarkOutput.Count -gt 0) {

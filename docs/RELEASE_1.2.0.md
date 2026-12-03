@@ -114,6 +114,19 @@ of changes is in the [changelog](CHANGELOG.md).
 - **A folder copied again.** Files already at the destination and up to date
   are not asked about; they count as done in the progress bar and size while
   the copy runs, and only files that changed are asked about.
+- **Large files are continued.** A file of 64 MiB or more that stops
+  part-way (a failed read or write, a drive that dropped out, a full
+  destination, SumaFile closing, a crash, a power loss) is kept under its
+  temporary name and goes on where it stopped: on the task's next try, with
+  **Retry** on its row, with **Continue** at the next start, or when the
+  same copy is started again. A complete file that could not be renamed
+  because another program had it open is renamed on the next try and not
+  copied again. **Cancel** deletes, and kept files nobody continues are
+  cleaned up after 7 days. See [Large files are
+  continued](TRANSFER_TUNING.md#large-files-are-continued).
+- **Closing stops transfers.** Closing SumaFile used to cancel its
+  transfers. It now stops them, and the files with checkpoints are offered
+  at the next start.
 - **Continue after a crash.** The message that an interrupted transfer was
   cleaned up has a Continue button, which copies or moves what was left.
 - **A drive that drops out.** A transfer waits for a USB drive that was
@@ -366,6 +379,26 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     again: the graph now shows the file going down and up. Turn **Let a file
     server copy between its own folders** off under Engine tuning and copy
     once more without the checksum: the graph shows it again.
+25. Copy a file of several gigabytes to another drive, a NAS or a cloud
+    mount. When it is more than a minute in, do one of these, each in its own
+    run: pull the drive out or take the share offline for good; end
+    `simplefile-service.exe` in Task Manager; close SumaFile. With hidden
+    files shown, the destination still holds the file's `.sumafile-partial`
+    and its `.state` record.
+    * After a failure the row says "1 file can be continued (… kept)" and has
+      **Retry**. Press it (with the drive back): the progress starts where
+      the file stopped, not at zero, and the finished file is the same as
+      its source (compare the two).
+    * After the kill or the close, start SumaFile again: the message names
+      the kept file and has **Continue** and **Delete kept files**. Continue
+      goes on where the file stopped. In another run, Delete kept files
+      removes the partial file and its record.
+    * Start a large copy and press **Cancel** part-way: nothing of the file
+      is left in the destination.
+    * On a destination that a sync program watches (a NAS folder synced to a
+      cloud), copy a few large files. If a file fails at its end because the
+      program holds it, the row offers Retry, and Retry gives the file its
+      name without copying it again: the progress for it is done at once.
 17. Copy a folder to a drive with less free space than the folder needs. A
     dialog titled "Before copying" names the drive and both figures; Cancel
     copies nothing. Copy a file larger than 4 GB to a FAT32 stick: the dialog
@@ -467,6 +500,15 @@ No manual import is needed for normal SimpleFile-to-SumaFile use. SumaFile keeps
   names it.
 - A move to another drive flushes each file a second time. What that costs
   on a hard disk or a USB drive has not been measured.
+- That large files are continued was tested with files of a few megabytes
+  and the limits set to a megabyte, in the engine's tests on Linux and (from
+  the next CI run) on Windows; files copied in several streams ran on Linux
+  only until that run. No file of 64 MiB or more was stopped and continued
+  on a real drive, a NAS or a cloud mount; manual case 25 is that run. What
+  the checkpoints cost on a hard disk or a share has not been measured: the
+  benchmark's `one-large-file-checkpoints` case prints it. A source whose bytes
+  changed while its length and modified time stayed the same is continued
+  as if it had not changed, as by any copy that is continued.
 - Continue was tested on lists written as a stopped transfer leaves them, in
   the engine's tests and in the UI smoke, not after a real crash; manual
   case 15 is that run. It does not remember what the interrupted transfer

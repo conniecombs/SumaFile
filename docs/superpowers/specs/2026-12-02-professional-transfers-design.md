@@ -59,7 +59,9 @@ whatever the drives, and conflicts that know only Replace, Skip and Keep both.
   removes a copy's partial file at the next start; that rule is what makes
   the clean-up trustworthy, and keeping partial files for an offer the user
   may never take needs a design of its own. A continued transfer copies such
-  a file again from its first byte.
+  a file again from its first byte. (That design now exists and is built:
+  `2026-12-03-resumable-large-files-design.md`. Files of 64 MiB or more are
+  kept and continued from checkpoints.)
 * Replacing Explorer's copy dialog system-wide.
 
 ## Anti-goals
@@ -258,7 +260,8 @@ does.
   run in all.
 * Cache bypass ships off; block cloning ships only if a ReFS disk in CI can
   test it.
-* Not built: resuming one large file after a crash (see Non-goals).
+* Not built here: resuming one large file after a crash (see Non-goals); it
+  was built afterwards from its own design.
 * BLAKE3 is a new Rust dependency (`blake3`, pure-Rust build).
 
 ## Left to the builder

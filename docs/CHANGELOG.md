@@ -361,6 +361,38 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   own number of files at once and was put back on the defaults in its options
   starts tuning as a new task does. It used to go on with its own number, as if
   it had learned it.
+- **Large files are continued instead of copied again.** A file of 64 MiB or
+  more that stops part-way stays in the destination folder under its
+  temporary name, with a record of how much of it is on the drive, and the
+  next transfer of the same file to the same place goes on from there. That
+  holds for a failed read or write, a drive that drops out, a full
+  destination, SumaFile closing, a crash and a power loss; **Cancel** still
+  deletes. A file that is complete and could not be given its name, because
+  another program had it open, is kept as well: the next try renames it and
+  copies nothing. Until now such a file was deleted and copied again from
+  its first byte, on every try.
+  - While a large file is copied, a checkpoint is taken every 15 seconds and
+    64 MiB: the file is flushed, and a line in its record says how far it is.
+    With "Verify copies with a checksum" on, the record also keeps a
+    fingerprint of each block, and a file that is continued is checked
+    against those without reading the source again.
+  - A row in the Transfers window says what its task kept ("2 files can be
+    continued (3 GB kept)") and has a **Retry** button: on when the task
+    failed or was stopped, or finished while files of it are kept. Removing
+    such a row deletes what it kept, and "Clear completed" leaves it in the
+    list.
+  - The question about failed files marks the files that can be continued.
+    Retry goes on where they stopped, Skip keeps them for later, Cancel
+    deletes them.
+  - Closing SumaFile stops its transfers; it used to cancel them, which
+    deleted what they had written of the file in flight.
+  - The message at the next start names the kept files and has **Continue**
+    and **Delete kept files**. Kept files that nobody continues or deletes
+    are cleaned up after 7 days.
+  - A file copied in several streams notes how far each stream got, and each
+    goes on from there.
+  - Not continued: files under 64 MiB, files written directly to the
+    destination, FTP/SFTP transfers, and files a file server copies itself.
 - **An interrupted transfer can be continued.** After a crash, a kill or a
   power cut, the message at the next start has a **Continue** button. It
   starts the transfer again for what is left: files that already arrived are

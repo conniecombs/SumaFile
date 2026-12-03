@@ -155,6 +155,12 @@ struct Case {
     rebuild: bool,
     /// "Bypass the Windows cache for large files" is on.
     past_the_cache: bool,
+    /// The large file keeps checkpoints, one for every 64 MiB however
+    /// little time has passed. The app takes one when 15 seconds have
+    /// passed as well, so this is the most they can cost. The other cases
+    /// take none, whatever time they need: beside this one they say what
+    /// the checkpoints cost between these two drives.
+    checkpoints: bool,
 }
 
 const KIB: usize = 1024;
@@ -265,6 +271,7 @@ fn cases() -> Vec<Case> {
             prepare: nothing,
             rebuild: false,
             past_the_cache: false,
+            checkpoints: false,
         },
         Case {
             name: "small-300-folders",
@@ -274,6 +281,7 @@ fn cases() -> Vec<Case> {
             prepare: nothing,
             rebuild: false,
             past_the_cache: false,
+            checkpoints: false,
         },
         Case {
             name: "one-file-folders",
@@ -283,6 +291,7 @@ fn cases() -> Vec<Case> {
             prepare: nothing,
             rebuild: false,
             past_the_cache: false,
+            checkpoints: false,
         },
         Case {
             name: "medium-files",
@@ -301,6 +310,7 @@ fn cases() -> Vec<Case> {
             prepare: nothing,
             rebuild: false,
             past_the_cache: false,
+            checkpoints: false,
         },
         Case {
             name: "one-large-file",
@@ -310,6 +320,7 @@ fn cases() -> Vec<Case> {
             prepare: nothing,
             rebuild: false,
             past_the_cache: false,
+            checkpoints: false,
         },
         // The same file with "Bypass the Windows cache for large files" on:
         // beside the case above, it says whether the setting helps between
@@ -322,6 +333,20 @@ fn cases() -> Vec<Case> {
             prepare: nothing,
             rebuild: false,
             past_the_cache: true,
+            checkpoints: false,
+        },
+        // The same file once more with a checkpoint for every 64 MiB: a
+        // flush of the file and a line in its record each
+        // (`sumafile_transfer::resume`).
+        Case {
+            name: "one-large-file-checkpoints",
+            build: one_large_file,
+            operation: "copy",
+            conflict: "error",
+            prepare: nothing,
+            rebuild: false,
+            past_the_cache: false,
+            checkpoints: true,
         },
         Case {
             name: "skip-all-300-folders",
@@ -331,6 +356,7 @@ fn cases() -> Vec<Case> {
             prepare: holds_a_copy,
             rebuild: false,
             past_the_cache: false,
+            checkpoints: false,
         },
         Case {
             name: "merge-move-300-folders",
@@ -340,6 +366,7 @@ fn cases() -> Vec<Case> {
             prepare: holds_the_folders,
             rebuild: true,
             past_the_cache: false,
+            checkpoints: false,
         },
     ]
 }
@@ -457,6 +484,14 @@ fn transfer_benchmark() {
                 }
                 consumed = true;
                 let destination = destination_root.join(format!("{}-{run}", case.name));
+                // A checkpoint for every 64 MiB, or none at all.
+                let step = sumafile_transfer::resume::CHECKPOINT_BYTES;
+                let (from, every) = if case.checkpoints {
+                    (sumafile_transfer::resume::RESUMABLE_FROM, step)
+                } else {
+                    (u64::MAX, u64::MAX)
+                };
+                super::execute::test_faults::resumable_under(&destination, from, every);
                 (case.prepare)(&sources, &destination);
                 tuning::forget_learning().unwrap();
                 let counters = [Counter::under(&root), Counter::under(&destination_root)];

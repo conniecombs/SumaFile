@@ -43,6 +43,8 @@ const benchmarkLines = [
   'one-large-file           flush off      1 files      16.0 MiB  median    0.058 s (of 0.058)        17 files/s    275.9 MiB/s  per file: Open 3.00 = 59.0 Windows calls',
   'one-large-file-no-cache  flush on       1 files      16.0 MiB  median    0.112 s (of 0.112)         9 files/s    142.9 MiB/s  per file: Open 3.00 = 60.0 Windows calls',
   'one-large-file-no-cache  flush off      1 files      16.0 MiB  median    0.028 s (of 0.028)        36 files/s    571.4 MiB/s  per file: Open 3.00 = 59.0 Windows calls',
+  'one-large-file-checkpoints flush on       1 files      16.0 MiB  median    0.201 s (of 0.201)         5 files/s     79.6 MiB/s  per file: Open 4.00 = 66.0 Windows calls',
+  'one-large-file-checkpoints flush off      1 files      16.0 MiB  median    0.090 s (of 0.090)        11 files/s    177.8 MiB/s  per file: Open 4.00 = 65.0 Windows calls',
 ];
 
 test('the measuring script runs from its first line to its report', { skip: missing }, () => {
@@ -86,6 +88,10 @@ test('the measuring script runs from its first line to its report', { skip: miss
       assert.ok(large.includes(`| ${row} |`), `a row for ${row}`);
     }
     assert.doesNotMatch(text, /## one-large-file-no-cache/u);
+    // So are the rows with a checkpoint for every 64 MiB.
+    assert.doesNotMatch(text, /## one-large-file-checkpoints/u);
+    assert.match(large, /\| SumaFile, flush on, a checkpoint every 64 MiB \| 0\.201 \| 5 \| 79\.6 \| 0\.201 \|/u);
+    assert.match(large, /\| SumaFile, flush off, a checkpoint every 64 MiB \| 0\.090 \| 11 \| 177\.8 \| 0\.090 \|/u);
     assert.match(large, /\| SumaFile, flush on, no Windows cache \| 0\.112 \| 9 \| 142\.9 \| 0\.112 \|/u);
     // The trees the script builds for robocopy have the sizes it was asked for, and the benchmark is told the same.
     assert.match(section('small-one-folder'), /\n100 files, 0\.4 MiB\.\n/u);
@@ -181,6 +187,11 @@ test('CI runs the server-side copy tests on a share of the runner', () => {
   // The two tests it names are there, and ask for the share by the variable the script sets.
   const engine = readFileSync(path.join(root, 'crates', 'simplefile-service', 'src', 'progress', 'on_server.rs'), 'utf8');
   assert.match(engine, /fn on_a_real_share_the_server_copies_the_file\(\)/u);
+  // The step runs every test with that in its name: also the one that has another handle hold a finished large
+  // file, so that the server refuses its rename, and finds the file kept and named by the next pass.
+  const kept = readFileSync(path.join(root, 'crates', 'simplefile-service', 'src', 'progress', 'kept.rs'), 'utf8');
+  assert.match(kept, /fn on_a_real_share_a_held_file_is_kept_and_named_later\(\)/u);
+  assert.match(kept, /server_copy::seam::share\(\)/u);
   const wire = readFileSync(path.join(root, 'crates', 'sumafile-transfer', 'src', 'server_copy.rs'), 'utf8');
   assert.match(wire, /fn a_real_server_copies_ranges_between_two_of_its_files\(\)/u);
   assert.match(wire, /var_os\("SUMAFILE_SMB_SHARE"\)/u);

@@ -57,6 +57,18 @@ test('it compares with robocopy and with Windows\' own copy on trees of the same
   }
 });
 
+test('the large file with checkpoints is a row beside the large file without', () => {
+  // A large file that stops is continued from a checkpoint. What the checkpoints cost is one more case of the
+  // benchmark: the same file with a checkpoint for every 64 MiB, beside the plain case, which takes none.
+  const benchmark = read('crates/simplefile-service/src/progress/bench.rs');
+  assert.match(benchmark, /name: "one-large-file-checkpoints",[\s\S]{0,260}checkpoints: true,/u);
+  assert.match(benchmark, /\(u64::MAX, u64::MAX\)/u, 'the other cases take no checkpoint');
+  const text = script();
+  assert.match(text, /\$checkpoints = '-checkpoints'/u);
+  assert.match(text, /\$tool \+= ', a checkpoint every 64 MiB'/u);
+  assert.match(read('docs/TRANSFER_TUNING.md'), /\| `one-large-file-checkpoints` \|/u);
+});
+
 test('SumaFile without the Windows cache is a row beside robocopy /J', () => {
   // The benchmark copies the large file once more with "Bypass the Windows cache for large files" on, as a case
   // of its own; the script puts those rows into the large file's table.

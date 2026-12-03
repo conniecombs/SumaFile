@@ -466,12 +466,16 @@ A file is copied as several byte ranges at once when all of these hold:
 * source and destination are both on local fixed disks that are not cloud or
   other virtual file systems;
 * the check mode is not Checksum;
-* its partial file is still empty (a try that continues a partly written file
-  uses one stream).
+* its partial file is still empty, or was written in several streams and its
+  record says how far each stream got (a try that continues a file written
+  in one stream uses one stream).
 
 Each stream has its own buffer, and the number of streams is reduced to what
-the copy buffer budget holds. If a try in several streams fails, its partial
-file is emptied and the next try starts at the first byte.
+the copy buffer budget holds. A file of 64 MiB or more notes each stream's
+position with its checkpoints, and a try that stops goes on from there; see
+[Large files are continued](#large-files-are-continued). A smaller file, and
+one that fails before its first checkpoint with bytes in doubt, is emptied,
+and the next try starts at the first byte.
 
 ### Pre-allocation
 
@@ -600,13 +604,135 @@ finishing a file needs no free space.
   that folder deletes it (see [Recovery](#recovery)).
 Folders are created under their final names with or without this option.
 
+## Large files are continued
+
+A file of 64 MiB or more that stops part-way is not copied again from its
+first byte. It stays in the destination folder under its temporary name, with
+a record of how much of it is on the drive, and the next transfer of the same
+file to the same place goes on from there. A file that is whole and only
+lacks its name (another program had it open when it was to be renamed) is
+kept too, and the next try gives it its name without copying anything.
+
+### Checkpoints
+
+While such a file is copied, SumaFile takes a checkpoint whenever 15 seconds
+have passed and 64 MiB were written since the last one. It flushes the file
+to the drive and then adds a line to the file's record
+(`.<name>.<16 hex digits>.sumafile-partial.state`, beside the partial file)
+that says how many bytes are there. The line is written after the flush, so
+what a checkpoint says holds after a power loss as well.
+
+The flush is made whatever "Flush to disk before finishing each file" says.
+That setting decides the flush at the end of a file; the checkpoints in its
+middle are what makes the file safe to continue. The benchmark has a case
+that measures what they cost (`one-large-file-checkpoints`; see
+[Measuring a transfer](#measuring-a-transfer)).
+
+### When a file is kept, and when it is deleted
+
+| What happened | The file |
+| --- | --- |
+| A read failed, the rename was refused, the destination is full | Kept. What was written is flushed and noted first, so the file goes on at the byte it stopped at |
+| A write or a flush failed, or the checksum did not match | Kept as its last checkpoint has it: what came after that may be wrong and is written again |
+| SumaFile was closed, you signed out, Windows restarted | Kept as its last checkpoint has it. Closing does not wait for a flush |
+| SumaFile or the PC stopped without warning (a crash, a kill, a power loss) | Kept as its last checkpoint has it |
+| A drive dropped out and came back | Goes on from its last checkpoint |
+| You pressed **Cancel** | Deleted, as every partial file of a cancelled task is |
+| The source has another length or modified time than when the file was begun | Deleted, and copied again from its first byte |
+| The file is under 64 MiB, or stopped before its first checkpoint | Deleted, as before |
+
+A kept file that nobody continues or deletes is cleaned up 7 days after its
+last checkpoint, by the clean-up at the next start or by the next transfer
+into its folder. The one exception is the rule that comes before every other:
+a partial file that may be the only copy of a moved file is never deleted,
+whatever its age.
+
+### How a kept file is found and continued
+
+A kept file is found by its record, not by its name: the record names the
+source, its length and modified time, and the destination. A transfer that
+copies that source to that destination takes the file over, whichever task
+it is:
+
+* the further tries and [rounds](#tries-and-rounds) of the task that kept it;
+* **Retry** in the question about failed files, and **Retry** on the task's
+  row in the Transfers window;
+* **Continue** in the message at the next start;
+* the same copy or move started again by hand.
+
+What is on the drive up to the checkpoint is taken on the checkpoint's word:
+it was flushed before the line was written, and it is not read again. Three
+cases read more:
+
+* **"Verify copies with a checksum" is on.** With every checkpoint the record
+  also keeps a fingerprint (BLAKE3) of the bytes copied since the checkpoint
+  before, taken from what was read from the source. A file that is continued
+  has its kept part read back from the destination and compared with those
+  fingerprints; the source is not read again for it. A block that does not
+  match is written again, with everything after it. The end check of such a
+  file compares each block with its fingerprint in the same way. A move
+  still reads the whole source once before it deletes it.
+* **The partial file is no longer the recorded one.** A share that
+  reconnected, or a sync program that put a copy in the file's place, gives
+  the file another identity on its volume. The file is then the transfer's
+  by its name alone, and is continued only after its kept part was compared
+  with the source, byte for byte. If it differs it is written again.
+* **A record from a transfer without checksums is continued with them on.**
+  There are no fingerprints to compare with, so the kept part is compared
+  with the source.
+
+One thing no copy that is continued can see: a source whose bytes changed
+while its length and modified time stayed the same.
+
+A file that was copied [in several streams](#large-files-in-several-streams)
+has bytes at several places at once. Its checkpoints note how far each stream
+got, and a pass that copies in streams again has each stream go on where it
+stopped. A pass that does not (the setting is off now, checksums are on, the
+partial file changed its identity) goes on in one stream from the file's
+first gap and writes again what lay after it.
+
+### In the Transfers window
+
+* A row whose task ended says what it kept, beside how it ended: "Transfer
+  failed · 2 files can be continued (3 GB kept)".
+* **Retry** on a row is on when the task failed or was stopped, and when it
+  finished while files of it are kept. It starts what is left as a new task
+  through the queue: the kept files, the files that failed, and the selected
+  items that were never started. A task that knows of nothing that is left
+  starts over its selection, where files that are at the destination already
+  are recognized. A cancelled row has no Retry.
+* **Remove** on such a row deletes what its task kept; the button's name says
+  so. "Clear completed" leaves rows with kept files in the list.
+* The question about failed files marks the files that can be continued, and
+  says what each answer does with them: **Retry** goes on where they stopped,
+  **Skip** leaves them out of this task and keeps them, **Cancel** ends the
+  task and deletes them.
+* Closing SumaFile stops its transfers; it does not cancel them. Files with
+  checkpoints are kept, and the message at the next start offers them.
+* The message at the next start names what transfers kept ("The copy into
+  E:\Backup left 2 files that can be continued (3 GB kept). Kept files are
+  deleted after 7 days.") and has two buttons: **Continue** and **Delete
+  kept files**. See [Continuing an interrupted
+  transfer](#continuing-an-interrupted-transfer).
+
+### What is not continued
+
+* Files under 64 MiB. They are copied again, which costs less than keeping
+  records for them.
+* A file written with ["Write directly to the
+  destination"](#write-directly-to-the-destination) on. It has no partial
+  file to keep.
+* FTP, FTPS and SFTP transfers, which have their own code for the remote
+  side, and files that [their file server copies
+  itself](#copies-inside-a-file-server).
+
 ## What a transfer can leave in a destination folder
 
 | Name | What it is | Normal lifetime |
 | --- | --- | --- |
-| `.<name>.<16 hex digits>.sumafile-partial` | A file being copied | From the start of the file's copy until it is renamed; deleted when the file fails or the task is cancelled |
+| `.<name>.<16 hex digits>.sumafile-partial` | A file being copied | From the start of the file's copy until it is renamed; deleted when the file fails or the task is cancelled. A file of 64 MiB or more that stops is [kept to be continued](#large-files-are-continued), for 7 days at most |
 | `.sumafile-transfer.<16 hex digits>.<number>.sumafile-partial.state` | The ownership record of the files a pass copies into the folder | From the pass's first file in the folder until the pass is done with the folder |
-| `.<name>.<16 hex digits>.sumafile-partial.state` | The ownership record of one file: a link, a file written directly to the destination, a file replaced by a same-drive move, or an FTP/SFTP download | While that file is written or replaced |
+| `.<name>.<16 hex digits>.sumafile-partial.state` | The ownership record of one file: a link, a file written directly to the destination, a file replaced by a same-drive move, an FTP/SFTP download, or a file of 64 MiB or more, whose record also holds its checkpoints | While that file is written or replaced; for a large file that stopped, for as long as it is kept |
 | `.<name>.<process id>.<number>.sumafile-replace-backup` | The existing file, moved aside by Replace | Between the two renames of a Replace |
 
 All three names begin with a dot, so SumaFile lists them only when hidden
@@ -803,12 +929,28 @@ selected items whose sources are still there:
   transfer had replaced, skipped or kept under another name shows up again:
   the answers of the interrupted transfer are not remembered.
 * The file that was being copied when the transfer stopped is copied again
-  from its first byte. Recovery has removed its partial file.
+  from its first byte, and recovery has removed its partial file. A file of
+  64 MiB or more that had a checkpoint is the exception: recovery leaves it,
+  and the continued transfer goes on where it stopped.
 * The check before a transfer starts is not made: most of what it would
   count is at the destination already.
 
-A transfer is offered once, at the start at which its folders were cleaned
-up. The button stays with its message: another message that takes the
+A transfer that kept large files is named with them: "The copy into E:\Backup
+was cut short and can be continued: 1 file goes on where it stopped (1 GB
+kept). Kept files are deleted after 7 days." The message then has a second
+button, **Delete kept files**, which deletes them and closes the message.
+
+So is a transfer that ran to its end and kept files (it failed, or you
+skipped its failed files, and SumaFile was closed before you pressed Retry):
+"The copy into E:\Backup left 2 files that can be continued (3 GB kept)".
+Continue starts such a transfer for its kept files only; nothing else of it
+is walked or read again.
+
+A transfer is offered once as cut short, at the start at which its folders
+were cleaned up. While files of it are kept it is offered again at every
+start, for those files, until they were continued, deleted, or 7 days have
+passed. A kept file is offered by one transfer only, the last that worked on
+it. The button stays with its message: another message that takes the
 message bar takes the button with it, and the offer comes back when that
 message is closed. It ends when Continue is pressed, or when the offer's own
 message is closed. It is not offered when the transfer
@@ -924,9 +1066,10 @@ a task was paused is left out of its speed, of its time remaining, and of the
 measurements the automatic modes tune by.
 
 **Cancel** works on a paused task as on a running one, without resuming it
-first. Closing SumaFile cancels paused tasks like running ones: a pause does
-not survive a restart, and what a paused task had written is cleaned up as
-after any cancel.
+first. Closing SumaFile stops paused tasks like running ones: a pause does
+not survive a restart. What a stopped task had written of a file is cleaned
+up, except for [large files with a checkpoint](#large-files-are-continued),
+which are kept and offered at the next start.
 
 A pause is seen between buffers. A read or write that is blocked inside a
 driver (a cloud mount fetching a file, a stalled share) is not interrupted;
@@ -954,8 +1097,10 @@ used up. The task waits for the drive:
   There is no time limit.
 * When the drive answers again, each file that was being copied is copied
   again from its first byte: its partial file is removed first, because what
-  the drive held of it when it dropped out cannot be trusted. Files that
-  already had their final names are not copied again.
+  the drive held of it when it dropped out cannot be trusted. A file of
+  64 MiB or more goes on from its last checkpoint, which was flushed to the
+  drive before it dropped out. Files that already had their final names are
+  not copied again.
 
 **Another drive under the same name.** When the task starts, the service
 notes the volume serial number of each drive it uses. If a drive comes back
@@ -994,7 +1139,9 @@ and finished its clean-up, and only then **Cancelled**.
 
 * Files in the middle of being copied are abandoned. Their partial files and
   records are deleted; with write-directly on, the half-written files
-  themselves are deleted.
+  themselves are deleted. So are the large files the task had [kept to be
+  continued](#large-files-are-continued): after a cancel nothing of the task
+  is left under a temporary name.
 * Files that already have their final names stay at the destination. So do
   the folders created so far, which can be empty or incomplete.
 * A cancelled copy does not touch its sources. In a move, every file that got
@@ -1039,7 +1186,9 @@ source's side, such as a failed read, it continues the partial file from its
 current length; bytes already written are not copied again. After a failed
 write or flush, or a checksum mismatch, the bytes in the partial file may be
 wrong, so the new try empties the file and copies it again from its first
-byte. Before each new try the source is checked, and if its size
+byte. A file of 64 MiB or more goes back to its last checkpoint instead:
+what was flushed before it is kept. Before each new try the source is
+checked, and if its size
 or modified time has changed the file fails for good ("Source changed before
 retry"). While a file waits, the Details line shows "Retrying failed I/O" with
 the failing step, the path and the error, and the other files keep running. A
@@ -1054,7 +1203,10 @@ finished copy being thrown away.
 **Rounds.** When a file has used up its tries and the last error was
 transient or busy, the partial file is deleted and the file is set aside. It
 is queued again when every other file has finished or failed, and is then
-copied again from its first byte; only the progress readout carries over.
+copied again from its first byte; only the progress readout carries over. A
+file of 64 MiB or more is kept instead, and its next round goes on where it
+stopped. For a complete file whose rename was refused, a round is then a
+rename, not a copy.
 "Retry rounds for the whole task" is the number of rounds each file gets, the
 first included: with the defaults a file is tried up to 3 × 10 times before it
 is reported. A permanent error or a conflict ends the file at once, in any
@@ -1073,6 +1225,12 @@ reason; the raw error is in each row's tooltip. It offers:
   original destination.
 * **Skip.** The failed items are left as they are and counted as skipped.
 * **Cancel.** The task ends as cancelled. What was copied stays.
+
+A failed file that was [kept to be continued](#large-files-are-continued) is
+marked "(can be continued)", and a line says how many there are and how much
+of them is on the drive. Retry goes on where they stopped. Skip leaves them
+out of this task and keeps them: the task's row then offers Retry for them.
+Cancel deletes them.
 
 After a task that a full destination stopped, the dialog also says how many
 selected items were not copied. Retry goes on with those and with the failed
@@ -1430,6 +1588,7 @@ cargo test -p simplefile-service --release -- --ignored --nocapture transfer_ben
 | `medium-files` | 300 files of 3 MiB |
 | `one-large-file` | one file of 1 GiB |
 | `one-large-file-no-cache` | the same file with "Bypass the Windows cache for large files" on (the file must be at least 64 MiB) |
+| `one-large-file-checkpoints` | the same file with a checkpoint for every 64 MiB, which is the most [continuing large files](#large-files-are-continued) can cost: the app takes one only when 15 seconds have passed as well. The other cases take none |
 | `skip-all-300-folders` | the 300 folders again into a copy of them, with Skip |
 | `merge-move-300-folders` | a move of the 300 folders into a destination that already holds them empty, so the move merges file by file |
 

@@ -30,10 +30,15 @@ pub(super) struct Copying {
 
 impl Copying {
     pub(super) fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
+        Self::under(std::env::temp_dir().join(format!(
             "sumafile_kept_{name}_{}",
             super::generate_transfer_operation_id()
-        ));
+        )))
+    }
+
+    /// The same two folders in `root`, which is made for them and removed
+    /// with them.
+    pub(super) fn under(root: PathBuf) -> Self {
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join("out")).unwrap();
         test_faults::resumable_under(&root.join("out"), MIB, MIB);
@@ -1746,4 +1751,85 @@ fn ranges_that_do_not_fit_the_file_are_not_gone_on_with() {
     // the file was cut, or is another.
     assert!(!ranges_go_on(&[[0, 40, 100], [100, 150, 200]], 200, 120));
     assert!(!ranges_go_on(&[[0, 40, 100], [100, 100, 200]], 200, 39));
+}
+
+/// Another program has the finished file open when it is to get its name: a
+/// sync program that uploads it, an indexer, a virus scanner. The rename is
+/// refused for as long as that lasts. The file used to be deleted then, and
+/// copied again from its first byte by every further try, which is how a
+/// transfer of large files between two cloud drives lost every one of them.
+/// It is kept now, whole, and when the other program has let go the next
+/// pass gives it its name without reading the source.
+#[cfg(windows)]
+fn a_held_file_is_kept_and_named_later(copying: &Copying) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let name = "kept-held.bin";
+    let source = copying.source(name, 3 * MIB);
+    let held: Arc<Mutex<Option<fs::File>>> = Arc::default();
+    let (holds, out) = (held.clone(), copying.out());
+    test_faults::at_offset(
+        name,
+        2 * MIB,
+        1,
+        At::then(move || {
+            let partial = fs::read_dir(&out)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|path| path.to_string_lossy().ends_with(".sumafile-partial"))
+                .expect("the partial file is there while the file is copied");
+            // Reading and writing are shared and deleting is not, which is
+            // what refuses a rename: FILE_SHARE_READ | FILE_SHARE_WRITE.
+            let other = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1 | 2)
+                .open(partial)
+                .expect("a second handle on the partial file");
+            *holds.lock().unwrap() = Some(other);
+        }),
+    );
+    let policy = Policy {
+        low_level_retries: 2,
+        high_level_retries: 1,
+        ..Copying::policy()
+    };
+
+    let (outcome, _) = copying.copy(&[&source], policy.clone());
+
+    assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
+    assert!(!copying.there(name).exists());
+    assert_eq!(copying.kept(name), Some(3 * MIB), "the whole file is kept");
+
+    // The other program lets go.
+    held.lock().unwrap().take();
+    let reads = Counter::under(&copying.root.join("src"));
+    let (outcome, updates) = copying.copy(&[&source], policy);
+
+    outcome.unwrap();
+    assert_eq!(written(&updates), 0, "the file only needed its name");
+    assert_eq!(reads.counts().get(Op::Read), 0, "the source was read again");
+    assert_same(copying.there(name), &bytes_of(3 * MIB));
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_held_by_another_program_is_kept_and_named_later() {
+    a_held_file_is_kept_and_named_later(&Copying::new("held"));
+}
+
+/// The same on a real share, where the server refuses the rename. Run where
+/// `SUMAFILE_SMB_SHARE` names a share (CI makes one of a folder of the
+/// runner).
+#[cfg(windows)]
+#[test]
+fn on_a_real_share_a_held_file_is_kept_and_named_later() {
+    let Some(share) = sumafile_transfer::server_copy::seam::share() else {
+        return;
+    };
+    let root = share.join(format!(
+        "kept-held-{}",
+        super::generate_transfer_operation_id()
+    ));
+    a_held_file_is_kept_and_named_later(&Copying::under(root));
 }

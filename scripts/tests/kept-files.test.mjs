@@ -89,3 +89,41 @@ test('the UI smoke shows a row with kept files', () => {
   assert.match(scenario, /RowButton\(operation\.RetryLabel\) is \{ IsEnabled: true \}/u);
   assert.match(read('docs/WINUI_RUNTIME_VERIFICATION.md'), /`transfer-kept-files`/u);
 });
+
+test('the guide says what is kept, how it is continued and what it costs', () => {
+  const guide = read('docs/TRANSFER_TUNING.md');
+  assert.match(guide, /^## Large files are continued$/mu);
+  for (const heading of [
+    'Checkpoints',
+    'When a file is kept, and when it is deleted',
+    'How a kept file is found and continued',
+    'In the Transfers window',
+    'What is not continued',
+  ]) {
+    assert.ok(guide.includes(`\n### ${heading}\n`), heading);
+  }
+  // The three numbers are the engine's.
+  const resume = read('crates/sumafile-transfer/src/resume.rs');
+  assert.match(resume, /RESUMABLE_FROM: u64 = 64 \* 1024 \* 1024/u);
+  assert.match(resume, /CHECKPOINT_AFTER: Duration = Duration::from_secs\(15\)/u);
+  assert.match(resume, /CHECKPOINT_BYTES: u64 = 64 \* 1024 \* 1024/u);
+  assert.match(guide, /A file of 64 MiB or more that stops part-way/u);
+  assert.match(guide, /whenever 15 seconds\s+have passed and 64 MiB were written/u);
+  assert.match(guide, /cleaned up 7 days after its\s+last checkpoint/u);
+  // What the app says is quoted as the app says it.
+  const text = read('src-winui/SimpleFile.Core/TransferKeptFiles.cs');
+  assert.match(text, /files can be continued \(\{TransferProgressFormatter\.FormatBytes\(bytes\)\} kept\)/u);
+  assert.match(guide, /2 files can be continued \(3 GB kept\)/u);
+  assert.match(guide, /\*\*Delete\s+kept files\*\*/u);
+  assert.match(read('docs/CHANGELOG.md'), /\*\*Large files are continued instead of copied again\.\*\*/u);
+  assert.match(read('docs/RELEASE_1.2.0.md'), /\*\*Large files are continued\.\*\*/u);
+});
+
+test('the crash sweep stops a large file at every step, and the share holds one', () => {
+  const crash = read('crates/simplefile-service/src/progress/crash.rs');
+  assert.match(crash, /name: "a_large_file_with_checkpoints",/u);
+  assert.match(crash, /fn zero_unflushed\(/u, 'a drive that keeps the length and loses the data');
+  assert.match(crash, /the checkpoints of \{\} say \{noted\} bytes are on the drive/u);
+  const kept = read('crates/simplefile-service/src/progress/kept.rs');
+  assert.match(kept, /fn on_a_real_share_a_held_file_is_kept_and_named_later\(\)/u);
+});

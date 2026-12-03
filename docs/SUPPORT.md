@@ -77,7 +77,13 @@ A transfer may leave `.sumafile-partial` files, `.state` records or replace
 backups in the destination folder. Their names begin with a dot, so SumaFile
 lists them only when hidden files are shown. Do not delete them before reading
 [Transfers](TRANSFER_TUNING.md#what-a-transfer-can-leave-in-a-destination-folder),
-which says what each one is and when removing it is safe.
+which says what each one is and when removing it is safe. A large file that
+stopped is kept on purpose, so that it can go on where it stopped; remove it
+with **Remove** on its row in the Transfers window, or with **Delete kept
+files** in the message at the next start, not by hand. For a transfer that
+did not go on where it stopped, say whether the destination was a local
+drive, a share, a NAS or a cloud mount, and attach `service.log`, which
+names every kept file and why a file was not kept.
 
 ## UI smoke failures
 

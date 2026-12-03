@@ -203,11 +203,23 @@ on-demand column values have shipped. What remains:
   physical disk behind a volume would close both. Whether one task at a time
   is right for every removable drive (a fast external SSD is one too) wants
   numbers from `scripts/measure-transfers.ps1`.
-- A transfer that is continued after a crash copies the file it was at again
-  from its first byte, asks again about every conflict, and is offered at one
-  start only. A selection of more than 200 items is not kept and cannot be
-  continued. Keeping partial files across a crash, and the answers given,
-  would need recovery to stop deleting what it now deletes.
+- A transfer that is continued after a crash asks again about every
+  conflict, and is offered as cut short at one start only. A selection of
+  more than 200 items is not kept and cannot be continued. A file under
+  64 MiB that the transfer was at is copied again from its first byte;
+  larger files go on from their last checkpoint.
+- Large files are continued from a checkpoint only where SumaFile's own copy
+  routine writes them under a temporary name. Files written directly to the
+  destination, FTP/SFTP transfers and files copied by their file server
+  start again. 64 MiB, 15 seconds and 7 days are fixed; whether a setting is
+  wanted, and what a checkpoint costs on a hard disk or a share, wants
+  numbers from the benchmark's `one-large-file-checkpoints` case.
+- A sync program that watches the destination folder (a NAS's cloud sync, a
+  desktop sync client) sees the temporary file while it is written and can
+  hold it open when it is complete, which is what refuses its rename. The
+  file is now kept and renamed later instead of copied again. Writing
+  temporary files into a folder such a program does not watch would avoid
+  the refusal; it was discussed and not built.
 - A transfer waits for a drive that dropped out only while it copies a file.
   The scan of the selection, a move's rename within one drive, a link, a file
   written directly to its destination and the deletion of a moved file's

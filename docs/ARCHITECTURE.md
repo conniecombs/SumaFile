@@ -603,6 +603,17 @@ answered on the transfer lane (`interrupted_transfers.rs`), the service does the
 life, and `MainWindow.ReportInterruptedTransfersAsync` puts the report in the message bar
 (`InterruptedTransfersText`).
 
+A file of 64 MiB or more keeps a record of its own with checkpoints (`resume.rs`: record version 3,
+whose first line names the source's length and modified time and whose later lines say how many
+bytes of the partial file were flushed, with a BLAKE3 fingerprint of each block in Checksum mode and
+each stream's range for a file copied in several streams). `progress/checkpoint.rs` takes them. A
+file that stops is kept, not deleted (`journal/kept.rs`): the next pass that copies the same source
+to the same destination takes the file over by its record and goes on, recovery leaves it alone for
+seven days, and the outcome of a pass and the answer at start name what was kept. Only a cancel by
+the user deletes it: the end of a client session tells each transfer that it is stopped before it
+sets its cancel flag (`OperationRegistry::stop_all`). The app's side is `TransferKeptFiles`, the
+row's Retry, and the request `discard_kept_files`.
+
 Every call in these modules that changes the file system has a crash point before it
 (`ops::crash_point`, compiled for tests only; `tests/crash_point_coverage.rs` fails when one is
 missing). `progress/crash.rs` runs each kind of transfer in a child process, stops it at each crash

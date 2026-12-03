@@ -139,6 +139,11 @@ struct Fixture {
     /// Replace replaces go to: a folder beside the destination stands in
     /// for it.
     bin: bool,
+    /// From how many bytes a file is kept to be continued when it stops, and
+    /// how many bytes lie between two of its checkpoints
+    /// (`sumafile_transfer::resume`): megabytes in the app, far less here.
+    /// `None` for a fixture whose files are too small to be kept.
+    resumable: Option<(u64, u64)>,
 }
 
 impl Fixture {
@@ -216,6 +221,7 @@ fn one_small_file_copied_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -238,6 +244,7 @@ fn three_files_copied_with_replace_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -257,6 +264,7 @@ fn files_moved_to_another_volume_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -283,6 +291,7 @@ fn a_folder_moved_on_the_same_volume_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -307,6 +316,7 @@ fn a_copy_that_keeps_both_fixture(root: &Path) -> Fixture {
         // A second run would make "a (2).txt": it means something else here.
         rerun: false,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -345,6 +355,7 @@ fn a_move_on_the_same_volume_with_replace_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -396,6 +407,7 @@ fn a_file_copied_in_several_streams_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -423,6 +435,7 @@ fn a_tree_two_levels_deep_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -446,6 +459,7 @@ fn a_hidden_source_file_fixture(root: &Path) -> Fixture {
         hidden: vec![source],
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
@@ -481,10 +495,46 @@ fn two_files_at_once_fixture(root: &Path) -> Fixture {
         hidden: Vec::new(),
         rerun: true,
         bin: false,
+        resumable: None,
     }
 }
 
-const SCENARIOS: [Scenario; 15] = [
+/// A file large enough to keep checkpoints: half a megabyte counts as
+/// large here, and a checkpoint is taken for every quarter megabyte, so a
+/// megabyte less an eighth has three of them and ends between two.
+fn a_large_file_with_checkpoints_fixture(root: &Path) -> Fixture {
+    let source = root.join("src").join("film.bin");
+    let destination = root.join("dst");
+    Fixture {
+        files: vec![Expected {
+            source: source.clone(),
+            destination: destination.join("film.bin"),
+            content: bytes(51, 896 * 1024),
+        }],
+        sources: vec![source],
+        resumable: Some((512 * 1024, 256 * 1024)),
+        ..one_small_file_copied_fixture(root)
+    }
+}
+
+/// The same file with every copy verified by a checksum: each checkpoint
+/// also keeps a fingerprint of its block, and the file that is continued is
+/// checked against them.
+fn a_large_file_with_checkpoints_and_checksums_fixture(root: &Path) -> Fixture {
+    let mut fixture = a_large_file_with_checkpoints_fixture(root);
+    fixture.policy.check_mode = super::tuning::CheckMode::Checksum;
+    fixture
+}
+
+const SCENARIOS: [Scenario; 17] = [
+    Scenario {
+        name: "a_large_file_with_checkpoints",
+        describe: a_large_file_with_checkpoints_fixture,
+    },
+    Scenario {
+        name: "a_large_file_with_checkpoints_and_checksums",
+        describe: a_large_file_with_checkpoints_and_checksums_fixture,
+    },
     Scenario {
         name: "three_files_copied_with_replace_through_the_bin",
         describe: three_files_copied_with_replace_through_the_bin_fixture,
@@ -589,6 +639,7 @@ fn run(fixture: &Fixture) -> Result<(), String> {
     if let Some(bin) = fixture.bin() {
         super::execute::test_faults::recycle_under(&fixture.destination, bin);
     }
+    keeps_large_files(fixture);
     transfer(
         fixture.operation,
         fixture.sources.clone(),
@@ -598,6 +649,33 @@ fn run(fixture: &Fixture) -> Result<(), String> {
     )
     .map(|_| ())
     .map_err(|error| error.message)
+}
+
+/// From now on this process keeps the fixture's large files as the fixture
+/// says: the child that is stopped, and the parent that runs the request
+/// again.
+fn keeps_large_files(fixture: &Fixture) {
+    if let Some((from, every)) = fixture.resumable {
+        super::execute::test_faults::resumable_under(&fixture.destination, from, every);
+    }
+}
+
+/// The large files the transfer kept to be continued, as the next start
+/// finds them: each with its partial file, its record, and how many of its
+/// bytes its checkpoints say are on the drive.
+fn kept(fixture: &Fixture) -> Vec<sumafile_transfer::journal::KeptFile> {
+    if fixture.resumable.is_none() {
+        return Vec::new();
+    }
+    folders(&fixture.destination)
+        .iter()
+        .flat_map(|folder| {
+            sumafile_transfer::journal::kept_files(
+                folder,
+                std::time::SystemTime::now() + Duration::from_secs(60),
+            )
+        })
+        .collect()
 }
 
 /// The scenario named by the environment, run in the process a sweep
@@ -846,8 +924,40 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], clean: Cl
             ));
         }
     }
-    // 5: nothing of SumaFile's is left.
-    let left = left_where_it_matters(fixture, root, clean);
+    // A large file that was kept to be continued is left on purpose, with
+    // its record. What its checkpoints say is on the drive must be there,
+    // and be the source's: a checkpoint that names bytes the drive lost
+    // would have the next pass go on after them.
+    let kept = kept(fixture);
+    for file in &kept {
+        let Some(expected) = fixture
+            .files
+            .iter()
+            .find(|expected| expected.destination == file.destination)
+        else {
+            fail(format!(
+                "{} was kept for no file of the transfer",
+                file.staged.display()
+            ));
+        };
+        let partial = fs::read(&file.staged).unwrap_or_default();
+        let noted = file.bytes as usize;
+        if partial.len() < noted || partial[..noted] != expected.content[..noted] {
+            fail(format!(
+                "the checkpoints of {} say {noted} bytes are on the drive, and the partial file ({} bytes) does not hold them",
+                file.staged.display(),
+                partial.len()
+            ));
+        }
+    }
+    // 5: nothing else of SumaFile's is left.
+    let mut left = left_where_it_matters(fixture, root, clean);
+    left.retain(|path| {
+        !kept.iter().any(|file| {
+            let record = format!("{}.state", file.staged.display());
+            root.join(path) == file.staged || root.join(path) == Path::new(&record)
+        })
+    });
     if !left.is_empty() {
         fail(format!("recovery left {left:?}"));
     }
@@ -855,10 +965,17 @@ fn check(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], clean: Cl
         return;
     }
     // Nor the list of the transfer that was stopped: every folder it names
-    // was there to be recovered.
+    // was there to be recovered. It stays for as long as a file is kept,
+    // so that the next start looks there again.
     let lists = lists_left(root);
-    if !lists.is_empty() {
+    if !lists.is_empty() && kept.is_empty() {
         fail(format!("recovery at start left the list {lists:?}"));
+    }
+    if lists.is_empty() && !kept.is_empty() {
+        fail(format!(
+            "recovery at start removed the list of a transfer that kept {:?}",
+            kept.iter().map(|file| &file.staged).collect::<Vec<_>>()
+        ));
     }
 }
 
@@ -915,6 +1032,7 @@ fn rerun(fixture: &Fixture, root: &Path, context: &str, clean: Clean) {
         .filter(|source| fs::symlink_metadata(source).is_ok())
         .cloned()
         .collect();
+    keeps_large_files(fixture);
     if !still_there.is_empty() {
         if let Err(error) = transfer(
             fixture.operation,
@@ -990,6 +1108,38 @@ fn lose_unflushed(log: &[Entry]) {
             {
                 file.set_len(kept).unwrap();
             }
+        }
+    }
+}
+
+/// Another model of the same loss, for a file that is continued instead of
+/// deleted. A drive can keep a file's length and lose the data: what was
+/// written and not flushed then reads as zeros, in a file as long as
+/// before. A file that is cut is found out by its length; this one only by
+/// a checkpoint that names no byte that was not flushed.
+fn zero_unflushed(log: &[Entry]) {
+    use std::io::{Seek, SeekFrom, Write};
+    use sumafile_transfer::ops::Op;
+    let mut durable: BTreeMap<&Path, u64> = BTreeMap::new();
+    let mut written: Vec<&Path> = Vec::new();
+    for entry in &log[..log.len().saturating_sub(1)] {
+        match entry.op {
+            Op::Write if !written.contains(&entry.path.as_path()) => written.push(&entry.path),
+            Op::Flush => {
+                durable.insert(&entry.path, entry.length.unwrap_or(0));
+            }
+            _ => {}
+        }
+    }
+    for path in written {
+        let kept = durable.get(path).copied().unwrap_or(0);
+        let Ok(mut file) = fs::OpenOptions::new().write(true).open(path) else {
+            continue;
+        };
+        let length = file.metadata().map_or(0, |meta| meta.len());
+        if length > kept && file.seek(SeekFrom::Start(kept)).is_ok() {
+            file.write_all(&vec![0u8; (length - kept) as usize])
+                .unwrap();
         }
     }
 }
@@ -1077,6 +1227,25 @@ fn after_a_power_loss(scenario: &Scenario, base: &Path, at: u64, round: u32) {
         }
     }
     let _ = fs::remove_dir_all(&root);
+    if fixture.resumable.is_none() {
+        return;
+    }
+    // A file that is continued is also checked against a drive that kept
+    // the file's length and lost its unflushed data.
+    let root = base.join(format!("n{at}z"));
+    let fixture = (scenario.describe)(&root);
+    build(&fixture);
+    if let Ended::Stopped(log) = run_child(scenario, &root, &fixture, at) {
+        let context = format!(
+            "{}, stopped at crash point {at} and unflushed data read as zeros (round {round})",
+            scenario.name
+        );
+        zero_unflushed(&log);
+        recover(&fixture, &root, &context);
+        check(&fixture, &root, &context, &log, Clean::TheDestinationFolder);
+        rerun(&fixture, &root, &context, Clean::TheDestinationFolder);
+    }
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// One file that fits in one buffer, in a flat folder: the engine does its
@@ -1156,6 +1325,23 @@ fn a_hidden_source_file() {
 #[test]
 fn a_copy_in_checksum_mode() {
     sweep("a_copy_in_checksum_mode");
+}
+
+/// A file that keeps checkpoints is not deleted when its transfer stops:
+/// it is kept, and the same request made again goes on with it. At every
+/// stop, what its checkpoints say is on the drive is there and is the
+/// source's, also when the drive lost what was not flushed, and the file
+/// that is finished from there is the source's, byte for byte.
+#[test]
+fn a_large_file_with_checkpoints() {
+    let crash_points = sweep("a_large_file_with_checkpoints");
+    // Fourteen buffers, and three checkpoints of a flush and a line each.
+    assert!(crash_points > 25, "{crash_points} crash points");
+}
+
+#[test]
+fn a_large_file_with_checkpoints_and_checksums() {
+    sweep("a_large_file_with_checkpoints_and_checksums");
 }
 
 #[test]

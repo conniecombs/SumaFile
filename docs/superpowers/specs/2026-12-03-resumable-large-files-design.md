@@ -432,3 +432,57 @@ What the tests of the obvious cases will not exercise, most likely first:
 * Not verifiable here or in CI: a real cloud mount, a real sync client
   holding a file, and a real power loss. The first two are the user's to try
   with the transfer that failed.
+
+## As built (2026-12-03)
+
+The design is built on `WorkingBranch` as written, with these differences,
+each decided while building:
+
+* **Which name a kept file is reported under.** The outcome of a pass names
+  a kept file with the destination its record has. For Keep both that is
+  the free name the file was being written for, not the name that was
+  taken. It is the name the file is deleted by.
+* **What a pass reports as kept is read from the drive** when the pass
+  ends, because a later try can start a file again, or fail before it comes
+  to the file, without saying so.
+* **Cancel also deletes a kept file that was waiting for its next round**,
+  not only the files that were being copied. And only a cancel by the user
+  deletes: a task that ends because the queue was reset (SumaFile closing,
+  the file service gone) keeps what it kept.
+* **Every end of a client session is a stop**, not only closing: the
+  service cannot tell a closed app from a crashed one.
+* **A kept file is offered by one transfer at start**, the last that worked
+  on it, so that the pass that made a file and the retry that took it over
+  do not both offer it. A transfer that was cut short and kept files is
+  offered as cut short once; after that it is offered for its kept files
+  only.
+* **In the Transfers window** a row says what it kept in the line that
+  named the file while it ran ("Transfer failed · 2 files can be continued
+  (3 GB kept)"), not in a line of its own. Retry is always in the row and
+  off when there is nothing to retry. **Delete kept files** at start uses
+  the whole offer up, also for transfers in the same message that were only
+  cut short.
+* **Files in several streams.** A try that stops with nothing in doubt
+  notes each stream's position once more. A file whose record notes ranges
+  is flushed and noted as whole when its last byte is written, whatever the
+  flush setting says, and is never taken for whole by its length, which it
+  has as soon as its last stream is done. A file that goes on in one stream
+  has its ranges taken back in the record before it is cut at its first gap.
+  Ranges are gone on with only when they follow one another over the whole
+  file and the partial file reaches as far as they say. The routine runs on
+  every platform, so that its tests do; only Windows between two local fixed
+  disks uses it.
+* **The crash sweep has a second model of a power loss** for these files: a
+  drive that keeps a file's length and loses its unflushed data, which then
+  reads as zeros. A file that is cut is found out by its length; this one
+  only by checkpoints that name nothing that was not flushed.
+* **The benchmark case is `one-large-file-checkpoints`**, so that the
+  measuring script puts its rows beside the plain large file's. It takes a
+  checkpoint for every 64 MiB however little time has passed, which is the
+  most they can cost; the other cases take none. The 3% rule under "Calls I
+  made" waits for a run on real drives: none was made here.
+
+Not done, and not possible here: a run on a real cloud mount or with a real
+sync program holding a file, a real power loss, and a file of 64 MiB or more
+stopped and continued on a real drive. The release notes list them, and
+manual case 25 is that run.
