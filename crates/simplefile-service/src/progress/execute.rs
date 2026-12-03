@@ -2242,6 +2242,21 @@ fn copy_file_once(
         )));
     }
     if exists && !replace_existing {
+        // Nothing was decided about a file that is there: the task asks about
+        // it after its pass. A copy's file that is the same as the incoming
+        // one, by the check mode that decides when a file is up to date, is no
+        // question. It is there already, and done (a folder copied again). A
+        // move asks all the same: a source is not deleted for a file that was
+        // only compared.
+        if conflict == ConflictAction::Error
+            && ctx.progress.operation_type != "move"
+            && matches!(
+                ConflictAction::ReplaceDifferent.for_file(src, dst, ctx.policy.check_mode),
+                Ok(ConflictAction::Skip)
+            )
+        {
+            return Ok(FileOutcome::Skipped);
+        }
         return Err(Failure::conflict(conflict_for_existing_destination(dst)));
     }
     let staged_path = if use_inplace {

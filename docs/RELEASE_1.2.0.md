@@ -111,6 +111,9 @@ of changes is in the [changelog](CHANGELOG.md).
 - **Conflict rules.** A conflict can be answered with "Replace if the copied
   file is newer" or "Replace if the files are different", for one file or for
   all that remain.
+- **A folder copied again.** Files already at the destination and up to date
+  are not asked about; they count as done in the progress bar and size while
+  the copy runs, and only files that changed are asked about.
 - **Continue after a crash.** The message that an interrupted transfer was
   cleaned up has a Continue button, which copies or moves what was left.
 - **A drive that drops out.** A transfer waits for a USB drive that was

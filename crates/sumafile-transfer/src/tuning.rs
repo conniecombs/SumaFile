@@ -635,6 +635,56 @@ fn small_lane_start(mode: Mode, route: DriveKind, profile: Profile) -> usize {
     }
 }
 
+/// Where a lane starts when nothing is remembered for its route. A lane keeps
+/// it, so that one a task's own limit held starts from there again when the
+/// task is put back on automatic tuning.
+#[derive(Clone, Copy, Debug)]
+enum Origin {
+    /// The bytes lane, or the one lane of a job.
+    Workload {
+        route: DriveKind,
+        small_file_burst: bool,
+    },
+    /// The small-file lane.
+    SmallFiles { route: DriveKind },
+}
+
+impl Origin {
+    /// The files to start with in `mode`, and the reason shown for them.
+    fn start(self, mode: Mode, profile: Profile) -> (usize, &'static str) {
+        match self {
+            Self::Workload {
+                route,
+                small_file_burst,
+            } => {
+                let (start, kind_reason) = starting_concurrency(mode, route, small_file_burst);
+                let explanation = if let Some(reason) = kind_reason.filter(|_| {
+                    // A small-file batch on fast storage is better described as that.
+                    !(small_file_burst && route == DriveKind::SolidState)
+                }) {
+                    reason
+                } else if small_file_burst {
+                    "Scaling concurrency for small-file batch"
+                } else {
+                    "Measuring transfer speed"
+                };
+                (start, explanation)
+            }
+            Self::SmallFiles { route } => {
+                let cautious = matches!(
+                    route,
+                    DriveKind::Rotational | DriveKind::Optical | DriveKind::Removable
+                );
+                let explanation = starting_concurrency(mode, route, true)
+                    .1
+                    .filter(|_| cautious)
+                    .unwrap_or("Measuring files per second");
+                (small_lane_start(mode, route, profile), explanation)
+            }
+        }
+    }
+}
+
 /// Bounded concurrency feedback for one lane of one transfer.
 pub struct Controller {
     pub policy: Policy,
@@ -668,6 +718,7 @@ pub struct Controller {
     /// A step up has paid off, so there is no reason to suspect fewer would do.
     grew: bool,
     profile: Profile,
+    origin: Origin,
     /// Separate bouts of I/O retries so far; each doubles the hold after the
     /// next, so a provider that throttles is not pushed again right away.
     retry_bouts: u32,
@@ -740,25 +791,19 @@ impl Controller {
         } else {
             buffer_bytes
         };
-        let (start, kind_reason) = starting_concurrency(policy.mode, route, small_file_burst);
-        let explanation = if let Some(reason) = kind_reason.filter(|_| {
-            // A small-file batch on fast storage is better described as that.
-            !(small_file_burst && route == DriveKind::SolidState)
-        }) {
-            reason
-        } else if small_file_burst {
-            "Scaling concurrency for small-file batch"
-        } else {
-            "Measuring transfer speed"
+        let origin = Origin::Workload {
+            route,
+            small_file_burst,
         };
+        let start = origin.start(policy.mode, Profile::General);
         Self::build(
             policy,
             buffer_bytes,
             effective_buffer,
             remembered,
             start,
-            explanation,
             Profile::General,
+            origin,
         )
     }
 
@@ -777,23 +822,16 @@ impl Controller {
         let avg_size = bytes / (files as u64).max(1);
         let effective_buffer =
             buffer_bytes.min(usize::try_from(avg_size.max(64 * 1024)).unwrap_or(buffer_bytes));
-        let start = small_lane_start(policy.mode, route, profile);
-        let cautious = matches!(
-            route,
-            DriveKind::Rotational | DriveKind::Optical | DriveKind::Removable
-        );
-        let explanation = starting_concurrency(policy.mode, route, true)
-            .1
-            .filter(|_| cautious)
-            .unwrap_or("Measuring files per second");
+        let origin = Origin::SmallFiles { route };
+        let start = origin.start(policy.mode, profile);
         Self::build(
             policy,
             buffer_bytes,
             effective_buffer,
             remembered,
             start,
-            explanation,
             profile,
+            origin,
         )
     }
 
@@ -802,9 +840,9 @@ impl Controller {
         buffer_bytes: usize,
         effective_buffer: usize,
         remembered: Option<usize>,
-        start: usize,
-        start_explanation: &'static str,
+        (start, start_explanation): (usize, &'static str),
         profile: Profile,
+        origin: Origin,
     ) -> Self {
         let limit = lane_limit(&policy, effective_buffer, profile);
         let concurrency = if policy.mode == Mode::Manual {
@@ -847,6 +885,7 @@ impl Controller {
             hold: false,
             grew: false,
             profile,
+            origin,
             retry_bouts: 0,
             bout: None,
             before_retries: None,
@@ -864,14 +903,26 @@ impl Controller {
             || limit != self.limit
             || policy.manual_concurrency != self.policy.manual_concurrency
         {
+            // A task's own limit taught the lane nothing about its route. Put
+            // back on automatic tuning, it starts as a new lane does; between
+            // the automatic modes it goes on from where it is.
+            let (remembered, start) =
+                if self.policy.mode == Mode::Manual && policy.mode != Mode::Manual {
+                    (None, self.origin.start(policy.mode, self.profile))
+                } else {
+                    (
+                        Some(self.concurrency.min(limit)),
+                        (self.concurrency, self.explanation),
+                    )
+                };
             let mut updated = Self::build(
                 policy,
                 buffer_bytes,
                 effective_buffer,
-                Some(self.concurrency.min(limit)),
-                self.concurrency,
-                self.explanation,
+                remembered,
+                start,
                 self.profile,
+                self.origin,
             );
             updated.decisions = self.decisions;
             updated.hold = self.hold;

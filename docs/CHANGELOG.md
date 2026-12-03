@@ -350,6 +350,17 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   are different**. With "Do this for all remaining conflicts" they settle a
   whole merge without another question: each existing file is replaced or
   kept by the rule. Times within two seconds count as the same.
+- **A folder copied again asks only about what changed.** Copied into the
+  folder it went to before, a folder's files that are already there and up to
+  date (by "Decide a file is already up to date by") are left as they are and
+  count as done in the task's percentage and size while the copy runs. They
+  used to count as conflicts: the bar showed only the new files until the
+  question about them came. A move still asks about each, since it would
+  delete their sources.
+- **Use defaults puts a task back on automatic tuning.** A task that had its
+  own number of files at once and was put back on the defaults in its options
+  starts tuning as a new task does. It used to go on with its own number, as if
+  it had learned it.
 - **An interrupted transfer can be continued.** After a crash, a kill or a
   power cut, the message at the next start has a **Continue** button. It
   starts the transfer again for what is left: files that already arrived are

@@ -6,6 +6,8 @@ mod bench;
 #[cfg(test)]
 mod control;
 #[cfg(test)]
+mod copied_again;
+#[cfg(test)]
 mod crash;
 mod drives;
 mod execute;
@@ -1367,7 +1369,10 @@ mod tests {
         fs::create_dir_all(photos.join("nested")).unwrap();
         fs::write(source.join("added.jpg"), b"new").unwrap();
         fs::write(source.join("nested").join("same.jpg"), b"incoming").unwrap();
-        fs::write(photos.join("nested").join("same.jpg"), b"existing").unwrap();
+        // Another length: of the same length and written a moment apart, the
+        // two would be the same file by size and time, which is up to date
+        // and no conflict.
+        fs::write(photos.join("nested").join("same.jpg"), b"the existing one").unwrap();
         fs::write(photos.join("original.jpg"), b"keep").unwrap();
 
         let failure = transfer_with_progress_blocking(

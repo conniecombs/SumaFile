@@ -1828,3 +1828,47 @@ fn a_pause_is_not_part_of_a_measuring_window() {
         "the lane was full for 0.6 of 2 seconds, not for the minute of the pause"
     );
 }
+
+/// A task given its own limit and then put back on the defaults ("Use
+/// defaults" in its options) tunes as a new lane of its route does. The lane
+/// used to take the task's own limit for a setting it had learned, and a task
+/// held at one file went on copying one file at a time.
+#[test]
+fn a_lane_put_back_on_the_defaults_starts_as_a_new_one() {
+    let own = Policy {
+        mode: Mode::Manual,
+        manual_concurrency: 1,
+        ..Policy::default()
+    };
+    for route in [
+        DriveKind::SolidState,
+        DriveKind::Network,
+        DriveKind::Rotational,
+        DriveKind::Unknown,
+    ] {
+        for files in [4, 64] {
+            let bytes = files as u64 * 64 * 1024;
+            let mut lane =
+                Controller::new_for_route(own.clone(), 4 << 20, None, bytes, files, route);
+            assert_eq!(lane.concurrency, 1);
+            lane.update_policy(Policy::default(), 4 << 20);
+            let new =
+                Controller::new_for_route(Policy::default(), 4 << 20, None, bytes, files, route);
+            assert_eq!(
+                (lane.concurrency, lane.explanation),
+                (new.concurrency, new.explanation),
+                "{route:?}, {files} files"
+            );
+        }
+        let mut lane =
+            Controller::new_for_small_lane(own.clone(), 4 << 20, None, 1 << 20, 64, route);
+        lane.update_policy(Policy::default(), 4 << 20);
+        let new =
+            Controller::new_for_small_lane(Policy::default(), 4 << 20, None, 1 << 20, 64, route);
+        assert_eq!(
+            (lane.concurrency, lane.explanation),
+            (new.concurrency, new.explanation),
+            "small files, {route:?}"
+        );
+    }
+}

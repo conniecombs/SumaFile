@@ -35,7 +35,9 @@ One task can have settings of its own. Each row of the Transfers window has a
 current file limit and the scheduler's latest reason), the list of files being
 copied and an **Options** button. Options opens the same dialog as **Task
 transfer options**; its **Use defaults** button removes the task's own
-settings. Options is available while a task is queued or running. Rows
+settings. Within a few seconds the task's next files use the defaults, and a
+task that had a number of files of its own starts its automatic tuning as a new
+task would. Options is available while a task is queued or running. Rows
 reported by a plugin or an archive job (FTP/SFTP transfers, 7-Zip jobs) have
 no Options; their settings are under Settings > Plugins.
 
@@ -300,9 +302,17 @@ rename; what it points to is not copied.
 Copying or moving a folder into a same-name destination folder merges their
 contents automatically at each level. An empty destination folder fills immediately.
 Files with different names coexist. For example, if both folders contain
-`2025/family.jpg`, that file prompts for **Replace**, **Skip**, **Keep both** or one of two
-rules.
+`2025/family.jpg` and the two differ, that file prompts for **Replace**, **Skip**,
+**Keep both** or one of two rules.
 A file and a folder occupying the same path also require a decision.
+
+A copy asks nothing about a file that is up to date: the same as the incoming
+one by **Decide a file is already up to date by** (by default its size, and
+its time within two seconds). So a folder copied again into the folder it went
+to before asks only about the files that changed. The ones already there are
+left as they are, not read or written, and count as done in the task's
+progress and size from the moment the pass reaches them. A move still asks
+about each such file, since it would delete the file's source.
 
 SumaFile can ask about top-level conflicts before copying. Conflicts found
 inside a folder or created during a transfer are reported after the pass.
