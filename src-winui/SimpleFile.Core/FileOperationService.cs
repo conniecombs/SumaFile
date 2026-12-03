@@ -443,8 +443,34 @@ public sealed class FileOperationService : ISettingsBackend
         }
     }
 
-    private static async Task CancelOperationBestEffortAsync(ISimpleFileIpc ipc, string operationId)
+    private volatile bool _stopsOnClose;
+
+    /// <summary>
+    /// SumaFile is closing. From here on a cancelled token sends no <c>cancel_operation</c>: a transfer the
+    /// file service is told to cancel deletes what it wrote, and one it sees its app leave is stopped, with
+    /// the large files it was copying kept to be continued at the next start.
+    /// </summary>
+    public void StopTransfersOnClose() => _stopsOnClose = true;
+
+    /// <summary>
+    /// Deletes the large files that were kept to be continued for these destination paths. Nothing is asked
+    /// of the file service for no path.
+    /// </summary>
+    public Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(destinations);
+        return destinations.Count == 0
+            ? Task.FromResult(new KeptFilesDiscarded())
+            : _ipc.DiscardKeptFilesAsync(destinations, ct);
+    }
+
+    private async Task CancelOperationBestEffortAsync(ISimpleFileIpc ipc, string operationId)
+    {
+        if (_stopsOnClose)
+        {
+            return;
+        }
+
         try
         {
             await ipc.CancelOperationAsync(operationId, CancellationToken.None).ConfigureAwait(false);

@@ -663,6 +663,33 @@ public sealed class TransferBatchOutcome
 
     [JsonPropertyName("pending")]
     public string[] Pending { get; set; } = [];
+
+    /// <summary>
+    /// The large files the pass did not finish and left on the drive to be continued. Absent, and so empty,
+    /// when it kept none.
+    /// </summary>
+    [JsonPropertyName("kept_files")]
+    public TransferKept[] KeptFiles { get; set; } = [];
+}
+
+/// <summary>
+/// A file that was kept to be continued: <see cref="Bytes"/> of it are on the drive under a temporary name,
+/// and the next transfer of <see cref="Source"/> to <see cref="Destination"/> goes on from there.
+/// </summary>
+public sealed class TransferKept
+{
+    [JsonPropertyName("source")]
+    public string Source { get; set; } = "";
+
+    /// <summary>
+    /// The path the file is written for, as its record has it. For Keep both that is the free name it was
+    /// given, not the name that was taken. <c>discard_kept_files</c> deletes the file by this path.
+    /// </summary>
+    [JsonPropertyName("destination")]
+    public string Destination { get; set; } = "";
+
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
 }
 
 public sealed class FilePreview
@@ -854,7 +881,7 @@ public sealed class ResumableTransfer
 
     /// <summary>How many bytes of the kept files are on the drive.</summary>
     [JsonPropertyName("keptBytes")]
-    public long KeptBytes { get; set; }
+    public ulong KeptBytes { get; set; }
 
     /// <summary>
     /// The transfer was not cut short, or was offered as cut short at an earlier start: it is continued for
@@ -871,7 +898,7 @@ public sealed class KeptFilesDiscarded
     public int Files { get; set; }
 
     [JsonPropertyName("bytes")]
-    public long Bytes { get; set; }
+    public ulong Bytes { get; set; }
 }
 
 /// <summary>

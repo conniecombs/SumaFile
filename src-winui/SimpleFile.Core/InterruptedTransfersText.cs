@@ -41,15 +41,35 @@ public static class InterruptedTransfersText
         }
 
         var resumable = Continuations(result);
+        var keptFiles = resumable.Sum(transfer => transfer.KeptFiles);
+        var keptBytes = resumable.Aggregate(0UL, (sum, transfer) => sum + transfer.KeptBytes);
+        // "2 files go on where they stopped (3 GB kept)": the large files that are not copied again.
+        var goOn = keptFiles == 1
+            ? $"1 file goes on where it stopped ({TransferProgressFormatter.FormatBytes(keptBytes)} kept)"
+            : $"{keptFiles:N0} files go on where they stopped ({TransferProgressFormatter.FormatBytes(keptBytes)} kept)";
         if (resumable.Count == 1)
         {
             var what = resumable[0].Move ? "move" : "copy";
-            sentences.Add($"The {what} into {resumable[0].Destination} was cut short and can be continued.");
+            var into = $"The {what} into {resumable[0].Destination}";
+            sentences.Add(
+                keptFiles == 0 ? $"{into} was cut short and can be continued."
+                : resumable[0].Ended
+                    ? $"{into} left {(keptFiles == 1 ? "1 file" : $"{keptFiles:N0} files")} that can be continued "
+                      + $"({TransferProgressFormatter.FormatBytes(keptBytes)} kept)."
+                    : $"{into} was cut short and can be continued: {goOn}.");
         }
         else if (resumable.Count > 1)
         {
             var into = Named(resumable.Select(transfer => transfer.Destination).ToArray(), resumable.Count);
-            sentences.Add($"{resumable.Count} transfers were cut short and can be continued (into {into}).");
+            sentences.Add(
+                keptFiles == 0
+                    ? $"{resumable.Count} transfers were cut short and can be continued (into {into})."
+                    : $"{resumable.Count} transfers can be continued (into {into}): {goOn}.");
+        }
+
+        if (keptFiles > 0)
+        {
+            sentences.Add($"Kept files are deleted after {TransferKeptFiles.DaysKept} days.");
         }
 
         var failed = Math.Max(result.FailedCount, result.Failed.Length);
@@ -115,9 +135,26 @@ public static class InterruptedTransfersText
     public static bool CanContinue(InterruptedTransfers result) => Continuations(result).Count > 0;
 
     /// <summary>
+    /// Whether the message gets a Delete kept files button: a transfer left large files that can be continued,
+    /// and the user may not want them.
+    /// </summary>
+    public static bool CanDeleteKept(InterruptedTransfers result) => KeptDestinations(result).Length > 0;
+
+    /// <summary>The destination of every large file the transfers at start kept: what Delete kept files deletes.</summary>
+    public static string[] KeptDestinations(InterruptedTransfers result) =>
+    [
+        .. result.Resumable
+            .SelectMany(transfer => transfer.KeptFiles)
+            .Select(kept => kept.Destination)
+            .Where(destination => !string.IsNullOrWhiteSpace(destination)),
+    ];
+
+    /// <summary>
     /// What Continue starts, a transfer for each entry this version can read: a copy or a move into a folder, of
     /// the items that have a source and a destination. Each item is started with the action "error", whatever
     /// the list says: the file service then recognizes what was already transferred, and asks about the rest.
+    /// A transfer that was cut short goes over what was selected, and takes the files it kept over on the way.
+    /// One that had ended is continued for its kept files alone: nothing else of it is walked or read again.
     /// </summary>
     public static IReadOnlyList<InterruptedTransferContinuation> Continuations(InterruptedTransfers result)
     {
@@ -129,22 +166,33 @@ public static class InterruptedTransfersText
                 continue;
             }
 
-            var items = transfer.Items
-                .Where(item => !string.IsNullOrWhiteSpace(item.Source) && !string.IsNullOrWhiteSpace(item.Destination))
-                .Select(item => new TransferItemRequest { Source = item.Source, Destination = item.Destination, Action = "error" })
-                .ToArray();
+            var kept = Exact(transfer.KeptFiles);
+            var items = transfer.Ended ? kept : Exact(transfer.Items);
             if (items.Length > 0)
             {
                 plans.Add(new InterruptedTransferContinuation(
                     transfer.Operation == "move",
                     transfer.Destination,
                     items.Select(item => item.Source).ToArray(),
-                    items));
+                    items)
+                {
+                    Ended = transfer.Ended,
+                    KeptFiles = kept.Length,
+                    KeptBytes = kept.Length == 0 ? 0 : transfer.KeptBytes,
+                });
             }
         }
 
         return plans;
     }
+
+    /// <summary>The items that name a source and a destination, each with the action "error".</summary>
+    private static TransferItemRequest[] Exact(TransferItemRequest[] items) =>
+    [
+        .. items
+            .Where(item => !string.IsNullOrWhiteSpace(item.Source) && !string.IsNullOrWhiteSpace(item.Destination))
+            .Select(item => new TransferItemRequest { Source = item.Source, Destination = item.Destination, Action = "error" }),
+    ];
 
     /// <summary>The first three of <paramref name="paths"/>, and how many more of <paramref name="count"/> there are.</summary>
     private static string Named(string[] paths, int count)
@@ -175,4 +223,14 @@ public sealed record InterruptedTransferContinuation(
     bool Move,
     string Destination,
     string[] Sources,
-    TransferItemRequest[] Items);
+    TransferItemRequest[] Items)
+{
+    /// <summary>The transfer had ended: <see cref="Items"/> are its kept files, and nothing else is done again.</summary>
+    public bool Ended { get; init; }
+
+    /// <summary>How many large files of the transfer were kept to be continued.</summary>
+    public int KeptFiles { get; init; }
+
+    /// <summary>How many bytes of them are on the drive.</summary>
+    public ulong KeptBytes { get; init; }
+}

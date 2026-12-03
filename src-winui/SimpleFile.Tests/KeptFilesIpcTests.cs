@@ -28,7 +28,7 @@ public class KeptFilesIpcTests
             [@"E:\Backup\film.mkv", @"E:\Backup\show.mkv"],
             parameters.GetProperty("destinations").EnumerateArray().Select(path => path.GetString()));
         Assert.Equal(2, result.Files);
-        Assert.Equal(6_442_450_944L, result.Bytes);
+        Assert.Equal(6_442_450_944UL, result.Bytes);
     }
 
     /// <summary>
@@ -74,11 +74,11 @@ public class KeptFilesIpcTests
         var kept = Assert.Single(result.Resumable[0].KeptFiles);
         Assert.Equal(@"D:\Films\film.mkv", kept.Source);
         Assert.Equal(@"E:\Backup\film.mkv", kept.Destination);
-        Assert.Equal(5_368_709_120L, result.Resumable[0].KeptBytes);
+        Assert.Equal(5_368_709_120UL, result.Resumable[0].KeptBytes);
         Assert.True(result.Resumable[0].Ended);
         Assert.Empty(result.Resumable[0].Items);
         Assert.Empty(result.Resumable[1].KeptFiles);
-        Assert.Equal(0, result.Resumable[1].KeptBytes);
+        Assert.Equal(0UL, result.Resumable[1].KeptBytes);
         Assert.False(result.Resumable[1].Ended);
     }
 }

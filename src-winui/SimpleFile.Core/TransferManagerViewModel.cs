@@ -49,6 +49,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     private string _speedText = "";
     private string _etaText = "";
     private string _errorMessage = "";
+    private readonly List<TransferKept> _keptFiles = [];
     private string _tuningText = "Automatic tuning starts when files are copied";
     public string TuningText { get => _tuningText; private set => SetProperty(ref _tuningText, value); }
     /// <summary>The files being copied now, in the order the service reported them; at most 32 rows.</summary>
@@ -421,7 +422,98 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// </summary>
     public string CancelLabel => "Cancel: " + RowLabel;
 
-    public string RemoveLabel => "Remove from the list: " + RowLabel;
+    public string RemoveLabel => HasKeptFiles
+        ? "Remove from the list and delete the kept files: " + RowLabel
+        : "Remove from the list: " + RowLabel;
+
+    /// <summary>
+    /// The large files the task kept to be continued, over all its passes: a file that stopped stays on the
+    /// drive under its temporary name, and the next transfer of it goes on where it stopped.
+    /// </summary>
+    public IReadOnlyList<TransferKept> KeptFiles => _keptFiles;
+
+    public bool HasKeptFiles => _keptFiles.Count > 0;
+
+    /// <summary>"2 files can be continued (3 GB kept)", or empty when the task kept nothing.</summary>
+    public string KeptText => TransferKeptFiles.Summary(
+        _keptFiles.Count,
+        _keptFiles.Aggregate(0UL, (sum, kept) => sum + kept.Bytes));
+
+    /// <summary>
+    /// The row's Retry button. A task that failed, or that the file service stopped, is started again with
+    /// what is left of it. So is one that finished while files of it are kept: the user let them go, and can
+    /// still have them. A cancelled task kept nothing, and a plugin's own work is not the file service's.
+    /// </summary>
+    public bool CanRetry => !IsExternal
+        && (Status == TransferOperationStatus.Failed
+            || (Status is TransferOperationStatus.Completed or TransferOperationStatus.Skipped && HasKeptFiles));
+
+    public string RetryLabel => "Retry: " + RowLabel;
+
+    /// <summary>The files the last pass reported as failed and the user did not retry.</summary>
+    public IReadOnlyList<TransferFailure> LeftFailed { get; private set; } = [];
+
+    /// <summary>The selected items the last pass never started.</summary>
+    public IReadOnlyList<string> LeftPending { get; private set; } = [];
+
+    /// <summary>Tells the queue that what the row kept changed: Clear completed leaves a row with kept files.</summary>
+    internal Action<TransferOperationViewModel>? KeptChanged { get; set; }
+
+    /// <summary>
+    /// Adds what a pass kept. A file that an earlier pass kept too is the same file, with what it has now.
+    /// </summary>
+    public void NoteKept(IEnumerable<TransferKept> kept)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        var changed = false;
+        foreach (var file in kept)
+        {
+            if (string.IsNullOrWhiteSpace(file.Destination))
+            {
+                continue;
+            }
+
+            _keptFiles.RemoveAll(known => PathRules.PathsEqual(known.Destination, file.Destination));
+            _keptFiles.Add(file);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            RaiseKeptChanged();
+        }
+    }
+
+    /// <summary>
+    /// Forgets the kept files that are at one of <paramref name="destinations"/> or below it: a later pass
+    /// transferred them, or they were deleted.
+    /// </summary>
+    public void ForgetKept(IEnumerable<string> destinations)
+    {
+        ArgumentNullException.ThrowIfNull(destinations);
+        var gone = destinations.Where(path => !string.IsNullOrWhiteSpace(path)).ToArray();
+        if (_keptFiles.RemoveAll(kept => gone.Any(path => PathRules.PathContains(path, kept.Destination))) > 0)
+        {
+            RaiseKeptChanged();
+        }
+    }
+
+    /// <summary>Remembers what the last pass left undone, for the row's Retry.</summary>
+    public void NoteLeft(IEnumerable<TransferFailure> failed, IEnumerable<string> pending)
+    {
+        LeftFailed = [.. failed];
+        LeftPending = [.. pending];
+    }
+
+    private void RaiseKeptChanged()
+    {
+        OnPropertyChanged(nameof(KeptFiles));
+        OnPropertyChanged(nameof(HasKeptFiles));
+        OnPropertyChanged(nameof(KeptText));
+        OnPropertyChanged(nameof(CanRetry));
+        OnPropertyChanged(nameof(RemoveLabel));
+        KeptChanged?.Invoke(this);
+    }
 
     public string OptionsLabel => "Transfer options for: " + RowLabel;
 
@@ -707,6 +799,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         OnPropertyChanged(nameof(CanChangeOptions));
         OnPropertyChanged(nameof(IsTerminal));
         OnPropertyChanged(nameof(CanRemove));
+        OnPropertyChanged(nameof(CanRetry));
     }
 
     private string RunningStatusDetailText()
@@ -943,6 +1036,7 @@ public sealed class TransferManagerViewModel : ObservableObject
 
         var operation = new TransferOperationViewModel(move, sources, destination, runner, _now);
         operation.PausedChanged = OnPausedChanged;
+        operation.KeptChanged = _ => RefreshCounts();
         Operations.Insert(0, operation);
         _queued.Add(operation);
         if (DriveResolver is { } resolver)
@@ -1093,27 +1187,41 @@ public sealed class TransferManagerViewModel : ObservableObject
     }
 
     /// <summary>Takes one finished row out of the list. False, and nothing changes, for a row that is not finished.</summary>
-    public bool Remove(TransferOperationViewModel operation)
+    public bool Remove(TransferOperationViewModel operation) => Remove(operation, out _);
+
+    /// <summary>
+    /// Takes one finished row out of the list, and answers the destinations of the large files its task kept
+    /// to be continued: with the row gone nothing offers them any more, so whoever removes it deletes them.
+    /// </summary>
+    public bool Remove(TransferOperationViewModel operation, out string[] keptDestinations)
     {
         ArgumentNullException.ThrowIfNull(operation);
         if (!operation.IsTerminal || !Operations.Remove(operation))
         {
+            keptDestinations = [];
             return false;
         }
 
+        keptDestinations = [.. operation.KeptFiles.Select(kept => kept.Destination)];
         RefreshCounts();
         return true;
     }
 
+    /// <summary>
+    /// Takes the finished rows out of the list. A row whose task kept files stays: it is where they are
+    /// continued or deleted.
+    /// </summary>
     public void ClearCompleted()
     {
-        foreach (var operation in Operations.Where(operation => operation.IsTerminal).ToArray())
+        foreach (var operation in Operations.Where(Clears).ToArray())
         {
             Operations.Remove(operation);
         }
 
         RefreshCounts();
     }
+
+    private static bool Clears(TransferOperationViewModel operation) => operation.IsTerminal && !operation.HasKeptFiles;
 
     public void Reset()
     {
@@ -1208,6 +1316,7 @@ public sealed class TransferManagerViewModel : ObservableObject
         ActiveCount = _running.Count;
         QueuedCount = _queued.Count;
         PausedCount = _running.Count(operation => operation.IsPaused);
-        HasTerminalOperations = Operations.Any(operation => operation.IsTerminal);
+        // What Clear completed takes out: its button is on while there is such a row.
+        HasTerminalOperations = Operations.Any(Clears);
     }
 }

@@ -1,0 +1,54 @@
+using SimpleFile.Ipc;
+
+namespace SimpleFile.Core;
+
+/// <summary>
+/// The large files a transfer kept to be continued: a file of 64 MiB or more that stops (a failure, a full
+/// drive, SumaFile closing) stays under its temporary name with a record of how much of it is on the drive,
+/// and the next transfer of the same file to the same place goes on from there.
+/// </summary>
+public static class TransferKeptFiles
+{
+    /// <summary>Kept files nobody continues or deletes are cleaned up this many days after they stopped.</summary>
+    public const int DaysKept = 7;
+
+    /// <summary>"2 files can be continued (3 GB kept)"; empty for no file.</summary>
+    public static string Summary(int files, ulong bytes) => files switch
+    {
+        <= 0 => "",
+        1 => $"1 file can be continued ({TransferProgressFormatter.FormatBytes(bytes)} kept)",
+        _ => $"{files:N0} files can be continued ({TransferProgressFormatter.FormatBytes(bytes)} kept)",
+    };
+
+    /// <summary>
+    /// What Retry on a row starts: the files the task kept, the files that failed, and the selected items it
+    /// never started, each as an exact item with the action "error". The file service then goes on with a kept
+    /// file where it stopped, recognizes what was already transferred, and asks about the rest. A kept file
+    /// goes to the destination its record has, which for Keep both is not the name the failure reports.
+    /// Null when the task knows of nothing that is left: its whole selection is then started again.
+    /// </summary>
+    public static TransferItemRequest[]? RetryItems(
+        TransferOperationViewModel row,
+        IReadOnlyList<TransferFailure> failed,
+        IReadOnlyList<string> pending)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var items = row.KeptFiles
+            .Select(kept => new TransferItemRequest { Source = kept.Source, Destination = kept.Destination, Action = "error" })
+            .ToList();
+        foreach (var failure in failed)
+        {
+            if (string.IsNullOrWhiteSpace(failure.Source)
+                || string.IsNullOrWhiteSpace(failure.Destination)
+                || items.Any(item => PathRules.PathsEqual(item.Source, failure.Source)))
+            {
+                continue;
+            }
+
+            items.Add(new TransferItemRequest { Source = failure.Source, Destination = failure.Destination, Action = "error" });
+        }
+
+        var all = TransferRetryPlan.WithPending([.. items], pending, row.Destination, null);
+        return all.Length == 0 ? null : all;
+    }
+}
