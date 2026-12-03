@@ -125,8 +125,10 @@ of changes is in the [changelog](CHANGELOG.md).
   cleaned up after 7 days. See [Large files are
   continued](TRANSFER_TUNING.md#large-files-are-continued).
 - **Closing stops transfers.** Closing SumaFile used to cancel its
-  transfers. It now stops them, and the files with checkpoints are offered
-  at the next start.
+  transfers. It now stops them, and the next start offers each one that was
+  running to be continued: everything that was selected for it, with large
+  files going on where they stopped. A transfer that was still waiting in
+  the queue is not offered.
 - **Continue after a crash.** The message that an interrupted transfer was
   cleaned up has a Continue button, which copies or moves what was left.
 - **A drive that drops out.** A transfer waits for a USB drive that was
@@ -394,7 +396,8 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
       its source (compare the two).
     * After the kill or the close, start SumaFile again: the message names
       the kept file and has **Continue** and **Delete kept files**. Continue
-      goes on where the file stopped. In another run, Delete kept files
+      goes on where the file stopped, and copies what else of the transfer
+      was not done. In another run, Delete kept files
       removes the partial file and its record.
     * Start a large copy and press **Cancel** part-way: nothing of the file
       is left in the destination.

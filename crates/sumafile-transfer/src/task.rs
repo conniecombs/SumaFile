@@ -153,6 +153,12 @@ impl Task {
         self.stopping.store(true, Ordering::Relaxed);
     }
 
+    /// Whether the task is being stopped ([`Self::stop`]): what ends it now
+    /// is SumaFile closing, not the user giving the transfer up.
+    pub fn stopped(&self) -> bool {
+        self.stopping.load(Ordering::Relaxed)
+    }
+
     /// Whether a file of the task that ends now deletes what it has
     /// written instead of keeping it to be continued.
     pub fn discards(&self) -> bool {

@@ -178,6 +178,55 @@ fn a_kept_file_whose_time_is_up_is_cleaned_up_with_its_list() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// SumaFile was closed in the middle of a transfer of small files: nothing
+/// of it is kept, and most of it is not done. The next start offers it as
+/// it offers a transfer that a crash cut short, with everything that was
+/// selected, and once.
+#[test]
+fn a_transfer_that_was_stopped_is_offered_with_all_that_was_selected() {
+    let root = root("kept_stopped");
+    let (done, waiting) = (
+        root.join("src").join("done.txt"),
+        root.join("src").join("waiting.txt"),
+    );
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("out")).unwrap();
+    fs::write(&done, "a").unwrap();
+    fs::write(&waiting, "b").unwrap();
+    fs::copy(&done, root.join("out").join("done.txt")).unwrap();
+    let list = OpenList::begin(
+        &lists(&root),
+        "stopped",
+        TaskKind::Copy,
+        &root.join("out"),
+        &selection(&[&done, &waiting]),
+    )
+    .unwrap();
+    list.enter(&root.join("out"));
+    list.cut_short();
+    list.end();
+    let path = list.path().to_path_buf();
+
+    let report = recover_later(&root);
+
+    assert_eq!(
+        report.resumable,
+        vec![Resumable {
+            kind: TaskKind::Copy,
+            destination: root.join("out"),
+            items: vec![
+                (done, root.join("out").join("done.txt")),
+                (waiting, root.join("out").join("waiting.txt")),
+            ],
+            kept: Vec::new(),
+            ended: false,
+        }]
+    );
+    assert!(!path.exists(), "offered once");
+    assert!(recover_later(&root).resumable.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_transfer_is_not_offered_when_nothing_is_kept_and_it_ended() {
     let root = root("kept_nothing");

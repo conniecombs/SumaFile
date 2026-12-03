@@ -209,6 +209,28 @@ pub(crate) mod test_faults {
             .map(|(_, from, every)| (*from, *every))
     }
 
+    static LISTS: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+
+    /// A pass that transfers into a destination under `root` keeps the list
+    /// of its folders in `lists`, as the file service keeps every pass's
+    /// list in a folder of its own.
+    pub(crate) fn lists_under(root: &Path, lists: &Path) {
+        LISTS
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), lists.to_path_buf()));
+    }
+
+    pub(crate) fn lists_for(destination: &Path) -> Option<PathBuf> {
+        LISTS
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(root, _)| destination.starts_with(root))
+            .map(|(_, lists)| lists.clone())
+    }
+
     static STREAMS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     /// A file copied to a destination under `root` may be copied in several

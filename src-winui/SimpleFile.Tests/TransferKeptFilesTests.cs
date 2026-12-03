@@ -654,6 +654,76 @@ public class TransferKeptFilesTests
         Assert.Empty(InterruptedTransfersText.KeptDestinations(AtStart(Transfer(@"G:\None", ended: false, kept: 0, 0))));
     }
 
+    /// <summary>
+    /// "Delete kept files" deletes the kept files and nothing else. A transfer in the same message that was cut
+    /// short is still offered, over what was selected. One that was offered for its kept files alone has
+    /// nothing left to continue.
+    /// </summary>
+    [Fact]
+    public void DeletingTheKeptFilesLeavesTheTransfersThatWereCutShort()
+    {
+        var plans = InterruptedTransfersText.Continuations(AtStart(
+            Transfer(@"E:\Backup", ended: true, kept: 2, 3 * GiB),
+            Transfer(@"F:\Other", ended: false, kept: 1, GiB, move: true),
+            Transfer(@"G:\None", ended: false, kept: 0, 0)));
+
+        var left = InterruptedTransfersText.WithoutKeptFiles(plans);
+
+        Assert.Equal([@"F:\Other", @"G:\None"], left.Select(plan => plan.Destination));
+        Assert.All(left, plan =>
+        {
+            Assert.Empty(plan.Kept);
+            Assert.False(plan.Ended);
+        });
+        // Over what was selected, as before: the file that had been kept is copied from its first byte.
+        Assert.Equal(
+            [(@"D:\Films", @"F:\Other\Films", "error")],
+            left[0].Items.Select(item => (item.Source, item.Destination, item.Action)));
+        Assert.True(left[0].Move);
+        Assert.Equal(
+            @"2 transfers were cut short and can be continued (into F:\Other, G:\None).",
+            InterruptedTransfersText.ContinueMessage(left));
+        Assert.Equal(
+            @"The move into F:\Other was cut short and can be continued.",
+            InterruptedTransfersText.ContinueMessage([left[0]]));
+        Assert.Empty(InterruptedTransfersText.WithoutKeptFiles([plans[0]]));
+        Assert.Null(InterruptedTransfersText.ContinueMessage([]));
+    }
+
+    /// <summary>
+    /// The message at start says the same of the transfers it offers as the message that is left when their
+    /// kept files were deleted says of what remains: one wording, made in one place.
+    /// </summary>
+    [Fact]
+    public void TheMessageAtStartAndTheOneAfterDeletingSayTheSameOfATransfer()
+    {
+        var result = AtStart(Transfer(@"G:\None", ended: false, kept: 0, 0));
+
+        Assert.Equal(
+            InterruptedTransfersText.Message(result),
+            InterruptedTransfersText.ContinueMessage(InterruptedTransfersText.Continuations(result)));
+    }
+
+    [Fact]
+    public void DeleteKeptFilesLeavesTheOfferOfWhatWasCutShort()
+    {
+        var code = App("MainWindow.Transfer.cs");
+        var offer = UiAuditSprint3Tests.Slice(code, "private void ShowContinueOffer(", "\n    }\n");
+        var delete = offer[offer.IndexOf("delete.Click += ", StringComparison.Ordinal)..];
+
+        Assert.Contains("if (_continueOffer.Use() is not { } continuations)", delete);
+        Assert.Contains("_ = DiscardKeptFilesAsync(keptDestinations);", delete);
+        // What was only cut short stays on offer, with a message that no longer speaks of kept files.
+        Assert.Contains("var left = InterruptedTransfersText.WithoutKeptFiles(continuations);", delete);
+        Assert.Contains("InterruptedTransfersText.ContinueMessage(left)", delete);
+        Assert.Contains("ShowContinueOffer(_continueOffer.Offer(", delete);
+        // The bar is closed only when nothing is left to offer.
+        Assert.True(
+            delete.IndexOf("MessageBar.IsOpen = false;", StringComparison.Ordinal)
+            < delete.IndexOf("ShowContinueOffer(_continueOffer.Offer(", StringComparison.Ordinal));
+        Assert.Contains("if (left.Count == 0", delete);
+    }
+
     // The window itself is WinUI code, which runs in the Windows UI smoke. These read its source: the row has
     // the button, the main window answers it, and the two ends of a task (Skip and Cancel) do what the
     // question says they do.

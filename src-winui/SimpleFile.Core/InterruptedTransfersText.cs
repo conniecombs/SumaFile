@@ -40,37 +40,7 @@ public static class InterruptedTransfersText
             sentences.Add("An interrupted transfer was cleaned up: " + string.Join(", ", done) + ".");
         }
 
-        var resumable = Continuations(result);
-        var keptFiles = resumable.Sum(transfer => transfer.Kept.Length);
-        var keptBytes = resumable.SelectMany(transfer => transfer.Kept).Aggregate(0UL, (sum, kept) => sum + kept.Bytes);
-        // "2 files go on where they stopped (3 GB kept)": the large files that are not copied again.
-        var goOn = keptFiles == 1
-            ? $"1 file goes on where it stopped ({TransferProgressFormatter.FormatBytes(keptBytes)} kept)"
-            : $"{keptFiles:N0} files go on where they stopped ({TransferProgressFormatter.FormatBytes(keptBytes)} kept)";
-        if (resumable.Count == 1)
-        {
-            var what = resumable[0].Move ? "move" : "copy";
-            var into = $"The {what} into {resumable[0].Destination}";
-            sentences.Add(
-                keptFiles == 0 ? $"{into} was cut short and can be continued."
-                : resumable[0].Ended
-                    ? $"{into} left {(keptFiles == 1 ? "1 file" : $"{keptFiles:N0} files")} that can be continued "
-                      + $"({TransferProgressFormatter.FormatBytes(keptBytes)} kept)."
-                    : $"{into} was cut short and can be continued: {goOn}.");
-        }
-        else if (resumable.Count > 1)
-        {
-            var into = Named(resumable.Select(transfer => transfer.Destination).ToArray(), resumable.Count);
-            sentences.Add(
-                keptFiles == 0
-                    ? $"{resumable.Count} transfers were cut short and can be continued (into {into})."
-                    : $"{resumable.Count} transfers can be continued (into {into}): {goOn}.");
-        }
-
-        if (keptFiles > 0)
-        {
-            sentences.Add($"Kept files are deleted after {TransferKeptFiles.DaysKept} days.");
-        }
+        AddContinuable(sentences, Continuations(result));
 
         var failed = Math.Max(result.FailedCount, result.Failed.Length);
         if (failed > 0)
@@ -189,6 +159,65 @@ public static class InterruptedTransfersText
         }
 
         return plans;
+    }
+
+    /// <summary>
+    /// What is still offered once the kept files of <paramref name="continuations"/> were deleted: the transfers
+    /// that were cut short, over what was selected, with nothing kept. A file that had been kept is then
+    /// copied from its first byte. A transfer that was offered for its kept files alone has nothing left.
+    /// </summary>
+    public static IReadOnlyList<InterruptedTransferContinuation> WithoutKeptFiles(
+        IReadOnlyList<InterruptedTransferContinuation> continuations)
+    {
+        ArgumentNullException.ThrowIfNull(continuations);
+        return [.. continuations.Where(transfer => !transfer.Ended).Select(transfer => transfer with { Kept = [] })];
+    }
+
+    /// <summary>
+    /// What the message bar says of transfers that can be continued, as <see cref="Message"/> says it; null for
+    /// none. It is the whole message once the kept files of an offer were deleted.
+    /// </summary>
+    public static string? ContinueMessage(IReadOnlyList<InterruptedTransferContinuation> continuations)
+    {
+        ArgumentNullException.ThrowIfNull(continuations);
+        var sentences = new List<string>(2);
+        AddContinuable(sentences, continuations);
+        return sentences.Count == 0 ? null : string.Join(" ", sentences);
+    }
+
+    /// <summary>The sentence about the transfers that can be continued, and the one about how long kept files stay.</summary>
+    private static void AddContinuable(List<string> sentences, IReadOnlyList<InterruptedTransferContinuation> resumable)
+    {
+        var keptFiles = resumable.Sum(transfer => transfer.Kept.Length);
+        var keptBytes = resumable.SelectMany(transfer => transfer.Kept).Aggregate(0UL, (sum, kept) => sum + kept.Bytes);
+        // "2 files go on where they stopped (3 GB kept)": the large files that are not copied again.
+        var goOn = keptFiles == 1
+            ? $"1 file goes on where it stopped ({TransferProgressFormatter.FormatBytes(keptBytes)} kept)"
+            : $"{keptFiles:N0} files go on where they stopped ({TransferProgressFormatter.FormatBytes(keptBytes)} kept)";
+        if (resumable.Count == 1)
+        {
+            var what = resumable[0].Move ? "move" : "copy";
+            var into = $"The {what} into {resumable[0].Destination}";
+            sentences.Add(
+                keptFiles == 0 ? $"{into} was cut short and can be continued."
+                : resumable[0].Ended
+                    ? $"{into} left {(keptFiles == 1 ? "1 file" : $"{keptFiles:N0} files")} that can be continued "
+                      + $"({TransferProgressFormatter.FormatBytes(keptBytes)} kept)."
+                    : $"{into} was cut short and can be continued: {goOn}.");
+        }
+        else if (resumable.Count > 1)
+        {
+            var into = Named(resumable.Select(transfer => transfer.Destination).ToArray(), resumable.Count);
+            sentences.Add(
+                keptFiles == 0
+                    ? $"{resumable.Count} transfers were cut short and can be continued (into {into})."
+                    : $"{resumable.Count} transfers can be continued (into {into}): {goOn}.");
+        }
+
+        if (keptFiles > 0)
+        {
+            sentences.Add($"Kept files are deleted after {TransferKeptFiles.DaysKept} days.");
+        }
     }
 
     /// <summary>The items that name a source and a destination, each with the action "error".</summary>

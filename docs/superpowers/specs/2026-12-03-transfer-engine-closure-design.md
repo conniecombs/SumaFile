@@ -78,8 +78,9 @@ failed first, the crash sweeps, one independent review. Its content is the
 numbers decide. My proposal for the fixes:
 
 1. **Closing SumaFile in the middle of a transfer offers the whole transfer
-   at the next start**, not only the large file that was kept. Today the 99
-   files that had not started are not offered.
+   at the next start**, not only the large file that was kept. Done on
+   2026-12-03, ahead of this stage, on your word. A transfer that was still
+   waiting in the queue is not offered; that needs the queue of note 9.
 2. **A transfer of more than 200 selected items can be continued.** Today its
    selection is not kept, so Continue is not offered and recovery cannot tell
    which source a move's leftover came from.
@@ -133,7 +134,7 @@ a thing only your session on real drives can settle.
 | 5 | The downloaded-file mark is lost on FAT and some shares, silently | Fix | Fix 4 |
 | 6 | A hidden file of an interrupted move stays under its temporary name | Fix | Fix 5 |
 | 7 | The bandwidth limit does not count FTP/SFTP transfers with the others | Limit | Two programs; joining them is plugin work |
-| 8 | An interrupted FTP/SFTP transfer starts its file again | Yours to decide | Plugin code, not the engine; worth it only if you move large files over FTP/SFTP |
+| 8 | An interrupted FTP/SFTP transfer starts its file again | Limit (decided 2026-12-03) | Plugin code, not the engine; not planned |
 | 9 | A queue that survives a restart, overlapped I/O, Windows' own copy function | Numbers, else Not planned | "Worth doing only where the benchmark shows a gain" |
 | 10 | The cache bypass is off; where it helps is unknown | Numbers | Then on by drive kind, or left off for good |
 | 11 | A stick swapped within two seconds gets files that count as copied | Limit | Closing it costs two calls for every file |
@@ -157,7 +158,7 @@ a thing only your session on real drives can settle.
 | 29 | The queue takes a volume for a drive; one task on every removable drive | Numbers | |
 | 30 | Continue asks again about every conflict; not offered beyond 200 items | Limit, Fix | Remembering answers across a crash is not worth its risk; the 200 is fix 2 |
 | 31 | Large files are continued only by the engine's own routine; 64 MiB, 15 s and 7 days are fixed | Numbers, Limit | The interval by the 3% rule; the rest stays |
-| 32 | A sync program that watches the destination holds finished files | Try | Your failed transfer decides whether keeping and renaming later is enough, or whether temporary files must be written elsewhere |
+| 32 | A sync program that watches the destination holds finished files | Try (decided 2026-12-03) | Wait for the rerun of your failed transfer. Temporary files elsewhere is built only if the rerun shows the sync program uploading half-written files in a way that hurts |
 | 33 | The wait for a dropped drive covers only the copy of a file, and was never tried for real | Try, Limit | Manual case 20 |
 | 34 | A paused task does not survive closing SumaFile | Not planned | Needs the queue of note 9 |
 | 35 | A task cannot be paused while queued or between two passes | Limit | Cancel works there |
@@ -166,7 +167,7 @@ a thing only your session on real drives can settle.
 | 38 | The check before a transfer is an estimate | Limit | It says so |
 | 39 | An FTP/SFTP download that replaces a local file does not use the Recycle Bin | Limit | Plugin code |
 | 40 | A small file in a new folder costs 15 Windows calls | Numbers | With note 23 |
-| 41 | Closing in the middle of a transfer offers only its kept large files (found while building) | Fix | Fix 1 |
+| 41 | Closing in the middle of a transfer offers only its kept large files (found while building) | Done | Fix 1, built 2026-12-03 |
 | 42 | The crash sweep's check after a power loss passes whatever is left (found while building) | Fix | Fix 9 |
 | 43 | A row forgets a kept file inside a folder its pass never reached (found while building) | Done | Fixed after the review: a row forgets only what a pass says arrived |
 | 44 | "The source changed" is decided by length and modified time when a file is kept, though the copy itself also goes by the creation time (review) | Fix | One comparison; a file kept for a source that was replaced is otherwise found out only at the next try |
@@ -181,15 +182,17 @@ a thing only your session on real drives can settle.
 | 53 | Which transfer offers a kept file at start goes by the order of file names (review) | Limit | One transfer offers it either way |
 | 54 | The app's part is covered by tests that read its source; the crash sweep never stops the pass that continues and has no changed-identity case (review) | Fix | Fix 9; the app's part is what the UI smoke run in CI is for |
 | 55 | With a checksum on and the flush off, a complete file that cannot get its name is copied again (review) | Fix | Keep it and compare it with the source at the next try |
-| 56 | "Delete kept files" at start also uses up the offer of transfers that were only cut short (review) | Yours to decide | Keep the offer for those, or leave it as one answer for the whole message |
+| 56 | "Delete kept files" at start also uses up the offer of transfers that were only cut short (review) | Done | Built 2026-12-03: Delete removes the kept files only |
 
 ## What is yours to decide
 
 1. Whether this is the right meaning of "finished": proven on Windows, tried
    once on your drives, every note decided, and then closed.
-2. The proposals in the table. I would most like your word on note 8
-   (FTP/SFTP), note 32 (temporary files elsewhere, after you have tried the
-   transfer that failed), and fix 1 (the whole transfer after closing).
+2. The proposals in the table. Four are decided (2026-12-03): note 8
+   (FTP/SFTP) stays a limit, note 32 (temporary files elsewhere) waits for
+   your rerun of the transfer that failed, and fix 1 (the whole transfer
+   after closing) and note 56 (Delete kept files) are built. The other rows
+   are still proposals.
 3. Whether you can do stage 2, and with which drives. Without it stage 3 is
    built on the same stand-ins as everything before it, and I would not call
    the engine closed.

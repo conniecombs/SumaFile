@@ -380,7 +380,8 @@ public sealed partial class MainWindow
         MessageBar.ActionButton = button;
 
         // Large files that were kept to be continued take room on the destination until they are continued or
-        // seven days have passed. Who does not want them deletes them here, which uses the offer up.
+        // seven days have passed. Who does not want them deletes them here. That deletes the kept files and
+        // nothing else: a transfer of the same message that was only cut short stays on offer.
         string[] keptDestinations = [.. offer.What.SelectMany(transfer => transfer.Kept).Select(kept => kept.Destination)];
         if (keptDestinations.Length == 0)
         {
@@ -396,15 +397,24 @@ public sealed partial class MainWindow
                 : "Delete the files that were kept to be continued");
         delete.Click += (_, _) =>
         {
-            if (_continueOffer.Use() is null)
+            if (_continueOffer.Use() is not { } continuations)
             {
                 return;
             }
 
             MessageBar.ActionButton = null;
             MessageBar.Content = null;
-            MessageBar.IsOpen = false;
             _ = DiscardKeptFilesAsync(keptDestinations);
+            // What was cut short is continued over what was selected; a file that had been kept is then
+            // copied from its first byte. The message that stays says so without the kept files.
+            var left = InterruptedTransfersText.WithoutKeptFiles(continuations);
+            if (left.Count == 0 || InterruptedTransfersText.ContinueMessage(left) is not { } remaining)
+            {
+                MessageBar.IsOpen = false;
+                return;
+            }
+
+            ShowContinueOffer(_continueOffer.Offer(offer.Title, remaining, (int)InfoBarSeverity.Informational, left));
         };
         MessageBar.Content = delete;
     }

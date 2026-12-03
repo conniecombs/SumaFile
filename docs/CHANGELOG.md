@@ -386,9 +386,12 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
     Retry goes on where they stopped, Skip keeps them for later, Cancel
     deletes them.
   - Closing SumaFile stops its transfers; it used to cancel them, which
-    deleted what they had written of the file in flight.
+    deleted what they had written of the file in flight. The next start
+    offers each transfer that was running to be continued, with everything
+    that was selected for it, as after a crash.
   - The message at the next start names the kept files and has **Continue**
-    and **Delete kept files**. Kept files that nobody continues or deletes
+    and **Delete kept files**. Delete removes the kept files and nothing
+    else: a transfer that was cut short stays on offer. Kept files that nobody continues or deletes
     are cleaned up after 7 days.
   - A file copied in several streams notes how far each stream got, and each
     goes on from there.

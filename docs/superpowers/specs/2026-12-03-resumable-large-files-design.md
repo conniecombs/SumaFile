@@ -459,9 +459,9 @@ each decided while building:
 * **In the Transfers window** a row says what it kept in the line that
   named the file while it ran ("Transfer failed · 2 files can be continued
   (3 GB kept)"), not in a line of its own. Retry is always in the row and
-  off when there is nothing to retry. **Delete kept files** at start uses
-  the whole offer up, also for transfers in the same message that were only
-  cut short.
+  off when there is nothing to retry. **Delete kept files** at start used
+  the whole offer up at first, also for transfers in the same message that
+  were only cut short; see "Decided afterwards" below.
 * **Files in several streams.** A try that stops with nothing in doubt
   notes each stream's position once more. A file whose record notes ranges
   is flushed and noted as whole when its last byte is written, whatever the
@@ -517,6 +517,26 @@ each with a test that failed first:
 * **The Windows test of a held file holds the file that has the name**, under
   Replace. A second handle on the partial file cannot be opened without
   sharing delete access, and one that shares it refuses no rename.
+
+Decided afterwards, by the user on 2026-12-03, and built the same way:
+
+* **Closing in the middle of a transfer offers the whole transfer.** A pass
+  that is stopped (SumaFile closing, or its session ending) leaves its list
+  as the list of a transfer that a crash cut short. The next start offers
+  everything that was selected, and the kept files go on where they
+  stopped. Before, only a large file that was in flight was offered, and
+  the files that had not started were offered to nobody. A transfer that
+  was still waiting in the queue, or had not begun its first file, is not
+  offered: nothing of it was done.
+* **"Delete kept files" deletes the kept files and nothing else.** A
+  transfer in the same message that was cut short stays on offer, over what
+  was selected, in a message that no longer speaks of kept files.
+* **FTP/SFTP transfers are not continued.** It is work in the remote plugin
+  and is not planned.
+* **Temporary files stay beside their destination.** Whether a sync program
+  that watches the destination needs them elsewhere is decided by the
+  user's rerun of the transfer that failed; the expectation is that keeping
+  the file and renaming it later is enough.
 
 Not done, and not possible here: a run on a real cloud mount or with a real
 sync program holding a file, a real power loss, and a file of 64 MiB or more

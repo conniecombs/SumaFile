@@ -129,6 +129,7 @@ pub struct OpenList {
     path: PathBuf,
     open: Mutex<Open>,
     left_behind: AtomicBool,
+    cut_short: AtomicBool,
 }
 
 impl OpenList {
@@ -212,6 +213,7 @@ impl OpenList {
                 broken: false,
             }),
             left_behind: AtomicBool::new(false),
+            cut_short: AtomicBool::new(false),
         }))
     }
 
@@ -338,18 +340,36 @@ impl OpenList {
         self.left_behind.store(true, Ordering::Relaxed);
     }
 
+    /// The transfer is being stopped before it is done: SumaFile is
+    /// closing. Its list then stays when the transfer ends, without the
+    /// word that it ran to its end, as the list of a transfer that a crash
+    /// cut short does: the next start cleans up its folders and offers what
+    /// was selected to be continued.
+    pub fn cut_short(&self) {
+        self.cut_short.store(true, Ordering::Relaxed);
+    }
+
     /// Whether [`Self::left_behind`] was called.
     pub fn leaves_something(&self) -> bool {
         self.left_behind.load(Ordering::Relaxed)
     }
 
     /// The transfer has ended. The list is deleted, unless something was
-    /// left behind: then it is flushed and let go.
+    /// left behind or the transfer was stopped before it was done: then it
+    /// is flushed and let go.
     pub fn end(&self) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(file) = open.file.take() else {
             return;
         };
+        if self.cut_short.load(Ordering::Relaxed) {
+            // Kept as it is, for the next start. The lines that waited for
+            // their flush go out with it; one that does not reach the disk
+            // is a folder recovery looks into a transfer later.
+            crash_point(Op::Flush, &self.path);
+            let _ = file.sync_all();
+            return;
+        }
         if self.leaves_something() {
             // Kept for the clean-up at the next start, with the word that
             // the task ran to its end: it told the user how it went, and is
@@ -426,7 +446,9 @@ pub fn start(
     start_in(directory().as_deref(), task, kind, destination, origin)
 }
 
-fn start_in(
+/// As [`start`], with the folder for lists given: for a test, which cannot
+/// set the folder of a process it shares with other tests.
+pub fn start_in(
     directory: Option<&Path>,
     task: &str,
     kind: TaskKind,
@@ -815,6 +837,48 @@ mod tests {
             .try_lock()
             .is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// SumaFile closed while the task ran. The task did not run to its end,
+    /// and its list says so by not saying that it did: it stays, whatever
+    /// the task left behind, and the next start offers the task to be
+    /// continued. It used to be deleted, or to say "ended", and what the
+    /// task had not got to was offered to nobody.
+    #[test]
+    fn a_task_that_was_stopped_keeps_its_list_as_one_that_did_not_end() {
+        for left_something in [false, true] {
+            let root = folder("stopped");
+            let list = OpenList::begin(
+                &root,
+                "task-stopped",
+                TaskKind::Copy,
+                Path::new("/dest"),
+                &Origin::of_selection(&["/src/a".to_string(), "/src/b".to_string()]),
+            )
+            .unwrap();
+            list.enter(Path::new("/dest/sub"));
+            let path = list.path().to_path_buf();
+            if left_something {
+                list.left_behind();
+            }
+
+            list.cut_short();
+            list.end();
+
+            assert!(path.exists(), "the list of a stopped task was deleted");
+            let kept = lines(&path);
+            assert_eq!(kept.len(), 2, "{kept:?}");
+            assert_eq!(kept[0]["sources"][1], "/src/b");
+            assert_eq!(kept[1]["folder"], "/dest/sub");
+            // Nobody holds it any more: recovery can take it.
+            assert!(fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .try_lock()
+                .is_ok());
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     /// What the task was asked to transfer lets recovery find the source of

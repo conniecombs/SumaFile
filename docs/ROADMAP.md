@@ -100,7 +100,8 @@ on-demand column values have shipped. What remains:
   separately, by the transfers of the FTP/SFTP plugin; the two are not
   counted together.
 - An FTP/SFTP transfer that is interrupted starts its file again from the
-  first byte.
+  first byte. Decided on 2026-12-03 to stay so: continuing such a file is
+  work in the remote plugin, not in the transfer engine, and is not planned.
 - A queue of tasks that survives a restart, overlapped I/O, and copying
   through Windows' own copy function: worth doing only where the benchmark
   shows a gain, and it has no numbers yet.
@@ -226,8 +227,10 @@ on-demand column values have shipped. What remains:
   source fail as before. The wait was never tried with a real drive pulled
   out or a real share taken offline.
 - A paused task keeps its files open and does not survive closing SumaFile:
-  the task is cancelled then. A pause that closes its files, and a queue that
-  is kept across a restart, would let a paused task wait for days.
+  the task is stopped then, and the next start offers it to be continued,
+  where it runs. A task that was still waiting in the queue is not offered.
+  A pause that closes its files, and a queue that is kept across a restart,
+  would let a paused task wait for days.
 - A task can be paused once it has reported progress, not while it is queued
   or between two passes (while the retry prompt is open).
 - A verification read in Checksum mode pauses, but Cancel is still seen only

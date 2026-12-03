@@ -348,7 +348,18 @@ impl ListedPass {
                     .collect::<Vec<_>>(),
             ),
         };
-        open_list::start(task, kind, Path::new(destination), &origin);
+        #[cfg(test)]
+        let lists =
+            execute::test_faults::lists_for(Path::new(destination)).or_else(open_list::directory);
+        #[cfg(not(test))]
+        let lists = open_list::directory();
+        open_list::start_in(
+            lists.as_deref(),
+            task,
+            kind,
+            Path::new(destination),
+            &origin,
+        );
         Self {
             task: task.to_string(),
         }
@@ -358,6 +369,23 @@ impl ListedPass {
 impl Drop for ListedPass {
     fn drop(&mut self) {
         sumafile_transfer::open_list::finish(&self.task);
+    }
+}
+
+/// A pass ends before it is done. When that is because SumaFile is closing
+/// (the task was stopped), and not because the user gave the transfer up,
+/// the pass's list stays as the list of a transfer that was cut short: the
+/// next start offers everything that was selected to be continued, as it
+/// does after a crash, and not only a large file that was kept.
+///
+/// For a pass that had begun to transfer. One that was stopped before its
+/// first file is in the place of a transfer still waiting in the queue,
+/// which no start offers: nothing of it was done.
+fn cut_short_when_stopped(task: &sumafile_transfer::task::Task, operation_id: &str) {
+    if task.stopped() {
+        if let Some(list) = sumafile_transfer::open_list::of(operation_id) {
+            list.cut_short();
+        }
     }
 }
 
@@ -1070,6 +1098,7 @@ fn transfer_with_policy_blocking(
             })
             .cloned()
             .collect();
+        cut_short_when_stopped(&task, &operation_id);
         return Err(
             TransferBatchError::cancelled(operation_id, transferred, skipped, pending)
                 .keeping(kept_files),

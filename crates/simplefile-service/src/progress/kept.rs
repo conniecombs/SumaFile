@@ -336,6 +336,9 @@ fn a_cancelled_file_that_cannot_be_deleted_is_not_kept() {
         At::then(move || {
             in_use::hold(&out);
             cancel.store(true, Ordering::Relaxed);
+            // Not before the pass has told the file to end: the file could
+            // otherwise be done, and have its name, before the cancel is seen.
+            until_told_to_end();
         }),
     );
 
@@ -1467,6 +1470,96 @@ fn a_pass_stopped_for_closing_keeps_its_files() {
         )]
     );
     assert_eq!(copying.kept("kept-closing.bin"), Some(2 * MIB));
+}
+
+/// Copies two small files as the pass `id`, and at the second does `what`
+/// and waits for the pass to tell the file to end. Answers the sources.
+fn two_small_files_ended_at_the_second(
+    copying: &Copying,
+    id: &str,
+    what: impl Fn() + Send + Sync + 'static,
+) -> (Outcome, PathBuf, PathBuf) {
+    // Small: nothing of them is kept to be continued.
+    let first = copying.source("whole-first.bin", MIB / 2);
+    let second = copying.source("whole-second.bin", MIB / 2);
+    test_faults::at_offset(
+        "whole-second.bin",
+        0,
+        1,
+        At::then(move || {
+            what();
+            until_told_to_end();
+        }),
+    );
+    let (outcome, _) = copying.pass_called(
+        id,
+        "copy",
+        Request::Selection {
+            sources: vec![
+                first.to_string_lossy().into_owned(),
+                second.to_string_lossy().into_owned(),
+            ],
+            conflict_action: "error".into(),
+        },
+        Copying::policy(),
+    );
+    (outcome, first, second)
+}
+
+/// SumaFile is closed in the middle of a transfer of several files. The
+/// next start offers the transfer with everything that was selected, as it
+/// does after a crash. It used to offer the large file that was in flight,
+/// if there was one, and say nothing of the files that had not started.
+#[test]
+fn a_pass_stopped_for_closing_is_offered_whole_at_the_next_start() {
+    let copying = Copying::new("closing-whole");
+    let lists = copying.root.join("lists");
+    test_faults::lists_under(&copying.out(), &lists);
+    let id = super::generate_transfer_operation_id();
+    let (cancel, pass) = (copying.cancel.clone(), id.clone());
+
+    let (outcome, first, second) = two_small_files_ended_at_the_second(&copying, &id, move || {
+        sumafile_transfer::task::find(&pass)
+            .expect("the pass has a task while it runs")
+            .stop();
+        cancel.store(true, Ordering::Relaxed);
+    });
+
+    let stopped = outcome.unwrap_err();
+    assert_eq!(stopped.outcome.status, "cancelled");
+    assert_eq!(stopped.outcome.committed.len(), 1);
+    let report = sumafile_transfer::interrupted::recover_interrupted(&lists);
+    assert_eq!(report.resumable.len(), 1, "{:?}", report.resumable);
+    let offered = &report.resumable[0];
+    assert!(!offered.ended, "offered for its kept files only");
+    assert_eq!(
+        offered.items,
+        [
+            (first, copying.there("whole-first.bin")),
+            (second, copying.there("whole-second.bin")),
+        ]
+    );
+    assert_eq!(offered.kept, []);
+    assert_eq!(offered.destination, copying.out());
+}
+
+/// The user's cancel is no reason for an offer: the transfer was given up.
+#[test]
+fn a_cancelled_pass_is_not_offered_at_the_next_start() {
+    let copying = Copying::new("cancelled-whole");
+    let lists = copying.root.join("lists");
+    test_faults::lists_under(&copying.out(), &lists);
+    let id = super::generate_transfer_operation_id();
+    let cancel = copying.cancel.clone();
+
+    let (outcome, _, _) = two_small_files_ended_at_the_second(&copying, &id, move || {
+        cancel.store(true, Ordering::Relaxed);
+    });
+
+    assert_eq!(outcome.unwrap_err().outcome.status, "cancelled");
+    let report = sumafile_transfer::interrupted::recover_interrupted(&lists);
+    assert_eq!(report.resumable, []);
+    assert_eq!(fs::read_dir(&lists).unwrap().count(), 0, "a list was left");
 }
 
 /// The settings with which a file of a megabyte or more is copied in four

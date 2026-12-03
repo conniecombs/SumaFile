@@ -713,7 +713,9 @@ first gap and writes again what lay after it.
   **Skip** leaves them out of this task and keeps them, **Cancel** ends the
   task and deletes them.
 * Closing SumaFile stops its transfers; it does not cancel them. Files with
-  checkpoints are kept, and the message at the next start offers them.
+  checkpoints are kept, and the message at the next start offers each
+  transfer that was running to be continued, with everything that was
+  selected for it.
 * The message at the next start names what transfers kept ("The copy into
   E:\Backup left 2 files that can be continued (3 GB kept). Kept files are
   deleted after 7 days.") and has two buttons: **Continue** and **Delete
@@ -916,10 +918,10 @@ transfer named. Nothing is shown when there was nothing to say.
 
 #### Continuing an interrupted transfer
 
-A transfer that was cut short (SumaFile crashed or was killed, the PC lost
-power) can be continued. When recovery at start has cleaned up after such a
-transfer, the message says so ("The copy into E:\Backup was cut short and can
-be continued") and has a **Continue** button.
+A transfer that was cut short (SumaFile was closed while it ran, crashed or
+was killed, or the PC lost power) can be continued. When recovery at start
+has cleaned up after such a transfer, the message says so ("The copy into
+E:\Backup was cut short and can be continued") and has a **Continue** button.
 
 Continue starts the transfer again through the queue, as a new task, for the
 selected items whose sources are still there:
@@ -943,7 +945,11 @@ selected items whose sources are still there:
 A transfer that kept large files is named with them: "The copy into E:\Backup
 was cut short and can be continued: 1 file goes on where it stopped (1 GB
 kept). Kept files are deleted after 7 days." The message then has a second
-button, **Delete kept files**, which deletes them and closes the message.
+button, **Delete kept files**. It deletes the kept files and nothing else: a
+transfer that was cut short is still offered after it, in a message that
+keeps Continue ("The copy into E:\Backup was cut short and can be
+continued"), and the file that had been kept is then copied from its first
+byte. When only kept files were offered, the message closes.
 
 So is a transfer that ran to its end and kept files (it failed, or you
 skipped its failed files, and SumaFile was closed before you pressed Retry):
@@ -960,9 +966,11 @@ message bar takes the button with it, and the offer comes back when that
 message is closed. It ends when Continue is pressed, or when the offer's own
 message is closed. It is not offered when the transfer
 ran to its end (it failed, was cancelled, or finished and left something
-behind), when more than 200 items were selected (the list then does not hold
-the selection), when none of its sources is there any more, or while one of
-its folders cannot be reached. In each of these cases, starting the same copy
+behind), when it was still waiting in the queue or had not begun its first
+file when SumaFile was closed (nothing of it was done), when more than 200
+items were selected (the list then does not hold the selection), when none
+of its sources is there any more, or while one of its folders cannot be
+reached. In each of these cases, starting the same copy
 or move again by hand does the same work, with a question for every file
 that is there already.
 
@@ -1074,7 +1082,9 @@ measurements the automatic modes tune by.
 first. Closing SumaFile stops paused tasks like running ones: a pause does
 not survive a restart. What a stopped task had written of a file is cleaned
 up, except for [large files with a checkpoint](#large-files-are-continued),
-which are kept and offered at the next start.
+which are kept. The next start offers the task to be
+[continued](#continuing-an-interrupted-transfer), and it then runs; it is
+not paused again.
 
 A pause is seen between buffers. A read or write that is blocked inside a
 driver (a cloud mount fetching a file, a stalled share) is not interrupted;
