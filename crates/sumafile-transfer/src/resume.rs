@@ -295,6 +295,46 @@ mod tests {
         assert_eq!((kept.at, kept.ranges.len()), (40, 2));
     }
 
+    /// A file written in several streams notes its ranges with every
+    /// checkpoint. While its first stream has a gap the first gap stays
+    /// where it is, and the line still counts: it says how far the other
+    /// streams are.
+    #[test]
+    fn ranges_are_noted_while_the_first_gap_stays() {
+        let ranged = |ranges: Vec<[u64; 3]>, time| Checkpoint {
+            ranges: ranges.clone(),
+            ..at(contiguous(&ranges), time)
+        };
+        let lines = [
+            line(&ranged(vec![[0, 40, 100], [100, 120, 200]], 1)),
+            line(&ranged(vec![[0, 40, 100], [100, 190, 200]], 2)),
+        ];
+
+        let kept = fold(lines.iter().map(Vec::as_slice));
+
+        assert_eq!((kept.at, kept.time), (40, 2));
+        assert_eq!(kept.ranges, vec![[0, 40, 100], [100, 190, 200]]);
+        assert_eq!(kept.blocks.len(), 1);
+    }
+
+    /// A file that went on in one stream has no ranges any more: its bytes
+    /// are on the drive up to the checkpoint, and nowhere after it.
+    #[test]
+    fn a_checkpoint_without_ranges_ends_them() {
+        let lines = [
+            line(&Checkpoint {
+                ranges: vec![[0, 40, 100], [100, 190, 200]],
+                ..at(40, 1)
+            }),
+            line(&at(60, 2)),
+        ];
+
+        let kept = fold(lines.iter().map(Vec::as_slice));
+
+        assert_eq!(kept.at, 60);
+        assert!(kept.ranges.is_empty());
+    }
+
     #[test]
     fn a_kept_file_expires_seven_days_after_its_last_line() {
         let kept = Kept {

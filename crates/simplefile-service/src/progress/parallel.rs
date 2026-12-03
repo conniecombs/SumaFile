@@ -3368,6 +3368,8 @@ mod tests {
             payload.len() as u64,
             256 * 1024,
             4,
+            None,
+            None,
         )
         .expect("4-stream parallel byte-range copy should succeed");
         assert_eq!(copied, payload.len() as u64);
@@ -3387,6 +3389,8 @@ mod tests {
                 payload.len() as u64 * 2,
                 64 * 1024,
                 16,
+                None,
+                None,
             )
             .unwrap_err();
             assert!(

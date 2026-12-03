@@ -40,6 +40,9 @@ pub(crate) struct Checkpointer<'a> {
     /// that goes on after the checkpoint has not, and the block it ends
     /// gets no fingerprint.
     whole_block: bool,
+    /// For a file written in several streams: how many of its bytes the
+    /// streams had written, all together, at the last checkpoint.
+    ranged: u64,
 }
 
 impl<'a> Checkpointer<'a> {
@@ -52,9 +55,11 @@ impl<'a> Checkpointer<'a> {
         fingerprints: bool,
     ) -> Self {
         let at = lease.kept().map_or(0, |kept| kept.at);
+        let ranged = lease.kept().map_or(0, |kept| written_in(&kept.ranges));
         Self {
             hasher: fingerprints.then(ContentHasher::new),
             whole_block: true,
+            ranged,
             lease,
             dst,
             file: None,
@@ -130,11 +135,86 @@ impl<'a> Checkpointer<'a> {
 
     /// The file's last byte is written, and `flushed` says whether the file
     /// was flushed since: then that is the checkpoint.
+    ///
+    /// A file whose record notes ranges is flushed here when it was not: the
+    /// record would otherwise go on saying that the file has holes, and its
+    /// length cannot say that it is whole, which it has as soon as its last
+    /// stream is done.
     pub(crate) fn complete(&mut self, upto: u64, flushed: bool) {
         self.written = upto;
+        let flushed = flushed || (!self.off && self.keeps_ranges() && self.flush().is_ok());
         if flushed && !self.off && upto > self.at {
             self.note(upto);
         }
+    }
+
+    /// The ranges the record's last checkpoint noted, for a file that was
+    /// written in several streams; empty for any other.
+    pub(crate) fn kept_ranges(&self) -> Vec<[u64; 3]> {
+        self.lease
+            .kept()
+            .map(|kept| kept.ranges.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the record has a checkpoint that notes ranges: the file then
+    /// reaches as far as its furthest stream has written, with holes below
+    /// that, and the record says where.
+    pub(crate) fn keeps_ranges(&self) -> bool {
+        self.lease
+            .kept()
+            .is_some_and(|kept| kept.at > 0 && !kept.ranges.is_empty())
+    }
+
+    /// Whether a checkpoint is due for a file whose streams have written
+    /// `written` bytes all together.
+    pub(crate) fn ranges_due(&self, written: u64) -> bool {
+        !self.off
+            && written < self.whole
+            && written.saturating_sub(self.ranged) >= self.bytes
+            && self.taken.elapsed() >= self.after
+    }
+
+    /// A checkpoint of a file written in several streams: each stream's
+    /// `[start, done, end]`, read before this was called, so that the flush
+    /// made here covers every byte they name. `Err` is that flush failing.
+    pub(crate) fn ranges(&mut self, ranges: &[[u64; 3]]) -> Result<(), Failure> {
+        if self.off {
+            return Ok(());
+        }
+        self.flush()?;
+        let at = sumafile_transfer::resume::contiguous(ranges);
+        match self.lease.checkpoint(at, None, ranges) {
+            Ok(()) => {
+                self.at = at;
+                self.written = at;
+                self.ranged = written_in(ranges);
+                self.taken = Instant::now();
+                #[cfg(test)]
+                super::execute::test_faults::ranges_were_noted(self.dst);
+            }
+            Err(error) => self.give_no_more(&error),
+        }
+        Ok(())
+    }
+
+    /// The file goes on in one stream from its first gap: the ranges the
+    /// record noted are taken back before the file is cut there. A record
+    /// that still named them would, after a later stop, have a file that
+    /// one stream wrote on continued as if the other streams' bytes were
+    /// there.
+    pub(crate) fn end_ranges(&mut self) -> Result<(), Failure> {
+        let at = self.lease.kept().map_or(0, |kept| kept.at);
+        self.lease.cut_to(at).map_err(|error| {
+            Failure::new(
+                format!(
+                    "Note that the file goes on in one stream [{}]: {error}",
+                    self.dst.display()
+                ),
+                true,
+            )
+            .restart_file()
+        })
     }
 
     /// The try is given up, and what it has written is not in doubt: it is
@@ -180,4 +260,31 @@ impl<'a> Checkpointer<'a> {
         );
         self.off = true;
     }
+}
+
+/// How many bytes the streams of a file have written, by their ranges.
+fn written_in(ranges: &[[u64; 3]]) -> u64 {
+    ranges
+        .iter()
+        .map(|[start, done, _]| done.saturating_sub(*start))
+        .sum()
+}
+
+/// Whether ranges a record noted can be gone on with, for a file of
+/// `file_len` bytes whose partial file is `on_drive` bytes long: at most
+/// sixteen, one after the other from the first byte to the last, each
+/// written no further than its end, and none further than the partial file
+/// reaches. A partial file reaches as far as its furthest stream has
+/// written, so a stream that has written nothing is no reason against it.
+/// Anything else is not what this version notes, or not this file, and the
+/// file goes on in one stream from its first gap.
+pub(crate) fn ranges_go_on(ranges: &[[u64; 3]], file_len: u64, on_drive: u64) -> bool {
+    let mut next = 0;
+    for [start, done, end] in ranges {
+        if *start != next || done < start || done > end || (done > start && *done > on_drive) {
+            return false;
+        }
+        next = *end;
+    }
+    (1..=16).contains(&ranges.len()) && next == file_len
 }

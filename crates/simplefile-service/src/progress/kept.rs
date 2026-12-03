@@ -1284,3 +1284,466 @@ fn a_pass_stopped_for_closing_keeps_its_files() {
     );
     assert_eq!(copying.kept("kept-closing.bin"), Some(2 * MIB));
 }
+
+/// The settings with which a file of a megabyte or more is copied in four
+/// streams, each writing its own quarter of the file.
+fn in_streams() -> Policy {
+    Policy {
+        multi_thread_streams: 4,
+        multi_thread_cutoff_mib: 1,
+        ..Copying::policy()
+    }
+}
+
+/// What the last line of the kept file's record says is on the drive: the
+/// first gap, and each stream's `[start, done, end]`.
+fn noted_ranges(copying: &Copying) -> (u64, Vec<[u64; 3]>) {
+    let record = fs::read_to_string(copying.kept_pair().1).unwrap();
+    let last: sumafile_transfer::resume::Checkpoint =
+        serde_json::from_str(record.lines().last().unwrap()).unwrap();
+    (last.at, last.ranges)
+}
+
+/// What the whole record adds up to, also when its last line is not a
+/// checkpoint.
+fn noted(copying: &Copying) -> sumafile_transfer::resume::Kept {
+    let record = fs::read(copying.kept_pair().1).unwrap();
+    sumafile_transfer::resume::fold(record.split(|byte| *byte == b'\n'))
+}
+
+fn missing(ranges: &[[u64; 3]]) -> u64 {
+    ranges.iter().map(|[_, done, end]| end - done).sum()
+}
+
+/// The streams of a file run side by side, and how far one has got when
+/// another stops is a matter of the moment. A test says so itself: the
+/// first stream tells when it has come to its last buffer, and a stream
+/// that calls what this returns waits for that. The file's first gap is
+/// then past its first megabyte less one buffer, whatever the moment.
+fn first_stream_at_its_end(name: &str) -> impl Fn() + Send + Sync + 'static {
+    let there = Arc::new(AtomicBool::new(false));
+    let tells = there.clone();
+    test_faults::at_byte(
+        name,
+        MIB - BUFFER,
+        At::then(move || tells.store(true, Ordering::Relaxed)),
+    );
+    move || {
+        while !there.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+/// The second stream of `name` (1 MiB to 2 MiB) stops for good at 1.5 MiB,
+/// once the first stream has come to its last buffer. The first gap of the
+/// kept file is then at 1.5 MiB at most, and past zero.
+fn stop_the_second_stream(name: &str) {
+    let first = first_stream_at_its_end(name);
+    test_faults::at_byte(name, 5 * MIB / 4, At::then(first));
+    test_faults::at_byte(name, 3 * MIB / 2, At::fail_for_good());
+}
+
+/// A file of four megabytes under `copying` gets one checkpoint, when its
+/// streams have written three megabytes together, and the last stream of
+/// `name` (3 MiB to 4 MiB) waits at 3.5 MiB until it was taken. Whatever
+/// the moment, that checkpoint has the last stream at 3.5 MiB at most, and
+/// the first stream past its first half megabyte: the three megabytes are
+/// not there without it.
+fn hold_the_last_stream_for_the_checkpoint(copying: &Copying, name: &'static str) {
+    test_faults::resumable_under(&copying.out(), MIB, 3 * MIB);
+    test_faults::at_byte(
+        name,
+        7 * MIB / 2,
+        At::then(move || {
+            while test_faults::ranges_noted(name) == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }),
+    );
+}
+
+/// A file written in several streams has bytes at four places at once, and
+/// reaches as far as its furthest stream has written. What is on the drive
+/// is noted for each stream, and the next pass has each stream go on where
+/// it stopped.
+#[test]
+fn a_file_in_several_streams_is_continued_range_by_range() {
+    let copying = Copying::new("streams");
+    test_faults::several_streams_under(&copying.out());
+    let source = copying.source("kept-streams.bin", 4 * MIB);
+    stop_the_second_stream("kept-streams.bin");
+
+    let (outcome, _) = copying.copy(&[&source], in_streams());
+
+    assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
+    let (at, ranges) = noted_ranges(&copying);
+    assert_eq!(ranges.len(), 4, "{ranges:?}");
+    assert_eq!(ranges[1], [MIB, 3 * MIB / 2, 2 * MIB]);
+    assert_eq!(at, sumafile_transfer::resume::contiguous(&ranges));
+    assert!((MIB - BUFFER..=3 * MIB / 2).contains(&at), "{ranges:?}");
+    assert_eq!(copying.kept("kept-streams.bin"), Some(at));
+    let left = missing(&ranges);
+    assert!((MIB / 2..4 * MIB).contains(&left), "{ranges:?}");
+
+    let (outcome, updates) = copying.copy(&[&source], in_streams());
+
+    outcome.unwrap();
+    assert_eq!(written(&updates), left, "only what was missing is written");
+    assert_same(copying.there("kept-streams.bin"), &bytes_of(4 * MIB));
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// A stream whose write fails leaves what it wrote since the last
+/// checkpoint in doubt. The checkpoint before stands: the next pass writes
+/// again what came after it, in every stream.
+#[test]
+fn a_failed_write_in_a_stream_goes_back_to_the_last_checkpoint() {
+    let copying = Copying::new("streams-write");
+    test_faults::several_streams_under(&copying.out());
+    let name = "kept-stream-write.bin";
+    let source = copying.source(name, 4 * MIB);
+    // The last stream waits for the checkpoint, writes on, and its write fails.
+    hold_the_last_stream_for_the_checkpoint(&copying, name);
+    test_faults::at_byte(name, 15 * MIB / 4, At::write_fails_for_good());
+
+    let (outcome, _) = copying.copy(&[&source], in_streams());
+
+    assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
+    let (at, ranges) = noted_ranges(&copying);
+    // As the checkpoint had it, not as it was when the write failed at
+    // 3.75 MiB: what the stream wrote after the checkpoint is in doubt.
+    assert!(ranges[3][1] <= 7 * MIB / 2, "{ranges:?}");
+    assert!(at >= MIB / 2, "{ranges:?}");
+    let left = missing(&ranges);
+    assert!(left >= MIB / 2, "{ranges:?}");
+
+    let (outcome, updates) = copying.copy(&[&source], in_streams());
+
+    outcome.unwrap();
+    assert_eq!(written(&updates), left);
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+}
+
+/// Before its first checkpoint a file in several streams has nothing that
+/// was flushed. A failed write then empties it, as it always did: how far
+/// it reaches says nothing of what it holds.
+#[test]
+fn a_failed_write_before_the_first_checkpoint_empties_the_file() {
+    let copying = Copying::new("streams-early");
+    test_faults::several_streams_under(&copying.out());
+    // No checkpoint is due within this file.
+    test_faults::resumable_under(&copying.out(), MIB, 64 * MIB);
+    let name = "kept-stream-early.bin";
+    let source = copying.source(name, 4 * MIB);
+    test_faults::at_byte(name, 15 * MIB / 4, At::write_fails_for_good());
+
+    let (outcome, _) = copying.copy(&[&source], in_streams());
+
+    assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
+    assert_eq!(kept_by(&outcome), []);
+    assert_eq!(copying.left(), Vec::<String>::new());
+
+    let (outcome, updates) = copying.copy(&[&source], in_streams());
+    outcome.unwrap();
+    assert_eq!(written(&updates), 4 * MIB);
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+}
+
+/// The next pass may not be one that copies in several streams: the
+/// setting was turned off, or copies are verified with a checksum now. The
+/// file then goes on in one stream from its first gap, and what the other
+/// streams had written after it is written again.
+#[test]
+fn a_file_in_several_streams_that_cannot_use_them_again_goes_on_from_its_first_gap() {
+    let copying = Copying::new("streams-one");
+    test_faults::several_streams_under(&copying.out());
+    let source = copying.source("kept-stream-one.bin", 4 * MIB);
+    stop_the_second_stream("kept-stream-one.bin");
+    let (outcome, _) = copying.copy(&[&source], in_streams());
+    assert_eq!(failed_sources(&outcome).len(), 1);
+    let (at, _) = noted_ranges(&copying);
+
+    // Verified with a checksum: one stream, which sees every byte.
+    let (outcome, updates) = copying.copy(&[&source], Copying::verified());
+
+    outcome.unwrap();
+    assert_eq!(written(&updates), 4 * MIB - at);
+    assert_same(copying.there("kept-stream-one.bin"), &bytes_of(4 * MIB));
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// Stopped by SumaFile closing: the file is not emptied, as a file in
+/// several streams was whenever it stopped. Its last checkpoint is what is
+/// kept, with its ranges, and the next pass goes on with them.
+#[test]
+fn a_stopped_file_in_several_streams_keeps_its_last_checkpoint() {
+    let copying = Copying::new("streams-stop");
+    test_faults::several_streams_under(&copying.out());
+    let name = "kept-stream-stop.bin";
+    let source = copying.source(name, 4 * MIB);
+    hold_the_last_stream_for_the_checkpoint(&copying, name);
+    let id = super::generate_transfer_operation_id();
+    let (cancel, pass) = (copying.cancel.clone(), id.clone());
+    test_faults::at_byte(
+        name,
+        7 * MIB / 2 + BUFFER,
+        At::then(move || {
+            sumafile_transfer::task::find(&pass).unwrap().stop();
+            cancel.store(true, Ordering::Relaxed);
+            until_told_to_end();
+        }),
+    );
+
+    let (outcome, _) = copying.pass_called(
+        &id,
+        "copy",
+        Request::Selection {
+            sources: vec![source.to_string_lossy().into_owned()],
+            conflict_action: "error".into(),
+        },
+        in_streams(),
+    );
+
+    assert_eq!(outcome.as_ref().unwrap_err().outcome.status, "cancelled");
+    let (at, ranges) = noted_ranges(&copying);
+    // As the one checkpoint had it: nothing was noted for the stop.
+    assert!(ranges[3][1] <= 7 * MIB / 2, "{ranges:?}");
+    assert_eq!(test_faults::ranges_noted(name), 1);
+    assert_eq!(kept_by(&outcome).len(), 1);
+    assert_eq!(kept_by(&outcome)[0].2, at);
+
+    copying.cancel.store(false, Ordering::Relaxed);
+    let (outcome, updates) = copying.copy(&[&source], in_streams());
+    outcome.unwrap();
+    assert_eq!(written(&updates), missing(&ranges));
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+}
+
+/// A kept file that is no longer the recorded one is continued only after
+/// its bytes were compared with the source. That comparison covers the file
+/// up to its first gap, so that is where it goes on, in one stream: what
+/// the other streams had written is not taken on trust.
+#[test]
+fn a_file_in_several_streams_that_changed_identity_goes_on_from_its_first_gap() {
+    let copying = Copying::new("streams-copy");
+    test_faults::several_streams_under(&copying.out());
+    let source = copying.source("kept-stream-copy.bin", 4 * MIB);
+    stop_the_second_stream("kept-stream-copy.bin");
+    let (outcome, _) = copying.copy(&[&source], in_streams());
+    assert_eq!(failed_sources(&outcome).len(), 1);
+    let (at, _) = noted_ranges(&copying);
+    let partial = copying.kept_pair().0;
+    let copy = copying.out().join("a copy");
+    fs::copy(&partial, &copy).unwrap();
+    fs::remove_file(&partial).unwrap();
+    fs::rename(&copy, &partial).unwrap();
+
+    let (outcome, updates) = copying.copy(&[&source], in_streams());
+
+    outcome.unwrap();
+    assert_eq!(written(&updates), 4 * MIB - at);
+    assert_same(copying.there("kept-stream-copy.bin"), &bytes_of(4 * MIB));
+}
+
+/// A file that goes on in one stream is cut at its first gap, and its
+/// record stops naming ranges before that: also when the stream then stops
+/// before its first checkpoint, nothing says any more that bytes lie beyond
+/// the gap.
+#[test]
+fn a_file_that_goes_on_in_one_stream_no_longer_notes_ranges() {
+    let copying = Copying::new("streams-end");
+    test_faults::several_streams_under(&copying.out());
+    let name = "kept-stream-end.bin";
+    let source = copying.source(name, 4 * MIB);
+    stop_the_second_stream(name);
+    let (outcome, _) = copying.copy(&[&source], in_streams());
+    assert_eq!(failed_sources(&outcome).len(), 1);
+    let (at, ranges) = noted_ranges(&copying);
+    assert!(!ranges.is_empty());
+
+    // One stream now, with no checkpoint due within the file, stopped by
+    // SumaFile closing: nothing is flushed or noted for it.
+    test_faults::resumable_under(&copying.out(), MIB, 64 * MIB);
+    let id = super::generate_transfer_operation_id();
+    let (cancel, pass) = (copying.cancel.clone(), id.clone());
+    test_faults::at_offset(
+        name,
+        at + MIB / 4,
+        1,
+        At::then(move || {
+            sumafile_transfer::task::find(&pass).unwrap().stop();
+            cancel.store(true, Ordering::Relaxed);
+            until_told_to_end();
+        }),
+    );
+    let (outcome, _) = copying.pass_called(
+        &id,
+        "copy",
+        Request::Selection {
+            sources: vec![source.to_string_lossy().into_owned()],
+            conflict_action: "error".into(),
+        },
+        Copying::policy(),
+    );
+    assert_eq!(outcome.as_ref().unwrap_err().outcome.status, "cancelled");
+
+    let kept = noted(&copying);
+    assert_eq!(kept.at, at);
+    assert!(kept.ranges.is_empty(), "{:?}", kept.ranges);
+
+    // Streams again: there are no ranges to go on with, so one stream goes
+    // on from the checkpoint.
+    copying.cancel.store(false, Ordering::Relaxed);
+    let (outcome, updates) = copying.copy(&[&source], in_streams());
+    outcome.unwrap();
+    assert_eq!(written(&updates), 4 * MIB - at);
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+}
+
+/// A file in several streams reaches its full length long before it is
+/// whole, so its length cannot say that it is. When its last byte is
+/// written it is flushed and noted as whole, whatever the flush setting
+/// says: a rename that is then refused costs a rename later, not the ranges
+/// written again.
+#[test]
+fn a_whole_file_in_several_streams_is_noted_as_whole() {
+    let copying = Copying::new("streams-whole");
+    test_faults::several_streams_under(&copying.out());
+    let name = "kept-stream-whole.bin";
+    let source = copying.source(name, 4 * MIB);
+    // A checkpoint with ranges is taken before the file is done.
+    hold_the_last_stream_for_the_checkpoint(&copying, name);
+    test_faults::refuse_naming(name, 1);
+    let policy = Policy {
+        flush_on_close: false,
+        high_level_retries: 1,
+        ..in_streams()
+    };
+
+    let (outcome, _) = copying.copy(&[&source], policy.clone());
+
+    assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
+    let kept = noted(&copying);
+    assert_eq!(kept.at, 4 * MIB);
+    assert!(kept.ranges.is_empty(), "{:?}", kept.ranges);
+
+    let (outcome, updates) = copying.copy(&[&source], policy);
+    outcome.unwrap();
+    assert_eq!(written(&updates), 0, "the file only needed its name");
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+}
+
+/// The last stream is done, so the file has its full length, and then
+/// another stream stops in the middle of its range. A file that long was
+/// taken for whole, flushed and noted as complete: the next pass would
+/// have given it its name with a hole in it.
+#[test]
+fn a_file_at_full_length_with_a_gap_is_not_taken_for_whole() {
+    let copying = Copying::new("streams-gap");
+    test_faults::several_streams_under(&copying.out());
+    let name = "kept-stream-gap.bin";
+    let source = copying.source(name, 4 * MIB);
+    // The second stream waits in the middle of its range (1 MiB to 2 MiB)
+    // until the first stream is at its end and the last stream is done,
+    // writes one more buffer, and fails.
+    let first = first_stream_at_its_end(name);
+    let out = copying.out();
+    test_faults::at_byte(
+        name,
+        3 * MIB / 2,
+        At::then(move || {
+            first();
+            let full = || {
+                fs::read_dir(&out).unwrap().flatten().any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .ends_with(".sumafile-partial")
+                        && entry.metadata().is_ok_and(|meta| meta.len() == 4 * MIB)
+                })
+            };
+            while !full() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }),
+    );
+    test_faults::at_byte(name, 3 * MIB / 2 + BUFFER, At::fail_for_good());
+
+    let (outcome, _) = copying.copy(&[&source], in_streams());
+
+    assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
+    assert_eq!(fs::metadata(copying.kept_pair().0).unwrap().len(), 4 * MIB);
+    let (at, ranges) = noted_ranges(&copying);
+    assert_eq!(ranges[1], [MIB, 3 * MIB / 2 + BUFFER, 2 * MIB]);
+    assert!(at > 0 && at < 4 * MIB, "noted as whole: {ranges:?}");
+    let left = missing(&ranges);
+    assert!(left >= MIB / 2 - BUFFER, "{ranges:?}");
+
+    let (outcome, updates) = copying.copy(&[&source], in_streams());
+
+    outcome.unwrap();
+    assert_eq!(written(&updates), left);
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+}
+
+/// The ranges of a file in several streams follow one another and cover
+/// it, each beginning on a multiple of the buffer.
+#[test]
+fn the_streams_of_a_file_share_it_out_in_ranges() {
+    use super::execute::stripes_of;
+
+    assert_eq!(
+        stripes_of(4 * MIB, 4, BUFFER as usize),
+        [
+            [0, 0, MIB],
+            [MIB, MIB, 2 * MIB],
+            [2 * MIB, 2 * MIB, 3 * MIB],
+            [3 * MIB, 3 * MIB, 4 * MIB]
+        ]
+    );
+    // A length that does not divide: the last range takes what is left.
+    let odd = stripes_of(4 * MIB + 5, 3, BUFFER as usize);
+    assert_eq!(odd.len(), 3);
+    assert_eq!(odd[0][0], 0);
+    assert_eq!(odd[2][2], 4 * MIB + 5);
+    for pair in odd.windows(2) {
+        assert_eq!(pair[0][2], pair[1][0]);
+        assert_eq!(pair[1][0] % BUFFER, 0);
+    }
+    assert!(super::checkpoint::ranges_go_on(&odd, 4 * MIB + 5, 0));
+    // More streams than the file has buffers: the ranges past its end are empty.
+    let many = stripes_of(BUFFER * 2, 16, BUFFER as usize);
+    assert!(super::checkpoint::ranges_go_on(&many, BUFFER * 2, 0));
+    assert_eq!(stripes_of(4 * MIB, 99, BUFFER as usize).len(), 16);
+}
+
+/// Ranges that a record notes are gone on with only when they are what this
+/// version writes, one after the other over the whole file, and when the
+/// partial file reaches as far as they say.
+#[test]
+fn ranges_that_do_not_fit_the_file_are_not_gone_on_with() {
+    use super::checkpoint::ranges_go_on;
+
+    assert!(ranges_go_on(&[[0, 40, 100], [100, 200, 200]], 200, 200));
+    assert!(ranges_go_on(&[[0, 200, 200]], 200, 200));
+    // A gap, an overlap, a range written past its end or before its start.
+    assert!(!ranges_go_on(&[[0, 40, 100], [120, 200, 200]], 200, 200));
+    assert!(!ranges_go_on(&[[0, 40, 100], [80, 200, 200]], 200, 200));
+    assert!(!ranges_go_on(&[[0, 140, 100], [100, 200, 200]], 200, 200));
+    assert!(!ranges_go_on(&[[10, 5, 100], [100, 200, 200]], 200, 200));
+    // Not from the first byte, not to the last, for another length, none.
+    assert!(!ranges_go_on(&[[10, 40, 100], [100, 200, 200]], 200, 200));
+    assert!(!ranges_go_on(&[[0, 40, 100], [100, 150, 150]], 200, 200));
+    assert!(!ranges_go_on(&[], 0, 0));
+    assert!(!ranges_go_on(&[[0, 1, 1]; 17], 1, 1));
+
+    // The partial file reaches as far as its furthest stream has written.
+    // A stream that wrote nothing claims nothing: the file may end before
+    // that stream's range begins.
+    assert!(ranges_go_on(&[[0, 40, 100], [100, 100, 200]], 200, 40));
+    // A stream that is said to have written past the file's end has not:
+    // the file was cut, or is another.
+    assert!(!ranges_go_on(&[[0, 40, 100], [100, 150, 200]], 200, 120));
+    assert!(!ranges_go_on(&[[0, 40, 100], [100, 100, 200]], 200, 39));
+}

@@ -91,6 +91,20 @@ fn resumable_from(_dst: &Path) -> u64 {
     sumafile_transfer::resume::RESUMABLE_FROM
 }
 
+/// Whether the two drives let a file be copied in several streams, each
+/// writing its own range. Independent byte ranges only pay off on a local
+/// fixed disk; a share or a cloud mount serves one sequential stream far
+/// better.
+fn drives_take_streams(src: &Path, dst: &Path) -> bool {
+    #[cfg(test)]
+    if test_faults::several_streams(dst) {
+        return true;
+    }
+    cfg!(windows)
+        && simplefile_core::utils::is_local_fixed_volume(src)
+        && simplefile_core::utils::is_local_fixed_volume(dst)
+}
+
 /// How long and how many bytes after a checkpoint the next one is due.
 fn checkpoint_every(_dst: &Path) -> (Duration, u64) {
     #[cfg(test)]
@@ -195,6 +209,41 @@ pub(crate) mod test_faults {
             .map(|(_, from, every)| (*from, *every))
     }
 
+    static STREAMS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// A file copied to a destination under `root` may be copied in several
+    /// streams, as on Windows between two local fixed disks.
+    pub(crate) fn several_streams_under(root: &Path) {
+        STREAMS.lock().unwrap().push(root.to_path_buf());
+    }
+
+    static NOTED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// A checkpoint with ranges was written for the partial file `staged`.
+    pub(crate) fn ranges_were_noted(staged: &Path) {
+        NOTED.lock().unwrap().push(staged.to_path_buf());
+    }
+
+    /// How many checkpoints with ranges were written for partial files
+    /// whose name holds `name`. A test cannot read the record meanwhile:
+    /// the pass holds it.
+    pub(crate) fn ranges_noted(name: &str) -> usize {
+        NOTED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|staged| staged.to_string_lossy().contains(name))
+            .count()
+    }
+
+    pub(super) fn several_streams(destination: &Path) -> bool {
+        STREAMS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|root| destination.starts_with(root))
+    }
+
     /// What happens when the copy of a file gets to a byte.
     pub(crate) enum At {
         /// The copy fails there. `in_doubt`: as a write does, which leaves
@@ -281,6 +330,56 @@ pub(crate) mod test_faults {
         AT.lock()
             .unwrap()
             .push((name.to_string(), offset, times, what));
+    }
+
+    static AT_BYTE: Mutex<Vec<(String, u64, At)>> = Mutex::new(Vec::new());
+
+    /// When a stream of the copy of a source whose name holds `name` stands
+    /// at exactly `offset`, `what` happens, once. Of a file copied in
+    /// several streams only one stream comes to a given byte, where
+    /// [`at_offset`] is met by every stream that begins after it.
+    pub(crate) fn at_byte(name: &str, offset: u64, what: At) {
+        AT_BYTE
+            .lock()
+            .unwrap()
+            .push((name.to_string(), offset, what));
+    }
+
+    /// Called by each stream of a file before it copies the byte at
+    /// `offset`.
+    pub(super) fn reached_in_stream(
+        source: &Path,
+        offset: u64,
+    ) -> Option<crate::transfer_reliability::Failure> {
+        let name = source.file_name()?.to_string_lossy().into_owned();
+        let planted = {
+            let mut planted = AT_BYTE.lock().unwrap();
+            planted
+                .iter()
+                .position(|(holds, at, _)| *at == offset && name.contains(holds.as_str()))
+                .map(|index| planted.remove(index).2)
+        };
+        match planted {
+            Some(At::Fail {
+                retryable,
+                in_doubt,
+            }) => {
+                let failure = crate::transfer_reliability::Failure::new(
+                    format!("Injected failure at byte {offset} [{}]", source.display()),
+                    retryable,
+                );
+                Some(if in_doubt {
+                    failure.restart_file()
+                } else {
+                    failure
+                })
+            }
+            Some(At::Then(then)) => {
+                then();
+                None
+            }
+            None => reached(source, offset),
+        }
     }
 
     /// Called by the copy routines before they copy the byte after `copied`.
@@ -724,6 +823,25 @@ pub(crate) fn copy_file_attempt_versioned(
     // which byte on its blocks are still to be read back and compared at the
     // end. The blocks before were compared when the file was taken up.
     let mut blocks_from: Option<u64> = None;
+    // Whether the settings and the drives let this file be copied in
+    // several streams, each writing its own range of it.
+    let in_streams = || {
+        ctx.policy.check_mode != CheckMode::Checksum
+            && !ctx.network
+            && ctx.policy.budgeted_streams(ctx.network) >= 2
+            && file_len >= ctx.policy.multi_thread_cutoff_bytes()
+            && file_len >= (buffer_size as u64).saturating_mul(2)
+            // A file written directly under its final name is written from
+            // its first byte on: at full length it is whole, which is all
+            // recovery can go by for it. Ranges written out of order reach
+            // full length with the first range.
+            && dst
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".sumafile-partial"))
+            && drives_take_streams(src, dst)
+    };
+    // The ranges a kept file's record noted, when the file goes on with them.
+    let mut ranged: Option<Vec<[u64; 3]>> = None;
     let (resume_from, mut dst_file) = match first_open {
         Ok(file) => {
             if ctx.policy.preallocates(ctx.network, file_len) {
@@ -754,6 +872,7 @@ pub(crate) fn copy_file_attempt_versioned(
             // Bytes in doubt are not continued: the file is emptied below.
             // Of a file with a checkpoint, the bytes up to it are kept; a
             // file shorter than its checkpoint says is not what was noted.
+            let on_drive = existing;
             let mut mode = partial;
             let existing = match mode {
                 Partial::Discard => 0,
@@ -872,7 +991,33 @@ pub(crate) fn copy_file_attempt_versioned(
                 opened => opened,
             }
             .map_err(|e| Failure::io("Open temporary destination", dst, e))?;
-            if let Partial::Kept { at, .. } = mode {
+            // A file that was written in several streams reaches as far as
+            // its furthest stream wrote, with holes below that, and its
+            // record says how far each stream got. With a
+            // checkpoint that is trusted, and settings and drives that still
+            // copy in streams, each goes on where it stopped. Otherwise the
+            // file goes on in one stream from its first gap: the ranges are
+            // taken back first, and what lay after the gap is written again.
+            let noted = checkpoints
+                .as_deref()
+                .map(Checkpointer::kept_ranges)
+                .unwrap_or_default();
+            if !noted.is_empty() && mode != Partial::Discard {
+                let by_ranges = matches!(
+                    mode,
+                    Partial::Kept {
+                        proof: Proof::Trusted,
+                        ..
+                    }
+                ) && super::checkpoint::ranges_go_on(&noted, file_len, on_drive)
+                    && in_streams();
+                if by_ranges {
+                    ranged = Some(noted);
+                } else if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                    checkpoints.end_ranges()?;
+                }
+            }
+            if let (Partial::Kept { at, .. }, None) = (mode, &ranged) {
                 // What lies after the checkpoint is written again.
                 count(Op::Set, dst);
                 crash_point(Op::Set, dst);
@@ -962,26 +1107,9 @@ pub(crate) fn copy_file_attempt_versioned(
     }
     let remaining = file_len.saturating_sub(resume_from);
     let multi_streams = ctx.policy.budgeted_streams(ctx.network);
-    let multi_cutoff = ctx.policy.multi_thread_cutoff_bytes();
 
-    let multistream_eligible = cfg!(windows)
-        && resume_from == 0
-        && !need_hash
-        && !ctx.network
-        && multi_streams >= 2
-        && file_len >= multi_cutoff
-        && file_len >= (buffer_size as u64).saturating_mul(2)
-        // A file written directly under its final name is written from its
-        // first byte on: at full length it is whole, which is all recovery
-        // can go by for it. Ranges written out of order reach full length
-        // with the first range.
-        && dst
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().ends_with(".sumafile-partial"))
-        // Independent byte ranges only pay off on a local fixed disk; a share
-        // or a cloud mount serves one sequential stream far better.
-        && simplefile_core::utils::is_local_fixed_volume(src)
-        && simplefile_core::utils::is_local_fixed_volume(dst);
+    // From its first byte, or going on with the ranges its record noted.
+    let multistream_eligible = ranged.is_some() || (resume_from == 0 && in_streams());
     // "Bypass the Windows cache for large files": a large file that is
     // copied from its first byte. A drive that refuses is copied to the
     // ordinary way, below.
@@ -1020,6 +1148,8 @@ pub(crate) fn copy_file_attempt_versioned(
             file_len,
             buffer_size,
             multi_streams,
+            ranged.as_deref(),
+            checkpoints.as_deref_mut(),
         )?
     } else if remaining > buffer_size as u64 {
         copy_file_overlapped_with_hash(
@@ -1905,6 +2035,57 @@ fn copy_file_past_the_cache(
     Ok(Some(copied))
 }
 
+/// The byte ranges a file of `file_len` bytes is copied in by `streams`
+/// streams, each as `[start, start, end]`: where the range begins, how far
+/// it has been written (nothing yet), and where it ends. The ranges follow
+/// one another and cover the file; each begins on a multiple of the buffer.
+pub(super) fn stripes_of(file_len: u64, streams: usize, buffer_size: usize) -> Vec<[u64; 3]> {
+    let stream_count = streams.clamp(1, 16) as u64;
+    let chunk_align = (buffer_size as u64).max(64 * 1024);
+    let raw_stripe = file_len.div_ceil(stream_count);
+    let aligned_stripe = raw_stripe.div_ceil(chunk_align) * chunk_align;
+    (0..stream_count)
+        .map(|index| {
+            let start = index.saturating_mul(aligned_stripe).min(file_len);
+            let end = if index + 1 == stream_count {
+                file_len
+            } else {
+                (index + 1).saturating_mul(aligned_stripe).min(file_len)
+            };
+            [start, start, end]
+        })
+        .collect()
+}
+
+/// Reads at `offset` without moving the handle's position, which the
+/// streams of one file do not share.
+fn read_at(file: &fs::File, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        file.seek_read(buffer, offset)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::FileExt;
+        file.read_at(buffer, offset)
+    }
+}
+
+/// Writes at `offset`; see [`read_at`].
+fn write_at(file: &fs::File, buffer: &[u8], offset: u64) -> std::io::Result<usize> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        file.seek_write(buffer, offset)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_at(buffer, offset)
+    }
+}
+
 /// Multi-stream parallel byte-range copy (`rclone --multi-thread-streams` style)
 /// for single large files on local fixed disks.
 ///
@@ -1915,7 +2096,12 @@ fn copy_file_past_the_cache(
 /// the copy so out-of-order stripe writes do not make NTFS zero-fill the gap
 /// between the valid data length and each write; the sparse flag is cleared
 /// again once every byte is written.
-#[cfg(windows)]
+///
+/// `starts`: the ranges a kept file's record noted, each `[start, done,
+/// end]`; every stream then goes on at its `done`. A file that keeps
+/// checkpoints (`checkpoints`) notes each stream's position when one is due
+/// (`sumafile_transfer::resume`). Returns the bytes of the file that are
+/// written, those of earlier tries included: its length.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_file_multistream(
     src: &Path,
@@ -1926,11 +2112,18 @@ pub(crate) fn copy_file_multistream(
     file_len: u64,
     buffer_size: usize,
     streams: usize,
+    starts: Option<&[[u64; 3]]>,
+    mut checkpoints: Option<&mut Checkpointer<'_>>,
 ) -> Result<u64, Failure> {
-    use std::os::windows::fs::FileExt;
     use sumafile_transfer::tuning::LatencyHistogram;
 
-    let stream_count = streams.clamp(1, 16);
+    let stripes = match starts {
+        Some(noted) => noted.to_vec(),
+        None => stripes_of(file_len, streams, buffer_size),
+    };
+    let stream_count = stripes.len();
+    // What earlier tries wrote, by the record.
+    let already: u64 = stripes.iter().map(|[start, done, _]| done - start).sum();
     count(Op::Set, dst);
     crash_point(Op::Set, dst);
     preallocate_file(dst_file, file_len);
@@ -1940,148 +2133,167 @@ pub(crate) fn copy_file_multistream(
 
     let stripe_cancel = AtomicBool::new(false);
     let copied_atomic = AtomicU64::new(0);
-    let (done_tx, done_rx) = mpsc::sync_channel::<Result<u64, Failure>>(stream_count);
+    // How far each stream has written: what a checkpoint notes.
+    let positions: Vec<AtomicU64> = stripes
+        .iter()
+        .map(|[_, done, _]| AtomicU64::new(*done))
+        .collect();
+    let (done_tx, done_rx) = mpsc::sync_channel::<Result<u64, Failure>>(stream_count.max(1));
     let cancel = ctx.progress.cancel;
     // A paused task copies no further buffer, in any of its streams.
     let task = ctx.progress.task;
     let rate_limit = ctx.progress.rate_limit;
     let write_latency = ctx.progress.write_latency;
     let transferred = ctx.progress.transferred;
-
-    let chunk_align = (buffer_size as u64).max(64 * 1024);
-    let raw_stripe = file_len.div_ceil(stream_count as u64);
-    let aligned_stripe = raw_stripe.div_ceil(chunk_align) * chunk_align;
+    let noted = |positions: &[AtomicU64]| -> Vec<[u64; 3]> {
+        stripes
+            .iter()
+            .zip(positions)
+            .map(|([start, _, end], at)| [*start, at.load(Ordering::Relaxed), *end])
+            .collect()
+    };
 
     let stripe_res = std::thread::scope(|scope| {
-        for idx in 0..stream_count {
-            let start = (idx as u64).saturating_mul(aligned_stripe).min(file_len);
-            let end = if idx + 1 == stream_count {
-                file_len
-            } else {
-                ((idx as u64 + 1).saturating_mul(aligned_stripe)).min(file_len)
-            };
+        for (idx, [_, start, end]) in stripes.iter().copied().enumerate() {
             let tx = done_tx.clone();
             let local_cancel = &stripe_cancel;
             let copied_ref = &copied_atomic;
+            let position = &positions[idx];
             scope.spawn(move || {
-                if start >= end {
-                    let _ = tx.send(Ok(0));
-                    return;
-                }
-                let src_handle = match open_source_sequential(src) {
-                    Ok(file) => file,
-                    Err(err) => {
-                        local_cancel.store(true, Ordering::Relaxed);
-                        let _ = tx.send(Err(Failure::io("Open source stripe", src, err)));
-                        return;
-                    }
-                };
-                let dst_handle = match fs::OpenOptions::new().write(true).open(dst) {
-                    Ok(file) => file,
-                    Err(err) => {
-                        local_cancel.store(true, Ordering::Relaxed);
-                        let _ = tx.send(Err(Failure::io(
-                            "Open temporary destination stripe",
-                            dst,
-                            err,
-                        )));
-                        return;
-                    }
-                };
-                let mut buf = PooledBuffer::acquire(buffer_size);
-                let mut offset = start;
-                let mut stripe_copied = 0u64;
-                while offset < end {
-                    task.wait_while_paused(cancel);
-                    if cancel.load(Ordering::Relaxed) {
-                        let _ = tx.send(Err(Failure::cancelled()));
-                        return;
-                    }
-                    if local_cancel.load(Ordering::Relaxed) {
-                        // A sibling owns the originating error. Do not race it
-                        // with a synthetic user-cancellation result.
+                // A stream copies for its task, as the thread that began it.
+                sumafile_transfer::task::working_for(task, cancel, || {
+                    if start >= end {
                         let _ = tx.send(Ok(0));
                         return;
                     }
-                    let requested =
-                        buffer_size.min(usize::try_from(end - offset).unwrap_or(usize::MAX));
-                    if let Some(limiter) = rate_limit {
-                        if let Err(err) = limiter.wait(requested, cancel) {
+                    let src_handle = match open_source_sequential(src) {
+                        Ok(file) => file,
+                        Err(err) => {
                             local_cancel.store(true, Ordering::Relaxed);
-                            let _ = tx.send(Err(Failure::new(err, false)));
+                            let _ = tx.send(Err(Failure::io("Open source stripe", src, err)));
                             return;
                         }
-                    }
-                    let mut read_total = 0usize;
-                    while read_total < requested {
-                        count(Op::Read, src);
-                        match src_handle.seek_read(
-                            &mut buf.as_mut_slice()[read_total..requested],
-                            offset + read_total as u64,
-                        ) {
-                            Ok(0) => {
+                    };
+                    let dst_handle = match fs::OpenOptions::new().write(true).open(dst) {
+                        Ok(file) => file,
+                        Err(err) => {
+                            local_cancel.store(true, Ordering::Relaxed);
+                            let _ = tx.send(Err(Failure::io(
+                                "Open temporary destination stripe",
+                                dst,
+                                err,
+                            )));
+                            return;
+                        }
+                    };
+                    let mut buf = PooledBuffer::acquire(buffer_size);
+                    let mut offset = start;
+                    let mut stripe_copied = 0u64;
+                    while offset < end {
+                        // Before the stream looks whether it was told to
+                        // end: a test that holds it here has it end here.
+                        #[cfg(test)]
+                        if let Some(failure) = test_faults::reached_in_stream(src, offset) {
+                            local_cancel.store(true, Ordering::Relaxed);
+                            let _ = tx.send(Err(failure));
+                            return;
+                        }
+                        task.wait_while_paused(cancel);
+                        if cancel.load(Ordering::Relaxed) {
+                            let _ = tx.send(Err(Failure::cancelled()));
+                            return;
+                        }
+                        if local_cancel.load(Ordering::Relaxed) {
+                            // A sibling owns the originating error. Do not race it
+                            // with a synthetic user-cancellation result.
+                            let _ = tx.send(Ok(0));
+                            return;
+                        }
+                        let requested =
+                            buffer_size.min(usize::try_from(end - offset).unwrap_or(usize::MAX));
+                        if let Some(limiter) = rate_limit {
+                            if let Err(err) = limiter.wait(requested, cancel) {
                                 local_cancel.store(true, Ordering::Relaxed);
-                                let _ = tx.send(Err(Failure::new(
-                                    format!(
-                                        "Source became shorter during transfer [{}]",
-                                        src.display()
-                                    ),
-                                    false,
-                                )));
-                                return;
-                            }
-                            Ok(n) => read_total += n,
-                            Err(err) => {
-                                local_cancel.store(true, Ordering::Relaxed);
-                                let _ = tx.send(Err(Failure::io("Read source", src, err)));
+                                let _ = tx.send(Err(Failure::new(err, false)));
                                 return;
                             }
                         }
-                    }
-                    let write_started = write_latency
-                        .filter(|_| LatencyHistogram::times(read_total))
-                        .map(|_| std::time::Instant::now());
-                    let mut written_total = 0usize;
-                    while written_total < read_total {
-                        count(Op::Write, dst);
-                        match dst_handle.seek_write(
-                            &buf[written_total..read_total],
-                            offset + written_total as u64,
-                        ) {
-                            Ok(0) => {
-                                local_cancel.store(true, Ordering::Relaxed);
-                                let _ = tx.send(Err(Failure::new(
-                                    format!(
-                                        "Write temporary destination returned zero bytes [{}]",
-                                        dst.display()
-                                    ),
-                                    false,
-                                )));
-                                return;
-                            }
-                            Ok(n) => written_total += n,
-                            Err(err) => {
-                                local_cancel.store(true, Ordering::Relaxed);
-                                let _ = tx.send(Err(Failure::io(
-                                    "Write temporary destination",
-                                    dst,
-                                    err,
-                                )));
-                                return;
+                        let mut read_total = 0usize;
+                        while read_total < requested {
+                            count(Op::Read, src);
+                            match read_at(
+                                &src_handle,
+                                &mut buf.as_mut_slice()[read_total..requested],
+                                offset + read_total as u64,
+                            ) {
+                                Ok(0) => {
+                                    local_cancel.store(true, Ordering::Relaxed);
+                                    let _ = tx.send(Err(Failure::new(
+                                        format!(
+                                            "Source became shorter during transfer [{}]",
+                                            src.display()
+                                        ),
+                                        false,
+                                    )));
+                                    return;
+                                }
+                                Ok(n) => read_total += n,
+                                Err(err) => {
+                                    local_cancel.store(true, Ordering::Relaxed);
+                                    let _ = tx.send(Err(Failure::io("Read source", src, err)));
+                                    return;
+                                }
                             }
                         }
+                        let write_started = write_latency
+                            .filter(|_| LatencyHistogram::times(read_total))
+                            .map(|_| std::time::Instant::now());
+                        let mut written_total = 0usize;
+                        while written_total < read_total {
+                            count(Op::Write, dst);
+                            match write_at(
+                                &dst_handle,
+                                &buf[written_total..read_total],
+                                offset + written_total as u64,
+                            ) {
+                                Ok(0) => {
+                                    local_cancel.store(true, Ordering::Relaxed);
+                                    let _ = tx.send(Err(Failure::new(
+                                        format!(
+                                            "Write temporary destination returned zero bytes [{}]",
+                                            dst.display()
+                                        ),
+                                        false,
+                                    )
+                                    .restart_file()));
+                                    return;
+                                }
+                                Ok(n) => written_total += n,
+                                Err(err) => {
+                                    local_cancel.store(true, Ordering::Relaxed);
+                                    let _ = tx.send(Err(Failure::io(
+                                        "Write temporary destination",
+                                        dst,
+                                        err,
+                                    )
+                                    .restart_file()));
+                                    return;
+                                }
+                            }
+                        }
+                        if let (Some(histogram), Some(started)) = (write_latency, write_started) {
+                            histogram.record(started.elapsed(), read_total);
+                        }
+                        offset += read_total as u64;
+                        stripe_copied += read_total as u64;
+                        position.store(offset, Ordering::Relaxed);
+                        copied_ref.fetch_add(read_total as u64, Ordering::Relaxed);
+                        if let Some(transferred) = transferred {
+                            transferred.fetch_add(read_total as u64, Ordering::Relaxed);
+                        }
                     }
-                    if let (Some(histogram), Some(started)) = (write_latency, write_started) {
-                        histogram.record(started.elapsed(), read_total);
-                    }
-                    offset += read_total as u64;
-                    stripe_copied += read_total as u64;
-                    copied_ref.fetch_add(read_total as u64, Ordering::Relaxed);
-                    if let Some(transferred) = transferred {
-                        transferred.fetch_add(read_total as u64, Ordering::Relaxed);
-                    }
-                }
-                let _ = tx.send(Ok(stripe_copied));
+                    let _ = tx.send(Ok(stripe_copied));
+                });
             });
         }
         drop(done_tx);
@@ -2114,13 +2326,28 @@ pub(crate) fn copy_file_multistream(
                 && first_err.is_none()
             {
                 ctx.progress.emit(
-                    completed_bytes.saturating_add(current_copied),
+                    completed_bytes
+                        .saturating_add(already)
+                        .saturating_add(current_copied),
                     src.to_string_lossy().into(),
                     "running",
                     None,
                 );
                 next_emit_at = current_copied.saturating_add(PROGRESS_BYTE_STEP);
                 emitted_at = Instant::now();
+            }
+            // A checkpoint, when one is due: the positions are read first,
+            // so that the flush that follows covers every byte they name.
+            if first_err.is_none() {
+                if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                    if checkpoints.ranges_due(already.saturating_add(current_copied)) {
+                        let ranges = noted(&positions);
+                        if let Err(error) = checkpoints.ranges(&ranges) {
+                            stripe_cancel.store(true, Ordering::Relaxed);
+                            first_err = Some(error);
+                        }
+                    }
+                }
             }
         }
         if let Some(err) = first_err {
@@ -2130,20 +2357,39 @@ pub(crate) fn copy_file_multistream(
     });
     let copied = match stripe_res {
         Ok(copied) => copied,
-        Err(err) => return Err(discard_stripes(dst_file, dst, err)),
+        Err(err) => {
+            // Every stream has ended. A try that stopped with nothing in
+            // doubt notes how far each got, so that the next goes on there.
+            // After a failed write, a failed flush or a stop, the last
+            // checkpoint stands as it is.
+            if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                if !err.restart && !err.is_cancelled() {
+                    let _ = checkpoints.ranges(&noted(&positions));
+                }
+                if checkpoints.keeps_ranges() {
+                    return Err(err);
+                }
+            }
+            return Err(discard_stripes(dst_file, dst, err));
+        }
     };
     if sparse {
         count(Op::Set, dst);
         crash_point(Op::Set, dst);
         set_sparse(dst_file, false);
     }
+    let copied = already.saturating_add(copied);
     ctx.progress.finalizing(
         completed_bytes.saturating_add(copied),
         src.to_string_lossy().into(),
     );
-    ctx.progress
-        .check_cancelled()
-        .map_err(|err| discard_stripes(dst_file, dst, Failure::new(err, false)))?;
+    ctx.progress.check_cancelled().map_err(|err| {
+        let failure = Failure::new(err, false);
+        match checkpoints.as_deref() {
+            Some(checkpoints) if checkpoints.keeps_ranges() => failure,
+            _ => discard_stripes(dst_file, dst, failure),
+        }
+    })?;
     if copied != file_len {
         return Err(discard_stripes(
             dst_file,
@@ -2154,7 +2400,8 @@ pub(crate) fn copy_file_multistream(
                     dst.display()
                 ),
                 false,
-            ),
+            )
+            .restart_file(),
         ));
     }
     Ok(copied)
@@ -2170,7 +2417,9 @@ pub(crate) fn copy_file_multistream(
 /// the file cannot be emptied (the disk error that stopped the stripes
 /// usually stops this too) the failure is therefore not tried again: the
 /// partial is deleted, and a new pass starts from a new file.
-#[cfg(windows)]
+///
+/// A file with a checkpoint that notes its ranges is not emptied: its
+/// record says where its holes are, and the next try fills them.
 fn discard_stripes(dst_file: &fs::File, dst: &Path, failure: Failure) -> Failure {
     crash_point(Op::Set, dst);
     match dst_file.set_len(0) {
@@ -2219,19 +2468,10 @@ fn set_sparse(file: &fs::File, sparse: bool) -> bool {
     true
 }
 
+/// Only NTFS zero-fills the gap below a write; elsewhere nothing is marked.
 #[cfg(not(windows))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn copy_file_multistream(
-    _src: &Path,
-    _dst: &Path,
-    _dst_file: &mut fs::File,
-    _ctx: &CopyContext<'_>,
-    _completed_bytes: u64,
-    _file_len: u64,
-    _buffer_size: usize,
-    _streams: usize,
-) -> Result<u64, Failure> {
-    Err(Failure::new("Multistream copy not supported", false))
+fn set_sparse(_file: &fs::File, _sparse: bool) -> bool {
+    false
 }
 
 /// Shared by filesystem copies, folder workers and moves that copy across volumes.
@@ -3103,7 +3343,10 @@ fn keep_or_clean_up(
     // A complete file whose last flush was left out ("Flush to disk before
     // finishing each file" is off) is flushed now, so that it is kept whole.
     // Not when the task is being stopped: closing does not wait for a flush.
-    let whole = fs::symlink_metadata(staged).is_ok_and(|meta| meta.len() == file_len);
+    // Not a file whose record notes ranges: it has its full length from its
+    // first write, with holes that only the record knows of.
+    let whole = fs::symlink_metadata(staged).is_ok_and(|meta| meta.len() == file_len)
+        && owner.kept().is_some_and(|kept| kept.ranges.is_empty());
     let needs_flush = owner.kept().is_some_and(|kept| kept.at < file_len)
         && whole
         && !failure.restart
