@@ -52,7 +52,24 @@ pub(super) fn state_of(lines: &[u8]) -> Option<(Record, Kept)> {
 /// Whether recovery leaves the file alone: it has a checkpoint, is there,
 /// and its time is not up.
 pub(super) fn is_kept(record: &Record, checkpoints: &Kept, now: SystemTime) -> bool {
-    checkpoints.at > 0 && !checkpoints.expired(now) && path_exists_no_follow(&record.staged)
+    checkpoints.at > 0
+        && !checkpoints.expired(now)
+        && path_exists_no_follow(&record.staged)
+        && !original_is_aside(record)
+}
+
+/// Whether a Replace has moved the file that had the name aside and it is
+/// still under its backup name. That is an interrupted Replace, whatever
+/// checkpoints the new file has: the original is put back by whoever comes
+/// to the folder next, and the new file is not kept in the meantime with
+/// the original hidden. A backup the record names but that was never made
+/// (the original could not be moved: another program has it open) is the
+/// ordinary case of a kept file.
+pub(super) fn original_is_aside(record: &Record) -> bool {
+    record
+        .backup
+        .as_ref()
+        .is_some_and(|(backup, _)| path_exists_no_follow(backup))
 }
 
 /// Whether the partial file's name is the one the record's pass made for
@@ -124,12 +141,22 @@ fn records_for(destination: &Path) -> Vec<(PathBuf, File, Record, Kept)> {
 
 /// Deletes a kept file nobody holds, with its record. `Err` when the file
 /// may be the only copy, or is no longer the pass's: it stays.
-fn delete(path: &Path, file: File, record: &Record) -> Result<(), String> {
+fn delete(path: &Path, mut file: File, record: &Record) -> Result<(), String> {
     if is_only_copy(record) {
         return Err(format!(
             "The source of a moved file is gone; its copy is kept at {}",
             record.staged.display()
         ));
+    }
+    // The checkpoints are taken back first. A delete that is refused (the
+    // file is open in another program) then leaves what any file left
+    // behind is, removed at the next visit to the folder, and not a file
+    // that goes on being kept and offered after it was to be deleted.
+    if let Err(error) = append_line(&mut file, path, crate::resume::cut_line(0).as_bytes()) {
+        log::warn!(
+            "The checkpoints of a file that is deleted could not be taken back [{}]: {error}",
+            path.display()
+        );
     }
     clean_up(record, &mut Report::default())?;
     // Closed first: Windows deletes no file that is open like this.
@@ -192,7 +219,8 @@ impl StagingLease {
                 && long_enough
                 && same_path(Path::new(&record.source), Path::new(source))
                 && header.source_len == wanted.source_len
-                && header.source_modified == wanted.source_modified;
+                && header.source_modified == wanted.source_modified
+                && !original_is_aside(&record);
             if !fits {
                 if let Err(error) = delete(&path, file, &record) {
                     log::warn!("{error}");
@@ -278,6 +306,23 @@ impl StagingLease {
         // Dropped unsettled: the record stays, and the list of the folders
         // the transfer writes into stays with it for the next start.
         KeptFile::of(self.record.clone(), &self.kept.clone().unwrap_or_default())
+    }
+
+    /// Ends the lease of a file that is not to be kept and deletes it, as
+    /// [`Self::abort`] does. The checkpoints are taken back first: when the
+    /// delete is refused (the file is open in another program), what stays
+    /// is a file left behind, removed at the next visit to its folder, and
+    /// not a kept file that is offered again and stays for seven days.
+    pub fn discard(mut self) -> Result<(), String> {
+        if self.kept.as_ref().is_some_and(|kept| kept.at > 0) {
+            if let Err(error) = self.cut_to(0) {
+                log::warn!(
+                    "The checkpoints of a file that is deleted could not be taken back [{}]: {error}",
+                    self.record.staged.display()
+                );
+            }
+        }
+        self.abort()
     }
 
     /// Records the partial file's identity as it is now. For a file that

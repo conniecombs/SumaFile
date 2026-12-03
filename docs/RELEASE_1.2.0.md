@@ -381,12 +381,15 @@ updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
     once more without the checksum: the graph shows it again.
 25. Copy a file of several gigabytes to another drive, a NAS or a cloud
     mount. When it is more than a minute in, do one of these, each in its own
-    run: pull the drive out or take the share offline for good; end
-    `simplefile-service.exe` in Task Manager; close SumaFile. With hidden
-    files shown, the destination still holds the file's `.sumafile-partial`
-    and its `.state` record.
-    * After a failure the row says "1 file can be continued (… kept)" and has
-      **Retry**. Press it (with the drive back): the progress starts where
+    run: let the drive run full (copy to one with room for only part of
+    the file, and answer **Continue anyway**); end `simplefile-service.exe`
+    in Task Manager; close SumaFile. With hidden files shown, the
+    destination still holds the file's `.sumafile-partial` and its `.state`
+    record. (A drive that is pulled out, or a share that goes offline, does
+    not fail the file: the transfer waits for it, and goes on from the last
+    checkpoint when it is back. That is case 20.)
+    * After the full drive the row says "1 file can be continued (… kept)"
+      and has **Retry**. Make room and press it: the progress starts where
       the file stopped, not at zero, and the finished file is the same as
       its source (compare the two).
     * After the kill or the close, start SumaFile again: the message names

@@ -199,7 +199,7 @@
                                         IsEnabled="{Binding CanRemove}"
                                         Style="{StaticResource SfGhostButtonStyle}"
                                         Tag="{Binding}"
-                                        ToolTipService.ToolTip="Remove this finished transfer from the list">
+                                        ToolTipService.ToolTip="{Binding RemoveTip}">
                                         <FontIcon
                                             FontFamily="{StaticResource SfIconFont}"
                                             FontSize="11"

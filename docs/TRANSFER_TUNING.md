@@ -624,7 +624,11 @@ what a checkpoint says holds after a power loss as well.
 
 The flush is made whatever "Flush to disk before finishing each file" says.
 That setting decides the flush at the end of a file; the checkpoints in its
-middle are what makes the file safe to continue. The benchmark has a case
+middle are what makes the file safe to continue. A complete file that
+cannot get its name is flushed and kept with the setting off as well, also
+when it was copied too fast to have a checkpoint in its middle. Only with
+"Verify copies with a checksum" on and the flush off is such a file copied
+again. The benchmark has a case
 that measures what they cost (`one-large-file-checkpoints`; see
 [Measuring a transfer](#measuring-a-transfer)).
 
@@ -632,12 +636,13 @@ that measures what they cost (`one-large-file-checkpoints`; see
 
 | What happened | The file |
 | --- | --- |
-| A read failed, the rename was refused, the destination is full | Kept. What was written is flushed and noted first, so the file goes on at the byte it stopped at |
-| A write or a flush failed, or the checksum did not match | Kept as its last checkpoint has it: what came after that may be wrong and is written again |
+| A read failed, or the rename was refused | Kept. What was written is flushed and noted first, so the file goes on at the byte it stopped at |
+| A write or a flush failed (a full destination is a failed write), or the checksum did not match | Kept as its last checkpoint has it: what came after that may be wrong and is written again |
 | SumaFile was closed, you signed out, Windows restarted | Kept as its last checkpoint has it. Closing does not wait for a flush |
 | SumaFile or the PC stopped without warning (a crash, a kill, a power loss) | Kept as its last checkpoint has it |
 | A drive dropped out and came back | Goes on from its last checkpoint |
-| You pressed **Cancel** | Deleted, as every partial file of a cancelled task is |
+| You pressed **Cancel** | Deleted, as every partial file of a cancelled task is. One that cannot be deleted at that moment, because another program has it open, is no longer a kept file: it is deleted the next time SumaFile comes to its folder |
+| A Replace stopped after it had moved the old file aside | Not kept. The old file is put back under its name the next time SumaFile comes to the folder, as after any interrupted Replace, and the new file is copied again |
 | The source has another length or modified time than when the file was begun | Deleted, and copied again from its first byte |
 | The file is under 64 MiB, or stopped before its first checkpoint | Deleted, as before |
 

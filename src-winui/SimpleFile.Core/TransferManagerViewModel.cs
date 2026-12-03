@@ -433,6 +433,27 @@ public sealed class TransferOperationViewModel : ObservableObject
         : "Remove from the list: " + RowLabel;
 
     /// <summary>
+    /// What the Remove button's tooltip says. Removing a row deletes the files it kept, and the tooltip is
+    /// where that is seen: the button's name is read by a screen reader only.
+    /// </summary>
+    public string RemoveTip => _keptFiles.Count switch
+    {
+        0 => "Remove this finished transfer from the list",
+        1 => $"Remove this transfer from the list and delete the file it kept ({KeptSize})",
+        _ => $"Remove this transfer from the list and delete the {_keptFiles.Count:N0} files it kept ({KeptSize})",
+    };
+
+    private string KeptSize =>
+        TransferProgressFormatter.FormatBytes(_keptFiles.Aggregate(0UL, (sum, kept) => sum + kept.Bytes));
+
+    /// <summary>
+    /// The exact items of the last pass, when it was a pass of exact items and did not finish: each with the
+    /// destination and the answer it was given. The row's Retry sends what that pass never started where the
+    /// pass was sending it. Null after a pass over a selection, and after a pass that ran to its end.
+    /// </summary>
+    public IReadOnlyList<TransferItemRequest>? LeftItems { get; private set; }
+
+    /// <summary>
     /// The large files the task kept to be continued, over all its passes: a file that stopped stays on the
     /// drive under its temporary name, and the next transfer of it goes on where it stopped.
     /// </summary>
@@ -528,28 +549,32 @@ public sealed class TransferOperationViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(transferred);
         ForgetKept(transferred.Select(result => result.Destination));
         NoteLeft([], []);
+        LeftItems = null;
     }
 
     /// <summary>
-    /// A pass ended with files it did not transfer. What it was given by exact destination
-    /// (<paramref name="attempted"/>; null for a first pass over a selection) and does not name as kept is
-    /// done or was deleted. What it kept is added, and its failed files and the selected items it never
-    /// started are remembered. A file the stop interrupted is not a failed file: its selection is pending.
+    /// A pass ended with files it did not transfer. What it says arrived is kept no longer; what it kept is
+    /// added; and its failed files, the selected items it never started and its exact items
+    /// (<paramref name="items"/>; null for a pass over a selection) are remembered for Retry. A file the stop
+    /// interrupted is not a failed file: its selection is pending.
+    /// <para>
+    /// Nothing else is forgotten. A pass names the kept files its own failures left, not the ones it was given
+    /// and never reached (the drive was full, or a source could not be opened): those are on the drive as they
+    /// were, and the row must go on knowing them, or Cancel and Remove would delete nothing. A kept file the
+    /// pass started again and lost stays listed until the next pass or Remove, which costs nothing.
+    /// </para>
     /// </summary>
-    public void NotePassLeft(IEnumerable<string>? attempted, TransferBatchOutcome outcome)
+    public void NotePassLeft(IReadOnlyList<TransferItemRequest>? items, TransferBatchOutcome outcome)
     {
         ArgumentNullException.ThrowIfNull(outcome);
-        if (attempted is not null)
-        {
-            ForgetKept(attempted);
-        }
-
+        ForgetKept(outcome.Committed.Select(result => result.Destination));
         NoteKept(outcome.KeptFiles);
         NoteLeft(
             outcome.Failed.Where(failure =>
                 !string.Equals(failure.Kind, "cancelled", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(failure.Source)),
             outcome.Pending);
+        LeftItems = items;
     }
 
     private void RaiseKeptChanged()
@@ -559,6 +584,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         OnPropertyChanged(nameof(KeptText));
         OnPropertyChanged(nameof(CanRetry));
         OnPropertyChanged(nameof(RemoveLabel));
+        OnPropertyChanged(nameof(RemoveTip));
         OnPropertyChanged(nameof(CurrentItemSuffix));
         OnPropertyChanged(nameof(CurrentItemLine));
         KeptChanged?.Invoke(this);

@@ -40,7 +40,10 @@ I know of to come back.
 ### Stage 1. Finish what is in flight
 
 * The independent review of the resumable-large-files work, and one fix pass
-  on what it finds (running now).
+  on what it finds. Done: one test that could not have passed on Windows,
+  seven gaps and three errors in the documents, each fixed with a test that
+  failed first. What the review found and I did not fix is rows 44 to 56 of
+  the table.
 * You run CI and the nightly build. I fix what Windows shows, until both are
   green. This is the first compile of the app with Retry in it.
 * The two final reports that are owed (professional transfers, resumable
@@ -165,7 +168,20 @@ a thing only your session on real drives can settle.
 | 40 | A small file in a new folder costs 15 Windows calls | Numbers | With note 23 |
 | 41 | Closing in the middle of a transfer offers only its kept large files (found while building) | Fix | Fix 1 |
 | 42 | The crash sweep's check after a power loss passes whatever is left (found while building) | Fix | Fix 9 |
-| 43 | A row forgets a kept file inside a folder its pass never reached (found while building) | Limit | Offered at the next start; cleaned up after 7 days |
+| 43 | A row forgets a kept file inside a folder its pass never reached (found while building) | Done | Fixed after the review: a row forgets only what a pass says arrived |
+| 44 | "The source changed" is decided by length and modified time when a file is kept, though the copy itself also goes by the creation time (review) | Fix | One comparison; a file kept for a source that was replaced is otherwise found out only at the next try |
+| 45 | A move whose source drive is offline at start: its kept file counts as the only copy and is not offered later (review) | Fix | Offer it once the source is back |
+| 46 | A file kept by a failure is not named when the wait for a dropped drive ends in a cancel or another drive (review) | Fix | The outcome should name it; it is offered at the next start as it is |
+| 47 | A record's torn last line is ended instead of cut off (review) | Limit | Needs a tear at one exact byte and a cut after it; no way seen to reach it |
+| 48 | A version 3 record is not required to name a `.sumafile-partial` file (review) | Fix | Hardening; one check |
+| 49 | A continued move in Checksum mode does not compare the whole-source hash with the destination (review) | Fix | The blocks are compared; the last comparison is missing |
+| 50 | Retry on a row ignores whether the row could be removed; a delete that failed is forgotten by the row (review) | Fix | Small; with fix 1 |
+| 51 | The sparse mark stays on a file begun in several streams and finished in one (review) | Try | Windows only; one look at such a file in your session |
+| 52 | A retry that fails without writing renews no 7 days (review) | Limit | The days count from the last byte kept |
+| 53 | Which transfer offers a kept file at start goes by the order of file names (review) | Limit | One transfer offers it either way |
+| 54 | The app's part is covered by tests that read its source; the crash sweep never stops the pass that continues and has no changed-identity case (review) | Fix | Fix 9; the app's part is what the UI smoke run in CI is for |
+| 55 | With a checksum on and the flush off, a complete file that cannot get its name is copied again (review) | Fix | Keep it and compare it with the source at the next try |
+| 56 | "Delete kept files" at start also uses up the offer of transfers that were only cut short (review) | Yours to decide | Keep the offer for those, or leave it as one answer for the whole message |
 
 ## What is yours to decide
 

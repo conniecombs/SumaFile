@@ -471,6 +471,126 @@ fn discarding_deletes_the_file_and_its_record() {
     assert_eq!(discard_kept(&copying.destination), Ok(None));
 }
 
+/// Begins the file, writes [`WRITTEN`] bytes of it and notes a checkpoint
+/// there. The lease is still held.
+fn with_a_checkpoint(copying: &Copying) -> StagingLease {
+    let mut lease = copying.begin(None);
+    let mut partial = lease.take_staged_file().unwrap();
+    partial.write_all(&vec![7u8; WRITTEN as usize]).unwrap();
+    partial.sync_all().unwrap();
+    drop(partial);
+    lease.checkpoint(WRITTEN, None, &[]).unwrap();
+    lease
+}
+
+/// The user cancelled, and the partial file could not be deleted: another
+/// program has it open. Its record must not go on saying that the file is
+/// kept, or the cancelled file would be offered at the next start and stay
+/// for seven days. With its checkpoints taken back it is what any file left
+/// behind is, and the next visit to the folder removes it.
+#[test]
+fn a_discarded_file_that_cannot_be_deleted_is_removed_at_the_next_visit() {
+    let copying = Copying::new("pass-1");
+    let lease = with_a_checkpoint(&copying);
+    let folder = copying.destination.parent().unwrap();
+
+    crate::staging::in_use::hold(&copying.root);
+    let refused = lease.discard();
+    crate::staging::in_use::release(&copying.root);
+
+    assert!(refused.is_err(), "the delete was not refused");
+    assert!(copying.both_are_there());
+    assert_eq!(kept_files(folder, SystemTime::now()), []);
+    recover_directory(folder).unwrap();
+    assert!(copying.neither_is_there());
+}
+
+/// The same for a kept file nobody holds: the user removes its transfer,
+/// or cancels the pass that would have gone on with it.
+#[test]
+fn a_kept_file_that_cannot_be_deleted_on_request_is_removed_at_the_next_visit() {
+    let copying = Copying::new("pass-1");
+    copying.keep(None);
+    let folder = copying.destination.parent().unwrap();
+
+    crate::staging::in_use::hold(&copying.root);
+    let discarded = discard_kept(&copying.destination);
+    crate::staging::in_use::release(&copying.root);
+
+    assert_eq!(discarded, Ok(None));
+    assert!(copying.both_are_there());
+    assert_eq!(kept_files(folder, SystemTime::now()), []);
+    recover_directory(folder).unwrap();
+    assert!(copying.neither_is_there());
+}
+
+/// A Replace moves the file that has the name aside and gives the name to
+/// the new file. One that stopped between the two (a crash, or a rename
+/// refused twice over) leaves the original under a hidden name. That is an
+/// interrupted Replace whatever checkpoints the new file has: the next
+/// visit puts the original back, as it does for every other file, and does
+/// not leave it hidden for as long as the new file is "kept".
+#[test]
+fn a_replace_that_moved_the_original_aside_is_recovered_not_kept() {
+    let copying = Copying::new("pass-1");
+    fs::write(&copying.destination, b"original").unwrap();
+    let mut lease = with_a_checkpoint(&copying);
+    let backup = crate::staging::unique_backup_path(&copying.destination).unwrap();
+    lease.backup_intent(&backup, &copying.destination).unwrap();
+    fs::rename(&copying.destination, &backup).unwrap();
+    lease.keep();
+    let folder = copying.destination.parent().unwrap();
+
+    assert_eq!(kept_files(folder, SystemTime::now()), []);
+    let mut report = Report::default();
+    recover_directory_as_of(folder, &mut report, SystemTime::now()).unwrap();
+
+    assert_eq!(fs::read(&copying.destination).unwrap(), b"original");
+    assert_eq!(report.restored, std::slice::from_ref(&copying.destination));
+    assert!(!backup.exists());
+    assert!(copying.neither_is_there());
+}
+
+/// The pass that would take such a file over puts the original back first:
+/// taken over, the new file would get the free name and the original would
+/// stay under its hidden one for good.
+#[test]
+fn a_replace_that_moved_the_original_aside_is_not_taken_over() {
+    let copying = Copying::new("pass-1");
+    fs::write(&copying.destination, b"original").unwrap();
+    let mut lease = with_a_checkpoint(&copying);
+    let backup = crate::staging::unique_backup_path(&copying.destination).unwrap();
+    lease.backup_intent(&backup, &copying.destination).unwrap();
+    fs::rename(&copying.destination, &backup).unwrap();
+    lease.keep();
+
+    assert!(copying.take_over().is_none());
+
+    assert_eq!(fs::read(&copying.destination).unwrap(), b"original");
+    assert!(!backup.exists());
+    assert!(copying.neither_is_there());
+}
+
+/// The file that has the name is open in another program, so it could not
+/// be moved aside: the record names a backup that was never made. That is
+/// the case a kept file is for, and it is taken over.
+#[test]
+fn a_replace_whose_original_never_moved_is_kept() {
+    let copying = Copying::new("pass-1");
+    fs::write(&copying.destination, b"original").unwrap();
+    let mut lease = with_a_checkpoint(&copying);
+    let backup = crate::staging::unique_backup_path(&copying.destination).unwrap();
+    lease.backup_intent(&backup, &copying.destination).unwrap();
+    lease.keep();
+    let folder = copying.destination.parent().unwrap();
+
+    assert_eq!(kept_files(folder, SystemTime::now()).len(), 1);
+    recover_directory(folder).unwrap();
+    assert!(copying.both_are_there());
+    assert_eq!(fs::read(&copying.destination).unwrap(), b"original");
+    assert!(copying.take_over().is_some());
+}
+
 /// Two passes want the kept file at the same moment: one gets it, and the
 /// other is told there is none.
 #[test]

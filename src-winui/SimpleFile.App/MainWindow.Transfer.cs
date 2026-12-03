@@ -722,7 +722,7 @@ public sealed partial class MainWindow
 
                     // The row knows what the pass kept and left before the user is asked: whatever the
                     // answer, the row says it, and its Retry goes on with it.
-                    operation.NotePassLeft(retryItems?.Select(item => item.Destination), exception.Outcome);
+                    operation.NotePassLeft(retryItems, exception.Outcome);
                     var failures = exception.Outcome.Failed;
                     if (failures.Length == 0)
                     {

@@ -482,6 +482,42 @@ each decided while building:
   most they can cost; the other cases take none. The 3% rule under "Calls I
   made" waits for a run on real drives: none was made here.
 
+An independent review of the whole branch followed, and one pass of fixes,
+each with a test that failed first:
+
+* **A delete that is refused takes the checkpoints back.** A file that is to
+  be deleted (the user's cancel, Remove, "Delete kept files", a kept file
+  that no longer fits its source) has a cut to 0 written to its record
+  first. When the delete then fails, because another program has the file
+  open, what stays is a file left behind, removed at the next visit to its
+  folder, and not a kept file that is offered again.
+* **A Replace that moved the original aside is never a kept file.** Recovery
+  puts the original back at the next visit, as for any interrupted Replace,
+  and a pass that would take the new file over does that first. A backup the
+  record names but that was never made (the original could not be moved) is
+  the ordinary kept file.
+* **A kept file under another identity stays unproven until a try has
+  compared it or written it again.** A try that failed before it got there
+  proves nothing, and the try after it compares. Where a file gets its name
+  through the handle it was written through, the earlier code could name
+  such a file without anybody having looked at it.
+* **The record is cut before the file is, and vouches after.** A kept file
+  that is cut or emptied has its checkpoints taken back first, and the
+  record takes the file's present identity only once that is done.
+* **A complete file whose rename is refused is kept with the flush off too**,
+  also when it has no checkpoint in its middle. Only with a checksum on and
+  the flush off is it copied again.
+* **A row forgets only what a pass says arrived.** A pass names the kept
+  files its own failures left, not the ones it was given and never reached,
+  so the row keeps those. A kept file a pass started again and lost stays
+  listed until the next pass or Remove.
+* **A row remembers the exact items of its last pass**, and Retry sends what
+  that pass never started where the pass was sending it.
+* **The Remove button's tooltip says what it deletes.**
+* **The Windows test of a held file holds the file that has the name**, under
+  Replace. A second handle on the partial file cannot be opened without
+  sharing delete access, and one that shares it refuses no rename.
+
 Not done, and not possible here: a run on a real cloud mount or with a real
 sync program holding a file, a real power loss, and a file of 64 MiB or more
 stopped and continued on a real drive. The release notes list them, and

@@ -1198,6 +1198,12 @@ fn clear_readonly_for_delete(path: &Path) {
 fn clear_readonly_for_delete(_path: &Path) {}
 
 pub fn remove_path(path: &Path, label: &str) -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    if in_use::is(path) {
+        return Err(format!(
+            "Failed to delete {label}: the file is in use by another program"
+        ));
+    }
     crate::ops::record(crate::ops::Op::Stat, path);
     let meta =
         fs::symlink_metadata(path).map_err(|error| format!("Failed to stat {label}: {error}"))?;
@@ -1333,6 +1339,39 @@ pub fn remove_file_or_link(path: &Path, label: &str) -> Result<(), String> {
         ));
     }
     remove_path(path, label)
+}
+
+/// For the tests of what a delete that is refused leaves behind: files that
+/// another program has open, which no test can have on every system.
+#[cfg(any(test, feature = "test-support"))]
+pub mod in_use {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static UNDER: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Nothing under `root` can be deleted until [`release`].
+    pub fn hold(root: &Path) {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(root.to_path_buf());
+    }
+
+    pub fn release(root: &Path) {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|held| held != root);
+    }
+
+    pub(super) fn is(path: &Path) -> bool {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|root| path.starts_with(root))
+    }
 }
 
 /// Workers must already be joined. Windows directory watchers can briefly keep

@@ -318,6 +318,38 @@ fn a_cancelled_file_is_deleted() {
     assert_eq!(copying.left(), Vec::<String>::new());
 }
 
+/// The user cancels while another program has the partial file open, and
+/// it cannot be deleted. It is not a kept file for that: it is not named as
+/// one, not offered at the next start, and removed by whoever comes to the
+/// folder next, as it was before large files were kept.
+#[test]
+fn a_cancelled_file_that_cannot_be_deleted_is_not_kept() {
+    use sumafile_transfer::staging::in_use;
+    let copying = Copying::new("cancel-held");
+    let name = "kept-cancel-held.bin";
+    let source = copying.source(name, 4 * MIB);
+    let (cancel, out) = (copying.cancel.clone(), copying.out());
+    test_faults::at_offset(
+        name,
+        5 * MIB / 2,
+        1,
+        At::then(move || {
+            in_use::hold(&out);
+            cancel.store(true, Ordering::Relaxed);
+        }),
+    );
+
+    let (outcome, _) = copying.copy(&[&source], Copying::policy());
+    in_use::release(&copying.out());
+
+    assert_eq!(outcome.as_ref().unwrap_err().outcome.status, "cancelled");
+    assert_eq!(kept_by(&outcome), []);
+    assert_eq!(copying.left().len(), 2, "the file could not be deleted");
+    assert_eq!(copying.kept(name), None, "a cancelled file is kept");
+    sumafile_transfer::journal::recover_directory(&copying.out()).unwrap();
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
 /// The kept bytes would be of a file that is no longer there.
 #[test]
 fn a_file_whose_source_changed_is_deleted() {
@@ -400,6 +432,40 @@ fn without_the_flush_at_the_end_the_last_checkpoint_is_the_one_before() {
     // Three checkpoints in the middle: three flushes of the file, and four
     // of the record.
     assert_eq!(counts.get(Op::Flush), 3 + 4, "{}", counts.describe());
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// "Flush to disk before finishing each file" is off, and the file had no
+/// checkpoint in its middle: it was copied in less time than one takes.
+/// Another program has it open when it is to get its name. The file is
+/// whole, so it is flushed and kept; it used to be deleted, and the next
+/// try copied it again from its first byte.
+#[test]
+fn without_the_flush_a_whole_file_whose_rename_is_refused_is_kept() {
+    let copying = Copying::new("noflush-held");
+    let name = "kept-noflush-held.bin";
+    // As long as a file must be to be continued, and no longer: its only
+    // checkpoint would be the one at its end.
+    let source = copying.source(name, MIB);
+    test_faults::refuse_naming(name, 1);
+    let policy = Policy {
+        flush_on_close: false,
+        high_level_retries: 1,
+        ..Copying::policy()
+    };
+
+    let (outcome, _) = copying.copy(&[&source], policy.clone());
+
+    assert_eq!(failed_sources(&outcome).len(), 1);
+    assert_eq!(copying.kept(name), Some(MIB), "the whole file is kept");
+    let reads = Counter::under(&copying.root.join("src"));
+
+    let (outcome, updates) = copying.retry(&[&source], policy);
+
+    outcome.unwrap();
+    assert_eq!(reads.counts().get(Op::Read), 0, "the source was read again");
+    assert_eq!(written(&updates), 0, "the file only needed its name");
+    assert_same(copying.there(name), &bytes_of(MIB));
     assert_eq!(copying.left(), Vec::<String>::new());
 }
 
@@ -671,6 +737,119 @@ fn a_kept_file_with_other_bytes_under_its_name_is_written_again() {
     assert_same(copying.there("kept-stranger.bin"), &bytes_of(4 * MIB));
     assert_eq!(written(&updates), 4 * MIB);
     assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// Puts a file with `bytes` where the kept file is, under its name: the
+/// kept file has another identity on the volume from here on.
+fn another_file_under_the_name(copying: &Copying, bytes: &[u8]) {
+    let partial = copying.kept_pair().0;
+    // Written beside it first: a file made right after another was removed
+    // can be given the number the removed one had.
+    let other = copying.out().join("another file");
+    fs::write(&other, bytes).unwrap();
+    fs::remove_file(&partial).unwrap();
+    fs::rename(&other, &partial).unwrap();
+}
+
+/// The try that was to compare such a file with its source failed before
+/// it had: the source could not be read for a moment. The try after it
+/// still compares. It used to go on with the file on its checkpoint's word,
+/// which nothing stood behind any more: where a file gets its name through
+/// the handle it was written through, that named a file nobody had looked
+/// at, and elsewhere the whole file was copied to be refused its name.
+#[test]
+fn a_kept_file_that_changed_identity_is_compared_by_the_try_after_one_that_failed() {
+    let copying = Copying::new("copy-again");
+    let name = "kept-copy-again.bin";
+    let source = copying.stop_at(name, 4 * MIB, 5 * MIB / 2);
+    let kept = fs::read(copying.kept_pair().0).unwrap();
+    another_file_under_the_name(&copying, &kept);
+    test_faults::fail_comparing(name, 1);
+    let reads = Counter::under(&copying.root.join("src"));
+
+    let (outcome, updates) = copying.retry(&[&source], Copying::policy());
+
+    outcome.unwrap();
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+    assert_eq!(written(&updates), 3 * MIB / 2);
+    // Its kept part was read from the source to be compared.
+    let rest = (4 * MIB - 5 * MIB / 2) / BUFFER;
+    assert!(reads.counts().get(Op::Read) > rest);
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// The same with other bytes under the name: the try after the one that
+/// failed finds that out, and the file is written again.
+#[test]
+fn a_stranger_under_the_name_is_found_out_by_the_try_after_one_that_failed() {
+    let copying = Copying::new("stranger-again");
+    let name = "kept-stranger-again.bin";
+    let source = copying.stop_at(name, 4 * MIB, 5 * MIB / 2);
+    another_file_under_the_name(&copying, &vec![0u8; (5 * MIB / 2) as usize]);
+    test_faults::fail_comparing(name, 1);
+
+    let (outcome, updates) = copying.retry(&[&source], Copying::policy());
+
+    outcome.unwrap();
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+    assert_eq!(written(&updates), 4 * MIB);
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// The stranger is to be emptied, and the drive refuses that once. The try
+/// after it empties the file and writes it from its first byte: from then
+/// on the file under the name is the transfer's, and it gets its name. It
+/// used to be written whole and then refused its name, because the record
+/// still had the identity of the file that was there before.
+#[test]
+fn a_stranger_whose_emptying_failed_is_written_again_and_named() {
+    let copying = Copying::new("stranger-emptied");
+    let name = "kept-stranger-emptied.bin";
+    let source = copying.stop_at(name, 4 * MIB, 5 * MIB / 2);
+    another_file_under_the_name(&copying, &vec![0u8; (5 * MIB / 2) as usize]);
+    test_faults::fail_emptying(name, 1);
+
+    let (outcome, updates) = copying.retry(&[&source], Copying::policy());
+
+    outcome.unwrap();
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+    assert_eq!(written(&updates), 4 * MIB);
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// A kept file that turns out to hold other bytes is written again. Its
+/// record takes the checkpoints back before the file is emptied, and says
+/// that the file under the name is the transfer's (its identity as it is
+/// now) only after that. In the other order a stop between the steps left
+/// a record that vouched for a stranger's bytes up to the old checkpoint.
+#[test]
+fn a_file_that_is_written_again_takes_its_checkpoints_back_before_it_is_vouched_for() {
+    let copying = Copying::new("stranger-order");
+    let name = "kept-stranger-order.bin";
+    let source = copying.stop_at(name, 4 * MIB, 5 * MIB / 2);
+    another_file_under_the_name(&copying, &vec![0u8; (5 * MIB / 2) as usize]);
+    // The try that writes the file again stops after its first checkpoint,
+    // so that the record is still there to be read.
+    test_faults::at_offset(name, 3 * MIB / 2, 1, At::fail_for_good());
+
+    let (outcome, _) = copying.retry(&[&source], Copying::policy());
+
+    assert_eq!(failed_sources(&outcome).len(), 1);
+    let record = fs::read_to_string(copying.kept_pair().1).unwrap();
+    let lines: Vec<&str> = record.lines().collect();
+    let states: Vec<usize> = (0..lines.len())
+        .filter(|line| lines[*line].contains("\"staged_id\""))
+        .collect();
+    assert_eq!(
+        states.len(),
+        2,
+        "the record was begun and vouched for once: {record}"
+    );
+    let taken_back = lines
+        .iter()
+        .position(|line| *line == sumafile_transfer::resume::cut_line(0))
+        .expect("the checkpoints were taken back");
+    assert!(taken_back < states[1], "vouched for first: {record}");
 }
 
 /// With "Verify copies with a checksum" on, every checkpoint carries the
@@ -1659,13 +1838,16 @@ fn a_file_at_full_length_with_a_gap_is_not_taken_for_whole() {
         3 * MIB / 2,
         At::then(move || {
             first();
+            // Asked of the file by its path: what a folder's listing says
+            // of a file that is open is not kept up to date on every file
+            // system.
             let full = || {
                 fs::read_dir(&out).unwrap().flatten().any(|entry| {
                     entry
                         .file_name()
                         .to_string_lossy()
                         .ends_with(".sumafile-partial")
-                        && entry.metadata().is_ok_and(|meta| meta.len() == 4 * MIB)
+                        && fs::metadata(entry.path()).is_ok_and(|meta| meta.len() == 4 * MIB)
                 })
             };
             while !full() {
@@ -1753,63 +1935,93 @@ fn ranges_that_do_not_fit_the_file_are_not_gone_on_with() {
     assert!(!ranges_go_on(&[[0, 40, 100], [100, 100, 200]], 200, 39));
 }
 
-/// Another program has the finished file open when it is to get its name: a
-/// sync program that uploads it, an indexer, a virus scanner. The rename is
-/// refused for as long as that lasts. The file used to be deleted then, and
-/// copied again from its first byte by every further try, which is how a
-/// transfer of large files between two cloud drives lost every one of them.
-/// It is kept now, whole, and when the other program has let go the next
-/// pass gives it its name without reading the source.
-#[cfg(windows)]
-fn a_held_file_is_kept_and_named_later(copying: &Copying) {
-    use std::os::windows::fs::OpenOptionsExt;
-    let name = "kept-held.bin";
+/// A file is copied over one that is there, and cannot take its name: the
+/// file that has the name is open in another program (a sync program that
+/// uploads it, an indexer, a virus scanner), which lets nobody move or
+/// delete it. The new file used to be deleted then, and copied again from
+/// its first byte by every further try, which is how a transfer of large
+/// files between two cloud drives lost every one of them. It is kept now,
+/// whole, and when the other program has let go the next pass gives it its
+/// name without reading the source.
+///
+/// `hold` is given the name and keeps the new file from getting it; what it
+/// answers lets go.
+fn a_file_that_cannot_take_its_name_is_kept_and_named_later(
+    copying: &Copying,
+    name: &str,
+    hold: impl FnOnce(&Path) -> Box<dyn FnOnce()>,
+) {
     let source = copying.source(name, 3 * MIB);
-    let held: Arc<Mutex<Option<fs::File>>> = Arc::default();
-    let (holds, out) = (held.clone(), copying.out());
-    test_faults::at_offset(
-        name,
-        2 * MIB,
-        1,
-        At::then(move || {
-            let partial = fs::read_dir(&out)
-                .unwrap()
-                .flatten()
-                .map(|entry| entry.path())
-                .find(|path| path.to_string_lossy().ends_with(".sumafile-partial"))
-                .expect("the partial file is there while the file is copied");
-            // Reading and writing are shared and deleting is not, which is
-            // what refuses a rename: FILE_SHARE_READ | FILE_SHARE_WRITE.
-            let other = fs::OpenOptions::new()
-                .read(true)
-                .share_mode(1 | 2)
-                .open(partial)
-                .expect("a second handle on the partial file");
-            *holds.lock().unwrap() = Some(other);
-        }),
-    );
+    fs::write(copying.there(name), b"original").unwrap();
+    let let_go = hold(&copying.there(name));
     let policy = Policy {
         low_level_retries: 2,
         high_level_retries: 1,
+        // The file that is replaced is moved aside and deleted, on every
+        // drive the same.
+        recycle_replaced: false,
         ..Copying::policy()
     };
+    let replace = |policy: Policy| {
+        copying.pass(
+            "copy",
+            Request::Selection {
+                sources: vec![source.to_string_lossy().into_owned()],
+                conflict_action: "replace".into(),
+            },
+            policy,
+        )
+    };
 
-    let (outcome, _) = copying.copy(&[&source], policy.clone());
+    let (outcome, _) = replace(policy.clone());
 
     assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
-    assert!(!copying.there(name).exists());
+    assert_same(copying.there(name), b"original");
     assert_eq!(copying.kept(name), Some(3 * MIB), "the whole file is kept");
 
-    // The other program lets go.
-    held.lock().unwrap().take();
+    let_go();
     let reads = Counter::under(&copying.root.join("src"));
-    let (outcome, updates) = copying.copy(&[&source], policy);
+    let (outcome, updates) = replace(policy);
 
     outcome.unwrap();
     assert_eq!(written(&updates), 0, "the file only needed its name");
     assert_eq!(reads.counts().get(Op::Read), 0, "the source was read again");
     assert_same(copying.there(name), &bytes_of(3 * MIB));
     assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// Wherever the tests run: the rename is refused once by the test.
+#[test]
+fn a_file_that_cannot_replace_is_kept_and_named_later() {
+    let name = "kept-replaces.bin";
+    a_file_that_cannot_take_its_name_is_kept_and_named_later(
+        &Copying::new("replaces"),
+        name,
+        |_| {
+            test_faults::refuse_naming(name, 1);
+            Box::new(|| {})
+        },
+    );
+}
+
+/// On Windows the refusal is the real one: the file that has the name is
+/// open with reading shared and nothing else (`FILE_SHARE_READ`), so it can
+/// be neither moved aside nor replaced until the handle is closed.
+///
+/// The handle is on the file that has the name, not on the partial file:
+/// the copy holds that one open with delete access, and Windows lets no
+/// other program open it without sharing exactly that.
+#[cfg(windows)]
+fn a_held_file_is_kept_and_named_later(copying: &Copying) {
+    use std::os::windows::fs::OpenOptionsExt;
+    a_file_that_cannot_take_its_name_is_kept_and_named_later(copying, "kept-held.bin", |there| {
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(there)
+            .expect("the file that has the name can be opened");
+        Box::new(move || drop(held))
+    });
 }
 
 #[cfg(windows)]

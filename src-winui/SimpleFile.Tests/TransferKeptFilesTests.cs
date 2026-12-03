@@ -16,6 +16,10 @@ public class TransferKeptFilesTests
     private static TransferKept Kept(string name, ulong bytes, string folder = @"E:\Backup") =>
         new() { Source = $@"D:\Films\{name}", Destination = $@"{folder}\{name}", Bytes = bytes };
 
+    /// <summary>The exact item a pass has for <paramref name="name"/>.</summary>
+    private static TransferItemRequest Item(string name) =>
+        new() { Source = $@"D:\Films\{name}", Destination = $@"E:\Backup\{name}", Action = "error" };
+
     /// <summary>A row whose task ended with <paramref name="status"/>.</summary>
     private static async Task<(TransferManagerViewModel Manager, TransferOperationViewModel Row)> EndedAsync(
         TransferOperationStatus status,
@@ -370,6 +374,7 @@ public class TransferKeptFilesTests
             Kept("untouched.mkv", GiB));
         var outcome = new TransferBatchOutcome
         {
+            Committed = [new() { Source = @"D:\Films\a.mkv", Destination = @"E:\Backup\a.mkv" }],
             KeptFiles = [Kept("b.mkv", 2 * GiB), Kept("new.mkv", GiB)],
             Failed =
             [
@@ -380,7 +385,7 @@ public class TransferKeptFilesTests
         };
 
         // The pass was given a.mkv and b.mkv: a.mkv arrived.
-        row.NotePassLeft([@"E:\Backup\a.mkv", @"E:\Backup\b.mkv"], outcome);
+        row.NotePassLeft([Item("a.mkv"), Item("b.mkv")], outcome);
 
         Assert.Equal(
             [(@"E:\Backup\untouched.mkv", GiB), (@"E:\Backup\b.mkv", 2 * GiB), (@"E:\Backup\new.mkv", GiB)],
@@ -393,6 +398,96 @@ public class TransferKeptFilesTests
         row.NotePassLeft(null, new TransferBatchOutcome());
         Assert.Equal(3, row.KeptFiles.Count);
         Assert.Empty(row.LeftFailed);
+    });
+
+    /// <summary>
+    /// A pass was given kept files and stopped before it reached some of them: the drive was full, or a
+    /// source could not be opened. Those are on the drive as they were, and the pass does not name them. The
+    /// row goes on knowing them: it says so, Cancel and Remove delete them, and Clear completed leaves the row.
+    /// </summary>
+    [Fact]
+    public Task APassThatStoppedStillKnowsTheKeptFilesItNeverReached() => FakeUiThread.Run(async () =>
+    {
+        var (manager, row) = await EndedAsync(
+            TransferOperationStatus.Failed,
+            Kept("a.mkv", GiB),
+            Kept("b.mkv", GiB),
+            Kept("c.mkv", GiB));
+        var outcome = new TransferBatchOutcome
+        {
+            Committed = [new() { Source = @"D:\Films\a.mkv", Destination = @"E:\Backup\a.mkv" }],
+            // b.mkv failed before the pass had taken its kept file up, and c.mkv was never started.
+            Failed = [new() { Source = @"D:\Films\b.mkv", Destination = @"E:\Backup\b.mkv", Error = "The network path was not found" }],
+            Pending = [@"D:\Films\c.mkv"],
+        };
+
+        row.NotePassLeft([Item("a.mkv"), Item("b.mkv"), Item("c.mkv")], outcome);
+
+        Assert.Equal([@"E:\Backup\b.mkv", @"E:\Backup\c.mkv"], row.KeptFiles.Select(kept => kept.Destination));
+        Assert.Equal("2 files can be continued (2 GB kept)", row.KeptText);
+        manager.ClearCompleted();
+        Assert.Same(row, Assert.Single(manager.Operations));
+        Assert.True(manager.Remove(row, out var deleted));
+        Assert.Equal([@"E:\Backup\b.mkv", @"E:\Backup\c.mkv"], deleted);
+    });
+
+    /// <summary>
+    /// The pass that stopped was one of exact items: files deep in folders, each with the destination and the
+    /// answer it was given. What it never started goes where that pass was sending it. It used to go into the
+    /// top of the destination under its bare name, with the answer forgotten.
+    /// </summary>
+    [Fact]
+    public Task RetryKeepsTheDestinationsOfThePassThatStopped() => FakeUiThread.Run(async () =>
+    {
+        var (_, row) = await EndedAsync(TransferOperationStatus.Failed);
+        TransferItemRequest[] items =
+        [
+            new() { Source = @"D:\Films\Series\S1\e1.mkv", Destination = @"E:\Backup\Series\S1\e1.mkv", Action = "error" },
+            new() { Source = @"D:\Films\Series\S1\e2.mkv", Destination = @"E:\Backup\Series\S1\e2.mkv", Action = "replace" },
+        ];
+        var outcome = new TransferBatchOutcome
+        {
+            Failed = [new() { Source = items[0].Source, Destination = items[0].Destination, Error = "There is not enough space on the disk" }],
+            Pending = [items[1].Source],
+        };
+
+        row.NotePassLeft(items, outcome);
+        var retry = TransferKeptFiles.RetryItems(row, row.LeftFailed, row.LeftPending);
+
+        Assert.Equal(
+            [
+                (@"D:\Films\Series\S1\e1.mkv", @"E:\Backup\Series\S1\e1.mkv", "error"),
+                (@"D:\Films\Series\S1\e2.mkv", @"E:\Backup\Series\S1\e2.mkv", "replace"),
+            ],
+            retry!.Select(item => (item.Source, item.Destination, item.Action)));
+
+        // A pass that ran to its end leaves no items to go by.
+        row.NotePassDone([]);
+        Assert.Null(row.LeftItems);
+    });
+
+    /// <summary>
+    /// Remove deletes what the row kept. The button says so where it is seen, in its tooltip, and not only in
+    /// the name a screen reader reads.
+    /// </summary>
+    [Fact]
+    public Task TheRemoveTooltipSaysWhatIsDeleted() => FakeUiThread.Run(async () =>
+    {
+        var (_, row) = await EndedAsync(TransferOperationStatus.Failed, Kept("a.mkv", GiB), Kept("b.mkv", 2 * GiB));
+        var (_, plain) = await EndedAsync(TransferOperationStatus.Failed);
+        var changed = new List<string?>();
+        row.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        Assert.Equal("Remove this transfer from the list and delete the 2 files it kept (3 GB)", row.RemoveTip);
+        Assert.Equal("Remove this finished transfer from the list", plain.RemoveTip);
+
+        row.ForgetKept([@"E:\Backup\b.mkv"]);
+        Assert.Equal("Remove this transfer from the list and delete the file it kept (1 GB)", row.RemoveTip);
+        Assert.Contains(nameof(TransferOperationViewModel.RemoveTip), changed);
+
+        var xaml = App("TransferProgressWindow.xaml");
+        Assert.Contains("ToolTipService.ToolTip=\"{Binding RemoveTip}\"", xaml);
+        Assert.DoesNotContain("ToolTipService.ToolTip=\"Remove this finished transfer from the list\"", xaml);
     });
 
     [Fact]
@@ -627,7 +722,7 @@ public class TransferKeptFilesTests
             "private async Task<TransferItemRequest[]?> ResolveTransferFailuresAsync(");
 
         Assert.Contains("operation.NotePassDone(results);", run);
-        Assert.Contains("operation.NotePassLeft(retryItems?.Select(item => item.Destination), exception.Outcome);", run);
+        Assert.Contains("operation.NotePassLeft(retryItems, exception.Outcome);", run);
         // Before the question: the row has what the pass kept whatever the user answers.
         Assert.True(
             run.IndexOf("operation.NotePassLeft(", StringComparison.Ordinal)

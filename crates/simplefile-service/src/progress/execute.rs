@@ -321,6 +321,60 @@ pub(crate) mod test_faults {
         ))
     }
 
+    static FAIL_COMPARING: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+    /// Comparing what was kept of a source whose name holds `name` with
+    /// the source fails `times` times, for now: the source could not be
+    /// read for a moment.
+    pub(crate) fn fail_comparing(name: &str, times: u32) {
+        FAIL_COMPARING
+            .lock()
+            .unwrap()
+            .push((name.to_string(), times));
+    }
+
+    pub(super) fn comparing_fails(source: &Path) -> Option<crate::transfer_reliability::Failure> {
+        let name = source.file_name()?.to_string_lossy().into_owned();
+        let mut failing = FAIL_COMPARING.lock().unwrap();
+        let fails = failing
+            .iter_mut()
+            .find(|(holds, times)| *times > 0 && name.contains(holds.as_str()))?;
+        fails.1 -= 1;
+        Some(crate::transfer_reliability::Failure::new(
+            format!("Injected failure of the compare [{}]", source.display()),
+            true,
+        ))
+    }
+
+    static FAIL_EMPTYING: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+    /// Emptying the partial file of a destination whose name holds `name`
+    /// fails `times` times: the drive refuses to cut the file.
+    pub(crate) fn fail_emptying(name: &str, times: u32) {
+        FAIL_EMPTYING
+            .lock()
+            .unwrap()
+            .push((name.to_string(), times));
+    }
+
+    pub(super) fn emptying_fails(partial: &Path) -> bool {
+        let name = partial
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut failing = FAIL_EMPTYING.lock().unwrap();
+        match failing
+            .iter_mut()
+            .find(|(holds, times)| *times > 0 && name.contains(holds.as_str()))
+        {
+            Some(fails) => {
+                fails.1 -= 1;
+                true
+            }
+            None => false,
+        }
+    }
+
     type Planted = (String, u64, u32, At);
     static AT: Mutex<Vec<Planted>> = Mutex::new(Vec::new());
 
@@ -926,6 +980,10 @@ pub(crate) fn copy_file_attempt_versioned(
                 );
             let mut differs = false;
             if existing > 0 && compare {
+                #[cfg(test)]
+                if let Some(failure) = test_faults::comparing_fails(src) {
+                    return Err(failure);
+                }
                 // Resume only a verified prefix. A reused operation ID or a
                 // short write cannot silently splice stale bytes into a move.
                 count(Op::Open, dst);
@@ -1017,21 +1075,54 @@ pub(crate) fn copy_file_attempt_versioned(
                     checkpoints.end_ranges()?;
                 }
             }
+            // The record first, then the file: the checkpoints after the
+            // place the file is cut at are taken back before it is cut, so
+            // that the record never says more than the file holds.
             if let (Partial::Kept { at, .. }, None) = (mode, &ranged) {
+                if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                    checkpoints.cut(at)?;
+                }
                 // What lies after the checkpoint is written again.
                 count(Op::Set, dst);
                 crash_point(Op::Set, dst);
                 file.set_len(at)
                     .map_err(|e| Failure::io("Cut temporary destination", dst, e).restart_file())?;
             }
+            if mode == Partial::Discard {
+                if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                    checkpoints.cut(0)?;
+                }
+                count(Op::Set, dst);
+                crash_point(Op::Set, dst);
+                #[cfg(test)]
+                if test_faults::emptying_fails(dst) {
+                    return Err(Failure::new(
+                        format!("Injected failure to empty [{}]", dst.display()),
+                        true,
+                    )
+                    .restart_file());
+                }
+                // Still in doubt when this fails, so the attempt after it
+                // empties the file too.
+                file.set_len(0).map_err(|e| {
+                    Failure::io("Empty temporary destination", dst, e).restart_file()
+                })?;
+            }
             // A kept file that was compared is the pass's from here on,
             // whatever its identity on the volume was: its bytes are the
-            // source's, or it is emptied below and written again.
+            // source's, or it was emptied just now to be written again. So
+            // is one that an earlier try emptied without getting this far.
+            // Only now, with the record cut: before, the record would have
+            // vouched for bytes that nobody had found to be the source's.
             let compared = match partial {
                 Partial::Kept { proof, .. } => proof != Proof::Trusted,
                 _ => false,
             };
-            if compared {
+            let emptied = mode == Partial::Discard
+                && checkpoints
+                    .as_deref()
+                    .is_some_and(Checkpointer::awaits_proof);
+            if compared || emptied {
                 if let Some(checkpoints) = checkpoints.as_deref_mut() {
                     checkpoints.proven();
                 }
@@ -1040,15 +1131,6 @@ pub(crate) fn copy_file_attempt_versioned(
                 // What was compared just now is not read back again at the
                 // end; what a checkpoint was trusted for is.
                 blocks_from = Some(if proof == Proof::Trusted { 0 } else { at });
-            }
-            if mode == Partial::Discard {
-                count(Op::Set, dst);
-                crash_point(Op::Set, dst);
-                // Still in doubt when this fails, so the attempt after it
-                // empties the file too.
-                file.set_len(0).map_err(|e| {
-                    Failure::io("Empty temporary destination", dst, e).restart_file()
-                })?;
             }
             file.seek(SeekFrom::Start(existing))
                 .map_err(|e| Failure::io("Seek temporary destination", dst, e))?;
@@ -3022,6 +3104,12 @@ fn copy_file_once(
     // emptied the partial file, so a later failure on the source's side
     // does not make the bytes trusted again.
     let mut distrusted = false;
+    // A kept file that was taken over by its name alone (its identity on
+    // the volume is not the recorded one) is the pass's only once a try has
+    // compared its bytes with the source's, or written it again. A try
+    // that failed before it got there has proven nothing, and the try
+    // after it compares.
+    let mut unproven = taken_over == Some(false);
     let copy_result = loop {
         // A try is not begun while the task is paused.
         ctx.progress.task.wait_while_paused(ctx.progress.cancel);
@@ -3068,7 +3156,7 @@ fn copy_file_once(
                 } else {
                     Proof::Source
                 }
-            } else if taken == Some(false) {
+            } else if unproven {
                 Proof::Source
             } else {
                 Proof::Trusted
@@ -3096,6 +3184,9 @@ fn copy_file_once(
                     ctx.policy.check_mode == CheckMode::Checksum,
                 )
             });
+        if let Some(checkpoints) = checkpoints.as_mut().filter(|_| unproven) {
+            checkpoints.not_yet_proven();
+        }
         let attempt = copy_file_attempt_versioned(
             src,
             &staged_path,
@@ -3109,6 +3200,9 @@ fn copy_file_once(
             must_sync,
             checkpoints.as_mut(),
         );
+        if let Some(checkpoints) = checkpoints.as_ref() {
+            unproven = checkpoints.awaits_proof();
+        }
         if let (Some(checkpoints), Err(error)) = (checkpoints.as_mut(), &attempt) {
             // What the try has written is not in doubt: the next try, or
             // whoever continues the file, goes on from there.
@@ -3326,32 +3420,45 @@ fn keep_or_clean_up(
     let Some(mut owner) = lease else {
         return failure;
     };
-    let has_checkpoint = owner.kept().is_some_and(|kept| kept.at > 0);
-    let keep = has_checkpoint && !ctx.progress.task.discards() && {
+    // With its checkpoints taken back: a partial file that cannot be
+    // deleted now (another program has it open) is then removed at the next
+    // visit to the folder, and is not a kept file meanwhile.
+    let clean_up = |owner: crate::transfer_journal::StagingLease, failure: Failure| {
+        let kind = failure.kind;
+        match owner.discard() {
+            Ok(()) => failure,
+            Err(_) if matches!(kind, FailureKind::Conflict | FailureKind::Cancelled) => failure,
+            Err(cleanup) => failure.after_cleanup(Err(cleanup)),
+        }
+    };
+    let has_checkpoint = |owner: &crate::transfer_journal::StagingLease| {
+        owner.kept().is_some_and(|kept| kept.at > 0)
+    };
+    // A complete file whose last flush was left out ("Flush to disk before
+    // finishing each file" is off) is flushed now, so that it is kept whole:
+    // also one that has no checkpoint yet, because it was copied in less
+    // time than one takes. What failed is its rename.
+    // Not when the task is being stopped: closing does not wait for a flush.
+    // Not a file whose record notes ranges: it has its full length from its
+    // first write, with holes that only the record knows of.
+    let needs_flush = owner
+        .kept()
+        .is_some_and(|kept| kept.at < file_len && kept.ranges.is_empty())
+        && !failure.restart
+        && !failure.is_cancelled()
+        && ctx.policy.check_mode != CheckMode::Checksum
+        && {
+            count(Op::Stat, staged);
+            fs::symlink_metadata(staged).is_ok_and(|meta| meta.len() == file_len)
+        };
+    let keep = (has_checkpoint(&owner) || needs_flush) && !ctx.progress.task.discards() && {
         count(Op::Stat, src);
         !fs::metadata(src)
             .is_ok_and(|now| now.len() != file_len || now.modified().ok() != source_modified)
     };
     if !keep {
-        let kind = failure.kind;
-        return match owner.abort() {
-            Ok(()) => failure,
-            Err(_) if matches!(kind, FailureKind::Conflict | FailureKind::Cancelled) => failure,
-            Err(cleanup) => failure.after_cleanup(Err(cleanup)),
-        };
+        return clean_up(owner, failure);
     }
-    // A complete file whose last flush was left out ("Flush to disk before
-    // finishing each file" is off) is flushed now, so that it is kept whole.
-    // Not when the task is being stopped: closing does not wait for a flush.
-    // Not a file whose record notes ranges: it has its full length from its
-    // first write, with holes that only the record knows of.
-    let whole = fs::symlink_metadata(staged).is_ok_and(|meta| meta.len() == file_len)
-        && owner.kept().is_some_and(|kept| kept.ranges.is_empty());
-    let needs_flush = owner.kept().is_some_and(|kept| kept.at < file_len)
-        && whole
-        && !failure.restart
-        && !failure.is_cancelled()
-        && ctx.policy.check_mode != CheckMode::Checksum;
     if needs_flush {
         count(Op::Flush, staged);
         crash_point(Op::Flush, staged);
@@ -3361,6 +3468,10 @@ fn keep_or_clean_up(
             .and_then(|file| file.sync_all());
         if flushed.is_ok() {
             let _ = owner.checkpoint(file_len, None, &[]);
+        }
+        if !has_checkpoint(&owner) {
+            // Nothing says that any of it is on the drive.
+            return clean_up(owner, failure);
         }
     }
     failure.keeping(owner.keep())

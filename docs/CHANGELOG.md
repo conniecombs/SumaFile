@@ -378,9 +378,10 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
     against those without reading the source again.
   - A row in the Transfers window says what its task kept ("2 files can be
     continued (3 GB kept)") and has a **Retry** button: on when the task
-    failed or was stopped, or finished while files of it are kept. Removing
-    such a row deletes what it kept, and "Clear completed" leaves it in the
-    list.
+    failed or was stopped, or finished while files of it are kept. Retry
+    sends each file that is left where the task was sending it, also a file
+    deep in a folder. Removing such a row deletes what it kept, which the
+    button's tooltip says, and "Clear completed" leaves it in the list.
   - The question about failed files marks the files that can be continued.
     Retry goes on where they stopped, Skip keeps them for later, Cancel
     deletes them.
@@ -391,6 +392,16 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
     are cleaned up after 7 days.
   - A file copied in several streams notes how far each stream got, and each
     goes on from there.
+  - A cancelled file that cannot be deleted at that moment, because another
+    program has it open, is not a kept file: it is not offered again, and is
+    deleted the next time SumaFile comes to its folder.
+  - A Replace that stopped after it had moved the old file aside is not a
+    kept file either: the old file is put back the next time SumaFile comes
+    to the folder, as after any interrupted Replace.
+  - A kept file that turns up under another identity (a share that
+    reconnected, a sync program that put a copy in its place) is compared
+    with the source before it is gone on with, also when the first try at
+    that failed.
   - Not continued: files under 64 MiB, files written directly to the
     destination, FTP/SFTP transfers, and files a file server copies itself.
 - **An interrupted transfer can be continued.** After a crash, a kill or a

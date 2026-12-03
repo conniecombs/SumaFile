@@ -47,7 +47,9 @@ public static class TransferKeptFiles
     /// What Retry on a row starts: the files the task kept, the files that failed, and the selected items it
     /// never started, each as an exact item with the action "error". The file service then goes on with a kept
     /// file where it stopped, recognizes what was already transferred, and asks about the rest. A kept file
-    /// goes to the destination its record has, which for Keep both is not the name the failure reports.
+    /// goes to the destination its record has, which for Keep both is not the name the failure reports. An
+    /// item the last pass never started goes where that pass was sending it, with the answer it had there: a
+    /// file deep in a folder is not put into the top of the destination.
     /// Null when the task knows of nothing that is left: its whole selection is then started again.
     /// </summary>
     public static TransferItemRequest[]? RetryItems(
@@ -71,7 +73,7 @@ public static class TransferKeptFiles
             items.Add(new TransferItemRequest { Source = failure.Source, Destination = failure.Destination, Action = "error" });
         }
 
-        var all = TransferRetryPlan.WithPending([.. items], pending, row.Destination, null);
+        var all = TransferRetryPlan.WithPending([.. items], pending, row.Destination, row.LeftItems);
         return all.Length == 0 ? null : all;
     }
 }

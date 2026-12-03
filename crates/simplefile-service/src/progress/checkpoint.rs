@@ -43,6 +43,10 @@ pub(crate) struct Checkpointer<'a> {
     /// For a file written in several streams: how many of its bytes the
     /// streams had written, all together, at the last checkpoint.
     ranged: u64,
+    /// The partial file was taken over by its name alone (its identity on
+    /// the volume is not the recorded one), and no try has yet compared its
+    /// bytes or written it again.
+    unproven: bool,
 }
 
 impl<'a> Checkpointer<'a> {
@@ -60,6 +64,7 @@ impl<'a> Checkpointer<'a> {
             hasher: fingerprints.then(ContentHasher::new),
             whole_block: true,
             ranged,
+            unproven: false,
             lease,
             dst,
             file: None,
@@ -101,16 +106,59 @@ impl<'a> Checkpointer<'a> {
             .unwrap_or_default()
     }
 
+    /// The partial file is the pass's by its name alone, and stays so until
+    /// a try has compared its bytes with the source's or written it again:
+    /// a try that failed before it got there has proven nothing.
+    pub(crate) fn not_yet_proven(&mut self) {
+        self.unproven = true;
+    }
+
+    /// Whether the file still is the pass's by its name alone.
+    pub(crate) fn awaits_proof(&self) -> bool {
+        self.unproven
+    }
+
     /// The bytes the file is continued from were compared and are the
-    /// source's: the partial file is the recorded one from here on, also
-    /// when a share had given it another identity.
+    /// source's, or the file was emptied to be written again: the partial
+    /// file is the recorded one from here on, also when a share had given
+    /// it another identity.
     pub(crate) fn proven(&mut self) {
-        if let Err(error) = self.lease.adopt_identity() {
-            log::warn!(
+        match self.lease.adopt_identity() {
+            Ok(()) => self.unproven = false,
+            Err(error) => log::warn!(
                 "The identity of a partial file could not be noted [{}]: {error}",
                 self.dst.display()
-            );
+            ),
         }
+    }
+
+    /// The partial file is about to be cut to `at` bytes; emptied, with 0.
+    /// The checkpoints after `at` are taken back first, and the ranges of a
+    /// file that is emptied with them: a record must not say for a moment
+    /// that bytes are on the drive which are about to go, or which were
+    /// found not to be the source's. `Err` when the line cannot be
+    /// written, and the file is then left as it is.
+    pub(crate) fn cut(&mut self, at: u64) -> Result<(), Failure> {
+        let ranges = at == 0
+            && self
+                .lease
+                .kept()
+                .is_some_and(|kept| !kept.ranges.is_empty());
+        if at >= self.at && !ranges {
+            return Ok(());
+        }
+        self.lease.cut_to(at).map_err(|error| {
+            Failure::new(
+                format!(
+                    "Take back the checkpoints of a file that is written again [{}]: {error}",
+                    self.dst.display()
+                ),
+                true,
+            )
+            .restart_file()
+        })?;
+        self.at = self.lease.kept().map_or(0, |kept| kept.at.min(at));
+        Ok(())
     }
 
     /// `bytes` were written, and the file holds `upto` bytes now. Takes a
