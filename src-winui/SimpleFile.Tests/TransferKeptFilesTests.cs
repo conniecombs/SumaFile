@@ -728,7 +728,9 @@ public class TransferKeptFilesTests
     // the button, the main window answers it, and the two ends of a task (Skip and Cancel) do what the
     // question says they do.
 
-    private static string App(string file) => UiAuditSprint3Tests.Read(file);
+    // With "\n" line ends whatever the checkout has: Windows checks the files out with "\r\n", and the anchors
+    // these tests cut the source at are written with "\n".
+    private static string App(string file) => UiAuditSprint3Tests.Read(file).ReplaceLineEndings("\n");
 
     [Fact]
     public void TheRowHasARetryButtonBoundToCanRetry()
