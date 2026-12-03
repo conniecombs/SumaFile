@@ -12,7 +12,28 @@ const runs = job => steps(job).flatMap(step => (step.run ?? '').split(/\r?\n/))
   .map(line => line.trim()).filter(line => line && !line.startsWith('#'));
 const action = (job, name) => steps(job).find(step => step.uses?.startsWith(`${name}@`));
 
-export function validateWorkflows(workflows, dependabot) {
+/** The `node scripts/….mjs` scripts a workflow's steps run. */
+const scriptsRun = workflow => Object.values(workflow?.jobs ?? {}).flatMap(runs)
+  .flatMap(line => [...line.matchAll(/\bnode\s+(scripts\/[\w./-]+\.mjs)\b/g)].map(match => match[1]));
+
+/**
+ * Whether the option `name` of a workflow is used: by an expression anywhere outside the workflow's triggers, or by a
+ * script one of its steps runs, from the event it reads.
+ */
+function optionUsed(workflow, name, readScript) {
+  const { on: _triggers, ...rest } = workflow ?? {};
+  const pattern = new RegExp(`\\binputs\\??\\.${name}\\b`);
+  if (pattern.test(JSON.stringify(rest))) return true;
+  return scriptsRun(workflow).some(path => {
+    try { return pattern.test(readScript(path)); } catch { return false; }
+  });
+}
+
+/**
+ * `readScript` gives the source of a script a workflow runs, by its path from the repository root, for the checks
+ * that follow a value into it.
+ */
+export function validateWorkflows(workflows, dependabot, readScript = () => '') {
   const findings = [];
   const check = (condition, message) => { if (!condition) findings.push(message); };
   const job = (file, id) => {
@@ -30,6 +51,12 @@ export function validateWorkflows(workflows, dependabot) {
   const refs = new Map();
   for (const [file, workflow] of Object.entries(workflows)) {
     check(workflow && typeof workflow === 'object' && workflow.on && workflow.jobs, `${file}: triggers and jobs are required`);
+    // An option that is offered does what it says, or is not offered.
+    for (const trigger of ['workflow_dispatch', 'workflow_call']) {
+      for (const name of Object.keys(workflow?.on?.[trigger]?.inputs ?? {})) {
+        check(optionUsed(workflow, name, readScript), `${file}: option ${name} is offered and never used`);
+      }
+    }
     check(workflow.permissions && workflow.permissions !== 'write-all', `${file}: declare scoped permissions`);
     for (const [id, current] of Object.entries(workflow.jobs ?? {})) {
       check(current['continue-on-error'] !== true, `${file}/${id}: cannot ignore job failure`);

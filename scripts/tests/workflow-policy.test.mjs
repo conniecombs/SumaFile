@@ -5,6 +5,7 @@ import test from 'node:test';
 import { parseWorkflow, validateWorkflows } from '../lib/workflow-policy.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
+const readScript = path => readFileSync(resolve(root, path), 'utf8');
 const source = () => ({
   workflows: Object.fromEntries(readdirSync(resolve(root, '.github/workflows')).filter(name => /\.ya?ml$/.test(name))
     .map(name => [name, parseWorkflow(readFileSync(resolve(root, '.github/workflows', name), 'utf8'))])),
@@ -12,21 +13,42 @@ const source = () => ({
 });
 test('all configured workflow contracts pass', () => {
   const { workflows, dependabot } = source();
-  assert.deepEqual(validateWorkflows(workflows, dependabot), []);
+  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+});
+test('every option a workflow offers is used by it', () => {
+  // release-build.yml offered "Clean previous release output before building" and never passed it on: the option
+  // was shown, defaulted to on, and did nothing.
+  const { workflows, dependabot } = source();
+  workflows['release-build.yml'].on.workflow_dispatch.inputs.unused = { description: 'Does nothing', type: 'boolean' };
+  assert.ok(validateWorkflows(workflows, dependabot, readScript)
+    .some(error => error.includes('release-build.yml: option unused is offered and never used')));
+  // An option may be read by the script a step runs, from the event: the maintenance recipe is.
+  const script = source();
+  assert.deepEqual(validateWorkflows(script.workflows, script.dependabot, readScript), []);
+  assert.ok(validateWorkflows(script.workflows, script.dependabot, () => '')
+    .some(error => error.includes('maintenance.yml: option recipe is offered and never used')));
+});
+test('release-build passes Clean on to the build only when it is chosen', () => {
+  const { workflows } = source();
+  const build = workflows['release-build.yml'].jobs['windows-release-build'].steps
+    .find(step => step.name === 'Build WinUI dual-stack artifacts');
+  assert.equal(build.env?.CLEAN_OUTPUT, '${{ inputs.clean }}');
+  assert.match(build.run, /if \(\$env:CLEAN_OUTPUT -eq 'true'\) \{ \$clean \+= '-Clean' \}/);
+  assert.match(build.run, /build-winui-release\.ps1 -SkipChecks -RequireInstaller @clean$/m);
 });
 test('a coordinated action update does not require changing the checker', () => {
   const { workflows, dependabot } = source();
   for (const workflow of Object.values(workflows)) for (const job of Object.values(workflow.jobs)) {
     for (const step of job.steps ?? []) if (step.uses?.startsWith('actions/upload-artifact@')) step.uses = 'actions/upload-artifact@v999';
   }
-  assert.deepEqual(validateWorkflows(workflows, dependabot), []);
+  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
 });
 test('comments cannot supply missing tests, permissions or dependencies', () => {
   const { workflows, dependabot } = source();
   workflows['ci.yml'].jobs.quality.steps = [{ run: '# cargo test --locked --all-features' }];
   workflows['ci.yml'].jobs.build.needs = [];
   workflows['ci.yml'].permissions = 'write-all';
-  const errors = validateWorkflows(workflows, dependabot);
+  const errors = validateWorkflows(workflows, dependabot, readScript);
   assert.ok(errors.some(error => error.includes('locked Rust tests')));
   assert.ok(errors.some(error => error.includes('must depend on security')));
   assert.ok(errors.some(error => error.includes('scoped permissions')));
@@ -35,7 +57,7 @@ test('unsafe failure suppression and partial action upgrades fail', () => {
   const { workflows, dependabot } = source();
   workflows['ci.yml'].jobs.quality.steps[0]['continue-on-error'] = true;
   workflows['ci.yml'].jobs.quality.steps[0].uses = 'actions/checkout@v999';
-  const errors = validateWorkflows(workflows, dependabot);
+  const errors = validateWorkflows(workflows, dependabot, readScript);
   assert.ok(errors.some(error => error.includes('ignore step failure')));
   assert.ok(errors.some(error => error.includes('inconsistent refs')));
 });
@@ -50,7 +72,7 @@ test('release uploads cannot replace reviewed notes with a generic message', () 
   const upload = workflows['release.yml'].jobs.build.steps.find(step => step.uses?.startsWith('softprops/action-gh-release@'));
   delete upload.with.body_path;
   upload.with.body = 'Download the attached files.';
-  assert.ok(validateWorkflows(workflows, dependabot).some(error => error.includes('version-specific release notes')));
+  assert.ok(validateWorkflows(workflows, dependabot, readScript).some(error => error.includes('version-specific release notes')));
 });
 test('the installer workflows resolve WiX with the build script\'s own Resolve-WixBin', () => {
   // scripts/lib/wix-msi.ps1 refuses WiX older than 3.14.1 or without WixUtilExtension, so a workflow copy without that
@@ -67,19 +89,19 @@ test('the installer workflows resolve WiX with the build script\'s own Resolve-W
   const broken = source();
   const step = broken.workflows['release.yml'].jobs.build.steps.find(current => current.name === 'Install WiX Toolset (MSI)');
   step.run = step.run.replace('. ./scripts/lib/wix-msi.ps1', '');
-  assert.ok(validateWorkflows(broken.workflows, broken.dependabot).some(error => error.includes('shared WiX resolver')));
+  assert.ok(validateWorkflows(broken.workflows, broken.dependabot, readScript).some(error => error.includes('shared WiX resolver')));
   const lifecycle = source();
   lifecycle.workflows['release.yml'].jobs.build.steps = lifecycle.workflows['release.yml'].jobs.build.steps
     .filter(current => !/smoke:winui-msi-lifecycle/.test(current.run ?? ''));
-  assert.ok(validateWorkflows(lifecycle.workflows, lifecycle.dependabot).some(error => error.includes('MSI lifecycle smoke')));
-  assert.deepEqual(validateWorkflows(workflows, dependabot), []);
+  assert.ok(validateWorkflows(lifecycle.workflows, lifecycle.dependabot, readScript).some(error => error.includes('MSI lifecycle smoke')));
+  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
 });
 test('the dispatched merge-gate handoff stays narrow and gated', () => {
   const { workflows, dependabot } = source();
   workflows['ci.yml'].jobs['merge-gate'].permissions = { actions: 'write', contents: 'write' };
   workflows['ci.yml'].jobs['merge-gate'].if = "github.event_name == 'workflow_dispatch'";
   delete workflows['dependabot-automerge.yml'].on.workflow_dispatch;
-  const errors = validateWorkflows(workflows, dependabot);
+  const errors = validateWorkflows(workflows, dependabot, readScript);
   assert.ok(errors.some(error => error.includes('may only dispatch workflows')));
   assert.ok(errors.some(error => error.includes('successful required gate')));
   assert.ok(errors.some(error => error.includes('dispatched CI run id')));
@@ -89,7 +111,7 @@ test('a release run must check that its tag is not already published', () => {
   const { workflows, dependabot } = source();
   const validate = workflows['release.yml'].jobs.validate;
   validate.steps = validate.steps.filter(step => !step.run?.includes('--require-unpublished'));
-  assert.ok(validateWorkflows(workflows, dependabot).some(error => error.includes('published release')));
+  assert.ok(validateWorkflows(workflows, dependabot, readScript).some(error => error.includes('published release')));
 });
 test('the guard runs before anything is built', () => {
   const { workflows, dependabot } = source();
@@ -97,7 +119,7 @@ test('the guard runs before anything is built', () => {
   const guard = steps.find(step => step.run?.includes('--require-unpublished'));
   assert.equal(guard.env.RELEASE_TAG, '${{ steps.version.outputs.version }}');
   assert.ok(steps.indexOf(guard) > steps.findIndex(step => step.id === 'version'));
-  assert.deepEqual(validateWorkflows(workflows, dependabot), []);
+  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
 });
 test('Dependabot leaves the plugin contract packages alone', () => {
   // docs/PLUGINS.md pins these three for plugin authors: a bump is a plugin-compatibility decision, made by a person
@@ -106,18 +128,18 @@ test('Dependabot leaves the plugin contract packages alone', () => {
   const { workflows, dependabot } = source();
   const nuget = dependabot.updates.find(update => update['package-ecosystem'] === 'nuget');
   nuget.ignore = nuget.ignore.filter(rule => rule['dependency-name'] !== 'Microsoft.WindowsAppSDK');
-  assert.ok(validateWorkflows(workflows, dependabot).some(error => error.includes('plugin contract packages')));
+  assert.ok(validateWorkflows(workflows, dependabot, readScript).some(error => error.includes('plugin contract packages')));
   const narrowed = source();
   const rule = narrowed.dependabot.updates.find(update => update['package-ecosystem'] === 'nuget').ignore
     .find(rule => rule['dependency-name'] === 'CommunityToolkit.Mvvm');
   rule['update-types'] = ['version-update:semver-major'];
-  assert.ok(validateWorkflows(narrowed.workflows, narrowed.dependabot).some(error => error.includes('plugin contract packages')));
+  assert.ok(validateWorkflows(narrowed.workflows, narrowed.dependabot, readScript).some(error => error.includes('plugin contract packages')));
 });
 test('Dependabot does not propose the next .NET major for runtime-versioned packages', () => {
   const { workflows, dependabot } = source();
   const nuget = dependabot.updates.find(update => update['package-ecosystem'] === 'nuget');
   nuget.ignore = nuget.ignore.filter(rule => rule['dependency-name'] !== 'System.*');
-  assert.ok(validateWorkflows(workflows, dependabot).some(error => error.includes('next .NET major')));
+  assert.ok(validateWorkflows(workflows, dependabot, readScript).some(error => error.includes('next .NET major')));
 });
 
 test('the maintenance workflow can prepare and the gate can verify a nuget-locks repair', () => {
@@ -127,12 +149,12 @@ test('the maintenance workflow can prepare and the gate can verify a nuget-locks
   const broken = source();
   broken.workflows['maintenance.yml'].jobs.prepare.steps = broken.workflows['maintenance.yml'].jobs.prepare.steps
     .filter(step => !step.uses?.startsWith('actions/setup-dotnet@') && !step.run?.includes('fetch-dependabot-proposal'));
-  const errors = validateWorkflows(broken.workflows, broken.dependabot);
+  const errors = validateWorkflows(broken.workflows, broken.dependabot, readScript);
   assert.ok(errors.some(error => error.includes('.NET SDK')), errors.join('\n'));
   assert.ok(errors.some(error => error.includes('Dependabot proposal')), errors.join('\n'));
   const gate = source();
   gate.workflows['dependabot-automerge.yml'].jobs.automerge.steps = gate.workflows['dependabot-automerge.yml'].jobs.automerge.steps
     .filter(step => !step.uses?.startsWith('actions/setup-dotnet@'));
-  assert.ok(validateWorkflows(gate.workflows, gate.dependabot).some(error => error.includes('.NET SDK')));
-  assert.deepEqual(validateWorkflows(workflows, dependabot), []);
+  assert.ok(validateWorkflows(gate.workflows, gate.dependabot, readScript).some(error => error.includes('.NET SDK')));
+  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
 });

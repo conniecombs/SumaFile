@@ -121,8 +121,13 @@ jobs:
 
       - name: Build WinUI dual-stack artifacts
         shell: pwsh
+        env:
+          CLEAN_OUTPUT: ${{ inputs.clean }}
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller
+          # "Clean previous release output before building": passed on only when it is chosen.
+          $clean = @()
+          if ($env:CLEAN_OUTPUT -eq 'true') { $clean += '-Clean' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller @clean
 
       - name: Smoke WinUI packaged file operations
         if: inputs.run_smoke
