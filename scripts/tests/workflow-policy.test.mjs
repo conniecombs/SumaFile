@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { parseWorkflow, validateWorkflows } from '../lib/workflow-policy.mjs';
+import { actionPinFindings, parseWorkflow, validateWorkflows } from '../lib/workflow-policy.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const readScript = path => readFileSync(resolve(root, path), 'utf8');
@@ -53,10 +53,38 @@ test('release-build passes Clean on to the build only when it is chosen', () => 
 });
 test('a coordinated action update does not require changing the checker', () => {
   const { workflows, dependabot } = source();
+  const next = 'f'.repeat(40);
   for (const workflow of Object.values(workflows)) for (const job of Object.values(workflow.jobs)) {
-    for (const step of job.steps ?? []) if (step.uses?.startsWith('actions/upload-artifact@')) step.uses = 'actions/upload-artifact@v999';
+    for (const step of job.steps ?? []) if (step.uses?.startsWith('actions/upload-artifact@')) step.uses = `actions/upload-artifact@${next}`;
   }
   assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+});
+/** Every workflow and every composite action of the repository, by path, as text. */
+const actionFiles = () => [
+  ...readdirSync(resolve(root, '.github/workflows')).filter(name => /\.ya?ml$/.test(name)).map(name => `.github/workflows/${name}`),
+  ...readdirSync(resolve(root, '.github/actions')).map(name => `.github/actions/${name}/action.yml`),
+].map(path => [path, readFileSync(resolve(root, path), 'utf8')]);
+test('every action of another repository is pinned to a commit, with the version it is', () => {
+  // A tag can be moved to other code by whoever controls the action's repository; a commit cannot. The comment is
+  // what Dependabot reads and updates with the commit.
+  for (const [path, text] of actionFiles()) assert.deepEqual(actionPinFindings(path, text), [], path);
+  const sha = 'a'.repeat(40);
+  assert.deepEqual(actionPinFindings('x.yml', `      - uses: actions/checkout@${sha} # v7.0.1\n        uses: ./.github/actions/setup-rust\n`), []);
+  assert.deepEqual(actionPinFindings('x.yml', '      - uses: actions/checkout@v7\n'),
+    ['x.yml:1: actions/checkout must be pinned to a commit, not v7']);
+  assert.deepEqual(actionPinFindings('x.yml', `        uses: softprops/action-gh-release@${sha}\n`),
+    ['x.yml:1: softprops/action-gh-release needs a comment with the version its commit is (# vX.Y.Z)']);
+  // In a workflow as parsed, too: a mutable reference is refused for every action, not only GitHub's own.
+  const { workflows, dependabot } = source();
+  workflows['ci.yml'].jobs.quality.steps.find(step => step.uses?.startsWith('Swatinem/rust-cache@')).uses = 'Swatinem/rust-cache@v2';
+  assert.ok(validateWorkflows(workflows, dependabot, readScript).some(error => error.includes('Swatinem/rust-cache must be pinned to a commit')));
+});
+test('Dependabot keeps the composite actions\' pins up to date as well', () => {
+  const { workflows, dependabot } = source();
+  const actions = dependabot.updates.find(update => update['package-ecosystem'] === 'github-actions');
+  assert.deepEqual(actions.directories, ['/', '/.github/actions/*']);
+  actions.directories = ['/'];
+  assert.ok(validateWorkflows(workflows, dependabot, readScript).some(error => error.includes('composite actions')));
 });
 test('comments cannot supply missing tests, permissions or dependencies', () => {
   const { workflows, dependabot } = source();

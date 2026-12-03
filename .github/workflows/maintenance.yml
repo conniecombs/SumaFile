@@ -39,11 +39,11 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       pr: ${{ steps.plan.outputs.pr }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       - id: plan
@@ -61,11 +61,11 @@ jobs:
       actions: write
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       - name: Retry failed jobs once
@@ -88,23 +88,23 @@ jobs:
       MAINTENANCE_PR: ${{ needs.assess.outputs.pr }}
     steps:
       - name: Checkout assessed default-branch commit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.assess.outputs.source }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       - uses: ./.github/actions/setup-rust
       - name: Install cargo-audit
         if: env.MAINTENANCE_RECIPE == 'security'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-audit
       - run: npm ci --ignore-scripts
       - name: Setup the pinned .NET SDK for lock-file repairs
         if: env.MAINTENANCE_RECIPE == 'nuget-locks'
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
       # The recipe runs without a token; this step reads the Dependabot pull request with one and leaves the

@@ -29,6 +29,17 @@ for (const [name, change] of [
 ]) test(`merge refuses ${name}`, () => {
   const input = fixture(); change(input); assert.equal(evaluateMerge(input).eligible, false);
 });
+test('an action pinned to a commit is updated with the version in its comment', () => {
+  // How Dependabot updates a pin: the commit and the comment that names its version change together.
+  const old = 'a'.repeat(40);
+  const next = 'b'.repeat(40);
+  const file = { filename: '.github/workflows/ci.yml', status: 'modified',
+    patch: `-        uses: actions/checkout@${old} # v7.0.1\n+        uses: actions/checkout@${next} # v7.0.2` };
+  assert.equal(safeDependencyFile(file), true);
+  assert.equal(safeDependencyFile({ ...file, filename: '.github/actions/setup-rust/action.yml' }), true);
+  assert.equal(safeDependencyFile({ ...file, patch: file.patch.replace('actions/checkout@b', 'evil/checkout@b') }), false);
+  assert.equal(safeDependencyFile({ ...file, patch: file.patch + '\n+        run: exit 0' }), false);
+});
 test('action ref upgrades pass but command changes and action substitution do not', () => {
   const file = { filename: '.github/workflows/ci.yml', status: 'modified', patch: '- uses: actions/checkout@v7\n+ uses: actions/checkout@v8' };
   assert.equal(safeDependencyFile(file), true);

@@ -137,7 +137,17 @@ its tag; the next nightly makes both again.
 
 Dependabot opens weekly update pull requests for Cargo, npm, GitHub Actions
 and NuGet (`.github/dependabot.yml`). Action updates are grouped so that every
-workflow moves to the same version together. Cargo and NuGet minor and patch
+workflow moves to the same version together.
+
+Every action of another repository, in the workflows and in the composite
+actions under `.github/actions`, is pinned to a commit, with the version that
+commit is in a comment:
+`uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1`.
+A tag can be moved to other code by whoever controls the action's
+repository; a commit cannot. Dependabot updates the commit and the comment
+together, for the workflows and for `/.github/actions/*`, and the merge gate
+takes such a change as a version update. `npm run check:workflows` fails on
+an action given by a tag or branch, and on a pin without its version. Cargo and NuGet minor and patch
 updates are grouped as well.
 
 Every project in `src-winui/SimpleFile.sln` has a committed

@@ -13,6 +13,27 @@ const runs = job => steps(job).flatMap(step => (step.run ?? '').split(/\r?\n/))
   .map(line => line.trim()).filter(line => line && !line.startsWith('#'));
 const action = (job, name) => steps(job).find(step => step.uses?.startsWith(`${name}@`));
 
+const COMMIT = /^[a-f0-9]{40}$/;
+
+/**
+ * The findings for the `uses:` lines of a workflow or composite action, as text (a comment is not in the parsed
+ * file): an action of another repository is pinned to a commit, and a comment says which version that commit is
+ * (`# v7.0.1`), which is what Dependabot reads and updates with the commit.
+ */
+export function actionPinFindings(path, text) {
+  const findings = [];
+  text.split(/\r?\n/).forEach((line, index) => {
+    const match = /^\s*(?:-\s*)?uses:\s*([^\s#@]+)@([^\s#]+)\s*(?:#\s*(\S+))?/.exec(line);
+    if (!match || match[1].startsWith('./')) return;
+    const [, name, ref, comment] = match;
+    if (!COMMIT.test(ref)) findings.push(`${path}:${index + 1}: ${name} must be pinned to a commit, not ${ref}`);
+    else if (!/^v\d+(?:\.\d+){0,2}$/.test(comment ?? '')) {
+      findings.push(`${path}:${index + 1}: ${name} needs a comment with the version its commit is (# vX.Y.Z)`);
+    }
+  });
+  return findings;
+}
+
 /** The `node scripts/….mjs` scripts a workflow's steps run. */
 const scriptsRun = workflow => Object.values(workflow?.jobs ?? {}).flatMap(runs)
   .flatMap(line => [...line.matchAll(/\bnode\s+(scripts\/[\w./-]+\.mjs)\b/g)].map(match => match[1]));
@@ -68,12 +89,11 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
         check(match, `${file}/${id}: invalid action reference ${step.uses}`);
         if (!match) continue;
         const [, name, ref] = match;
-        if (name.startsWith('actions/')) {
-          check(/^v\d+(?:\.\d+){0,2}$|^[a-f0-9]{40}$/i.test(ref), `${file}/${id}: ${name} needs a version or commit pin`);
-          const versions = refs.get(name) ?? new Set();
-          versions.add(ref);
-          refs.set(name, versions);
-        }
+        // A tag can be moved to other code by whoever controls the action's repository; a commit cannot.
+        check(COMMIT.test(ref), `${file}/${id}: ${name} must be pinned to a commit, not ${ref}`);
+        const versions = refs.get(name) ?? new Set();
+        versions.add(ref);
+        refs.set(name, versions);
       }
       for (const line of runs(current)) {
         check(!/--ignore\s+RUSTSEC-|libwebkit2gtk|tauri-action/.test(line), `${file}/${id}: retired or bypassed release check`);
@@ -205,8 +225,12 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   command('maintenance.yml', 'prepare', /^node scripts\/fetch-dependabot-proposal\.mjs$/, 'Dependabot proposal read');
   check(action(merge?.jobs?.automerge, 'actions/setup-dotnet')?.with?.['global-json-file'] === 'global.json', 'Merge gate: lock-file verification needs the pinned .NET SDK');
   for (const [ecosystem, directory] of [['cargo', '/'], ['github-actions', '/'], ['npm', '/'], ['nuget', '/src-winui']]) {
-    check(dependabot?.updates?.some(update => update['package-ecosystem'] === ecosystem && update.directory === directory), `Dependabot: missing ${ecosystem}`);
+    check(dependabot?.updates?.some(update => update['package-ecosystem'] === ecosystem
+      && (update.directory === directory || list(update.directories).includes(directory))), `Dependabot: missing ${ecosystem}`);
   }
+  // The composite actions in .github/actions pin actions too, and are not under the workflows' directory.
+  check(list(dependabot?.updates?.find(update => update['package-ecosystem'] === 'github-actions')?.directories)
+    .includes('/.github/actions/*'), 'Dependabot: the composite actions\' pins must be kept up to date (/.github/actions/*)');
   const nuget = dependabot?.updates?.find(update => update['package-ecosystem'] === 'nuget');
   // The packages docs/PLUGINS.md pins for plugin authors (PluginSharedAssembliesDocTests holds the table to the lock
   // file): bumped by a person, as a plugin-compatibility decision, never by a pull request Dependabot opens.
