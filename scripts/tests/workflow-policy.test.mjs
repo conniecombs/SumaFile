@@ -117,27 +117,51 @@ test('release uploads cannot replace reviewed notes with a generic message', () 
   upload.with.body = 'Download the attached files.';
   assert.ok(validateWorkflows(workflows, dependabot, readScript).some(error => error.includes('version-specific release notes')));
 });
-test('the installer workflows resolve WiX with the build script\'s own Resolve-WixBin', () => {
-  // scripts/lib/wix-msi.ps1 refuses WiX older than 3.14.1 or without WixUtilExtension, so a workflow copy without that
-  // gate could find an old WiX, skip the bootstrap and fail the tag or dispatch build that PR CI never runs.
+test('the installer workflows set WiX and NSIS up with one shared action', () => {
+  // Four workflows build installers. They had four copies of the same two steps; one of them changed alone would
+  // have failed only the build that ran it, the release on a tag among them.
   const { workflows, dependabot } = source();
-  for (const [file, id] of [['release.yml', 'build'], ['release-build.yml', 'windows-release-build'], ['installer-smoke.yml', 'windows-installer-smoke']]) {
-    const step = workflows[file].jobs[id].steps.find(current => current.name === 'Install WiX Toolset (MSI)');
-    assert.ok(step, `${file}: has the WiX step`);
-    assert.match(step.run, /^\. \.\/scripts\/lib\/wix-msi\.ps1$/m, `${file}: dot-sources the shared resolver`);
-    assert.doesNotMatch(step.run, /function Resolve-WixBin/, `${file}: no copy of Resolve-WixBin`);
-    // The resolver is checked before the bootstrap, so a WiX that is present but too old still gets installed.
-    assert.ok(step.run.indexOf('Resolve-WixBin') < step.run.indexOf('choco install wixtoolset'));
+  for (const [file, id] of [['release.yml', 'build'], ['release-build.yml', 'windows-release-build'],
+    ['installer-smoke.yml', 'windows-installer-smoke'], ['nightly.yml', 'build']]) {
+    const steps = workflows[file].jobs[id].steps;
+    assert.equal(steps.filter(step => step.uses === './.github/actions/setup-installer-tools').length, 1, `${file}: uses it once`);
+    assert.ok(!steps.some(step => /choco install (?:wixtoolset|nsis)|Resolve-(?:Wix|Nsis)/.test(step.run ?? '')), `${file}: no copy of its steps`);
   }
-  const broken = source();
-  const step = broken.workflows['release.yml'].jobs.build.steps.find(current => current.name === 'Install WiX Toolset (MSI)');
-  step.run = step.run.replace('. ./scripts/lib/wix-msi.ps1', '');
-  assert.ok(validateWorkflows(broken.workflows, broken.dependabot, readScript).some(error => error.includes('shared WiX resolver')));
+  const copied = source();
+  copied.workflows['nightly.yml'].jobs.build.steps.push({ name: 'Install NSIS', run: 'choco install nsis -y' });
+  assert.ok(validateWorkflows(copied.workflows, copied.dependabot, readScript)
+    .some(error => error.includes('nightly.yml/build: set WiX and NSIS up with ./.github/actions/setup-installer-tools')));
+  const missing = source();
+  missing.workflows['release.yml'].jobs.build.steps = missing.workflows['release.yml'].jobs.build.steps
+    .filter(step => step.uses !== './.github/actions/setup-installer-tools');
+  assert.ok(validateWorkflows(missing.workflows, missing.dependabot, readScript)
+    .some(error => error.includes('release.yml/build: set WiX and NSIS up with ./.github/actions/setup-installer-tools')));
   const lifecycle = source();
   lifecycle.workflows['release.yml'].jobs.build.steps = lifecycle.workflows['release.yml'].jobs.build.steps
     .filter(current => !/smoke:winui-msi-lifecycle/.test(current.run ?? ''));
   assert.ok(validateWorkflows(lifecycle.workflows, lifecycle.dependabot, readScript).some(error => error.includes('MSI lifecycle smoke')));
   assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+});
+test('the shared action resolves WiX with the build script\'s own Resolve-WixBin', () => {
+  // scripts/lib/wix-msi.ps1 refuses WiX older than 3.14.1 or without WixUtilExtension, so a copy without that gate
+  // could find an old WiX, skip the bootstrap and fail the tag or dispatch build that PR CI never runs.
+  const path = '.github/actions/setup-installer-tools/action.yml';
+  const action = parseWorkflow(readScript(path));
+  assert.equal(action.runs.using, 'composite');
+  const wix = action.runs.steps.find(step => step.name === 'Install WiX Toolset (MSI)');
+  assert.equal(wix.shell, 'pwsh');
+  assert.match(wix.run, /^\. \.\/scripts\/lib\/wix-msi\.ps1$/m);
+  assert.doesNotMatch(wix.run, /function Resolve-WixBin/);
+  // The resolver is asked before the bootstrap, so a WiX that is present but too old still gets installed.
+  assert.ok(wix.run.indexOf('Resolve-WixBin') < wix.run.indexOf('choco install wixtoolset'));
+  const nsis = action.runs.steps.find(step => step.name === 'Install NSIS');
+  assert.equal(nsis.shell, 'pwsh');
+  assert.match(nsis.run, /choco install nsis\b/);
+  assert.match(nsis.run, /makensis\.exe'\) \/VERSION/);
+  const { workflows, dependabot } = source();
+  const broken = readScript(path).replace('. ./scripts/lib/wix-msi.ps1', '');
+  assert.ok(validateWorkflows(workflows, dependabot, file => (file === path ? broken : readScript(file)))
+    .some(error => error.includes('shared WiX resolver')));
 });
 test('the dispatched merge-gate handoff stays narrow and gated', () => {
   const { workflows, dependabot } = source();

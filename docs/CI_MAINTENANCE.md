@@ -32,6 +32,11 @@ the UI smoke, here and in `release.yml` and `installer-smoke.yml`) first run
 `.github/actions/setup-media-foundation`. It installs the feature, which takes about three minutes, and fails when
 `mfplat.dll` is still missing afterwards.
 
+The four workflows that build installers (`release.yml`, `release-build.yml`, `installer-smoke.yml` and
+`nightly.yml`) set their tools up with one shared action, `.github/actions/setup-installer-tools`: WiX 3.14.1 or later
+with WixUtilExtension, found by the build's own `scripts/lib/wix-msi.ps1`, and NSIS, each installed with Chocolatey
+only when the runner does not have it. `npm run check:workflows` fails when one of them sets the tools up another way.
+
 The transfer engine's crash tests (`crates/simplefile-service/src/progress/crash.rs`) stop a transfer before each
 change it makes to the disk, run recovery and check what is left. Where the engine uses a second thread, one sweep
 is a sample of the orders its steps can take, so the test step sets `SUMAFILE_CRASH_SWEEPS: 3` and every sweep is

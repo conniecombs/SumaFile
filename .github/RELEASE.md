@@ -23,7 +23,8 @@ Run `npm ci --ignore-scripts` first.
   v3, 3.14.1 or later, with `WixUtilExtension`.
 
 The release workflow builds on GitHub-hosted `windows-2025` runners and
-installs WiX and NSIS with Chocolatey when the runner does not have them.
+installs WiX and NSIS with Chocolatey when the runner does not have them, with
+the shared action `.github/actions/setup-installer-tools`.
 
 ## Release Steps
 

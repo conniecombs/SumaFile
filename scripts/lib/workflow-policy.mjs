@@ -14,6 +14,8 @@ const runs = job => steps(job).flatMap(step => (step.run ?? '').split(/\r?\n/))
 const action = (job, name) => steps(job).find(step => step.uses?.startsWith(`${name}@`));
 
 const COMMIT = /^[a-f0-9]{40}$/;
+/** The composite action that sets the installer tools up. */
+const INSTALLER_TOOLS = '.github/actions/setup-installer-tools';
 
 /**
  * The findings for the `uses:` lines of a workflow or composite action, as text (a comment is not in the parsed
@@ -176,12 +178,7 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     const current = job(file, id);
     check(action(current, 'actions/checkout')?.with?.['fetch-depth'] === 0, `${file}: upgrade smoke requires full history`);
     command(file, id, /build-winui-release\.ps1.*-RequireInstaller/, 'installer build');
-    command(file, id, /choco install wixtoolset\b/, 'WiX bootstrap');
-    // scripts/lib/wix-msi.ps1's Resolve-WixBin, which refuses WiX older than 3.14.1, not a copy without that gate.
-    command(file, id, /^\. \.\/scripts\/lib\/wix-msi\.ps1$/, 'shared WiX resolver (scripts/lib/wix-msi.ps1)');
-    check(!steps(current).some(step => /function Resolve-WixBin\b/.test(step.run ?? '')), `${file}/${id}: use the shared Resolve-WixBin`);
     command(file, id, /^npm run smoke:winui-msi-lifecycle\s*$/, 'MSI lifecycle smoke');
-    command(file, id, /choco install nsis\b/, 'NSIS bootstrap');
     command(file, id, /^npm run smoke:winui-file-ops\s*$/, 'packaged file operations');
     command(file, id, /^npm run smoke:winui-upgrade\s*$/, 'published-version upgrade smoke');
     command(file, id, /^npm run smoke:winui-upgrade-from-ref\b/, 'baseline upgrade smoke');
@@ -189,6 +186,23 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     const upload = action(current, file === 'release.yml' ? 'softprops/action-gh-release' : 'actions/upload-artifact');
     check(upload, `${file}: artifact upload is required`);
   }
+  // Every workflow that builds installers sets WiX and NSIS up with the one shared action, and has no copy of it.
+  for (const [file, id] of [['release.yml', 'build'], ['release-build.yml', 'windows-release-build'],
+    ['installer-smoke.yml', 'windows-installer-smoke'], ['nightly.yml', 'build']]) {
+    const current = workflows[file]?.jobs?.[id];
+    check(steps(current).filter(step => step.uses === `./${INSTALLER_TOOLS}`).length === 1
+      && !steps(current).some(step => /choco install (?:wixtoolset|nsis)\b|function Resolve-(?:Wix|Nsis)/.test(step.run ?? '')),
+    `${file}/${id}: set WiX and NSIS up with ./${INSTALLER_TOOLS}, once, and with no copy of its steps`);
+  }
+  let tools = null;
+  try { tools = parseWorkflow(readScript(`${INSTALLER_TOOLS}/action.yml`)); } catch { /* reported below */ }
+  const toolRuns = (tools?.runs?.steps ?? []).flatMap(step => (step.run ?? '').split(/\r?\n/)).map(line => line.trim());
+  const wixAt = line => toolRuns.findIndex(current => line.test(current));
+  // scripts/lib/wix-msi.ps1's Resolve-WixBin, which refuses WiX older than 3.14.1, not a copy without that gate; asked
+  // before the bootstrap, so that a WiX that is there and too old still gets installed.
+  check(wixAt(/^\. \.\/scripts\/lib\/wix-msi\.ps1$/) >= 0 && !toolRuns.some(line => /function Resolve-WixBin\b/.test(line))
+    && wixAt(/Resolve-WixBin/) < wixAt(/choco install wixtoolset\b/), `${INSTALLER_TOOLS}: shared WiX resolver (scripts/lib/wix-msi.ps1) before the bootstrap`);
+  check(wixAt(/choco install nsis\b/) >= 0, `${INSTALLER_TOOLS}: NSIS bootstrap`);
   check(list(workflows['installer-smoke.yml']?.on?.schedule).length > 0, 'Installer smoke: schedule required');
   check(Object.hasOwn(workflows['installer-smoke.yml']?.on ?? {}, 'workflow_call'), 'Installer smoke must be callable from CI');
   command('installer-smoke.yml', 'windows-installer-smoke', /^npm run smoke:winui-ui\s*$/, 'full UI smoke');
