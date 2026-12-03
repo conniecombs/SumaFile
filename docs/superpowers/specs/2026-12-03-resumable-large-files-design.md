@@ -1,7 +1,8 @@
 # Large files that can be continued: design
 
 Date: 2026-12-03. Branch: `WorkingBranch`. Status: waiting for the user's
-approval; nothing of it is built.
+approval; nothing of it is built. One question is open and marked as such
+(closing SumaFile, in part 2).
 
 ## What is wanted, and why
 
@@ -34,20 +35,34 @@ file was given up. This design does not depend on that being the cause.
   (`.<name>.<hash>.sumafile-partial`) and renamed when it is complete. The
   hash is made from the pass's ID, and every pass gets a new ID: the first
   pass, each Retry after the question about failed files, a Continue after a
-  crash.
-* Within one pass a failing file gets up to 10 tries. A try that follows a
-  failure on the source's side goes on where the last one stopped. A try
-  that follows a failed write, a failed flush or a checksum mismatch empties
-  the file and writes it again from its first byte.
+  crash. The file service knows passes; only the app knows which passes make
+  up one task.
+* A failing file gets up to 10 tries, and up to three rounds of them when its
+  error is transient or the file is busy. Between rounds its temporary file
+  is deleted, and the next round starts at the first byte.
+* Within a round, a try that follows a failure on the source's side goes on
+  where the last one stopped. A try that follows a failed write, a failed
+  flush or a checksum mismatch empties the file and writes it again from its
+  first byte. So does every try of a file written in several streams, and
+  every try after a drive dropped out and came back.
 * When its tries are used up the file's temporary file is deleted. A file
   that could not be deleted (another program has it open) is reported as left
   behind.
 * Every transfer cleans up the folders it writes into: a temporary file that
-  no running pass holds is deleted, there and at the next start of SumaFile.
-  The one exception is the only copy of a moved file, which is never deleted.
-* After a crash the message at the next start has a Continue button. It
-  recognises files that are complete at the destination. Every other file is
-  copied from its first byte.
+  a record names is deleted when no running pass holds the record and the
+  file is still the recorded one. The next start does the same in the
+  folders of a transfer that was cut short. Two things are never deleted: the
+  only copy of a moved file, and a file that is no longer the recorded one,
+  which stays with its record for good.
+* A pass that is stopped (a full drive, a drive that came back as another
+  one) and a pass the user cancels reach the files being copied through the
+  same flag.
+* Closing SumaFile cancels its transfers; what they wrote is cleaned up.
+* After a crash the message at the next start has a Continue button, when
+  the transfer's list holds what was selected (up to 200 items), the sources
+  are still there and the pass was cut short, not ended. Continue recognises
+  files that are complete at the destination. Every other file is copied
+  from its first byte.
 * A task that ended as Failed has no Retry.
 * In Checksum mode a file's bytes are hashed while they are read, and the
   copy is read back from the drive and compared. After a try that continued
@@ -86,8 +101,8 @@ file was given up. This design does not depend on that being the cause.
 ## Anti-goals
 
 * A continued file that differs from its source.
-* Recovery that deletes a file that may be the only copy, or that deletes
-  anything it does not delete today.
+* Recovery that deletes a file that may be the only copy, or a file that is
+  not SumaFile's own.
 * Kept files without a time limit, or that the user cannot get rid of.
 * A normal copy that is measurably slower for the checkpoints.
 * Keeping what the user cancelled.
@@ -103,7 +118,7 @@ How the bytes a stopped file already has are trusted:
 * **B. Compare with the source.** What a try of unknown origin does today:
   every kept byte is read on both sides. It is the safest, and it downloads
   the kept part a second time, which is the cost this design is to remove.
-  Not chosen as the rule; it stays as the fallback named under Checksum mode.
+  Not chosen as the rule; it stays as the fallback where the design names it.
 * **C. Compare with fingerprints** (chosen for Checksum mode). Each
   checkpoint carries a fingerprint of the bytes written since the last one,
   taken from what was read from the source. On resume the kept part is read
@@ -128,8 +143,9 @@ How a later pass finds the file (the user handed this to me):
 
 A file of 64 MiB or more that is copied under a temporary name keeps a record
 of its own, as a file written directly already does. The record names the
-source (path, length, modification time), the destination, the temporary file
-and its identity on the volume, and it gains a line for each checkpoint.
+source (path, length, modification time), the destination, the temporary
+file, its identity on the volume and the pass that made its name, and it
+gains a line for each checkpoint.
 
 A checkpoint says: the first `n` bytes of the temporary file are on the
 drive. It is written only after the temporary file was flushed, and the line
@@ -155,8 +171,9 @@ file read and written past the Windows cache is checkpointed like any other.
 
 A file with at least one checkpoint is kept, with its record, when
 
-* its tries in a pass are used up, or the pass is stopped (a full drive, a
-  drive that came back as another one), or
+* its tries in a round are used up (the next round takes it over, see
+  part 7), or the pass is stopped (a full drive, a drive that came back as
+  another one), or
 * SumaFile or the PC stops in the middle of it (a crash, a kill, a power
   loss).
 
@@ -167,11 +184,26 @@ It is not kept, and is deleted as today, when
   no longer exists), or
 * it has no checkpoint yet.
 
+A stopped pass and a cancelled one reach a file through one flag today. They
+have to be told apart: one keeps, the other deletes.
+
 When a file is given up and what it has written is not in doubt (the failure
 was on the source's side, or at the check or the rename of a complete file),
 it is flushed and gets a checkpoint at its full written length first. When a
 write or a flush failed, its earlier checkpoints stand and what came after
 the last one is dropped.
+
+**Closing SumaFile: open, the user's to decide.** Today closing SumaFile
+cancels its transfers and cleans up what they wrote. Proposed here: closing
+stops them instead, and so do signing out and a restart of Windows. Files
+with checkpoints are kept and offered at the next start, as after a crash;
+everything else is cleaned up as today. The close does not wait for a flush:
+what is kept is what the last checkpoint says. The Cancel button stays the
+way to say "delete it". The other answer is that closing stays a cancel;
+then the close has to wait until the clean-up is done, because today the
+service is ended a second and a half after the window, and a clean-up of
+large files on a share that loses that race would leave them kept by
+accident.
 
 ### 3. A kept file is taken over
 
@@ -198,8 +230,27 @@ name. A kept file that a running pass holds is left alone, and the file is
 copied as today.
 
 The tries of one pass follow the same rule. After a failure that leaves the
-written bytes in doubt, the next try goes on from the last checkpoint. Today
-it starts at the first byte.
+written bytes in doubt, and after a drive that dropped out came back as the
+same drive, the next try goes on from the last checkpoint. Today both start
+at the first byte.
+
+**A kept file that is no longer the recorded one.** On some shares a file
+gets another identity when the share reconnects or the server restarts, and
+a sync client can put a copy in a file's place. Then the identity in the
+record proves nothing. What is left is the name: it is SumaFile's own, and
+the record says which pass made it for which destination, so the name can be
+made again and compared. A file under such a name
+
+* is not continued on trust. It is continued only when its bytes prove
+  themselves: in Checksum mode against the fingerprints, otherwise by
+  comparing its kept part with the source, which reads that part of the
+  source once more;
+* is deleted where a kept file is deleted (after 7 days, on request, when it
+  does not fit), if it is a copy's. A move's is never deleted while its
+  source is gone.
+
+A temporary file whose name cannot be made again from its record stays as
+today: kept with its record, and logged.
 
 ### 4. Checksum mode
 
@@ -239,40 +290,50 @@ anywhere can see that without reading the source again.
   cleans them up as it does any temporary file today.
 * The rule for a moved file stands and comes first: a temporary file that
   may be the only copy is never deleted, kept or not, whatever its age.
-* The record has a new version number. An earlier SumaFile leaves a record
-  of a version it does not know alone, and with it the file it names.
+* The record has a new version number, lies in the destination folder, is
+  named like the records of today (`….sumafile-partial.state`) and holds the
+  temporary file's name. That is what makes this build's recovery at start,
+  and earlier builds, leave the file alone: they skip a record of a version
+  they do not know, and keep a temporary file that a record beside it names.
 * The service gets one new request, `discard_kept_files { destinations }`:
   for each destination path it deletes the kept file and its record, if no
   running pass holds them. It answers how many it deleted and how many bytes.
 
 ### 6. The app
 
+* **What a pass reports.** The outcome of a pass lists the files it kept,
+  each with its source, its destination and the bytes kept: the failed ones,
+  and the ones a stop interrupted, which are not failed files today. The
+  service knows no tasks, so the app adds up what the passes of a row kept.
 * **The question about failed files.** A failed file that was kept says so
   ("can be continued"). Retry continues it. Skip leaves it out of this task
   and keeps it. Cancel stops the task and deletes what the task kept.
-* **Retry on a row.** A task that ended with kept files, whether it failed,
-  was stopped, or finished with files skipped, shows how many files and bytes
-  can be continued, and has a Retry button. Retry starts the files that are
-  left as a new pass through the queue: the failed files themselves when the
-  task knows them, otherwise the whole selection the way Continue does today
-  (files already at the destination are recognised, the rest is copied).
+* **Retry on a row.** A row that failed or was stopped has a Retry button,
+  and so has a row that finished while files of it are kept; a cancelled row
+  has none. The row says how many files and bytes can be continued. Retry
+  starts what is left as a new pass through the queue: the kept and failed
+  files and the selected items the task never started, when the task knows
+  them, otherwise the whole selection the way Continue does today (files
+  already at the destination are recognised, the rest is copied).
 * **Removing such a row** deletes what the task kept; the button says so.
   "Clear completed" leaves rows with kept files in the list.
-* **At the next start.** A transfer that was cut short, or that ended with
-  kept files while its row is gone, is named in the message at start. The
-  message says how many files and bytes were kept and that they are deleted
-  after 7 days, and has two actions: Continue, and Delete kept files. It is
-  offered while something the transfer kept is still there.
-* The service's report of a failed file gains the number of bytes kept for
-  it, and its report at start gains the kept files of each transfer.
+* **At the next start.** The message at start names the transfers that have
+  kept files: how many files and bytes, and that they are deleted after 7
+  days. It has two actions, Continue and Delete kept files. A transfer that
+  was cut short is continued as today, over its whole selection, and takes
+  its kept files over on the way. A transfer that had ended (its row is gone
+  with the app) is continued for its kept files only, which their records
+  name exactly, so that nothing else is walked or read again. A transfer is
+  offered while something it kept is still there, and its list stays that
+  long.
 
 ### 7. What a rename that is refused costs now
 
 A complete file whose rename is refused because another program has it open
-is kept instead of deleted. It is tried again at the end of the pass, in the
-rounds a failed file already gets, and each of those tries is a check and a
-rename, not a copy. If the other program still has it then, the file is
-reported and stays kept: Retry later costs no copying.
+is kept instead of deleted. The rounds a failed file already gets take it
+over at the end of the pass, so each of those tries is a check and a rename,
+not a copy. If the other program still has it then, the file is reported and
+stays kept: Retry later costs no copying.
 
 ## What changes in rules made earlier
 
@@ -285,6 +346,14 @@ reported and stays kept: Retry later costs no copying.
 * "A retry restarts from byte zero after a write, flush or checksum failure"
   becomes "from the last checkpoint". The reason for the old rule holds for
   the bytes after the last checkpoint, which are still written again.
+* "When the drive answers again, each file that was being copied is copied
+  again from its first byte" becomes "from its last checkpoint", for the same
+  reason: a checkpoint is written only after the drive said that the bytes
+  before it are on it. In Checksum mode they are read back as well.
+* "A round copies the file again from its first byte" becomes "takes the
+  kept file over".
+* If the user says so: "Closing SumaFile cancels its transfers" becomes
+  "stops them" (part 2).
 
 ## Calls I made (for the user to correct)
 
@@ -293,20 +362,30 @@ reported and stays kept: Retry later costs no copying.
   the flush setting says.
 * Kept files are deleted after 7 days.
 * Cancel deletes what was kept. Skip keeps it.
+* Retry is on every row that failed or was stopped, and on a finished row
+  with kept files; not on a cancelled one.
 * Removing a row deletes what its task kept, and "Clear completed" leaves
   such rows alone.
-* The message at start gets a second action, Delete kept files.
+* The message at start gets a second action, Delete kept files. A transfer
+  that had ended is continued for its kept files only.
 * Files written directly, FTP/SFTP transfers and files copied by their
   server are left out (see Non-goals).
 * A kept file is found by its record, not by its name.
-* A try after a failed write goes on from the last checkpoint.
+* A try after a failed write, and after a drive came back, goes on from the
+  last checkpoint.
+* A kept file whose identity on the volume changed is continued only after
+  its bytes were compared, and can be deleted on the evidence of its name.
+* If a run of the benchmark on a hard disk or a share shows the large-file
+  case more than 3% slower with checkpoints, the interval is lengthened
+  before this ships. Otherwise the measured cost goes into the guide.
 * Not included, though discussed: writing temporary files outside a synced
   folder, and a per-file list of failure reasons.
 
 ## Left to the builder
 
-The layout of the record and its lines, how a pass finds the kept files of a
-folder, how a file in several streams notes its ranges, whether the block
+The layout of the record and its lines within what part 5 fixes, how a pass
+finds the kept files of a folder, how a stop and a cancel are told apart,
+how a file in several streams notes its ranges, whether the block
 fingerprints and the whole-file hash are computed in one pass over the bytes
 (as long as every comparison in the engine uses the same function), the
 wording of texts within the style of the existing ones, names, test
@@ -318,9 +397,9 @@ What the tests of the obvious cases will not exercise, most likely first:
 
 1. A kept file whose attributes were already set (read-only, not hidden)
    when its rename was refused. It must be opened, checked and renamed again.
-2. A kept file on a volume that gives a file another identity when the share
-   reconnects or the NAS restarts. It must not be taken for someone else's
-   and left for ever; and it must not be taken over when it is not the file.
+2. A kept file whose identity changed (part 3): continued only after its
+   bytes were compared, deleted only as a copy's and by its name, and never
+   taken over when its name is not the one its record's pass made.
 3. Two passes that want the same kept file at the same moment. One takes it,
    the other copies as today, and neither deletes what the other holds.
 4. A power loss between the flush of the file and the flush of the
@@ -331,16 +410,23 @@ What the tests of the obvious cases will not exercise, most likely first:
 
 ## Verification
 
-* Every engine change has a Rust test that failed first.
-* The crash sweeps get a large file with checkpoints: after a stop at any
-  point, the transfer that is continued ends with a destination identical to
-  its source, and a transfer that completes leaves no temporary file and no
-  record. The FAT and exFAT runs in CI cover it too.
+* Every engine change has a Rust test that failed first. The thresholds (64
+  MiB, 15 seconds, 7 days) are reachable from tests through seams, as the
+  threshold of the cache bypass is today; the FAT and exFAT test disks hold
+  512 MB.
+* The crash sweeps get a large file with checkpoints, with the power loss
+  they already model: after a stop at any point, the transfer that is
+  continued ends with a destination identical to its source, and a transfer
+  that completes leaves no temporary file and no record. The FAT and exFAT
+  runs in CI cover it too.
 * On the share the Windows CI makes: a temporary file held open by another
   handle, so that its rename is refused. The file is kept, and once the
   handle is closed the retry gives it its name without reading the source.
-* The transfer benchmark is run with and without checkpoints; the cost is
-  written into the transfer guide.
+* The transfer benchmark is run with and without checkpoints (see the 3%
+  rule under "Calls I made"). A checkpoint in the middle of a file is taken
+  only in a file that takes more than 15 seconds, so the small cases of the
+  benchmark do not show it; the run that counts is the user's, on real
+  drives, with the measuring script.
 * The app's rules (which rows offer Retry, what Remove and Clear completed
   do, the texts) are unit-tested on Linux; the buttons are covered by
   source-shape tests and a UI smoke scenario in CI.
