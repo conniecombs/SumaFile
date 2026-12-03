@@ -333,7 +333,7 @@ public class InterruptedTransfersTextTests
         Assert.Contains("Content = \"Continue\"", shown);
         Assert.Contains("AutomationProperties.SetName(", shown);
         Assert.Contains("MessageBar.ActionButton = button;", shown);
-        Assert.Contains("TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items)", shown);
+        Assert.Contains("TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items, transfer.Kept)", shown);
         // Pressed once: what it starts is handed out once.
         Assert.Contains("if (_continueOffer.Use() is not { } continuations)", shown);
 

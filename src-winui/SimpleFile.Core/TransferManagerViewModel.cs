@@ -273,12 +273,18 @@ public sealed class TransferOperationViewModel : ObservableObject
 
     /// <summary>
     /// " and 7 more files" while several files are copied at once and the line names one of them; otherwise
-    /// empty. Kept apart from the name so the window can shorten a long name and still show the count.
+    /// empty. Kept apart from the name so the window can shorten a long name and still show the count. A row
+    /// that ended says here what its task kept to be continued: " · 2 files can be continued (3 GB kept)".
     /// </summary>
     public string CurrentItemSuffix
     {
         get
         {
+            if (IsTerminal && HasKeptFiles)
+            {
+                return " · " + KeptText;
+            }
+
             var others = _activeFileCount - 1;
             return _currentItemIsFile && others > 0
                 ? $" and {others:N0} more {(others == 1 ? "file" : "files")}"
@@ -456,6 +462,14 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// <summary>The selected items the last pass never started.</summary>
     public IReadOnlyList<string> LeftPending { get; private set; } = [];
 
+    /// <summary>
+    /// The task ended because the queue was reset (SumaFile is closing, or its file service went away), not
+    /// because the user cancelled it. Its status is Cancelled all the same; what it kept is not deleted.
+    /// </summary>
+    public bool EndedByReset { get; private set; }
+
+    internal void MarkReset() => EndedByReset = true;
+
     /// <summary>Tells the queue that what the row kept changed: Clear completed leaves a row with kept files.</summary>
     internal Action<TransferOperationViewModel>? KeptChanged { get; set; }
 
@@ -505,6 +519,39 @@ public sealed class TransferOperationViewModel : ObservableObject
         LeftPending = [.. pending];
     }
 
+    /// <summary>
+    /// A pass ran to its end: everything it was given is at its destination, so what the task had kept at
+    /// those destinations, or below them, is kept no longer, and nothing is left of the pass.
+    /// </summary>
+    public void NotePassDone(IEnumerable<TransferResult> transferred)
+    {
+        ArgumentNullException.ThrowIfNull(transferred);
+        ForgetKept(transferred.Select(result => result.Destination));
+        NoteLeft([], []);
+    }
+
+    /// <summary>
+    /// A pass ended with files it did not transfer. What it was given by exact destination
+    /// (<paramref name="attempted"/>; null for a first pass over a selection) and does not name as kept is
+    /// done or was deleted. What it kept is added, and its failed files and the selected items it never
+    /// started are remembered. A file the stop interrupted is not a failed file: its selection is pending.
+    /// </summary>
+    public void NotePassLeft(IEnumerable<string>? attempted, TransferBatchOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        if (attempted is not null)
+        {
+            ForgetKept(attempted);
+        }
+
+        NoteKept(outcome.KeptFiles);
+        NoteLeft(
+            outcome.Failed.Where(failure =>
+                !string.Equals(failure.Kind, "cancelled", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(failure.Source)),
+            outcome.Pending);
+    }
+
     private void RaiseKeptChanged()
     {
         OnPropertyChanged(nameof(KeptFiles));
@@ -512,6 +559,8 @@ public sealed class TransferOperationViewModel : ObservableObject
         OnPropertyChanged(nameof(KeptText));
         OnPropertyChanged(nameof(CanRetry));
         OnPropertyChanged(nameof(RemoveLabel));
+        OnPropertyChanged(nameof(CurrentItemSuffix));
+        OnPropertyChanged(nameof(CurrentItemLine));
         KeptChanged?.Invoke(this);
     }
 
@@ -800,6 +849,12 @@ public sealed class TransferOperationViewModel : ObservableObject
         OnPropertyChanged(nameof(IsTerminal));
         OnPropertyChanged(nameof(CanRemove));
         OnPropertyChanged(nameof(CanRetry));
+        if (HasKeptFiles)
+        {
+            // A row that ends says what it kept beside how it ended.
+            OnPropertyChanged(nameof(CurrentItemSuffix));
+            OnPropertyChanged(nameof(CurrentItemLine));
+        }
     }
 
     private string RunningStatusDetailText()
@@ -1228,11 +1283,13 @@ public sealed class TransferManagerViewModel : ObservableObject
         foreach (var operation in _queued.ToArray())
         {
             _queued.Remove(operation);
+            operation.MarkReset();
             operation.Complete(TransferOperationStatus.Cancelled);
         }
 
         foreach (var operation in _running.ToArray())
         {
+            operation.MarkReset();
             operation.MarkCancelling();
             operation.CancelToken();
         }

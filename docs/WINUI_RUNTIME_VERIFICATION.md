@@ -47,7 +47,7 @@ scenarios: `large-folder` and `navigate-during-loading` for each folder size,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
-`transfer-pause` and `adaptive-bulk-copy`.
+`transfer-pause`, `transfer-kept-files` and `adaptive-bulk-copy`.
 
 | Mode | Switch | Plugins loaded | Additional scenarios | Needs |
 | --- | --- | --- | --- | --- |
@@ -158,6 +158,11 @@ run folder by hand.
   Resume, it shows no speed and no time left, and for a second and a half its
   percentage stands still and no further file arrives. After Resume the copy
   completes, and each of its six files has the bytes of its source.
+- A row whose task failed and kept a large file to be continued says so
+  ("1 file can be continued (3 GB kept)"), and its Retry button is on, found
+  by the name a screen reader reads (the `transfer-kept-files` scenario).
+  Clear completed leaves the row in the list, and its Remove button, whose
+  name says that the kept files are deleted, takes it out.
 - Pane-local filters remain visible across pane/omnibar changes; Clear filter
   affects only its pane. A real search exposes Return to folder and that button
   restores the listing.

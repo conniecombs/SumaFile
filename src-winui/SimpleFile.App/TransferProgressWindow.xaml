@@ -175,6 +175,24 @@
                                             <TextBlock Text="Cancel" />
                                         </StackPanel>
                                     </Button>
+                                    <!-- Retry starts what is left of a task that failed or was stopped, or that
+                                         finished while large files of it are kept: those go on where they stopped. -->
+                                    <Button
+                                        MinWidth="84"
+                                        AutomationProperties.Name="{Binding RetryLabel}"
+                                        Click="OnRetryOperationClicked"
+                                        IsEnabled="{Binding CanRetry}"
+                                        Style="{StaticResource SfGhostButtonStyle}"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Start what is left of this transfer; large files go on where they stopped">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon
+                                                FontFamily="{StaticResource SfIconFont}"
+                                                FontSize="11"
+                                                Glyph="&#xE72C;" />
+                                            <TextBlock Text="Retry" />
+                                        </StackPanel>
+                                    </Button>
                                     <Button
                                         AutomationProperties.Name="{Binding RemoveLabel}"
                                         Click="OnRemoveOperationClicked"

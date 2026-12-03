@@ -41,8 +41,8 @@ public static class InterruptedTransfersText
         }
 
         var resumable = Continuations(result);
-        var keptFiles = resumable.Sum(transfer => transfer.KeptFiles);
-        var keptBytes = resumable.Aggregate(0UL, (sum, transfer) => sum + transfer.KeptBytes);
+        var keptFiles = resumable.Sum(transfer => transfer.Kept.Length);
+        var keptBytes = resumable.SelectMany(transfer => transfer.Kept).Aggregate(0UL, (sum, kept) => sum + kept.Bytes);
         // "2 files go on where they stopped (3 GB kept)": the large files that are not copied again.
         var goOn = keptFiles == 1
             ? $"1 file goes on where it stopped ({TransferProgressFormatter.FormatBytes(keptBytes)} kept)"
@@ -166,8 +166,14 @@ public static class InterruptedTransfersText
                 continue;
             }
 
-            var kept = Exact(transfer.KeptFiles);
-            var items = transfer.Ended ? kept : Exact(transfer.Items);
+            TransferKept[] kept =
+            [
+                .. transfer.KeptFiles.Where(file =>
+                    !string.IsNullOrWhiteSpace(file.Source) && !string.IsNullOrWhiteSpace(file.Destination)),
+            ];
+            var items = transfer.Ended
+                ? Exact(kept.Select(file => new TransferItemRequest { Source = file.Source, Destination = file.Destination }))
+                : Exact(transfer.Items);
             if (items.Length > 0)
             {
                 plans.Add(new InterruptedTransferContinuation(
@@ -177,8 +183,7 @@ public static class InterruptedTransfersText
                     items)
                 {
                     Ended = transfer.Ended,
-                    KeptFiles = kept.Length,
-                    KeptBytes = kept.Length == 0 ? 0 : transfer.KeptBytes,
+                    Kept = kept,
                 });
             }
         }
@@ -187,7 +192,7 @@ public static class InterruptedTransfersText
     }
 
     /// <summary>The items that name a source and a destination, each with the action "error".</summary>
-    private static TransferItemRequest[] Exact(TransferItemRequest[] items) =>
+    private static TransferItemRequest[] Exact(IEnumerable<TransferItemRequest> items) =>
     [
         .. items
             .Where(item => !string.IsNullOrWhiteSpace(item.Source) && !string.IsNullOrWhiteSpace(item.Destination))
@@ -228,9 +233,9 @@ public sealed record InterruptedTransferContinuation(
     /// <summary>The transfer had ended: <see cref="Items"/> are its kept files, and nothing else is done again.</summary>
     public bool Ended { get; init; }
 
-    /// <summary>How many large files of the transfer were kept to be continued.</summary>
-    public int KeptFiles { get; init; }
-
-    /// <summary>How many bytes of them are on the drive.</summary>
-    public ulong KeptBytes { get; init; }
+    /// <summary>
+    /// The large files of the transfer that were kept to be continued: what the row that continues it starts
+    /// out with, so that cancelling or removing it deletes them.
+    /// </summary>
+    public TransferKept[] Kept { get; init; } = [];
 }

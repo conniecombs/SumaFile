@@ -35,6 +35,7 @@ public sealed partial class TransferProgressWindow : Window
     public event Action<TransferOperationViewModel>? CancelRequested;
     public event Action<TransferOperationViewModel>? PauseRequested;
     public event Action<TransferOperationViewModel>? RemoveRequested;
+    public event Action<TransferOperationViewModel>? RetryRequested;
     public event Action? ClearCompletedRequested;
     public event Action? CloseRequested;
 
@@ -100,6 +101,14 @@ public sealed partial class TransferProgressWindow : Window
         if (sender is Button { Tag: TransferOperationViewModel operation })
         {
             CancelRequested?.Invoke(operation);
+        }
+    }
+
+    private void OnRetryOperationClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: TransferOperationViewModel operation })
+        {
+            RetryRequested?.Invoke(operation);
         }
     }
 

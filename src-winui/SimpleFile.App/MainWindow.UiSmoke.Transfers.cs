@@ -235,6 +235,10 @@ public sealed partial class MainWindow
         await checkpoint("transfer-pause");
         await SmokeTransferPauseAsync(root, view, results);
 
+        // A row whose task kept a large file to be continued: what it says, and what its buttons do.
+        await checkpoint("transfer-kept-files");
+        await SmokeTransferKeptFilesAsync(root, view, results);
+
         await TransferPolicyStore.SaveAsync(backend, new TransferPolicy());
         var bulkDestination = Path.Combine(root, "adaptive-bulk");
         Directory.CreateDirectory(bulkDestination);

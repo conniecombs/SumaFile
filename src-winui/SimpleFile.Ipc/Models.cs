@@ -874,10 +874,11 @@ public sealed class ResumableTransfer
     public TransferItemRequest[] Items { get; set; } = [];
 
     /// <summary>
-    /// The large files of the transfer that were kept to be continued, each with the path it is written for.
+    /// The large files of the transfer that were kept to be continued, each with the path it is written for
+    /// and how much of it is on the drive.
     /// </summary>
     [JsonPropertyName("keptFiles")]
-    public TransferItemRequest[] KeptFiles { get; set; } = [];
+    public TransferKept[] KeptFiles { get; set; } = [];
 
     /// <summary>How many bytes of the kept files are on the drive.</summary>
     [JsonPropertyName("keptBytes")]

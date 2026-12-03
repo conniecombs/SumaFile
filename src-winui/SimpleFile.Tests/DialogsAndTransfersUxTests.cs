@@ -427,8 +427,8 @@ public class DialogsAndTransfersUxTests
     public void AStoppedPassIsExplainedInThePromptAndInTheRow()
     {
         var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
-        Assert.Contains("exception.Outcome.Pending.Length);", transfer);
-        Assert.Contains("await PromptRetryFailedTransfersAsync(errors, move, notStarted, cancellationToken);", transfer);
+        Assert.Contains("exception.Outcome.Pending.Length, exception.Outcome.KeptFiles);", transfer);
+        Assert.Contains("await PromptRetryFailedTransfersAsync(errors, move, notStarted, kept ?? [], cancellationToken);", transfer);
         var prompt = Slice(transfer, "private async Task<bool?> PromptRetryFailedTransfersAsync(", "\n    }\n");
         Assert.Contains("if (TransferRetryPlan.NotStartedLine(notStarted, move) is { } left)", prompt);
 

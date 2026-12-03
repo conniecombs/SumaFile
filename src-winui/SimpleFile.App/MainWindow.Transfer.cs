@@ -330,6 +330,7 @@ public sealed partial class MainWindow
                 if (_continueOffer.MessageChanged(MessageBar.Message))
                 {
                     MessageBar.ActionButton = null;
+                    MessageBar.Content = null;
                 }
             });
             MessageBar.Closed += (_, _) =>
@@ -369,13 +370,43 @@ public sealed partial class MainWindow
             }
 
             MessageBar.ActionButton = null;
+            MessageBar.Content = null;
             MessageBar.IsOpen = false;
             foreach (var transfer in continuations)
             {
-                _ = TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items);
+                _ = TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items, transfer.Kept);
             }
         };
         MessageBar.ActionButton = button;
+
+        // Large files that were kept to be continued take room on the destination until they are continued or
+        // seven days have passed. Who does not want them deletes them here, which uses the offer up.
+        string[] keptDestinations = [.. offer.What.SelectMany(transfer => transfer.Kept).Select(kept => kept.Destination)];
+        if (keptDestinations.Length == 0)
+        {
+            MessageBar.Content = null;
+            return;
+        }
+
+        var delete = new Button { Content = "Delete kept files" };
+        AutomationProperties.SetName(
+            delete,
+            keptDestinations.Length == 1
+                ? "Delete the file that was kept to be continued"
+                : "Delete the files that were kept to be continued");
+        delete.Click += (_, _) =>
+        {
+            if (_continueOffer.Use() is null)
+            {
+                return;
+            }
+
+            MessageBar.ActionButton = null;
+            MessageBar.Content = null;
+            MessageBar.IsOpen = false;
+            _ = DiscardKeptFilesAsync(keptDestinations);
+        };
+        MessageBar.Content = delete;
     }
 
     /// <param name="startItems">
@@ -383,11 +414,16 @@ public sealed partial class MainWindow
     /// destination. The transfer then begins as a pass of these items, which recognizes what was already
     /// transferred, instead of a first pass over <paramref name="sources"/>.
     /// </param>
+    /// <param name="kept">
+    /// The large files an earlier task kept for this one to continue (a row's Retry, or Continue at start). The
+    /// row has them from its first moment: cancelling it, also while it waits in the queue, deletes them.
+    /// </param>
     private async Task<TransferRunStatus> TransferWithConflictAsync(
         string[] sources,
         string destination,
         bool move,
-        TransferItemRequest[]? startItems = null)
+        TransferItemRequest[]? startItems = null,
+        IReadOnlyList<TransferKept>? kept = null)
     {
         var workspace = _workspace;
         var fileOps = workspace?.FileOps;
@@ -414,9 +450,22 @@ public sealed partial class MainWindow
                 move,
                 token,
                 startItems));
+        if (kept is { Count: > 0 })
+        {
+            operation.NoteKept(kept);
+        }
+
         ShowTransferProgressWindow(activate: false);
 
         var status = await operation.CompletionTask;
+        if (status == TransferOperationStatus.Cancelled && !operation.EndedByReset)
+        {
+            // Cancel deletes what the task kept: here, for a task that ran and for one cancelled in the queue.
+            // A task that ended with the queue (SumaFile closing, the file service gone) was not cancelled by
+            // anyone: what it kept stays, and is offered at the next start.
+            await DiscardKeptFilesOfAsync(operation);
+        }
+
         var finalStatus = TransferStatusToRunStatus(status);
         if (finalStatus != TransferRunStatus.NoOp && ReferenceEquals(_workspace, workspace))
         {
@@ -435,6 +484,19 @@ public sealed partial class MainWindow
         }
 
         return finalStatus;
+    }
+
+    /// <summary>Deletes the large files a task the user cancelled had kept, and takes them off its row.</summary>
+    private async Task DiscardKeptFilesOfAsync(TransferOperationViewModel operation)
+    {
+        string[] destinations = [.. operation.KeptFiles.Select(file => file.Destination)];
+        if (destinations.Length == 0)
+        {
+            return;
+        }
+
+        await DiscardKeptFilesAsync(destinations);
+        operation.ForgetKept(destinations);
     }
 
     private async Task<TransferOperationStatus> RunTransferOperationAsync(
@@ -610,6 +672,8 @@ public sealed partial class MainWindow
 
                     committedAll.AddRange(results);
                     PushUndoIfAny();
+                    // What the task had kept of these files is kept no longer: they arrived.
+                    operation.NotePassDone(results);
 
                     if (ReferenceEquals(_workspace, workspace) && !cancellationToken.IsCancellationRequested)
                     {
@@ -656,6 +720,9 @@ public sealed partial class MainWindow
                             cancellationToken);
                     }
 
+                    // The row knows what the pass kept and left before the user is asked: whatever the
+                    // answer, the row says it, and its Retry goes on with it.
+                    operation.NotePassLeft(retryItems?.Select(item => item.Destination), exception.Outcome);
                     var failures = exception.Outcome.Failed;
                     if (failures.Length == 0)
                     {
@@ -680,7 +747,7 @@ public sealed partial class MainWindow
 
                     var items = await ResolveTransferFailuresAsync(
                         failures, destination, move, sources, conflictSession, cancellationToken, preDecided,
-                        exception.Outcome.Pending.Length);
+                        exception.Outcome.Pending.Length, exception.Outcome.KeptFiles);
                     if (items is null)
                     {
                         return TransferOperationStatus.Cancelled;
@@ -956,7 +1023,8 @@ public sealed partial class MainWindow
         TransferConflictSession session,
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? preDecided = null,
-        int notStarted = 0)
+        int notStarted = 0,
+        IReadOnlyList<TransferKept>? kept = null)
     {
         var items = new List<TransferItemRequest>();
         var errors = new List<TransferFailure>();
@@ -1029,7 +1097,7 @@ public sealed partial class MainWindow
 
         if (errors.Count > 0)
         {
-            var retry = await PromptRetryFailedTransfersAsync(errors, move, notStarted, cancellationToken);
+            var retry = await PromptRetryFailedTransfersAsync(errors, move, notStarted, kept ?? [], cancellationToken);
             if (retry is null)
             {
                 return null;
@@ -1125,10 +1193,15 @@ public sealed partial class MainWindow
     /// The selected items a stopped pass (a full destination) never started. The prompt says how many: Retry
     /// goes on with them, and Skip leaves them.
     /// </param>
+    /// <param name="kept">
+    /// The large files the pass kept to be continued. A failed file that is one of them says so, and a line
+    /// says what Retry, Skip and Cancel do with it.
+    /// </param>
     private async Task<bool?> PromptRetryFailedTransfersAsync(
         IReadOnlyList<TransferFailure> errors,
         bool move,
         int notStarted,
+        IReadOnlyList<TransferKept> kept,
         CancellationToken cancellationToken)
     {
         await _transferPromptGate.WaitAsync(cancellationToken);
@@ -1139,7 +1212,13 @@ public sealed partial class MainWindow
             foreach (var failure in errors.Take(6))
             {
                 var (summary, details) = TransferFailureText.Describe(failure.Kind, failure.Error, failure.Source);
-                var row = new TextBlock { Text = FailureRowText(failure.Source, summary), TextWrapping = TextWrapping.Wrap };
+                var text = FailureRowText(failure.Source, summary);
+                if (TransferKeptFiles.IsKept(failure, kept))
+                {
+                    text += " (can be continued)";
+                }
+
+                var row = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
                 if (!string.IsNullOrWhiteSpace(details))
                 {
                     // Compact rows keep the raw error in a tooltip.
@@ -1152,6 +1231,16 @@ public sealed partial class MainWindow
             if (errors.Count > 6)
             {
                 rows.Children.Add(new TextBlock { Text = $"… and {errors.Count - 6} more", Opacity = 0.8 });
+            }
+
+            if (TransferKeptFiles.PromptLine(errors, kept) is { } continued)
+            {
+                rows.Children.Add(new TextBlock
+                {
+                    Text = continued,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 8, 0, 0),
+                });
             }
 
             if (TransferRetryPlan.NotStartedLine(notStarted, move) is { } left)

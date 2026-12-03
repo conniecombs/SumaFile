@@ -37,7 +37,7 @@ public sealed class TransferWindowLayoutTests
         Assert.Contains("IsEnabled=\"{Binding CanRemove}\"", xaml);
         Assert.Contains("window.RemoveRequested += OnTransferRemoveRequested;", Read("MainWindow.FileOperations.cs"));
         Assert.Contains("window.RemoveRequested -= OnTransferRemoveRequested;", Read("MainWindow.FileOperations.cs"));
-        Assert.Contains("_transfer?.Remove(operation);", Read("MainWindow.FileOperations.cs"));
+        Assert.Contains("_transfer?.Remove(operation, out var kept) == true", Read("MainWindow.FileOperations.cs"));
     }
 
     private static string[] FittedTexts(string xaml) =>

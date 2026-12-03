@@ -45,3 +45,47 @@ test('the service handles the request and the client can send it', () => {
   );
   assert.match(read('src-winui/SimpleFile.Ipc/ISimpleFileIpc.cs'), /Task<KeptFilesDiscarded> DiscardKeptFilesAsync\(/u);
 });
+
+test('a row of the Transfers window has Retry, and the main window answers it', () => {
+  const xaml = read('src-winui/SimpleFile.App/TransferProgressWindow.xaml');
+  assert.match(xaml, /Click="OnRetryOperationClicked"/u);
+  assert.match(xaml, /IsEnabled="\{Binding CanRetry\}"/u);
+  assert.match(xaml, /AutomationProperties\.Name="\{Binding RetryLabel\}"/u);
+  const window = read('src-winui/SimpleFile.App/MainWindow.FileOperations.cs');
+  assert.match(window, /window\.RetryRequested \+= OnTransferRetryRequested;/u);
+  // Removing a row deletes what its task kept; Retry hands it to the new row instead.
+  assert.match(window, /_transfer\?\.Remove\(operation, out var kept\) == true/u);
+});
+
+test('closing stops transfers, and only a cancel by the user deletes what a task kept', () => {
+  const main = read('src-winui/SimpleFile.App/MainWindow.xaml.cs');
+  const closed = main.slice(main.indexOf('private async void OnClosed('));
+  assert.ok(closed.indexOf('StopTransfersOnClose();') > 0);
+  assert.ok(closed.indexOf('StopTransfersOnClose();') < closed.indexOf('_transfer?.Reset();'));
+  const transfer = read('src-winui/SimpleFile.App/MainWindow.Transfer.cs');
+  assert.match(transfer, /status == TransferOperationStatus\.Cancelled && !operation\.EndedByReset/u);
+  // The service's side of the same rule: the end of a session stops its transfers before it sets their flags.
+  assert.match(read('crates/simplefile-service/src/session/mod.rs'), /operations\.stop_all\(\)\.await;/u);
+});
+
+test('the message at start offers to continue and to delete kept files', () => {
+  const transfer = read('src-winui/SimpleFile.App/MainWindow.Transfer.cs');
+  assert.match(transfer, /new Button \{ Content = "Continue" \}/u);
+  assert.match(transfer, /new Button \{ Content = "Delete kept files" \}/u);
+  const text = read('src-winui/SimpleFile.Core/InterruptedTransfersText.cs');
+  assert.match(text, /Kept files are deleted after \{TransferKeptFiles\.DaysKept\} days\./u);
+  // The number of days is the engine's.
+  assert.match(read('src-winui/SimpleFile.Core/TransferKeptFiles.cs'), /public const int DaysKept = 7;/u);
+  assert.match(read('crates/sumafile-transfer/src/resume.rs'), /KEEP_FOR: Duration = Duration::from_secs\(7 \* 24 \* 60 \* 60\)/u);
+});
+
+test('the UI smoke shows a row with kept files', () => {
+  const transfers = read('src-winui/SimpleFile.App/MainWindow.UiSmoke.Transfers.cs');
+  assert.match(transfers, /await checkpoint\("transfer-kept-files"\);/u);
+  assert.match(transfers, /await SmokeTransferKeptFilesAsync\(root, view, results\);/u);
+  const scenario = read('src-winui/SimpleFile.App/MainWindow.UiSmoke.KeptFiles.cs');
+  assert.match(scenario, /scenario = "transfer-kept-files"/u);
+  assert.match(scenario, /1 file can be continued \(3 GB kept\)/u);
+  assert.match(scenario, /RowButton\(operation\.RetryLabel\) is \{ IsEnabled: true \}/u);
+  assert.match(read('docs/WINUI_RUNTIME_VERIFICATION.md'), /`transfer-kept-files`/u);
+});

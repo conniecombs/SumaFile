@@ -333,9 +333,70 @@ public sealed partial class MainWindow
         _transfer?.ClearCompleted();
     }
 
+    /// <summary>
+    /// A row's Remove button. With the row gone nothing offers the large files its task kept to be continued,
+    /// so they are deleted: the button's name says so.
+    /// </summary>
     private void OnTransferRemoveRequested(TransferOperationViewModel operation)
     {
-        _transfer?.Remove(operation);
+        if (_transfer?.Remove(operation, out var kept) == true)
+        {
+            _ = DiscardKeptFilesAsync(kept);
+        }
+    }
+
+    /// <summary>
+    /// A row's Retry button: what is left of its task is started as a new task, through the queue. The files
+    /// the task kept go on where they stopped, the files that failed are tried again, and the selected items
+    /// that were never started are started. A task that knows of nothing that is left starts over its
+    /// selection, where the file service recognizes what is at the destination already.
+    /// </summary>
+    private void OnTransferRetryRequested(TransferOperationViewModel operation)
+    {
+        if (_transfer is null || !operation.CanRetry)
+        {
+            return;
+        }
+
+        var items = TransferKeptFiles.RetryItems(operation, operation.LeftFailed, operation.LeftPending);
+        var kept = operation.KeptFiles.ToArray();
+        // The row goes and its kept files stay: the new row has them from its first moment.
+        _transfer.Remove(operation);
+        SetStatusText($"Retrying {operation.Title.ToLowerInvariant()}");
+        _ = TransferWithConflictAsync(
+            items is null ? operation.Sources : items.Select(item => item.Source).ToArray(),
+            operation.Destination,
+            operation.Move,
+            items,
+            kept);
+    }
+
+    /// <summary>
+    /// Deletes the large files that were kept to be continued for these destinations, and says how many went.
+    /// A file service that cannot be asked leaves them: they are offered at the next start, and cleaned up
+    /// after seven days.
+    /// </summary>
+    private async Task DiscardKeptFilesAsync(IReadOnlyList<string> destinations)
+    {
+        if (destinations.Count == 0 || _workspace?.FileOps is not { } fileOps)
+        {
+            return;
+        }
+
+        try
+        {
+            var discarded = await fileOps.DiscardKeptFilesAsync(destinations, CancellationToken.None);
+            if (discarded.Files > 0)
+            {
+                SetStatusText(
+                    $"{(discarded.Files == 1 ? "1 kept file" : $"{discarded.Files:N0} kept files")} deleted "
+                    + $"({TransferProgressFormatter.FormatBytes(discarded.Bytes)})");
+            }
+        }
+        catch (Exception error) when (error is IpcException or IOException or InvalidOperationException or OperationCanceledException)
+        {
+            SetStatusText(error.Message);
+        }
     }
 
     private void OnTransferWindowCloseRequested()
@@ -358,6 +419,7 @@ public sealed partial class MainWindow
         window.PauseRequested += OnTransferPauseRequested;
         window.ClearCompletedRequested += OnTransferClearCompletedRequested;
         window.RemoveRequested += OnTransferRemoveRequested;
+        window.RetryRequested += OnTransferRetryRequested;
         window.CloseRequested += OnTransferWindowCloseRequested;
         window.Closed += OnTransferProgressWindowClosed;
         _transferProgressWindow = window;
@@ -371,6 +433,7 @@ public sealed partial class MainWindow
             window.CancelRequested -= OnFileProgressCancelRequested;
             window.PauseRequested -= OnTransferPauseRequested;
             window.RemoveRequested -= OnTransferRemoveRequested;
+            window.RetryRequested -= OnTransferRetryRequested;
             window.ClearCompletedRequested -= OnTransferClearCompletedRequested;
             window.CloseRequested -= OnTransferWindowCloseRequested;
             window.Closed -= OnTransferProgressWindowClosed;
@@ -392,6 +455,8 @@ public sealed partial class MainWindow
 
         window.CancelRequested -= OnFileProgressCancelRequested;
         window.PauseRequested -= OnTransferPauseRequested;
+        window.RemoveRequested -= OnTransferRemoveRequested;
+        window.RetryRequested -= OnTransferRetryRequested;
         window.ClearCompletedRequested -= OnTransferClearCompletedRequested;
         window.CloseRequested -= OnTransferWindowCloseRequested;
         window.Closed -= OnTransferProgressWindowClosed;

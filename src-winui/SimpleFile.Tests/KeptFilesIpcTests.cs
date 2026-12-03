@@ -55,7 +55,7 @@ public class KeptFilesIpcTests
                         operation = "copy",
                         destination = @"E:\Backup",
                         items = Array.Empty<object>(),
-                        keptFiles = new[] { new { source = @"D:\Films\film.mkv", destination = @"E:\Backup\film.mkv" } },
+                        keptFiles = new[] { new { source = @"D:\Films\film.mkv", destination = @"E:\Backup\film.mkv", bytes = 5_368_709_120L } },
                         keptBytes = 5_368_709_120L,
                         ended = true,
                     },
@@ -74,6 +74,7 @@ public class KeptFilesIpcTests
         var kept = Assert.Single(result.Resumable[0].KeptFiles);
         Assert.Equal(@"D:\Films\film.mkv", kept.Source);
         Assert.Equal(@"E:\Backup\film.mkv", kept.Destination);
+        Assert.Equal(5_368_709_120UL, kept.Bytes);
         Assert.Equal(5_368_709_120UL, result.Resumable[0].KeptBytes);
         Assert.True(result.Resumable[0].Ended);
         Assert.Empty(result.Resumable[0].Items);

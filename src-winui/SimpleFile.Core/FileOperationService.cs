@@ -454,12 +454,13 @@ public sealed class FileOperationService : ISettingsBackend
 
     /// <summary>
     /// Deletes the large files that were kept to be continued for these destination paths. Nothing is asked
-    /// of the file service for no path.
+    /// of the file service for no path, and nothing once SumaFile is closing: every task then ends as
+    /// cancelled, and closing keeps what a cancel deletes.
     /// </summary>
     public Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(destinations);
-        return destinations.Count == 0
+        return destinations.Count == 0 || _stopsOnClose
             ? Task.FromResult(new KeptFilesDiscarded())
             : _ipc.DiscardKeptFilesAsync(destinations, ct);
     }

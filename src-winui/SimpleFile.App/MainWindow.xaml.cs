@@ -1596,6 +1596,11 @@ public sealed partial class MainWindow : Window
         _fileOperationDialogs.CloseSettingsWindow();
         CancelUtilityOperation();
         CancelArchiveOperation();
+        // Closing stops the transfers; it does not cancel them. Resetting the queue cancels every task's
+        // token, which told the file service to cancel, and a cancelled transfer deletes what it wrote. Told
+        // nothing, the service sees the app go, stops its transfers, and keeps the large files they were
+        // copying: the next start offers to continue them.
+        _workspace?.FileOps?.StopTransfersOnClose();
         _transfer?.Reset();
         CloseTransferProgressWindow();
         // Plugin windows close with the main window, before the awaits below (the plugin teardown then finds none).

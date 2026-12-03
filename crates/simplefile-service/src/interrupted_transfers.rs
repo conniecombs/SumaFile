@@ -71,8 +71,9 @@ pub struct ResumableTransfer {
     /// transfer that is continued for its kept files only.
     items: Vec<ResumableItem>,
     /// The large files of the transfer that were kept to be continued
-    /// (`sumafile_transfer::resume`), each with the path it is written for.
-    kept_files: Vec<ResumableItem>,
+    /// (`sumafile_transfer::resume`), each with the path it is written for
+    /// and how much of it is on the drive.
+    kept_files: Vec<crate::progress::TransferKept>,
     /// How many bytes of the kept files are on the drive.
     kept_bytes: u64,
     /// The transfer was not cut short, or was offered as cut short at an
@@ -161,9 +162,10 @@ impl From<&Report> for InterruptedTransfersReply {
                     kept_files: transfer
                         .kept
                         .iter()
-                        .map(|kept| ResumableItem {
+                        .map(|kept| crate::progress::TransferKept {
                             source: kept.source.clone(),
                             destination: kept.destination.to_string_lossy().into_owned(),
+                            bytes: kept.bytes,
                         })
                         .collect(),
                     kept_bytes: transfer.kept.iter().map(|kept| kept.bytes).sum(),
@@ -503,8 +505,8 @@ mod tests {
                 "destination": "/out",
                 "items": [],
                 "keptFiles": [
-                    { "source": "/src/a.mkv", "destination": "/out/a.mkv" },
-                    { "source": "/src/b.mkv", "destination": "/out/b.mkv" },
+                    { "source": "/src/a.mkv", "destination": "/out/a.mkv", "bytes": 100 },
+                    { "source": "/src/b.mkv", "destination": "/out/b.mkv", "bytes": 250 },
                 ],
                 "keptBytes": 350,
                 "ended": true,
