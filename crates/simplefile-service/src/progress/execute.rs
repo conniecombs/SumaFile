@@ -116,6 +116,21 @@ pub(crate) enum Partial {
     /// ([`Failure::restart`]), so the bytes may be wrong: the file is emptied
     /// and written again from its first byte.
     Discard,
+    /// A file that can be continued, with a checkpoint: its first `at`
+    /// bytes are on the drive. The file is cut to that length and goes on
+    /// there, once `proof` is given.
+    Kept { at: u64, proof: Proof },
+}
+
+/// What it takes to go on with the bytes a checkpoint names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Proof {
+    /// The checkpoint's word: the file was flushed before it was written.
+    Trusted,
+    /// The bytes are compared with the source's first: the partial file is
+    /// the pass's by its name alone, or copies are verified and the record
+    /// has nothing to verify these by.
+    Source,
 }
 
 #[cfg(test)]
@@ -194,6 +209,22 @@ pub(crate) mod test_faults {
             }
         }
 
+        /// The source cannot be read there, for now.
+        pub(crate) fn fail_for_now() -> Self {
+            Self::Fail {
+                retryable: true,
+                in_doubt: false,
+            }
+        }
+
+        /// The write there fails, for now.
+        pub(crate) fn write_fails_for_now() -> Self {
+            Self::Fail {
+                retryable: true,
+                in_doubt: true,
+            }
+        }
+
         /// The write there fails, and a further try would not help.
         pub(crate) fn write_fails_for_good() -> Self {
             Self::Fail {
@@ -205,6 +236,36 @@ pub(crate) mod test_faults {
         pub(crate) fn then(what: impl Fn() + Send + Sync + 'static) -> Self {
             Self::Then(std::sync::Arc::new(what))
         }
+    }
+
+    static REFUSE_NAMING: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+    /// The rename that gives a file whose name holds `name` its name is
+    /// refused `times` times, as when another program has the complete file
+    /// open.
+    pub(crate) fn refuse_naming(name: &str, times: u32) {
+        REFUSE_NAMING
+            .lock()
+            .unwrap()
+            .push((name.to_string(), times));
+    }
+
+    pub(super) fn naming_refused(
+        destination: &Path,
+    ) -> Option<crate::transfer_reliability::Failure> {
+        let name = destination.file_name()?.to_string_lossy().into_owned();
+        let mut refusing = REFUSE_NAMING.lock().unwrap();
+        let refused = refusing
+            .iter_mut()
+            .find(|(holds, times)| *times > 0 && name.contains(holds.as_str()))?;
+        refused.1 -= 1;
+        Some(crate::transfer_reliability::Failure::with_kind(
+            format!(
+                "The file is in use by another program [{}]",
+                destination.display()
+            ),
+            crate::transfer_reliability::FailureKind::Busy,
+        ))
     }
 
     type Planted = (String, u64, u32, At);
@@ -662,12 +723,28 @@ pub(crate) fn copy_file_attempt_versioned(
                 Err(error) => return Err(Failure::io("Inspect temporary destination", dst, error)),
             };
             // Bytes in doubt are not continued: the file is emptied below.
-            let existing = if partial == Partial::Discard {
-                0
-            } else {
-                existing
+            // Of a file with a checkpoint, the bytes up to it are kept; a
+            // file shorter than its checkpoint says is not what was noted.
+            let mut mode = partial;
+            let existing = match mode {
+                Partial::Discard => 0,
+                Partial::Kept { at, .. } if existing >= at => at,
+                Partial::Kept { .. } => {
+                    mode = Partial::Discard;
+                    0
+                }
+                Partial::Compare | Partial::Continue => existing,
             };
-            if existing > 0 && partial == Partial::Compare {
+            let compare = mode == Partial::Compare
+                || matches!(
+                    mode,
+                    Partial::Kept {
+                        proof: Proof::Source,
+                        ..
+                    }
+                );
+            let mut differs = false;
+            if existing > 0 && compare {
                 // Resume only a verified prefix. A reused operation ID or a
                 // short write cannot silently splice stale bytes into a move.
                 count(Op::Open, dst);
@@ -689,14 +766,29 @@ pub(crate) fn copy_file_attempt_versioned(
                         .read_exact(&mut right.as_mut_slice()[..length])
                         .map_err(|e| Failure::io("Read resume prefix", dst, e))?;
                     if left[..length] != right[..length] {
-                        return Err(Failure::new(
-                            "Temporary destination does not match the source prefix",
-                            false,
-                        ));
+                        if mode == Partial::Compare {
+                            return Err(Failure::new(
+                                "Temporary destination does not match the source prefix",
+                                false,
+                            ));
+                        }
+                        // A kept file under the pass's name that does not
+                        // hold the source's bytes: written again.
+                        differs = true;
+                        break;
                     }
                     remaining -= length as u64;
                 }
             }
+            let existing = if differs {
+                mode = Partial::Discard;
+                src_file
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|e| Failure::io("Resume source", src, e))?;
+                0
+            } else {
+                existing
+            };
             if existing > 0 {
                 src_file
                     .seek(SeekFrom::Start(existing))
@@ -704,11 +796,36 @@ pub(crate) fn copy_file_attempt_versioned(
             }
             // An existing zero-byte, operation-owned partial is a valid resume point too.
             count(Op::Open, dst);
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .open(dst)
-                .map_err(|e| Failure::io("Open temporary destination", dst, e))?;
-            if partial == Partial::Discard {
+            let open = || fs::OpenOptions::new().write(true).open(dst);
+            let mut file = match open() {
+                // A complete file that was kept has its source's attributes
+                // by now, and a read-only one opens for no writing.
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::PermissionDenied
+                        && matches!(mode, Partial::Kept { .. })
+                        && make_writable(dst) =>
+                {
+                    open()
+                }
+                opened => opened,
+            }
+            .map_err(|e| Failure::io("Open temporary destination", dst, e))?;
+            if let Partial::Kept { at, .. } = mode {
+                // What lies after the checkpoint is written again.
+                count(Op::Set, dst);
+                crash_point(Op::Set, dst);
+                file.set_len(at)
+                    .map_err(|e| Failure::io("Cut temporary destination", dst, e).restart_file())?;
+            }
+            // A kept file that was compared is the pass's from here on,
+            // whatever its identity on the volume was: its bytes are the
+            // source's, or it is emptied below and written again.
+            if compare && matches!(partial, Partial::Kept { .. }) {
+                if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                    checkpoints.proven();
+                }
+            }
+            if mode == Partial::Discard {
                 count(Op::Set, dst);
                 crash_point(Op::Set, dst);
                 // Still in doubt when this fails, so the attempt after it
@@ -2310,8 +2427,9 @@ fn drive_came_back(src: &Path, dst: &Path, ctx: &CopyContext) -> Result<bool, Fa
 }
 
 /// Copies one file to its destination. A drive that drops out meanwhile is
-/// waited for, and the file is then copied again from its first byte: its
-/// handles, and its record's, died with the drive.
+/// waited for, and the file is then begun again: its handles, and its
+/// record's, died with the drive. A large file that had a checkpoint is
+/// taken over and goes on from it; any other is copied from its first byte.
 ///
 /// `in_new_folder` says that this transfer created the destination's folder,
 /// so that nothing else can have the destination's name yet.
@@ -2426,7 +2544,7 @@ fn copy_file_once(
         }
         return Err(Failure::conflict(conflict_for_existing_destination(dst)));
     }
-    let staged_path = if use_inplace {
+    let mut staged_path = if use_inplace {
         dst.to_path_buf()
     } else {
         staging_path_for(dst, ctx.operation_id)?
@@ -2461,6 +2579,9 @@ fn copy_file_once(
     // never deletes what may by then be the only copy; and its bytes are
     // flushed before it gets that name, whatever the setting says.
     let moving = ctx.progress.operation_type == "move";
+    // Set for a file that was kept and is taken over: whether it is still
+    // the recorded file by its identity on the volume.
+    let mut taken_over: Option<bool> = None;
     // A file written under a temporary name is a line in its folder's
     // record. One written straight to its final name keeps a record of its
     // own, which carries the mark that says the file was completed.
@@ -2483,13 +2604,30 @@ fn copy_file_once(
         if let Some(folder) = staged_path.parent() {
             ctx.records.enter(folder);
         }
-        crate::transfer_journal::StagingLease::begin_resumable(
+        // What an earlier try, round or pass kept of this very file is
+        // taken over, under the name it has.
+        count(Op::List, staged_path.parent().unwrap_or(dst));
+        let taken = crate::transfer_journal::StagingLease::take_over(
             &src.to_string_lossy(),
             dst,
-            &staged_path,
+            &header,
             moving.then_some(file_len),
-            header,
-        )?
+            std::time::SystemTime::now(),
+        );
+        match taken {
+            Some(taken) => {
+                staged_path = taken.lease.staged().to_path_buf();
+                taken_over = Some(taken.proven);
+                taken.lease
+            }
+            None => crate::transfer_journal::StagingLease::begin_resumable(
+                &src.to_string_lossy(),
+                dst,
+                &staged_path,
+                moving.then_some(file_len),
+                header,
+            )?,
+        }
         .in_list(ctx.records.list())
     } else {
         let begin = || {
@@ -2548,7 +2686,25 @@ fn copy_file_once(
         // in it came from this operation's previous attempt. They are
         // continued when that attempt stopped on the source's side, and
         // written again when it stopped on the destination's.
-        let partial = if distrusted {
+        // A file with a checkpoint goes on from it: when it was taken
+        // over, and in every later try, also after a failure that put what
+        // was written since in doubt.
+        let checkpoint = lease
+            .as_ref()
+            .and_then(|owner| owner.kept())
+            .map_or(0, |kept| kept.at);
+        let partial = if checkpoint > 0 && (retry.failures > 0 || taken_over.is_some()) {
+            // Proven once, by the first try that goes on with the file.
+            let proof = match taken_over.take() {
+                Some(false) => Proof::Source,
+                Some(true) if ctx.policy.check_mode == CheckMode::Checksum => Proof::Source,
+                _ => Proof::Trusted,
+            };
+            Partial::Kept {
+                at: checkpoint,
+                proof,
+            }
+        } else if distrusted {
             Partial::Discard
         } else if retry.failures > 0 {
             Partial::Continue
@@ -2617,21 +2773,29 @@ fn copy_file_once(
             if !use_inplace {
                 #[cfg(test)]
                 test_faults::about_to_name(dst);
-                let renamed = match promote_leased_with_policy(
-                    &staged_path,
-                    dst,
-                    replace_existing,
-                    ctx.progress.cancel,
-                    &ctx.policy,
-                    lease.as_mut().expect("staged copy has an ownership lease"),
-                    ctx.progress.task.bin_for(dst, ctx.policy.recycle_replaced),
-                    written_file.take(),
-                    |delay, reason| {
-                        if let Some(limiter) = ctx.progress.rate_limit {
-                            limiter.retrying(delay, reason);
-                        }
-                    },
-                ) {
+                #[cfg(test)]
+                let refused = test_faults::naming_refused(dst);
+                #[cfg(not(test))]
+                let refused: Option<Failure> = None;
+                let promoted = match refused {
+                    Some(refused) => Err(refused),
+                    None => promote_leased_with_policy(
+                        &staged_path,
+                        dst,
+                        replace_existing,
+                        ctx.progress.cancel,
+                        &ctx.policy,
+                        lease.as_mut().expect("staged copy has an ownership lease"),
+                        ctx.progress.task.bin_for(dst, ctx.policy.recycle_replaced),
+                        written_file.take(),
+                        |delay, reason| {
+                            if let Some(limiter) = ctx.progress.rate_limit {
+                                limiter.retrying(delay, reason);
+                            }
+                        },
+                    ),
+                };
+                let renamed = match promoted {
                     Ok(renamed) => renamed,
                     Err(error) => {
                         drop(written_file.take());
@@ -2727,6 +2891,21 @@ fn copy_file_once(
             ))
         }
     }
+}
+
+/// Takes the read-only attribute off a partial file that is to be written
+/// to again. True when it could be done.
+fn make_writable(path: &Path) -> bool {
+    count(Op::Set, path);
+    crash_point(Op::Set, path);
+    fs::metadata(path)
+        .map(|meta| meta.permissions())
+        .and_then(|mut permissions| {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            fs::set_permissions(path, permissions)
+        })
+        .is_ok()
 }
 
 /// What a record says of the source of a file that can be continued; `None`

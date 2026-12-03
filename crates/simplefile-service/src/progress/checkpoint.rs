@@ -72,6 +72,18 @@ impl<'a> Checkpointer<'a> {
         self.written = from;
     }
 
+    /// The bytes the file is continued from were compared and are the
+    /// source's: the partial file is the recorded one from here on, also
+    /// when a share had given it another identity.
+    pub(crate) fn proven(&mut self) {
+        if let Err(error) = self.lease.adopt_identity() {
+            log::warn!(
+                "The identity of a partial file could not be noted [{}]: {error}",
+                self.dst.display()
+            );
+        }
+    }
+
     /// The file holds `upto` bytes now. Takes a checkpoint when one is due.
     /// `Err` is a flush of the file that failed.
     pub(crate) fn wrote(&mut self, upto: u64) -> Result<(), Failure> {
