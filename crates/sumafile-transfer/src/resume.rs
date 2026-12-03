@@ -349,10 +349,13 @@ mod tests {
         assert!(!kept.expired(written - Duration::from_secs(60)));
     }
 
+    /// As finely as a file's time is kept anywhere: Windows counts in
+    /// hundreds of nanoseconds, and a time made here with a finer one loses
+    /// what is below that before this function sees it.
     #[test]
-    fn a_modification_time_is_kept_to_the_nanosecond() {
-        let time = UNIX_EPOCH + Duration::new(1_750_000_000, 123_456_789);
-        assert_eq!(modified_nanos(time), 1_750_000_000_123_456_789);
+    fn a_modification_time_is_kept_to_a_hundred_nanoseconds() {
+        let time = UNIX_EPOCH + Duration::new(1_750_000_000, 123_456_700);
+        assert_eq!(modified_nanos(time), 1_750_000_000_123_456_700);
         assert_eq!(
             modified_nanos(UNIX_EPOCH - Duration::from_secs(1)),
             -1_000_000_000
