@@ -26,13 +26,22 @@ static AVAILABLE: Condvar = Condvar::new();
 pub struct MemoryBudget {
     limit: AtomicUsize,
     used: AtomicUsize,
+    /// The most that was reserved at once.
+    peak: AtomicUsize,
 }
 impl MemoryBudget {
     pub fn new(bytes: usize) -> Arc<Self> {
         Arc::new(Self {
             limit: AtomicUsize::new(bytes),
             used: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
         })
+    }
+
+    /// The most the job's buffers held at once: what its reservations added
+    /// up to at their highest.
+    pub fn peak(&self) -> usize {
+        self.peak.load(Ordering::Relaxed)
     }
     pub fn update(&self, bytes: usize) {
         self.limit.store(bytes, Ordering::Relaxed);
@@ -171,7 +180,8 @@ impl Permit {
                 state.workers += 1;
                 state.active += bytes;
                 if let Some(b) = &budget {
-                    b.used.fetch_add(bytes, Ordering::Relaxed);
+                    let used = b.used.fetch_add(bytes, Ordering::Relaxed) + bytes;
+                    b.peak.fetch_max(used, Ordering::Relaxed);
                 }
                 return Ok(Self { bytes, budget });
             }
@@ -772,6 +782,24 @@ mod tests {
             state.pooled,
             state.pool.iter().map(Vec::capacity).sum::<usize>()
         );
+    }
+
+    /// The most a job held at once, for the test that pins what a transfer
+    /// costs: reservations that overlap add up, and one that ends lowers
+    /// what is held, not the mark.
+    #[test]
+    fn a_job_budget_remembers_the_most_it_held_at_once() {
+        let budget = MemoryBudget::new(1 << 20);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(budget.peak(), 0);
+        let first = Permit::acquire_for_job(1000, budget.clone(), &cancel).unwrap();
+        let second = Permit::acquire_for_job(500, budget.clone(), &cancel).unwrap();
+        drop(first);
+        drop(second);
+        let third = Permit::acquire_for_job(200, budget.clone(), &cancel).unwrap();
+        assert_eq!(budget.peak(), 1500);
+        drop(third);
+        assert_eq!(budget.peak(), 1500);
     }
 
     #[test]

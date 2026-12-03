@@ -1067,6 +1067,8 @@ fn transfer_with_policy_blocking(
     }
 
     let final_total = total_bytes.load(Ordering::Relaxed);
+    #[cfg(test)]
+    execute::test_faults::memory_held(&operation_id, session.memory.peak());
     session.display(Vec::new(), true);
     // A file that failed or met a conflict says nothing about the route, and
     // a setting retries forced down is not offered to be saved; see

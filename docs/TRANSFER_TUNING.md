@@ -1546,7 +1546,7 @@ that is running keeps what it has measured and can save again when it ends.
 
 ## Measuring a transfer
 
-Two tests in `crates/simplefile-service/src/progress/bench.rs` measure what a
+Three tests in `crates/simplefile-service/src/progress/bench.rs` measure what a
 transfer costs. Both count file-system operations: each place in the service
 and in `sumafile-transfer` that opens, asks, reads, writes, flushes, sets,
 renames, deletes, locks, creates or lists names the kind of operation and the
@@ -1587,6 +1587,29 @@ or more for each file. To measure it on your own drives, run the benchmark's
 than `SUMAFILE_BENCH_ROOT`, once at commit `b244903` (before the flush) and
 once at the current one.
 
+**What every case may cost.** The test
+`every_benchmark_case_stays_within_its_budget` runs each case of the benchmark
+below at a small size (600 small files, 6 medium ones, a large file of 160
+MiB), four files at a time and each in one stream, and holds it to a budget:
+
+* the reads, writes, flushes, renames, deletes, folders created and listings,
+  exactly;
+* the other calls (looking a file up, asking a handle, opening, setting times
+  and attributes, locking a record) together, exactly. Windows makes one
+  more of them for each file (it looks for alternate data streams), so on
+  Windows up to one more per file is allowed;
+* the most memory the task's buffers held at once: for each of the four files,
+  one buffer of its own size for a file under the 4 MiB buffer and three for
+  a larger one, and 128 KiB besides.
+
+The test is part of every CI run. A change that makes a transfer do more (a
+flush or a lookup more for every file, the source read twice, a listing more
+for every folder, a larger buffer) fails it, and has to change the budget on
+purpose. Unlike a timing, the counts are the same on every run and every
+machine, so a regression shows on the commit that made it. How fast a
+transfer is, and how much of the processor it takes, depend on the drives and
+the machine, and are what the benchmark itself measures on real drives.
+
 **The benchmark.** `transfer_benchmark` times whole transfers. It is not run
 with the other tests. On the drive to measure:
 
@@ -1618,7 +1641,8 @@ cargo test -p simplefile-service --release -- --ignored --nocapture transfer_ben
 
 Each case runs with "Flush to disk before finishing each file" on and off. A
 line shows the files and MiB, the median time and every run's time, files and
-MiB per second, the operations per file and what they cost in Windows calls.
+MiB per second, the operations per file and what they cost in Windows calls,
+and the most memory the transfer's buffers held at once.
 The benchmark forgets learned settings before every run, so each run starts
 from the defaults, and keeps them in a database of its own (in
 `SUMAFILE_BENCH_ROOT`, unless `SIMPLEFILE_APP_DATA_DIR` is set), never the

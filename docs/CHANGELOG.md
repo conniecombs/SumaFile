@@ -883,6 +883,12 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   included, up to date.
 - The four workflows that build installers set WiX and NSIS up with one
   shared action.
+- What a transfer costs is pinned for every benchmark case, in every CI run:
+  its reads, writes, flushes, renames, deletes and listings exactly, the
+  other file-system calls (one more per file allowed on Windows) and the
+  most memory its buffers hold. A change that makes a transfer do more
+  fails the run on the commit that made it. The benchmark reports that
+  memory too.
 - The Release build workflow's "Clean" option is passed to the build; it did
   nothing. The workflow checker now fails on any option a workflow offers and
   does not use.

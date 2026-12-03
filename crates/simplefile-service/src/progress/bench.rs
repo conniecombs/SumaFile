@@ -141,11 +141,58 @@ fn a_small_file_copied_into_a_new_folder_costs_these_operations() {
     );
 }
 
+/// What one transfer cost: its operations, and the most its buffers held
+/// at once.
+struct Cost {
+    counts: Counts,
+    memory: usize,
+}
+
+/// Transfers as [`transfer`] does, and answers what it cost: the operations
+/// under `roots`, and the memory its buffers held at most.
+fn transfer_costing(
+    operation: &'static str,
+    sources: Vec<PathBuf>,
+    destination: &Path,
+    conflict: &str,
+    policy: Policy,
+    roots: &[&Path],
+) -> Cost {
+    let id = super::generate_transfer_operation_id();
+    let counters: Vec<Counter> = roots.iter().map(|root| Counter::under(root)).collect();
+    transfer_with_policy_blocking(
+        operation,
+        Request::Selection {
+            sources: sources
+                .iter()
+                .map(|source| source.to_string_lossy().into_owned())
+                .collect(),
+            conflict_action: conflict.to_string(),
+        },
+        destination.to_string_lossy().into_owned(),
+        id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        &|_| {},
+        &|_| {},
+        &move || policy.clone(),
+    )
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    Cost {
+        counts: counters
+            .iter()
+            .map(Counter::counts)
+            .fold(Counts::default(), |all, one| all.add(&one)),
+        memory: super::execute::test_faults::memory_held_by(&id)
+            .expect("the pass said what it held"),
+    }
+}
+
 /// One benchmark case: what is transferred and how.
 struct Case {
     name: &'static str,
-    /// Builds the source under `data`; returns the selected items.
-    build: fn(&Path) -> Vec<PathBuf>,
+    /// Builds the source under `data`, of the scale given; returns the
+    /// selected items.
+    build: fn(&Path, Scale) -> Vec<PathBuf>,
     operation: &'static str,
     conflict: &'static str,
     /// Prepares a fresh destination from the selected items before a run
@@ -173,8 +220,25 @@ fn env_usize(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-fn small_files() -> usize {
-    env_usize("SUMAFILE_BENCH_SMALL_FILES", 3_000)
+/// How large the cases are.
+#[derive(Clone, Copy)]
+struct Scale {
+    small_files: usize,
+    medium_files: usize,
+    large_mib: usize,
+}
+
+impl Scale {
+    /// The benchmark's: `SUMAFILE_BENCH_SMALL_FILES` (3000),
+    /// `SUMAFILE_BENCH_MEDIUM_FILES` (300) and `SUMAFILE_BENCH_LARGE_MIB`
+    /// (1024).
+    fn from_env() -> Self {
+        Self {
+            small_files: env_usize("SUMAFILE_BENCH_SMALL_FILES", 3_000),
+            medium_files: env_usize("SUMAFILE_BENCH_MEDIUM_FILES", 300),
+            large_mib: env_usize("SUMAFILE_BENCH_LARGE_MIB", 1024),
+        }
+    }
 }
 
 /// Contents that do not compress or deduplicate into nothing.
@@ -246,12 +310,12 @@ fn holds_the_folders(sources: &[PathBuf], destination: &Path) {
     }
 }
 
-fn one_large_file(data: &Path) -> Vec<PathBuf> {
+fn one_large_file(data: &Path, scale: Scale) -> Vec<PathBuf> {
     let file = data.join("large.bin");
     fs::create_dir_all(data).unwrap();
     let mut written = fs::File::create(&file).unwrap();
     let block = contents(7, 4 * MIB);
-    for _ in 0..env_usize("SUMAFILE_BENCH_LARGE_MIB", 1024).div_ceil(4) {
+    for _ in 0..scale.large_mib.div_ceil(4) {
         std::io::Write::write_all(&mut written, &block).unwrap();
     }
     vec![file]
@@ -261,9 +325,9 @@ fn cases() -> Vec<Case> {
     vec![
         Case {
             name: "small-one-folder",
-            build: |data| {
+            build: |data, scale| {
                 let folder = data.join("tree");
-                write_files(&folder, small_files(), 4 * KIB, 0);
+                write_files(&folder, scale.small_files, 4 * KIB, 0);
                 vec![folder]
             },
             operation: "copy",
@@ -275,7 +339,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "small-300-folders",
-            build: |data| tree_in_folders(data, 300, small_files() / 300, 4 * KIB),
+            build: |data, scale| tree_in_folders(data, 300, scale.small_files / 300, 4 * KIB),
             operation: "copy",
             conflict: "error",
             prepare: nothing,
@@ -285,7 +349,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "one-file-folders",
-            build: |data| tree_in_folders(data, small_files(), 1, 4 * KIB),
+            build: |data, scale| tree_in_folders(data, scale.small_files, 1, 4 * KIB),
             operation: "copy",
             conflict: "error",
             prepare: nothing,
@@ -295,14 +359,9 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "medium-files",
-            build: |data| {
+            build: |data, scale| {
                 let folder = data.join("tree");
-                write_files(
-                    &folder,
-                    env_usize("SUMAFILE_BENCH_MEDIUM_FILES", 300),
-                    3 * MIB,
-                    0,
-                );
+                write_files(&folder, scale.medium_files, 3 * MIB, 0);
                 vec![folder]
             },
             operation: "copy",
@@ -350,7 +409,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "skip-all-300-folders",
-            build: |data| tree_in_folders(data, 300, small_files() / 300, 4 * KIB),
+            build: |data, scale| tree_in_folders(data, 300, scale.small_files / 300, 4 * KIB),
             operation: "copy",
             conflict: "skip",
             prepare: holds_a_copy,
@@ -360,7 +419,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "merge-move-300-folders",
-            build: |data| tree_in_folders(data, 300, small_files() / 300, 4 * KIB),
+            build: |data, scale| tree_in_folders(data, 300, scale.small_files / 300, 4 * KIB),
             operation: "move",
             conflict: "error",
             prepare: holds_the_folders,
@@ -436,6 +495,7 @@ fn transfer_benchmark() {
     // not what a test's "unknown" drive gets.
     super::adaptive::schedule_by_the_drives_of_this_machine();
     let runs = env_usize("SUMAFILE_BENCH_RUNS", 3).max(1);
+    let scale = Scale::from_env();
     let chosen: Option<Vec<String>> = std::env::var("SUMAFILE_BENCH_CASES").ok().map(|list| {
         list.split(',')
             .map(|name| name.trim().to_string())
@@ -469,7 +529,7 @@ fn transfer_benchmark() {
             continue;
         }
         let data = root.join("data").join(case.name);
-        let mut sources = (case.build)(&data);
+        let mut sources = (case.build)(&data, scale);
         let (files, bytes) = size_of(&sources);
         // A move takes its source away: every run after the first, of either
         // flush setting, gets a new one.
@@ -477,10 +537,11 @@ fn transfer_benchmark() {
         for flush in [true, false] {
             let mut times = Vec::new();
             let mut counts = Counts::default();
+            let mut memory = 0;
             for run in 0..runs {
                 if case.rebuild && consumed {
                     let _ = fs::remove_dir_all(&data);
-                    sources = (case.build)(&data);
+                    sources = (case.build)(&data, scale);
                 }
                 consumed = true;
                 let destination = destination_root.join(format!("{}-{run}", case.name));
@@ -494,30 +555,32 @@ fn transfer_benchmark() {
                 super::execute::test_faults::resumable_under(&destination, from, every);
                 (case.prepare)(&sources, &destination);
                 tuning::forget_learning().unwrap();
-                let counters = [Counter::under(&root), Counter::under(&destination_root)];
+                // One counter for a destination inside the root, which would
+                // otherwise be counted twice.
+                let roots: Vec<&Path> = if destination_root.starts_with(&root) {
+                    vec![&root]
+                } else {
+                    vec![&root, &destination_root]
+                };
                 let started = Instant::now();
-                transfer(
+                let cost = transfer_costing(
                     case.operation,
                     sources.clone(),
                     &destination,
                     case.conflict,
                     policy(flush, case.past_the_cache),
-                )
-                .unwrap_or_else(|error| panic!("{}: {}", case.name, error.message));
+                    &roots,
+                );
                 times.push(started.elapsed());
-                counts = if destination_root.starts_with(&root) {
-                    counters[0].counts()
-                } else {
-                    let [first, second] = counters.map(|counter| counter.counts());
-                    first.add(&second)
-                };
+                counts = cost.counts;
+                memory = memory.max(cost.memory);
                 let _ = fs::remove_dir_all(&destination);
             }
             let time = median(times.clone());
             let seconds = time.as_secs_f64().max(1e-9);
             let per_file = |op: Op| counts.get(op) as f64 / files.max(1) as f64;
             println!(
-                "{:<24} flush {:<3} {:>6} files {:>9.1} MiB  median {:>8.3} s (of {})  {:>8.0} files/s {:>8.1} MiB/s  per file: {} = {:.1} Windows calls",
+                "{:<24} flush {:<3} {:>6} files {:>9.1} MiB  median {:>8.3} s (of {})  {:>8.0} files/s {:>8.1} MiB/s  per file: {} = {:.1} Windows calls  buffers held at most {:.1} MiB",
                 case.name,
                 if flush { "on" } else { "off" },
                 files,
@@ -537,10 +600,194 @@ fn transfer_benchmark() {
                     .collect::<Vec<_>>()
                     .join(", "),
                 counts.windows_calls() as f64 / files.max(1) as f64,
+                memory as f64 / MIB as f64,
             );
         }
         let _ = fs::remove_dir_all(&data);
     }
     let _ = fs::remove_dir_all(&destination_root);
     let _ = fs::remove_dir_all(&root);
+}
+
+/// What every benchmark case may cost, at [`BUDGET_SCALE`], with one
+/// stream per file and four files at a time: the calls it makes and the most
+/// its buffers hold at once. A change that makes a transfer do more (another
+/// flush for every file, the source read twice, a listing per file, a
+/// bigger buffer) fails here, on every run, where a timing would only be
+/// noise on a shared machine. Speed and the processor's time are what the
+/// benchmark itself measures, on real drives.
+struct Budget {
+    case: &'static str,
+    /// Read, Write, Flush, Rename, Delete, CreateDir and List: the same on
+    /// every platform, and exact.
+    structural: [u64; 7],
+    /// Stat, Query, Open, Set and Lock together: exact where they were
+    /// measured. Windows makes one more call per file (it looks for alternate
+    /// data streams, and gives a file its name through the handle it was
+    /// written through), and may make up to that many more.
+    metadata: u64,
+    /// The most the buffers may hold at once: four files, each charged its
+    /// buffers (one of its own size for a file smaller than the 4 MiB
+    /// buffer, three for a larger one) and 128 KiB besides.
+    memory: usize,
+}
+
+/// The size the cases are run at for [`BUDGETS`]: a few seconds in all.
+const BUDGET_SCALE: Scale = Scale {
+    small_files: 600,
+    medium_files: 6,
+    large_mib: 160,
+};
+
+const STRUCTURAL: [Op; 7] = [
+    Op::Read,
+    Op::Write,
+    Op::Flush,
+    Op::Rename,
+    Op::Delete,
+    Op::CreateDir,
+    Op::List,
+];
+const METADATA: [Op; 5] = [Op::Stat, Op::Query, Op::Open, Op::Set, Op::Lock];
+
+/// A small file is charged 4 KiB and 128 KiB, four at a time.
+const SMALL: usize = 4 * (4 * KIB + 128 * KIB);
+/// A medium file (3 MiB, under the buffer) is charged its own size and 128 KiB.
+const MEDIUM: usize = 4 * (3 * MIB + 128 * KIB);
+/// The large file is charged three 4 MiB buffers and 128 KiB.
+const LARGE: usize = 3 * 4 * MIB + 128 * KIB;
+
+const BUDGETS: [Budget; 9] = [
+    // Each file: one read, the record's line and the data, one flush, one
+    // rename. The folder: its record deleted, created, listed.
+    Budget {
+        case: "small-one-folder",
+        structural: [600, 1200, 600, 600, 1, 1, 2],
+        metadata: 4807,
+        memory: SMALL,
+    },
+    Budget {
+        case: "small-300-folders",
+        structural: [600, 1200, 600, 600, 300, 301, 302],
+        metadata: 6905,
+        memory: SMALL,
+    },
+    Budget {
+        case: "one-file-folders",
+        structural: [600, 1200, 600, 600, 600, 601, 602],
+        metadata: 9005,
+        memory: SMALL,
+    },
+    Budget {
+        case: "medium-files",
+        structural: [6, 12, 6, 6, 1, 1, 2],
+        metadata: 55,
+        memory: MEDIUM,
+    },
+    // 160 MiB in forty reads of 4 MiB.
+    Budget {
+        case: "one-large-file",
+        structural: [40, 41, 1, 1, 1, 0, 1],
+        metadata: 12,
+        memory: LARGE,
+    },
+    Budget {
+        case: "one-large-file-no-cache",
+        structural: [40, 41, 1, 1, 1, 0, 1],
+        metadata: 12,
+        memory: LARGE,
+    },
+    // Checkpoints at 64 and 128 MiB and at the end: a flush of the file and
+    // a line of the record each, the line after a read of the record's
+    // last byte.
+    Budget {
+        case: "one-large-file-checkpoints",
+        structural: [43, 44, 7, 1, 1, 0, 3],
+        metadata: 12,
+        memory: LARGE,
+    },
+    // Nothing is read or written: each folder is listed and each file looked at.
+    Budget {
+        case: "skip-all-300-folders",
+        structural: [0, 0, 0, 0, 0, 0, 603],
+        metadata: 901,
+        memory: SMALL,
+    },
+    // Each file is renamed into its folder.
+    Budget {
+        case: "merge-move-300-folders",
+        structural: [0, 0, 0, 600, 0, 0, 603],
+        metadata: 904,
+        memory: SMALL,
+    },
+];
+
+/// What [`BUDGETS`] holds the cases to; see [`Budget`].
+#[test]
+fn every_benchmark_case_stays_within_its_budget() {
+    let mut over = Vec::new();
+    for case in cases() {
+        let budget = BUDGETS
+            .iter()
+            .find(|budget| budget.case == case.name)
+            .unwrap_or_else(|| panic!("{} has no budget", case.name));
+        let root = unique_root(&format!("budget_{}", case.name));
+        let data = root.join("data");
+        let destination = root.join("destination");
+        let sources = (case.build)(&data, BUDGET_SCALE);
+        let (files, _) = size_of(&sources);
+        let (from, every) = if case.checkpoints {
+            (
+                sumafile_transfer::resume::RESUMABLE_FROM,
+                sumafile_transfer::resume::CHECKPOINT_BYTES,
+            )
+        } else {
+            (u64::MAX, u64::MAX)
+        };
+        super::execute::test_faults::resumable_under(&destination, from, every);
+        (case.prepare)(&sources, &destination);
+        let cost = transfer_costing(
+            case.operation,
+            sources,
+            &destination,
+            case.conflict,
+            Policy {
+                mode: Mode::Manual,
+                manual_concurrency: 4,
+                multi_thread_streams: 0,
+                direct_io: case.past_the_cache,
+                ..Policy::default()
+            },
+            &[&root],
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        let structural = STRUCTURAL.map(|op| cost.counts.get(op));
+        let metadata: u64 = METADATA.iter().map(|op| cost.counts.get(*op)).sum();
+        // Past the cache, Windows reads and writes through a routine of its
+        // own; elsewhere the case is the ordinary copy.
+        let own_routine = cfg!(windows) && case.past_the_cache;
+        let structural_fits = if own_routine {
+            structural[3..] == budget.structural[3..]
+        } else {
+            structural == budget.structural
+        };
+        let metadata_fits = if cfg!(windows) {
+            own_routine || metadata <= budget.metadata + files
+        } else {
+            metadata == budget.metadata
+        };
+        if !structural_fits || !metadata_fits || cost.memory > budget.memory {
+            over.push(format!(
+                "{}: structural {structural:?} (budget {:?}), metadata {metadata} (budget {}), memory {} (budget {}); {}",
+                case.name,
+                budget.structural,
+                budget.metadata,
+                cost.memory,
+                budget.memory,
+                cost.counts.describe()
+            ));
+        }
+    }
+    assert!(over.is_empty(), "over budget:\n{}", over.join("\n"));
 }

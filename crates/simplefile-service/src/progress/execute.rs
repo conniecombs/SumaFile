@@ -209,6 +209,27 @@ pub(crate) mod test_faults {
             .map(|(_, from, every)| (*from, *every))
     }
 
+    static MEMORY_HELD: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+
+    /// The pass `operation` ended, and its buffers held at most `bytes` at
+    /// once.
+    pub(crate) fn memory_held(operation: &str, bytes: usize) {
+        MEMORY_HELD
+            .lock()
+            .unwrap()
+            .push((operation.to_string(), bytes));
+    }
+
+    /// The most the buffers of the pass `operation` held at once.
+    pub(crate) fn memory_held_by(operation: &str) -> Option<usize> {
+        MEMORY_HELD
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(held, _)| held == operation)
+            .map(|(_, bytes)| *bytes)
+    }
+
     static LISTS: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
 
     /// A pass that transfers into a destination under `root` keeps the list
