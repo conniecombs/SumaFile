@@ -9,7 +9,11 @@ without a person. The release flow is in
 ## CI
 
 `.github/workflows/ci.yml` (**CI**) runs on a push or pull request to `main`
-or `C#`, and on manual dispatch.
+or `C#`, on every push to the development branch (`WorkingBranch`), and on
+manual dispatch. A push to `WorkingBranch` runs all of it, the installer
+verification included, as a manual dispatch does, so a regression shows on
+the commit that made it. A newer push to a branch cancels the run of the one
+before it.
 
 | Job | What it runs |
 | --- | --- |
@@ -18,7 +22,7 @@ or `C#`, and on manual dispatch.
 | Security checks | The Rust dependency audit, `node scripts/cargo-audit-release.mjs` |
 | Build (Windows x64) | A locked release build of `simplefile-service` |
 | WinUI host | Builds the service, the Hello fixture plugin and the bundled plugins, tests plugin staging, then runs `npm run check:winui`, `npm run pack:sdk`, `npm run build:winui`, the release-hash check, the 10,000-entry UI smoke with the Hello fixture, the startup budget check, the same UI smoke with `-NoPlugins`, and the packaging check. It uploads the reports and screenshots as the `sumafile-winui-runtime` artifact |
-| Installer verification | Calls `installer-smoke.yml`. It runs only for a manual dispatch, a Dependabot pull request, or a branch whose name starts with `connie/maintenance/` |
+| Installer verification | Calls `installer-smoke.yml`. It runs only for a manual dispatch, a push to `WorkingBranch`, a Dependabot pull request, or a branch whose name starts with `connie/maintenance/` |
 | CI required | Always runs. It fails unless every job above succeeded; a skipped Installer verification is accepted only on a run that does not require it |
 | Hand the run to the merge gate | Runs only for a dispatched run on a `connie/maintenance/` branch whose `CI required` succeeded; see [Merging](#merging) |
 
@@ -90,7 +94,7 @@ workflow turns this one on again.
 | Job | What it does |
 | --- | --- |
 | Plan the nightly | Reads the branch's commit and version. When the `nightly` tag is already at that commit, the branch has not changed and nothing else runs |
-| CI passed for this commit | The gate. Takes a CI run of exactly this commit that was started by hand or by a nightly (those include the installer verification) and passed. With none, it starts CI on the branch and waits for it. A failed run stops the nightly: that commit is not published |
+| CI passed for this commit | The gate. Takes a CI run of exactly this commit that was started by hand, by a nightly, or by a push to `WorkingBranch` (those include the installer verification) and passed. With none, it starts CI on the branch and waits for it. A failed run stops the nightly: that commit is not published |
 | Build the installers | Checks the commit out, writes the nightly version into it with the branch's own `scripts/release-version.mjs` (nothing is committed) and runs `scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller`, with the script's start-up, file-operation and MSI smokes |
 | Publish the Nightly prerelease | Renames the three files, uploads them over the old ones, moves the `nightly` tag to the commit and rewrites the release page. Then it reads the release back and fails unless it is a prerelease, is not the latest release, holds exactly the three files and is tagged at the commit |
 
@@ -102,6 +106,10 @@ jobs run are in `scripts/nightly.mjs`.
   is part of the gate at once. A commit whose CI failed is tried again only
   after a new commit, or after a CI run of that commit passes: start one from
   Actions -> CI -> Run workflow, then run the nightly.
+- **A push run is taken as the gate** once `main` has the nightly tools that
+  know it (`FULLY_TESTED_ON_PUSH` in `scripts/lib/nightly.mjs`): the
+  scheduled nightly runs `main`'s tools. Until then it starts a CI run of its
+  own for the commit, as it always did.
 - **Whose code runs where.** Plan, gate and publish run the tools of the commit
   the workflow itself is at. Only the build job runs the development branch's
   code, and its token can read the repository and nothing else. The gate may

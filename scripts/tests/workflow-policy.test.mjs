@@ -28,6 +28,21 @@ test('every option a workflow offers is used by it', () => {
   assert.ok(validateWorkflows(script.workflows, script.dependabot, () => '')
     .some(error => error.includes('maintenance.yml: option recipe is offered and never used')));
 });
+test('a push to WorkingBranch runs CI in full, as the nightly expects of it', () => {
+  // The nightly takes a passing push run of WorkingBranch as its gate (FULLY_TESTED_ON_PUSH), so such a run must run
+  // the installer verification too, as a run started by hand does.
+  const { workflows, dependabot } = source();
+  assert.ok(workflows['ci.yml'].on.push.branches.includes('WorkingBranch'));
+  assert.match(workflows['ci.yml'].jobs.installer.if, /github\.event_name == 'push' && github\.ref_name == 'WorkingBranch'/);
+  const narrow = source();
+  narrow.workflows['ci.yml'].on.push.branches = ['main', 'C#'];
+  assert.ok(validateWorkflows(narrow.workflows, narrow.dependabot, readScript).some(error => error.includes('CI push: missing WorkingBranch')));
+  const partial = source();
+  partial.workflows['ci.yml'].jobs.installer.if = "github.event_name == 'workflow_dispatch'";
+  assert.ok(validateWorkflows(partial.workflows, partial.dependabot, readScript)
+    .some(error => error.includes('installer verification must run on a push to WorkingBranch')));
+  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+});
 test('release-build passes Clean on to the build only when it is chosen', () => {
   const { workflows } = source();
   const build = workflows['release-build.yml'].jobs['windows-release-build'].steps

@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, 'C#']
+    # WorkingBranch is tested in full on every push, with the installer verification: the nightly takes a passing
+    # push run as its gate (scripts/lib/nightly.mjs, FULLY_TESTED_ON_PUSH). A newer push cancels the run before it.
+    branches: [main, 'C#', WorkingBranch]
   pull_request:
     branches: [main, 'C#']
   workflow_dispatch:
@@ -280,7 +282,11 @@ jobs:
   installer:
     name: Installer verification
     needs: [quality, repo-checks, security, build, winui]
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'dependabot[bot]' || startsWith(github.head_ref, 'connie/maintenance/')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref_name == 'WorkingBranch') ||
+      github.event.pull_request.user.login == 'dependabot[bot]' ||
+      startsWith(github.head_ref, 'connie/maintenance/')
     uses: ./.github/workflows/installer-smoke.yml
 
   required:

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
-  NIGHTLY_TAG, gateState, nightlyDate, nightlyNotes, nightlyVersion, planNightly, publishSteps, publishedNames,
+  FULLY_TESTED_ON_PUSH, NIGHTLY_TAG, gateState, nightlyDate, nightlyNotes, nightlyVersion, planNightly, publishSteps, publishedNames,
   releaseTitle,
 } from '../lib/nightly.mjs';
 import { parseVersion } from '../lib/release-version.mjs';
@@ -75,9 +75,20 @@ test('the gate is the branch\'s own complete CI run for exactly this commit', ()
 
 test('a run for another commit, or one without the installer smokes, is not this commit\'s CI', () => {
   assert.equal(gateState([run(1, 'success', { head_sha: older })], sha).state, 'dispatch');
-  // Only a run started by hand or by the nightly runs the installer verification.
+  // A run started by hand or by the nightly runs the installer verification, and so does a push to a branch that is
+  // tested in full on every push. A push to another branch does not.
   assert.equal(gateState([run(1, 'success', { event: 'pull_request' })], sha).state, 'dispatch');
-  assert.equal(gateState([run(1, 'success', { event: 'push' })], sha).state, 'dispatch');
+  assert.equal(gateState([run(1, 'success', { event: 'push', head_branch: 'main' })], sha).state, 'dispatch');
+});
+
+test('a push to WorkingBranch is CI in full, and the nightly takes it instead of starting another', () => {
+  assert.deepEqual(FULLY_TESTED_ON_PUSH, ['WorkingBranch']);
+  const push = (id, conclusion) => run(id, conclusion, { event: 'push', head_branch: 'WorkingBranch' });
+  assert.equal(gateState([push(1, 'success')], sha).state, 'passed');
+  assert.equal(gateState([push(1, null)], sha).state, 'wait');
+  assert.equal(gateState([push(1, 'failure')], sha).state, 'failed');
+  // A push run that a newer push cancelled decides nothing.
+  assert.equal(gateState([push(1, 'cancelled')], sha).state, 'dispatch');
 });
 
 test('one passing run is enough, and a cancelled run decides nothing', () => {
@@ -254,7 +265,7 @@ test('the nightly passes the repository\'s workflow policy with the other workfl
   const workflows = Object.fromEntries(['ci.yml', 'dependabot-automerge.yml', 'installer-smoke.yml', 'maintenance.yml',
     'nightly.yml', 'release-build.yml', 'release.yml'].map(name => [name, parseWorkflow(readFileSync(resolve(directory, name), 'utf8'))]));
   const dependabot = parseWorkflow(readFileSync(resolve(root, '.github/dependabot.yml'), 'utf8'));
-  assert.deepEqual(validateWorkflows(workflows, dependabot), []);
+  assert.deepEqual(validateWorkflows(workflows, dependabot, path => readFileSync(resolve(root, path), 'utf8')), []);
 });
 
 test('the README offers the nightly beside the stable release, by links that never change', () => {
@@ -392,7 +403,8 @@ test('gate: a CI run of this commit that passed lets the nightly through, and on
 
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /CI passed/u);
-  assert.match(passed.asked[0], new RegExp(`head_sha=${box.head}&event=workflow_dispatch`, 'u'));
+  // Every run of the commit is asked for: gateState decides which of them is CI in full.
+  assert.match(passed.asked[0], new RegExp(`head_sha=${box.head}&per_page=100`, 'u'));
   assert.ok(!passed.asked.some(line => line.startsWith('workflow run')), 'no second run is started');
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /CI failed .* this commit is not published/u);

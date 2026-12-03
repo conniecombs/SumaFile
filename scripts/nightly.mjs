@@ -73,7 +73,7 @@ function plan() {
 async function gate() {
   const name = branch();
   const sha = required('NIGHTLY_SHA');
-  const runs = () => githubPages(`repos/${repository()}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${sha}&event=workflow_dispatch&per_page=100`)
+  const runs = () => githubPages(`repos/${repository()}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${sha}&per_page=100`)
     .flatMap(page => page.workflow_runs ?? []);
   const started = Date.now();
   let dispatched = 0;

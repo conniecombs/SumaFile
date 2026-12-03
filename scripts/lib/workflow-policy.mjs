@@ -1,4 +1,5 @@
 import { parseDocument } from 'yaml';
+import { FULLY_TESTED_ON_PUSH } from './nightly.mjs';
 
 export function parseWorkflow(source) {
   const document = parseDocument(source, { uniqueKeys: true, version: '1.2' });
@@ -88,6 +89,13 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     for (const branch of ['main', 'C#']) check(list(ci?.on?.[event]?.branches).includes(branch), `CI ${event}: missing ${branch}`);
   }
   check(Object.hasOwn(ci?.on ?? {}, 'workflow_dispatch'), 'CI: manual dispatch is required');
+  // The nightly takes a passing push run of these branches as CI in full, so their pushes run all of it.
+  for (const branch of FULLY_TESTED_ON_PUSH) {
+    check(list(ci?.on?.push?.branches).includes(branch), `CI push: missing ${branch}`);
+    check(String(ci?.jobs?.installer?.if ?? '').replace(/\s+/g, ' ')
+      .includes(`(github.event_name == 'push' && github.ref_name == '${branch}')`),
+    `CI: installer verification must run on a push to ${branch}`);
+  }
   check(ci?.permissions?.contents === 'read', 'CI: contents must be read-only');
   const quality = job('ci.yml', 'quality');
   check(String(quality?.['runs-on']).startsWith('windows-'), 'Rust quality gate must run on Windows');

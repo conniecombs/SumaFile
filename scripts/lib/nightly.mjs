@@ -9,6 +9,12 @@ export const NIGHTLY_TAG = 'nightly';
 /** The workflow whose run for a commit is that commit's gate. */
 export const CI_WORKFLOW = 'ci.yml';
 
+/**
+ * The branches whose every push runs CI in full, with the installer verification (`.github/workflows/ci.yml`, job
+ * `installer`). A passing push run of one of them is a commit's gate, as a run started by hand is.
+ */
+export const FULLY_TESTED_ON_PUSH = ['WorkingBranch'];
+
 // The files a nightly publishes, and the name each keeps from night to night so that a link to it never changes.
 // The updater manifest (latest-winui.json) and the setup's signature are not among them, on purpose: a nightly is
 // not signed with the updater's key and must never be offered as an update.
@@ -64,7 +70,8 @@ export function planNightly({ sha, nightlySha, force }) {
  * still going is waited for; a failed one means this commit is not published; with none, CI is to be started.
  */
 export function gateState(runs, sha) {
-  const mine = runs.filter(run => run.head_sha === sha && run.event === 'workflow_dispatch');
+  const mine = runs.filter(run => run.head_sha === sha
+    && (run.event === 'workflow_dispatch' || (run.event === 'push' && FULLY_TESTED_ON_PUSH.includes(run.head_branch))));
   const passed = mine.find(run => run.conclusion === 'success');
   if (passed) return { state: 'passed', run: passed };
   const going = mine.find(run => run.status !== 'completed');
