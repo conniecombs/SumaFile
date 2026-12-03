@@ -685,8 +685,10 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 - The row names the file just done between two files, also a skipped or
   renamed one. With one file at a time it used to show no name for a moment
   after each file, or "Preparing transfer" for a whole merge that skipped
-  every file. Details is emptied when no file has been in flight for half a
-  second; it kept files that were done while a slow scan found the next.
+  every file. Details is emptied once no file has been in flight for half a
+  second in a row; it kept files that were done while a slow scan found the
+  next. (Counted from the first gap between two files, it emptied Details in
+  the middle of any copy of one file at a time that ran half a second.)
 - A copied file keeps its alternate data streams, among them the mark
   Windows puts on a downloaded file, which makes Windows ask before the file
   is run. A copy used to carry the bytes only, so a copied download ran

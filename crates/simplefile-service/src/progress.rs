@@ -2865,6 +2865,79 @@ mod tests {
         let _ = fs::remove_dir_all(&dst_root);
     }
 
+    /// Details is emptied only once no file has been in flight for half a
+    /// second (a slow scan). A copy of one file at a time that ran longer
+    /// than that in all emptied it in the middle: the time was counted from
+    /// the first moment between two files, not from the last file.
+    #[test]
+    fn a_long_copy_of_one_file_at_a_time_keeps_its_file_in_details() {
+        let src_root = unique_temp_path("details_kept_src");
+        let dst_root = unique_temp_path("details_kept_dst");
+        let source = src_root.join("batch");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&dst_root).unwrap();
+        let files = 40;
+        for index in 0..files {
+            fs::write(source.join(format!("file-{index:02}.txt")), b"tiny").unwrap();
+            // Each file takes a while to get its name: the copy runs well
+            // past half a second whatever the machine.
+            super::execute::test_faults::before_naming_under(&dst_root, |_| {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            });
+        }
+        let copied = dst_root.join("batch");
+        let saw_empty_list = AtomicBool::new(false);
+        // Files that had their names when Details was told no file is in
+        // flight, each time it was told before the last one had its name.
+        let emptied_at = Mutex::new(Vec::new());
+
+        super::transfer_with_policy_blocking(
+            "copy",
+            super::Request::Selection {
+                sources: vec![source.to_string_lossy().to_string()],
+                conflict_action: "error".to_string(),
+            },
+            dst_root.to_string_lossy().to_string(),
+            "op_details_kept".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+            &|update| {
+                if update.active_files.is_empty() {
+                    saw_empty_list.store(true, Ordering::Relaxed);
+                    let named = fs::read_dir(&copied).map_or(0, |entries| {
+                        entries
+                            .filter_map(Result::ok)
+                            .filter(|entry| {
+                                entry.file_name().to_string_lossy().starts_with("file-")
+                            })
+                            .count()
+                    });
+                    if named < files {
+                        emptied_at.lock().unwrap().push(named);
+                    }
+                }
+            },
+            &|| super::tuning::Policy {
+                mode: super::tuning::Mode::Manual,
+                manual_concurrency: 1,
+                flush_on_close: false,
+                ..super::tuning::Policy::default()
+            },
+        )
+        .expect("the folder copies");
+
+        assert_eq!(fs::read_dir(dst_root.join("batch")).unwrap().count(), files);
+        assert!(saw_empty_list.load(Ordering::Relaxed), "the end is shown");
+        assert_eq!(
+            *emptied_at.lock().unwrap(),
+            Vec::<usize>::new(),
+            "Details was emptied with this many of {files} files copied"
+        );
+
+        let _ = fs::remove_dir_all(&src_root);
+        let _ = fs::remove_dir_all(&dst_root);
+    }
+
     #[test]
     fn cancelled_directory_copy_keeps_the_files_already_copied() {
         let src_root = unique_temp_path("cancel_keeps_src");

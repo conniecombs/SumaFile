@@ -1737,6 +1737,13 @@ fn copy_files_streaming_with_sink(
                 session.display(active.values().cloned().collect(), true);
                 first_snapshot = false;
             }
+            // A file in flight ends the time with none. Counted only where
+            // an update is sent, a copy of one file at a time that ran for
+            // half a second emptied Details in the middle: between two files
+            // nothing is in flight, and the time ran from the first gap.
+            if !active.is_empty() {
+                idle_since = None;
+            }
             // A drained queue is not evidence that a lower setting is faster.
             let (lane_active, _) = lane_load(&active, two_lanes);
             let saturated = [0, 1].map(|lane| lane_active[lane] >= session.concurrency(lane));
