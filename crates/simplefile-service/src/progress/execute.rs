@@ -127,6 +127,10 @@ pub(crate) enum Partial {
 pub(crate) enum Proof {
     /// The checkpoint's word: the file was flushed before it was written.
     Trusted,
+    /// Copies are verified with a checksum, and every kept block has a
+    /// fingerprint: the kept part is read back from the drive and compared,
+    /// and the file goes on after the last block that matches.
+    Fingerprints,
     /// The bytes are compared with the source's first: the partial file is
     /// the pass's by its name alone, or copies are verified and the record
     /// has nothing to verify these by.
@@ -605,6 +609,15 @@ pub(crate) mod test_faults {
             })
     }
 
+    static CORRUPT_AT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+    /// The next file whose partial file's name holds `name` gets its byte at
+    /// `offset` changed after it was written and before it is verified.
+    /// Once.
+    pub(crate) fn corrupt_at(name: &str, offset: u64) {
+        CORRUPT_AT.lock().unwrap().push((name.to_string(), offset));
+    }
+
     /// The next file written under `dir` gets its first byte changed after
     /// it was written and before it is verified. Once.
     pub(crate) fn corrupt_once_under(dir: &Path) {
@@ -622,18 +635,30 @@ pub(crate) mod test_faults {
             let found = dirs.iter().position(|dir| written.starts_with(dir));
             found.map(|index| dirs.remove(index))
         };
-        if planted.is_none() {
+        let at = {
+            let name = written
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut named = CORRUPT_AT.lock().unwrap();
+            let found = named
+                .iter()
+                .position(|(holds, _)| name.contains(holds.as_str()));
+            found.map(|index| named.remove(index).1)
+        };
+        let Some(offset) = at.or(planted.map(|_| 0)) else {
             return;
-        }
+        };
         let mut file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(written)
             .unwrap();
-        let mut first = [0u8; 1];
-        file.read_exact(&mut first).unwrap();
-        file.seek(SeekFrom::Start(0)).unwrap();
-        file.write_all(&[!first[0]]).unwrap();
+        let mut byte = [0u8; 1];
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.read_exact(&mut byte).unwrap();
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(&[!byte[0]]).unwrap();
     }
 }
 
@@ -695,6 +720,10 @@ pub(crate) fn copy_file_attempt_versioned(
             Err(error) => Err(error),
         },
     };
+    // For a file that goes on from a checkpoint, with copies verified: from
+    // which byte on its blocks are still to be read back and compared at the
+    // end. The blocks before were compared when the file was taken up.
+    let mut blocks_from: Option<u64> = None;
     let (resume_from, mut dst_file) = match first_open {
         Ok(file) => {
             if ctx.policy.preallocates(ctx.network, file_len) {
@@ -734,6 +763,39 @@ pub(crate) fn copy_file_attempt_versioned(
                     0
                 }
                 Partial::Compare | Partial::Continue => existing,
+            };
+            // Copies are verified, and every kept block has a fingerprint:
+            // the kept part is read back from the drive, and the file goes
+            // on after the last block that holds what was read from the
+            // source. The source is not read for this.
+            let existing = if let Partial::Kept {
+                proof: Proof::Fingerprints,
+                ..
+            } = mode
+            {
+                let blocks = checkpoints
+                    .as_deref()
+                    .map(Checkpointer::blocks)
+                    .unwrap_or_default();
+                let read =
+                    crate::transfer_staging::verify_blocks(dst, &blocks, 0).map_err(|e| {
+                        Failure::new(
+                            format!("Verify what was kept [{}]: {e}", dst.display()),
+                            true,
+                        )
+                    })?;
+                let good = read.good.min(existing);
+                mode = if good == 0 {
+                    Partial::Discard
+                } else {
+                    Partial::Kept {
+                        at: good,
+                        proof: Proof::Fingerprints,
+                    }
+                };
+                good
+            } else {
+                existing
             };
             let compare = mode == Partial::Compare
                 || matches!(
@@ -820,10 +882,19 @@ pub(crate) fn copy_file_attempt_versioned(
             // A kept file that was compared is the pass's from here on,
             // whatever its identity on the volume was: its bytes are the
             // source's, or it is emptied below and written again.
-            if compare && matches!(partial, Partial::Kept { .. }) {
+            let compared = match partial {
+                Partial::Kept { proof, .. } => proof != Proof::Trusted,
+                _ => false,
+            };
+            if compared {
                 if let Some(checkpoints) = checkpoints.as_deref_mut() {
                     checkpoints.proven();
                 }
+            }
+            if let Partial::Kept { at, proof } = mode {
+                // What was compared just now is not read back again at the
+                // end; what a checkpoint was trusted for is.
+                blocks_from = Some(if proof == Proof::Trusted { 0 } else { at });
             }
             if mode == Partial::Discard {
                 count(Op::Set, dst);
@@ -1015,16 +1086,27 @@ pub(crate) fn copy_file_attempt_versioned(
         must_sync || verify_checksum,
         ctx.progress.operation_type == "move",
     )?;
-    let content_hash =
-        if !need_hash {
-            None
-        } else if resume_from == 0 {
-            Some(stream_hasher.finish())
-        } else {
-            Some(hash_file_contents(&mut src_file).map_err(|e| {
-                Failure::new(format!("Hash source [{}]: {e}", src.display()), false)
-            })?)
-        };
+    // A file that went on from a checkpoint is verified by its blocks: each
+    // is read back from the drive and compared with the fingerprint taken
+    // when it was read from the source. That needs no hash of the whole
+    // source, which would be one more read of every byte of it. A move
+    // deletes its source and knows it by that hash, so it reads it as before.
+    let by_blocks = verify_checksum && resume_from > 0 && checkpoints.is_some();
+    let hash_source = |source: &mut fs::File| {
+        // One more read of every byte of the source.
+        count(Op::Read, src);
+        hash_file_contents(source)
+            .map_err(|e| Failure::new(format!("Hash source [{}]: {e}", src.display()), false))
+    };
+    let content_hash = if !need_hash {
+        None
+    } else if resume_from == 0 {
+        Some(stream_hasher.finish())
+    } else if by_blocks && ctx.progress.operation_type != "move" {
+        None
+    } else {
+        Some(hash_source(&mut src_file)?)
+    };
     // Only the deletion of a moved source compares the file ID.
     let version = if ctx.progress.operation_type == "move" {
         count(Op::Query, src);
@@ -1047,7 +1129,7 @@ pub(crate) fn copy_file_attempt_versioned(
     // Every byte is written, and on the drive if the file was flushed just
     // now: a file that then fails its check or its rename is not written
     // again.
-    if let Some(checkpoints) = checkpoints {
+    if let Some(checkpoints) = checkpoints.as_deref_mut() {
         checkpoints.complete(file_len, must_sync || verify_checksum);
     }
     #[cfg(test)]
@@ -1060,15 +1142,58 @@ pub(crate) fn copy_file_attempt_versioned(
     // by then could not be opened for writing by the attempt that follows a
     // mismatch.
     if verify_checksum {
+        let mismatch = || {
+            Failure::new(
+                format!(
+                    "Destination checksum mismatch after transfer [{}]",
+                    dst.display()
+                ),
+                true,
+            )
+            .restart_file()
+        };
+        let unreadable = |e: String| {
+            Failure::new(
+                format!("Verify destination checksum [{}]: {e}", dst.display()),
+                true,
+            )
+        };
         // Read back past the Windows cache, which would answer from the
         // pages this copy left in memory whatever the drive took.
-        let (dst_hash, read_back) =
-            crate::transfer_staging::hash_file_from_disk(dst).map_err(|e| {
-                Failure::new(
-                    format!("Verify destination checksum [{}]: {e}", dst.display()),
-                    true,
-                )
-            })?;
+        let mut verified = None;
+        if by_blocks {
+            let blocks = checkpoints
+                .as_deref()
+                .map(Checkpointer::blocks)
+                .unwrap_or_default();
+            let read =
+                crate::transfer_staging::verify_blocks(dst, &blocks, blocks_from.unwrap_or(0))
+                    .map_err(unreadable)?;
+            if read.differs {
+                return Err(mismatch());
+            }
+            // Short of the file's end, a block has no fingerprint (a line
+            // of the record could not be written): the whole file is
+            // compared instead, below.
+            if read.good >= file_len {
+                verified = Some(read.read_back);
+            }
+        }
+        let read_back = match verified {
+            Some(read_back) => read_back,
+            None => {
+                let source_hash = match content_hash {
+                    Some(hash) => hash,
+                    None => hash_source(&mut src_file)?,
+                };
+                let (dst_hash, read_back) =
+                    crate::transfer_staging::hash_file_from_disk(dst).map_err(unreadable)?;
+                if dst_hash != source_hash {
+                    return Err(mismatch());
+                }
+                read_back
+            }
+        };
         if cfg!(windows)
             && read_back == crate::transfer_staging::ReadBack::ThroughCache
             && ctx.progress.task.first_read_back_through_cache()
@@ -1077,16 +1202,6 @@ pub(crate) fn copy_file_attempt_versioned(
                 "This transfer's copies are verified through the Windows cache, which the drive does not let a read bypass; the first such file is [{}]",
                 dst.display()
             );
-        }
-        if Some(dst_hash) != content_hash {
-            return Err(Failure::new(
-                format!(
-                    "Destination checksum mismatch after transfer [{}]",
-                    dst.display()
-                ),
-                true,
-            )
-            .restart_file());
         }
     }
     // The source's times and its read-only, hidden and system attributes in
@@ -1276,13 +1391,14 @@ fn copy_file_overlapped_with_hash(
                         break;
                     }
                     ctx.progress.write_finished(write_started, read);
-                    let _ = free_tx.send(buf);
                     copied = copied.saturating_add(read as u64);
-                    if let Some(checkpoints) = checkpoints.as_deref_mut() {
-                        if let Err(failure) = checkpoints.wrote(copied) {
-                            write_result = Err(failure);
-                            break;
-                        }
+                    let noted = checkpoints.as_deref_mut().map_or(Ok(()), |checkpoints| {
+                        checkpoints.wrote(&buf[..read], copied)
+                    });
+                    let _ = free_tx.send(buf);
+                    if let Err(failure) = noted {
+                        write_result = Err(failure);
+                        break;
                     }
                     if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
                         ctx.progress.emit(
@@ -1730,13 +1846,14 @@ fn copy_file_past_the_cache(
                         }
                     }
                     ctx.progress.write_finished(write_started, read);
-                    let _ = free_tx.send(buf);
                     copied = copied.saturating_add(read as u64);
-                    if let Some(checkpoints) = checkpoints.as_deref_mut() {
-                        if let Err(failure) = checkpoints.wrote(copied) {
-                            write_result = Err(failure);
-                            break;
-                        }
+                    let noted = checkpoints.as_deref_mut().map_or(Ok(()), |checkpoints| {
+                        checkpoints.wrote(&buf.as_slice()[..read], copied)
+                    });
+                    let _ = free_tx.send(buf);
+                    if let Err(failure) = noted {
+                        write_result = Err(failure);
+                        break;
                     }
                     if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
                         ctx.progress.emit(
@@ -2207,7 +2324,7 @@ fn copy_file_stream_with_hash(
         ctx.progress.write_finished(write_started, read);
         copied += read as u64;
         if let Some(checkpoints) = checkpoints.as_deref_mut() {
-            checkpoints.wrote(copied)?;
+            checkpoints.wrote(&buffer[..read], copied)?;
         }
         if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
             ctx.progress.emit(
@@ -2694,11 +2811,27 @@ fn copy_file_once(
             .and_then(|owner| owner.kept())
             .map_or(0, |kept| kept.at);
         let partial = if checkpoint > 0 && (retry.failures > 0 || taken_over.is_some()) {
-            // Proven once, by the first try that goes on with the file.
-            let proof = match taken_over.take() {
-                Some(false) => Proof::Source,
-                Some(true) if ctx.policy.check_mode == CheckMode::Checksum => Proof::Source,
-                _ => Proof::Trusted,
+            // A file that was taken over is proven by the first try that
+            // goes on with it. With copies verified, so is a file whose last
+            // try left its bytes in doubt: its blocks say where it went
+            // wrong. Without, the checkpoint's word is taken, as it is for
+            // the tries of the pass that wrote the file.
+            let taken = taken_over.take();
+            let verified = ctx.policy.check_mode == CheckMode::Checksum;
+            let fingerprinted = lease
+                .as_ref()
+                .and_then(|owner| owner.kept())
+                .is_some_and(|kept| kept.fingerprinted());
+            let proof = if verified && (taken.is_some() || distrusted) {
+                if fingerprinted {
+                    Proof::Fingerprints
+                } else {
+                    Proof::Source
+                }
+            } else if taken == Some(false) {
+                Proof::Source
+            } else {
+                Proof::Trusted
             };
             Partial::Kept {
                 at: checkpoint,
@@ -2714,7 +2847,15 @@ fn copy_file_once(
         let mut checkpoints = lease
             .as_mut()
             .filter(|owner| owner.kept().is_some())
-            .map(|owner| Checkpointer::new(owner, &staged_path, file_len, checkpoint_every(dst)));
+            .map(|owner| {
+                Checkpointer::new(
+                    owner,
+                    &staged_path,
+                    file_len,
+                    checkpoint_every(dst),
+                    ctx.policy.check_mode == CheckMode::Checksum,
+                )
+            });
         let attempt = copy_file_attempt_versioned(
             src,
             &staged_path,

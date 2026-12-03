@@ -2,7 +2,7 @@
 //! (`sumafile_transfer::resume`). The tests make "large" a megabyte.
 
 use super::execute::test_faults::{self, At};
-use super::tuning::{Mode, Policy};
+use super::tuning::{CheckMode, Mode, Policy};
 use super::{
     transfer_with_policy_blocking, Request, TransferBatchError, TransferItem, TransferResult,
 };
@@ -110,12 +110,31 @@ impl Copying {
 
     /// Copies `name` until it stops for good after `at` bytes: it is kept.
     pub(super) fn stop_at(&self, name: &str, len: u64, at: u64) -> PathBuf {
+        self.stop_at_with(name, len, at, Self::policy())
+    }
+
+    pub(super) fn stop_at_with(&self, name: &str, len: u64, at: u64, policy: Policy) -> PathBuf {
         let source = self.source(name, len);
         test_faults::at_offset(name, at, 1, At::fail_for_good());
-        let (outcome, _) = self.copy(&[&source], Self::policy());
+        let (outcome, _) = self.copy(&[&source], policy);
         assert_eq!(failed_sources(&outcome).len(), 1);
         assert_eq!(self.kept(name), Some(at));
         source
+    }
+
+    /// The settings of a transfer whose copies are verified with a checksum.
+    pub(super) fn verified() -> Policy {
+        Policy {
+            check_mode: CheckMode::Checksum,
+            ..Self::policy()
+        }
+    }
+
+    /// The partial file kept in the destination folder, and its record.
+    pub(super) fn kept_pair(&self) -> (PathBuf, PathBuf) {
+        let left = self.left();
+        assert_eq!(left.len(), 2, "{left:?}");
+        (self.out().join(&left[0]), self.out().join(&left[1]))
     }
 
     pub(super) fn pass(
@@ -164,6 +183,23 @@ impl Drop for Copying {
     }
 }
 
+/// Compares a file with what it should hold, without printing megabytes
+/// when it does not.
+pub(super) fn assert_same(path: impl AsRef<Path>, expected: &[u8]) {
+    let found = fs::read(path.as_ref()).unwrap();
+    let first = found
+        .iter()
+        .zip(expected)
+        .position(|(found, expected)| found != expected);
+    assert!(
+        found == expected,
+        "[{}] holds {} bytes for {}, and differs first at {first:?}",
+        path.as_ref().display(),
+        found.len(),
+        expected.len()
+    );
+}
+
 pub(super) fn bytes_of(len: u64) -> Vec<u8> {
     (0..len)
         .map(|at| (at / 251).wrapping_mul(31).wrapping_add(at) as u8)
@@ -189,10 +225,7 @@ fn a_file_copied_in_one_go_leaves_nothing_behind() {
     let (outcome, _) = copying.copy(&[&source], Copying::policy());
 
     outcome.unwrap();
-    assert_eq!(
-        fs::read(copying.there("whole.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("whole.bin"), &bytes_of(4 * MIB));
     assert_eq!(copying.left(), Vec::<String>::new());
 }
 
@@ -212,10 +245,7 @@ fn a_file_that_fails_is_kept_with_its_record() {
     let left = copying.left();
     assert_eq!(left.len(), 2, "{left:?}");
     let partial = copying.out().join(&left[0]);
-    assert_eq!(
-        fs::read(partial).unwrap(),
-        &bytes_of(4 * MIB)[..(5 * MIB / 2) as usize]
-    );
+    assert_same(partial, &bytes_of(4 * MIB)[..(5 * MIB / 2) as usize]);
 }
 
 /// A write that fails leaves the bytes after the last checkpoint in doubt.
@@ -378,10 +408,7 @@ fn the_next_round_takes_the_kept_file_over() {
     let (outcome, updates) = copying.copy(&[&source], policy);
 
     outcome.unwrap();
-    assert_eq!(
-        fs::read(copying.there("kept-round.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-round.bin"), &bytes_of(4 * MIB));
     // Every byte was written once.
     assert_eq!(written(&updates), 4 * MIB);
     assert_eq!(copying.left(), Vec::<String>::new());
@@ -395,10 +422,7 @@ fn a_later_pass_continues_where_the_file_stopped() {
     let (outcome, updates) = copying.retry(&[&source], Copying::policy());
 
     outcome.unwrap();
-    assert_eq!(
-        fs::read(copying.there("kept-later.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-later.bin"), &bytes_of(4 * MIB));
     assert_eq!(written(&updates), 3 * MIB / 2);
     assert_eq!(copying.left(), Vec::<String>::new());
     // What was there counts as done at once: the readout never shows the
@@ -425,10 +449,7 @@ fn the_same_copy_started_again_continues_it() {
     let (outcome, updates) = copying.copy(&[&source], Copying::policy());
 
     outcome.unwrap();
-    assert_eq!(
-        fs::read(copying.there("kept-again.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-again.bin"), &bytes_of(4 * MIB));
     assert_eq!(written(&updates), 3 * MIB / 2);
     assert_eq!(copying.left(), Vec::<String>::new());
 }
@@ -455,10 +476,7 @@ fn a_complete_kept_file_is_renamed_without_reading_the_source() {
     outcome.unwrap();
     assert_eq!(reads.counts().get(Op::Read), 0);
     assert_eq!(written(&updates), 0);
-    assert_eq!(
-        fs::read(copying.there("kept-named.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-named.bin"), &bytes_of(4 * MIB));
     assert_eq!(copying.left(), Vec::<String>::new());
 }
 
@@ -474,10 +492,7 @@ fn a_refused_rename_is_tried_again_in_the_next_round_without_copying() {
 
     outcome.unwrap();
     assert_eq!(written(&updates), 4 * MIB);
-    assert_eq!(
-        fs::read(copying.there("kept-rounds.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-rounds.bin"), &bytes_of(4 * MIB));
     assert_eq!(copying.left(), Vec::<String>::new());
 }
 
@@ -504,7 +519,7 @@ fn a_complete_kept_file_that_is_read_only_is_renamed() {
     outcome.unwrap();
     assert_eq!(written(&updates), 0);
     let copy = copying.there("kept-readonly.bin");
-    assert_eq!(fs::read(&copy).unwrap(), bytes_of(4 * MIB));
+    assert_same(&copy, &bytes_of(4 * MIB));
     assert!(fs::metadata(&copy).unwrap().permissions().readonly());
     assert_eq!(copying.left(), Vec::<String>::new());
     // So that the test's folder can be removed.
@@ -526,7 +541,7 @@ fn a_source_that_changed_starts_the_file_again() {
     let (outcome, updates) = copying.retry(&[&source], Copying::policy());
 
     outcome.unwrap();
-    assert_eq!(fs::read(copying.there("kept-other.bin")).unwrap(), other);
+    assert_same(copying.there("kept-other.bin"), &other);
     assert_eq!(written(&updates), 3 * MIB);
     assert_eq!(copying.left(), Vec::<String>::new());
 }
@@ -548,10 +563,7 @@ fn a_try_after_a_failed_write_goes_on_from_the_checkpoint() {
     let (outcome, updates) = copying.copy(&[&source], Copying::policy());
 
     outcome.unwrap();
-    assert_eq!(
-        fs::read(copying.there("kept-rewrite.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-rewrite.bin"), &bytes_of(4 * MIB));
     // 2.5 MiB until the write failed, and the file again from its
     // checkpoint at 2 MiB.
     assert_eq!(written(&updates), 5 * MIB / 2 + 2 * MIB);
@@ -585,10 +597,7 @@ fn a_drive_that_came_back_goes_on_from_the_checkpoint() {
     test_faults::forget_drive(&stick);
 
     outcome.unwrap();
-    assert_eq!(
-        fs::read(copying.there("kept-drive.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-drive.bin"), &bytes_of(4 * MIB));
     assert_eq!(written(&updates), 4 * MIB);
     assert_eq!(copying.left(), Vec::<String>::new());
 }
@@ -610,10 +619,7 @@ fn a_kept_file_that_changed_identity_is_compared_with_the_source() {
     let (outcome, updates) = copying.retry(&[&source], Copying::policy());
 
     outcome.unwrap();
-    assert_eq!(
-        fs::read(copying.there("kept-copy.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-copy.bin"), &bytes_of(4 * MIB));
     assert_eq!(written(&updates), 3 * MIB / 2);
     // The source was read for more than the rest of the file: its kept
     // part was compared.
@@ -631,16 +637,208 @@ fn a_kept_file_with_other_bytes_under_its_name_is_written_again() {
     let copying = Copying::new("stranger");
     let source = copying.stop_at("kept-stranger.bin", 4 * MIB, 5 * MIB / 2);
     let partial = copying.out().join(&copying.left()[0]);
+    // Written beside it first: a file made right after another was removed
+    // can be given the number the removed one had.
+    let stranger = copying.out().join("a stranger");
+    fs::write(&stranger, vec![0u8; (5 * MIB / 2) as usize]).unwrap();
     fs::remove_file(&partial).unwrap();
-    fs::write(&partial, vec![0u8; (5 * MIB / 2) as usize]).unwrap();
+    fs::rename(&stranger, &partial).unwrap();
 
     let (outcome, updates) = copying.retry(&[&source], Copying::policy());
 
     outcome.unwrap();
-    assert_eq!(
-        fs::read(copying.there("kept-stranger.bin")).unwrap(),
-        bytes_of(4 * MIB)
-    );
+    assert_same(copying.there("kept-stranger.bin"), &bytes_of(4 * MIB));
     assert_eq!(written(&updates), 4 * MIB);
     assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// With "Verify copies with a checksum" on, every checkpoint carries the
+/// fingerprint of the bytes since the one before.
+#[test]
+fn checksum_mode_notes_a_fingerprint_for_every_block() {
+    let copying = Copying::new("hashes");
+    copying.stop_at_with("kept-hashes.bin", 4 * MIB, 5 * MIB / 2, Copying::verified());
+
+    let record = fs::read_to_string(copying.kept_pair().1).unwrap();
+    let checkpoints: Vec<&str> = record
+        .lines()
+        .filter(|line| line.contains("\"at\""))
+        .collect();
+
+    // At 1 and 2 MiB, and at 2.5 MiB where the file was given up.
+    assert_eq!(checkpoints.len(), 3, "{record}");
+    assert!(
+        checkpoints.iter().all(|line| line.contains("\"hash\"")),
+        "{record}"
+    );
+    // Without the switch a line has none.
+    let plain = Copying::new("plain");
+    plain.stop_at("kept-plain.bin", 4 * MIB, 5 * MIB / 2);
+    assert!(!fs::read_to_string(plain.kept_pair().1)
+        .unwrap()
+        .contains("\"hash\""));
+}
+
+/// The kept part is read back from the destination and compared with its
+/// fingerprints. From a cloud drive every byte of the source is a download:
+/// none of it is read a second time, to compare it or to hash it.
+#[test]
+fn a_kept_file_is_verified_without_reading_the_source() {
+    let copying = Copying::new("verified");
+    let source = copying.stop_at_with(
+        "kept-verified.bin",
+        4 * MIB,
+        5 * MIB / 2,
+        Copying::verified(),
+    );
+    let reads = Counter::under(&copying.root.join("src"));
+    let read_back = Counter::under(&copying.out());
+
+    let (outcome, updates) = copying.retry(&[&source], Copying::verified());
+
+    outcome.unwrap();
+    assert_same(copying.there("kept-verified.bin"), &bytes_of(4 * MIB));
+    assert_eq!(written(&updates), 3 * MIB / 2);
+    // The source: the rest of the file, once.
+    assert_eq!(reads.counts().get(Op::Read), (3 * MIB / 2) / BUFFER);
+    // The destination: the kept part when it is taken over (three reads of
+    // up to a megabyte), the rest at the end (two), and a byte of the record
+    // before each line that is added to it. Read twice, the file would be
+    // eight reads and more.
+    let reads_back = read_back.counts().get(Op::Read);
+    assert!((5..=7).contains(&reads_back), "{reads_back} reads");
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// A block that does not hold what was read from the source, and every
+/// block after it, is written again. The blocks before it stay.
+#[test]
+fn a_damaged_block_is_written_again_from_its_start() {
+    let copying = Copying::new("damaged");
+    let source = copying.stop_at_with(
+        "kept-damaged.bin",
+        4 * MIB,
+        5 * MIB / 2,
+        Copying::verified(),
+    );
+    let (partial, _) = copying.kept_pair();
+    let mut bytes = fs::read(&partial).unwrap();
+    bytes[(3 * MIB / 2) as usize] ^= 0xff;
+    // Written in place: it is still the recorded file.
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = fs::OpenOptions::new().write(true).open(&partial).unwrap();
+    file.seek(SeekFrom::Start(3 * MIB / 2)).unwrap();
+    file.write_all(&bytes[(3 * MIB / 2) as usize..][..1])
+        .unwrap();
+    drop(file);
+
+    let (outcome, updates) = copying.retry(&[&source], Copying::verified());
+
+    outcome.unwrap();
+    assert_same(copying.there("kept-damaged.bin"), &bytes_of(4 * MIB));
+    // The first megabyte stays; the other three are written.
+    assert_eq!(written(&updates), 3 * MIB);
+}
+
+/// A copy that fails its check at the end used to be written again from its
+/// first byte. Its blocks say where it went wrong.
+#[test]
+fn a_copy_that_fails_its_check_keeps_its_good_blocks() {
+    let copying = Copying::new("check");
+    let source = copying.source("kept-check.bin", 4 * MIB);
+    test_faults::corrupt_at("kept-check.bin", 5 * MIB / 2);
+    // In one round: the next try of the file puts it right, not a later
+    // round that takes the file over.
+    let policy = Policy {
+        high_level_retries: 1,
+        ..Copying::verified()
+    };
+
+    let (outcome, updates) = copying.copy(&[&source], policy);
+
+    outcome.unwrap();
+    assert_same(copying.there("kept-check.bin"), &bytes_of(4 * MIB));
+    // The whole file, and then its third and fourth megabyte again.
+    assert_eq!(written(&updates), 4 * MIB + 2 * MIB);
+}
+
+/// A file that was kept with the switch off has no fingerprints. Continued
+/// with the switch on, its kept part is compared with the source.
+#[test]
+fn a_record_without_fingerprints_is_compared_with_the_source() {
+    let copying = Copying::new("unhashed");
+    let source = copying.stop_at("kept-unhashed.bin", 4 * MIB, 5 * MIB / 2);
+    let reads = Counter::under(&copying.root.join("src"));
+
+    let (outcome, updates) = copying.retry(&[&source], Copying::verified());
+
+    outcome.unwrap();
+    assert_same(copying.there("kept-unhashed.bin"), &bytes_of(4 * MIB));
+    assert_eq!(written(&updates), 3 * MIB / 2);
+    // More than the rest of the file: the kept part was read to compare it.
+    // Less than the rest and the whole file: it was not read a third time
+    // to hash it.
+    let rest = (3 * MIB / 2) / BUFFER;
+    let reads = reads.counts().get(Op::Read);
+    assert!(
+        reads > rest && reads < rest + 4 * MIB / BUFFER,
+        "{reads} reads"
+    );
+}
+
+/// A move deletes its source, and with the switch on it knows the source by
+/// its hash: a source that changed after it was read is kept. A copy that
+/// is continued needs no such hash, and a move that is continued still does.
+#[test]
+fn a_continued_move_still_knows_its_source_by_its_hash() {
+    let copying = Copying::new("moved");
+    // On another volume, so that the move copies and then deletes.
+    super::crash::declare_other_volume(&copying.out());
+    let source = copying.source("kept-moved.bin", 4 * MIB);
+    test_faults::at_offset("kept-moved.bin", 5 * MIB / 2, 1, At::fail_for_good());
+    let selection = || Request::Selection {
+        sources: vec![source.to_string_lossy().into_owned()],
+        conflict_action: "error".into(),
+    };
+    let (outcome, _) = copying.pass("move", selection(), Copying::verified());
+    assert_eq!(failed_sources(&outcome).len(), 1);
+    assert!(source.exists());
+    assert_eq!(copying.kept("kept-moved.bin"), Some(5 * MIB / 2));
+    // Another program changes a byte of the source once it has been read,
+    // and leaves its length and its time as they were.
+    let changed = source.clone();
+    test_faults::before_naming_under(&copying.out(), move |_| {
+        use std::io::{Seek, SeekFrom, Write};
+        let modified = fs::metadata(&changed).unwrap().modified().unwrap();
+        let mut file = fs::OpenOptions::new().write(true).open(&changed).unwrap();
+        file.seek(SeekFrom::Start(100)).unwrap();
+        file.write_all(b"!").unwrap();
+        file.set_modified(modified).unwrap();
+    });
+
+    let (outcome, updates) = copying.pass("move", selection(), Copying::verified());
+
+    assert_eq!(failed_sources(&outcome).len(), 1, "the source was deleted");
+    assert!(source.exists());
+    assert_same(copying.there("kept-moved.bin"), &bytes_of(4 * MIB));
+    assert_eq!(written(&updates), 3 * MIB / 2);
+}
+
+/// A try that goes on after the source failed takes the checkpoint's word
+/// for what the try before wrote. With copies verified, the check at the
+/// end still reads all of it back.
+#[test]
+fn a_try_that_goes_on_still_verifies_what_the_try_before_wrote() {
+    let copying = Copying::new("earlier");
+    let source = copying.source("kept-earlier.bin", 4 * MIB);
+    test_faults::at_offset("kept-earlier.bin", 5 * MIB / 2, 1, At::fail_for_now());
+    // The first megabyte, written by the first try, goes bad on the drive.
+    test_faults::corrupt_at("kept-earlier.bin", MIB / 2);
+
+    let (outcome, updates) = copying.copy(&[&source], Copying::verified());
+
+    outcome.unwrap();
+    assert_same(copying.there("kept-earlier.bin"), &bytes_of(4 * MIB));
+    // 2.5 MiB, the rest, and the whole file again from its first block.
+    assert_eq!(written(&updates), 5 * MIB / 2 + 3 * MIB / 2 + 4 * MIB);
 }

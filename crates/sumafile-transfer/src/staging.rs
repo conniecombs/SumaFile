@@ -485,6 +485,144 @@ pub fn hash_file_from_disk(path: &Path) -> Result<([u8; 32], ReadBack), String> 
     Ok((hash_file_contents(&mut file)?, ReadBack::ThroughCache))
 }
 
+/// What [`verify_blocks`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlocksRead {
+    /// The end of the last block that holds what its fingerprint says, from
+    /// the first block on that was looked at.
+    pub good: u64,
+    /// Whether the block after `good` holds other bytes, or is not all
+    /// there. False when the blocks ended, or the next one has no
+    /// fingerprint to be compared with.
+    pub differs: bool,
+    pub read_back: ReadBack,
+}
+
+/// Reads the blocks of a file that can be continued back from the drive,
+/// from byte `from` on, and compares each with the fingerprint that was
+/// taken of it when it was read from the source ([`crate::resume`]).
+///
+/// The file is read past the Windows cache where the drive gives such a
+/// handle, as [`hash_file_from_disk`] reads it, and through the cache
+/// otherwise. `from` is where a block begins; when it is not, the block it
+/// lies in is read from its start.
+pub fn verify_blocks(
+    path: &Path,
+    blocks: &[crate::resume::Block],
+    from: u64,
+) -> Result<BlocksRead, String> {
+    let start = blocks
+        .iter()
+        .map(|block| block.end)
+        .filter(|end| *end <= from)
+        .max()
+        .unwrap_or(0);
+    let blocks: Vec<&crate::resume::Block> =
+        blocks.iter().filter(|block| block.end > start).collect();
+    if blocks.is_empty() {
+        return Ok(BlocksRead {
+            good: start,
+            differs: false,
+            read_back: ReadBack::FromDisk,
+        });
+    }
+    if let Some(Ok(mut file)) = crate::direct_io::open_for_reading(path) {
+        let sector = crate::direct_io::ALIGNMENT as u64;
+        let aligned = start - start % sector;
+        if file.seek_to(aligned).is_ok() {
+            let mut buffer = crate::direct_io::AlignedBuffer::new(VERIFY_CHUNK);
+            // After the file's last, partial sector the position is on no
+            // sector boundary, and a further read is refused: the file has
+            // ended there.
+            let mut ended = false;
+            let read = |into: &mut [u8]| {
+                if ended {
+                    return Ok(0);
+                }
+                crate::ops::record(crate::ops::Op::Read, path);
+                let got = file.read(into)?;
+                ended = got < into.len();
+                Ok(got)
+            };
+            let skip = (start - aligned) as usize;
+            // Refused part-way or at once: the cached read decides.
+            if let Ok((good, differs)) =
+                compare_blocks(read, buffer.as_mut_slice(), skip, start, &blocks)
+            {
+                return Ok(BlocksRead {
+                    good,
+                    differs,
+                    read_back: ReadBack::FromDisk,
+                });
+            }
+        }
+    }
+    crate::ops::record(crate::ops::Op::Open, path);
+    let mut file = fs::File::open(path)
+        .and_then(|mut file| file.seek(SeekFrom::Start(start)).map(|_| file))
+        .map_err(|e| format!("Failed to open the file to verify it: {e}"))?;
+    let mut buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
+    let read = |into: &mut [u8]| {
+        crate::ops::record(crate::ops::Op::Read, path);
+        file.read(into)
+    };
+    let (good, differs) = compare_blocks(read, buffer.as_mut_slice(), 0, start, &blocks)
+        .map_err(|e| format!("Failed to read the file to verify it: {e}"))?;
+    Ok(BlocksRead {
+        good,
+        differs,
+        read_back: ReadBack::ThroughCache,
+    })
+}
+
+/// Reads on from `start` (after dropping `skip` bytes that lie before it)
+/// and compares block after block with its fingerprint. Answers the end of
+/// the last block that matched, and whether the one after it differs.
+fn compare_blocks(
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+    buffer: &mut [u8],
+    mut skip: usize,
+    start: u64,
+    blocks: &[&crate::resume::Block],
+) -> std::io::Result<(u64, bool)> {
+    let (mut good, mut position) = (start, start);
+    let mut hasher = ContentHasher::new();
+    let mut next = 0;
+    while next < blocks.len() {
+        if blocks[next].hash.is_none() {
+            return Ok((good, false));
+        }
+        // A paused task reads no further piece of a file it verifies.
+        crate::task::pause_point();
+        let got = read(buffer)?;
+        if got == 0 {
+            // The file ends before the block does: its bytes are not there.
+            return Ok((good, true));
+        }
+        let dropped = skip.min(got);
+        skip -= dropped;
+        let mut bytes = &buffer[dropped..got];
+        while !bytes.is_empty() && next < blocks.len() {
+            let Some(fingerprint) = blocks[next].hash else {
+                return Ok((good, false));
+            };
+            let left = blocks[next].end.saturating_sub(position);
+            let take = usize::try_from(left).unwrap_or(usize::MAX).min(bytes.len());
+            hasher.update(&bytes[..take]);
+            position += take as u64;
+            bytes = &bytes[take..];
+            if position >= blocks[next].end {
+                if std::mem::take(&mut hasher).finish() != fingerprint {
+                    return Ok((good, true));
+                }
+                good = position;
+                next += 1;
+            }
+        }
+    }
+    Ok((good, false))
+}
+
 fn modified_timestamp(meta: &fs::Metadata) -> Option<i128> {
     meta.modified()
         .ok()
@@ -1812,7 +1950,7 @@ mod tests {
         capture_source_version_for_path, capture_source_version_for_path_hashed,
         delete_verified_source, delete_verified_source_tree, existing_file_matches_source,
         promote_staged_path, remove_file_or_link, resumable_staging_path_for, staging_path_for,
-        unique_backup_path, TreeCopyManifest,
+        unique_backup_path, verify_blocks, ContentHasher, ReadBack, TreeCopyManifest,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -2541,5 +2679,100 @@ mod tests {
         )
         .unwrap());
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn fingerprint(bytes: &[u8]) -> Option<[u8; 32]> {
+        let mut hasher = ContentHasher::new();
+        hasher.update(bytes);
+        Some(hasher.finish())
+    }
+
+    /// A file of three blocks that end at 1000, 3000 and 3500, with their
+    /// fingerprints.
+    fn file_of_blocks(root: &Path) -> (PathBuf, Vec<u8>, Vec<crate::resume::Block>) {
+        let bytes: Vec<u8> = (0..3500u32).map(|at| (at % 251) as u8).collect();
+        let path = root.join("blocks.bin");
+        fs::write(&path, &bytes).unwrap();
+        let blocks = [(0, 1000), (1000, 3000), (3000, 3500)]
+            .into_iter()
+            .map(|(start, end)| crate::resume::Block {
+                end: end as u64,
+                hash: fingerprint(&bytes[start..end]),
+            })
+            .collect();
+        (path, bytes, blocks)
+    }
+
+    #[test]
+    fn blocks_are_verified_by_their_fingerprints() {
+        let root = crate::test_folder().join(crate::ids::generate_transfer_operation_id());
+        fs::create_dir(&root).unwrap();
+        let (path, mut bytes, mut blocks) = file_of_blocks(&root);
+
+        let whole = verify_blocks(&path, &blocks, 0).unwrap();
+        assert_eq!((whole.good, whole.differs), (3500, false));
+        // From a block's start on, and from the middle of a block: that
+        // block is read from its start.
+        assert_eq!(verify_blocks(&path, &blocks, 1000).unwrap().good, 3500);
+        assert_eq!(verify_blocks(&path, &blocks, 1700).unwrap().good, 3500);
+        // Nothing is left to look at.
+        let none = verify_blocks(&path, &blocks, 3500).unwrap();
+        assert_eq!((none.good, none.differs), (3500, false));
+
+        // A byte of the second block is another one.
+        bytes[2000] ^= 0xff;
+        fs::write(&path, &bytes).unwrap();
+        let damaged = verify_blocks(&path, &blocks, 0).unwrap();
+        assert_eq!((damaged.good, damaged.differs), (1000, true));
+        let from_it = verify_blocks(&path, &blocks, 1000).unwrap();
+        assert_eq!((from_it.good, from_it.differs), (1000, true));
+        bytes[2000] ^= 0xff;
+
+        // A file that ends before its last block does.
+        fs::write(&path, &bytes[..3200]).unwrap();
+        let short = verify_blocks(&path, &blocks, 0).unwrap();
+        assert_eq!((short.good, short.differs), (3000, true));
+        fs::write(&path, &bytes).unwrap();
+
+        // A block without a fingerprint cannot be compared: the answer
+        // ends before it, and says nothing differs.
+        blocks[1].hash = None;
+        let unknown = verify_blocks(&path, &blocks, 0).unwrap();
+        assert_eq!((unknown.good, unknown.differs), (1000, false));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Past the Windows cache a file is read from a sector boundary in whole
+    /// sectors. A block rarely begins on one.
+    #[test]
+    fn blocks_are_read_past_the_cache_where_the_drive_gives_such_a_handle() {
+        let root = crate::test_folder().join(crate::ids::generate_transfer_operation_id());
+        fs::create_dir(&root).unwrap();
+        crate::direct_io::seam::allow_under(&root);
+        let bytes: Vec<u8> = (0..20_000u32).map(|at| (at % 241) as u8).collect();
+        let path = root.join("blocks.bin");
+        fs::write(&path, &bytes).unwrap();
+        let blocks: Vec<crate::resume::Block> = [(0, 5000), (5000, 13_000), (13_000, 20_000)]
+            .into_iter()
+            .map(|(start, end)| crate::resume::Block {
+                end: end as u64,
+                hash: fingerprint(&bytes[start..end]),
+            })
+            .collect();
+
+        for from in [0, 5000, 13_000] {
+            let read = verify_blocks(&path, &blocks, from).unwrap();
+            assert_eq!(
+                (read.good, read.differs, read.read_back),
+                (20_000, false, ReadBack::FromDisk),
+                "from {from}"
+            );
+        }
+        let mut damaged = bytes.clone();
+        damaged[13_500] ^= 1;
+        fs::write(&path, &damaged).unwrap();
+        let read = verify_blocks(&path, &blocks, 5000).unwrap();
+        assert_eq!((read.good, read.differs), (13_000, true));
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -4,6 +4,7 @@
 
 use crate::transfer_journal::StagingLease;
 use crate::transfer_reliability::Failure;
+use crate::transfer_staging::ContentHasher;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -32,6 +33,13 @@ pub(crate) struct Checkpointer<'a> {
     /// and this many bytes.
     bytes: u64,
     off: bool,
+    /// With "Verify copies with a checksum": the fingerprint of the bytes
+    /// written since the last checkpoint, as they were read from the source.
+    hasher: Option<ContentHasher>,
+    /// Whether `hasher` has seen every byte since the last checkpoint. A try
+    /// that goes on after the checkpoint has not, and the block it ends
+    /// gets no fingerprint.
+    whole_block: bool,
 }
 
 impl<'a> Checkpointer<'a> {
@@ -41,9 +49,12 @@ impl<'a> Checkpointer<'a> {
         dst: &'a Path,
         whole: u64,
         every: (Duration, u64),
+        fingerprints: bool,
     ) -> Self {
         let at = lease.kept().map_or(0, |kept| kept.at);
         Self {
+            hasher: fingerprints.then(ContentHasher::new),
+            whole_block: true,
             lease,
             dst,
             file: None,
@@ -70,6 +81,19 @@ impl<'a> Checkpointer<'a> {
             self.at = self.lease.kept().map_or(0, |kept| kept.at.min(from));
         }
         self.written = from;
+        if let Some(hasher) = &mut self.hasher {
+            *hasher = ContentHasher::new();
+        }
+        self.whole_block = from == self.at;
+    }
+
+    /// The blocks the record's checkpoints name, each with its fingerprint
+    /// when it has one.
+    pub(crate) fn blocks(&self) -> Vec<sumafile_transfer::resume::Block> {
+        self.lease
+            .kept()
+            .map(|kept| kept.blocks.clone())
+            .unwrap_or_default()
     }
 
     /// The bytes the file is continued from were compared and are the
@@ -84,10 +108,13 @@ impl<'a> Checkpointer<'a> {
         }
     }
 
-    /// The file holds `upto` bytes now. Takes a checkpoint when one is due.
-    /// `Err` is a flush of the file that failed.
-    pub(crate) fn wrote(&mut self, upto: u64) -> Result<(), Failure> {
+    /// `bytes` were written, and the file holds `upto` bytes now. Takes a
+    /// checkpoint when one is due. `Err` is a flush of the file that failed.
+    pub(crate) fn wrote(&mut self, bytes: &[u8], upto: u64) -> Result<(), Failure> {
         self.written = upto;
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(bytes);
+        }
         // The end of the file has its own flush, and its checkpoint with it.
         if self.off
             || upto >= self.whole
@@ -130,10 +157,17 @@ impl<'a> Checkpointer<'a> {
     }
 
     fn note(&mut self, upto: u64) {
-        match self.lease.checkpoint(upto, None, &[]) {
+        let fingerprint = self
+            .hasher
+            .as_mut()
+            .map(std::mem::take)
+            .filter(|_| self.whole_block)
+            .map(ContentHasher::finish);
+        match self.lease.checkpoint(upto, fingerprint, &[]) {
             Ok(()) => {
                 self.at = upto;
                 self.taken = Instant::now();
+                self.whole_block = true;
             }
             Err(error) => self.give_no_more(&error),
         }

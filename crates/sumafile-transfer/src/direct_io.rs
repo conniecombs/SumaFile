@@ -97,6 +97,21 @@ impl DirectFile {
         self.file.metadata()
     }
 
+    /// Goes to `position`, which is on a sector boundary: the next read or
+    /// write is from there.
+    pub fn seek_to(&mut self, position: u64) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        if !position.is_multiple_of(ALIGNMENT as u64) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a file opened past the cache is read from a sector boundary",
+            ));
+        }
+        self.file.seek(SeekFrom::Start(position))?;
+        self.position = position;
+        Ok(())
+    }
+
     fn whole_sectors(&self, buffer: &[u8]) -> io::Result<()> {
         let sector = ALIGNMENT as u64;
         if !self.position.is_multiple_of(sector)
