@@ -1589,20 +1589,26 @@ once at the current one.
 
 **What every case may cost.** The test
 `every_benchmark_case_stays_within_its_budget` runs each case of the benchmark
-below at a small size (600 small files, 6 medium ones, a large file of 160
-MiB), four files at a time and each in one stream, and holds it to a budget:
+below at a small size (200 small files in one folder, 300 in 300 folders,
+200 one to a folder, 6 medium ones, a large file of 160 MiB), four files at
+a time and each in one stream, and holds it to a budget:
 
 * the reads, writes, flushes, renames, deletes, folders created and listings,
   exactly;
 * the other calls (looking a file up, asking a handle, opening, setting times
   and attributes, locking a record) together, exactly. Windows makes one
   more of them for each file (it looks for alternate data streams), so on
-  Windows up to one more per file is allowed;
+  Windows up to one more per file is allowed, except where the numbers were
+  measured on Windows: a move that merges into folders that are there
+  removes each emptied source folder through a handle there, two opens, two
+  queries and a delete per folder;
 * the most memory the task's buffers held at once: for each of the four files,
   one buffer of its own size for a file under the 4 MiB buffer and three for
   a larger one, and 128 KiB besides.
 
-The test is part of every CI run. A change that makes a transfer do more (a
+The folder with the most files holds 200: a folder's record starts afresh
+after 256 KiB of lines, and with a long temporary folder Windows' paths make
+600 lines longer than that. The test is part of every CI run. A change that makes a transfer do more (a
 flush or a lookup more for every file, the source read twice, a listing more
 for every folder, a larger buffer) fails it, and has to change the budget on
 purpose. Unlike a timing, the counts are the same on every run and every

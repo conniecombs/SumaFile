@@ -339,7 +339,9 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "small-300-folders",
-            build: |data, scale| tree_in_folders(data, 300, scale.small_files / 300, 4 * KIB),
+            build: |data, scale| {
+                tree_in_folders(data, 300, (scale.small_files / 300).max(1), 4 * KIB)
+            },
             operation: "copy",
             conflict: "error",
             prepare: nothing,
@@ -409,7 +411,9 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "skip-all-300-folders",
-            build: |data, scale| tree_in_folders(data, 300, scale.small_files / 300, 4 * KIB),
+            build: |data, scale| {
+                tree_in_folders(data, 300, (scale.small_files / 300).max(1), 4 * KIB)
+            },
             operation: "copy",
             conflict: "skip",
             prepare: holds_a_copy,
@@ -419,7 +423,9 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "merge-move-300-folders",
-            build: |data, scale| tree_in_folders(data, 300, scale.small_files / 300, 4 * KIB),
+            build: |data, scale| {
+                tree_in_folders(data, 300, (scale.small_files / 300).max(1), 4 * KIB)
+            },
             operation: "move",
             conflict: "error",
             prepare: holds_the_folders,
@@ -626,6 +632,9 @@ struct Budget {
     /// data streams, and gives a file its name through the handle it was
     /// written through), and may make up to that many more.
     metadata: u64,
+    /// What Windows does instead, where that was measured on Windows (CI run
+    /// 47202436574): the structural calls and the others, exactly.
+    windows: Option<([u64; 7], u64)>,
     /// The most the buffers may hold at once: four files, each charged its
     /// buffers (one of its own size for a file smaller than the 4 MiB
     /// buffer, three for a larger one) and 128 KiB besides.
@@ -634,7 +643,11 @@ struct Budget {
 
 /// The size the cases are run at for [`BUDGETS`]: a few seconds in all.
 const BUDGET_SCALE: Scale = Scale {
-    small_files: 600,
+    // Few enough that the lines of one folder's record stay under the size
+    // at which a fresh record takes over (256 KiB), however long the
+    // machine's temporary folder makes the paths in them: a second record
+    // would cost calls of its own, by the length of a path.
+    small_files: 200,
     medium_files: 6,
     large_mib: 160,
 };
@@ -662,26 +675,30 @@ const BUDGETS: [Budget; 9] = [
     // rename. The folder: its record deleted, created, listed.
     Budget {
         case: "small-one-folder",
-        structural: [600, 1200, 600, 600, 1, 1, 2],
-        metadata: 4807,
+        structural: [200, 400, 200, 200, 1, 1, 2],
+        metadata: 1607,
+        windows: None,
         memory: SMALL,
     },
     Budget {
         case: "small-300-folders",
-        structural: [600, 1200, 600, 600, 300, 301, 302],
-        metadata: 6905,
+        structural: [300, 600, 300, 300, 300, 301, 302],
+        metadata: 4505,
+        windows: None,
         memory: SMALL,
     },
     Budget {
         case: "one-file-folders",
-        structural: [600, 1200, 600, 600, 600, 601, 602],
-        metadata: 9005,
+        structural: [200, 400, 200, 200, 200, 201, 202],
+        metadata: 3005,
+        windows: None,
         memory: SMALL,
     },
     Budget {
         case: "medium-files",
         structural: [6, 12, 6, 6, 1, 1, 2],
         metadata: 55,
+        windows: None,
         memory: MEDIUM,
     },
     // 160 MiB in forty reads of 4 MiB.
@@ -689,12 +706,14 @@ const BUDGETS: [Budget; 9] = [
         case: "one-large-file",
         structural: [40, 41, 1, 1, 1, 0, 1],
         metadata: 12,
+        windows: None,
         memory: LARGE,
     },
     Budget {
         case: "one-large-file-no-cache",
         structural: [40, 41, 1, 1, 1, 0, 1],
         metadata: 12,
+        windows: None,
         memory: LARGE,
     },
     // Checkpoints at 64 and 128 MiB and at the end: a flush of the file and
@@ -704,20 +723,25 @@ const BUDGETS: [Budget; 9] = [
         case: "one-large-file-checkpoints",
         structural: [43, 44, 7, 1, 1, 0, 3],
         metadata: 12,
+        windows: None,
         memory: LARGE,
     },
     // Nothing is read or written: each folder is listed and each file looked at.
     Budget {
         case: "skip-all-300-folders",
         structural: [0, 0, 0, 0, 0, 0, 603],
-        metadata: 901,
+        metadata: 601,
+        windows: None,
         memory: SMALL,
     },
-    // Each file is renamed into its folder.
+    // Each file is renamed into its folder. On Windows each source folder,
+    // emptied, is removed through a handle: two opens, two queries and a
+    // delete for each of the 301 folders.
     Budget {
         case: "merge-move-300-folders",
-        structural: [0, 0, 0, 600, 0, 0, 603],
+        structural: [0, 0, 0, 300, 0, 0, 603],
         metadata: 904,
+        windows: Some(([0, 0, 0, 300, 301, 0, 603], 2108)),
         memory: SMALL,
     },
 ];
@@ -767,15 +791,17 @@ fn every_benchmark_case_stays_within_its_budget() {
         // Past the cache, Windows reads and writes through a routine of its
         // own; elsewhere the case is the ordinary copy.
         let own_routine = cfg!(windows) && case.past_the_cache;
-        let structural_fits = if own_routine {
-            structural[3..] == budget.structural[3..]
-        } else {
-            structural == budget.structural
-        };
-        let metadata_fits = if cfg!(windows) {
-            own_routine || metadata <= budget.metadata + files
-        } else {
-            metadata == budget.metadata
+        let (structural_fits, metadata_fits) = match budget.windows.filter(|_| cfg!(windows)) {
+            Some((windows_structural, windows_metadata)) => (
+                structural == windows_structural,
+                metadata == windows_metadata,
+            ),
+            None if own_routine => (structural[3..] == budget.structural[3..], true),
+            None if cfg!(windows) => (
+                structural == budget.structural,
+                metadata <= budget.metadata + files,
+            ),
+            None => (structural == budget.structural, metadata == budget.metadata),
         };
         if !structural_fits || !metadata_fits || cost.memory > budget.memory {
             over.push(format!(
