@@ -27,6 +27,16 @@ const RECORD_LIMIT: u64 = 4 * 1024 * 1024;
 const OWN_RECORD: u32 = 1;
 /// A line of a folder record.
 const FOLDER_RECORD: u32 = 2;
+/// The own record of a file that can be continued; see [`crate::resume`].
+/// Builds that do not know the version leave such a record, and the file it
+/// names, alone.
+const RESUME_RECORD: u32 = 3;
+
+mod kept;
+#[cfg(test)]
+mod kept_tests;
+
+pub use kept::{discard_kept, kept_files, KeptFile, TakenOver};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
@@ -52,6 +62,10 @@ struct Record {
     /// bin: recovery says so.
     #[serde(default, skip_serializing_if = "is_false")]
     recycled: bool,
+    /// Set for a file that can be continued (version 3): what its source
+    /// was, and which pass made the partial file's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<crate::resume::Header>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -134,6 +148,9 @@ pub struct StagingLease {
     /// The list of the folders the lease's transfer writes into, which is
     /// told when the lease ends with something left behind.
     list: Option<Arc<crate::open_list::OpenList>>,
+    /// For a file that can be continued: what its record's checkpoints say
+    /// is on the drive.
+    kept: Option<crate::resume::Kept>,
 }
 
 /// Where a lease's record is kept.
@@ -186,14 +203,12 @@ fn reclaim_abandoned(path: &Path, staged: &Path, original: String) -> Result<Fil
         // file until recovery found it a day old.
         return emptied(file, path);
     };
-    let last = bytes[..end]
-        .rsplit(|byte| *byte == b'\n')
-        .next()
-        .unwrap_or_default();
-    let Ok(record) = serde_json::from_slice::<Record>(last) else {
+    // The record's state is its last line that is one: the record of a
+    // file that can be continued has checkpoint lines after it.
+    let Some((record, _)) = kept::state_of(&bytes[..end]) else {
         return Err(original);
     };
-    if record.version != OWN_RECORD || !same_path(&record.staged, staged) {
+    if !matches!(record.version, OWN_RECORD | RESUME_RECORD) || !same_path(&record.staged, staged) {
         return Err(original);
     }
     recover(&record, &mut Report::default())?;
@@ -236,7 +251,7 @@ impl StagingLease {
         staged: &Path,
         overwrite: bool,
     ) -> Result<Self, String> {
-        Self::begin_recorded(source, destination, staged, overwrite, None)
+        Self::begin_recorded(source, destination, staged, overwrite, None, None)
     }
 
     /// [`Self::begin`] for a file that is never written over, of a transfer
@@ -249,7 +264,7 @@ impl StagingLease {
         staged: &Path,
         moved: Option<u64>,
     ) -> Result<Self, String> {
-        Self::begin_recorded(source, destination, staged, false, moved)
+        Self::begin_recorded(source, destination, staged, false, moved, None)
     }
 
     fn begin_recorded(
@@ -258,6 +273,7 @@ impl StagingLease {
         staged: &Path,
         overwrite: bool,
         moved: Option<u64>,
+        resume: Option<crate::resume::Header>,
     ) -> Result<Self, String> {
         let path = record_path(staged).ok_or_else(|| {
             format!(
@@ -287,7 +303,16 @@ impl StagingLease {
                 ));
             }
         };
-        Self::with_record(source, destination, staged, path, file, Some(stage), moved)
+        Self::with_record(
+            source,
+            destination,
+            staged,
+            path,
+            file,
+            Some(stage),
+            moved,
+            resume,
+        )
     }
 
     pub fn record_created(source: &str, destination: &Path, staged: &Path) -> Result<Self, String> {
@@ -298,9 +323,10 @@ impl StagingLease {
             )
         })?;
         let file = open_locked(&path, true)?;
-        Self::with_record(source, destination, staged, path, file, None, None)
+        Self::with_record(source, destination, staged, path, file, None, None, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_record(
         source: &str,
         destination: &Path,
@@ -309,14 +335,20 @@ impl StagingLease {
         file: File,
         staged_file: Option<File>,
         moved: Option<u64>,
+        resume: Option<crate::resume::Header>,
     ) -> Result<Self, String> {
         let staged_id = match &staged_file {
             Some(handle) => identity_from_handle(handle, staged)?,
             None => file_identity(staged)?,
         };
         let mut lease = Self {
+            kept: resume.as_ref().map(|_| crate::resume::Kept::default()),
             record: Record {
-                version: OWN_RECORD,
+                version: if resume.is_some() {
+                    RESUME_RECORD
+                } else {
+                    OWN_RECORD
+                },
                 source: source.into(),
                 destination: destination.into(),
                 staged: staged.into(),
@@ -326,6 +358,7 @@ impl StagingLease {
                 moved,
                 look: None,
                 recycled: false,
+                resume,
             },
             staged_file,
             home: Home::Own { path, file },
@@ -733,6 +766,7 @@ impl FolderRecords {
                 moved,
                 look: None,
                 recycled: false,
+                resume: None,
             };
             let home = self.record_for(directory)?;
             home.append(&record, false)?;
@@ -748,6 +782,7 @@ impl FolderRecords {
                 },
                 settled: false,
                 list: self.list.clone(),
+                kept: None,
             }),
             Err(error) => {
                 drop(stage);
@@ -1132,6 +1167,7 @@ impl SwapRecord {
                 .zip(source_look)
                 .and_then(|(original, placed)| ReplaceLook::of(original, placed.size)),
             recycled: false,
+            resume: None,
         };
         let mut file = match open_locked(&path, true) {
             Ok(file) => file,
@@ -1174,6 +1210,7 @@ impl SwapRecord {
             moved: None,
             look: None,
             recycled: true,
+            resume: None,
         };
         let mut file = match open_locked(&path, true) {
             Ok(file) => file,
@@ -1208,6 +1245,12 @@ impl SwapRecord {
 }
 
 fn persist_own(file: &mut File, path: &Path, record: &Record) -> Result<(), String> {
+    let text = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+    append_line(file, path, &text)
+}
+
+/// Appends one line to a file's own record, and forces it to disk.
+fn append_line(file: &mut File, path: &Path, text: &[u8]) -> Result<(), String> {
     // The line and its terminator go out in one write. Recovery ignores a
     // record without a complete line, so a stop between two writes would
     // leave a record, and the partial file it names, that nothing ever
@@ -1227,7 +1270,7 @@ fn persist_own(file: &mut File, path: &Path, record: &Record) -> Result<(), Stri
         }
         file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
     }
-    serde_json::to_writer(&mut line, record).map_err(|e| e.to_string())?;
+    line.extend_from_slice(text);
     line.push(b'\n');
     if end.saturating_add(line.len() as u64) > RECORD_LIMIT {
         return Err("Transfer ownership record is full; artifacts retained for recovery".into());
@@ -1374,7 +1417,7 @@ fn clean_up(record: &Record, report: &mut Report) -> Result<(), String> {
         }
     }
     if !record.committed && path_exists_no_follow(&record.staged) {
-        if !matches(&record.staged, &record.staged_id) {
+        if !matches(&record.staged, &record.staged_id) && !kept::is_named_by_its_pass(record) {
             return Err(format!(
                 "Recovery staging identity changed; retained {}",
                 record.staged.display()
@@ -1576,6 +1619,17 @@ pub fn recover_directory(directory: &Path) -> Result<(), String> {
 /// it finished, what it removed, originals it put back, and what a record it
 /// had to leave names.
 pub fn recover_directory_into(directory: &Path, report: &mut Report) -> Result<(), String> {
+    recover_directory_as_of(directory, report, SystemTime::now())
+}
+
+/// [`recover_directory_into`] at the time `now`, which decides whether a file
+/// that was kept to be continued has been kept long enough
+/// ([`crate::resume::KEEP_FOR`]).
+pub fn recover_directory_as_of(
+    directory: &Path,
+    report: &mut Report,
+    now: SystemTime,
+) -> Result<(), String> {
     let records = match record_files(directory) {
         Ok(records) => records,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1607,6 +1661,38 @@ pub fn recover_directory_into(directory: &Path, report: &mut Report) -> Result<(
             continue;
         };
         let lines: Vec<&[u8]> = bytes[..end].split(|byte| *byte == b'\n').collect();
+        // The record of a file that can be continued: its state is the last
+        // line that is one, and the lines after it are checkpoints.
+        if let Some((record, checkpoints)) =
+            kept::state_of(&bytes[..end]).filter(|(record, _)| record.version == RESUME_RECORD)
+        {
+            if !record_path(&record.staged).is_some_and(|own| same_path(&own, &path))
+                || !within(&record, directory)
+            {
+                continue;
+            }
+            // Kept until its time is up; the only copy of a moved file is
+            // not a kept file but the file, and `recover` sees to it first.
+            if !is_only_copy(&record) && kept::is_kept(&record, &checkpoints, now) {
+                continue;
+            }
+            if let Err(error) = recover(&record, report) {
+                log::warn!(
+                    "Retained unrecoverable transfer record [{}]: {error}",
+                    path.display()
+                );
+                if path_exists_no_follow(&record.staged) {
+                    report.kept.push(record.staged.clone());
+                }
+                continue;
+            }
+            crate::ops::record(crate::ops::Op::Delete, &path);
+            crate::ops::crash_point(crate::ops::Op::Delete, &path);
+            fs::remove_file(&path).map_err(|e| {
+                format!("Remove recovered transfer record [{}]: {e}", path.display())
+            })?;
+            continue;
+        }
         let last = lines
             .last()
             .and_then(|line| serde_json::from_slice::<Record>(line).ok());
@@ -2628,6 +2714,7 @@ mod tests {
             moved: None,
             look: None,
             recycled: false,
+            resume: None,
         };
         // A name of the 1.1.5 form whose hash is not this version's.
         let old_name = root.join(".report.txt.0123456789abcdef.sumafile-partial.state");
@@ -2662,6 +2749,7 @@ mod tests {
             moved: None,
             look: None,
             recycled: false,
+            resume: None,
         };
         let other_name = root.join(".notes.txt.0123456789abcdef.sumafile-partial.state");
         let mut line = serde_json::to_vec(&record).unwrap();
@@ -3631,6 +3719,7 @@ mod tests {
             moved: None,
             look: None,
             recycled: false,
+            resume: None,
         };
         let mut name = crate::staging::staging_path_for(&folder, "ownership")
             .unwrap()
@@ -3663,6 +3752,7 @@ mod tests {
                 moved: None,
                 look: None,
                 recycled: false,
+                resume: None,
             };
             plant_record(
                 &root.join(".x.0000000000000000.sumafile-partial.state"),
