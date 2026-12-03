@@ -119,6 +119,11 @@ jobs:
     name: Build ${{ matrix.name }}
     needs: [validate, checks]
     runs-on: ${{ matrix.os }}
+    # Contents to upload the release assets; id-token and attestations for the attestation of where they were built.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -226,6 +231,19 @@ jobs:
             $sizeMb = [Math]::Round($asset.Length / 1MB, 2)
             Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "| ``$($asset.Name)`` | $sizeMb MB |"
           }
+
+      # The packages the release is built from, as a release asset beside the installers.
+      - name: Make the software bill of materials
+        uses: ./.github/actions/make-sbom
+        with:
+          output-file: release-assets/SumaFile-sbom.spdx.json
+
+      # A signed statement, kept by GitHub, that these files were built by this workflow from this commit. Anyone can
+      # check a downloaded file against it: gh attestation verify <file> --repo conniecombs/SumaFile
+      - name: Attest where the release assets were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
 
       - name: Upload release assets
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5

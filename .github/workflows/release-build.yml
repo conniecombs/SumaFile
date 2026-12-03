@@ -103,13 +103,20 @@ jobs:
         if: inputs.full_installer_smoke
         run: npm run smoke:winui-upgrade-from-ref -- -PreviousRef b80caed932ab567695bb3ce38d5659217a7cb176
 
+      # As a release makes it, so that the list can be tried without a release.
+      - name: Make the software bill of materials
+        uses: ./.github/actions/make-sbom
+        with:
+          output-file: dist/winui/SumaFile-sbom.spdx.json
+
       - name: Summarize artifacts
         if: always()
         shell: pwsh
         run: |
           $patterns = @(
             'dist\winui\SumaFile_*_x64-winui-*',
-            'dist\winui\latest-winui.json'
+            'dist\winui\latest-winui.json',
+            'dist\winui\SumaFile-sbom.spdx.json'
           )
 
           $files = foreach ($pattern in $patterns) {
@@ -143,5 +150,6 @@ jobs:
             dist/winui/SumaFile_*_x64-winui.msi
             dist/winui/latest-winui.json
             dist/winui/*.sig
-          if-no-files-found: warn
+            dist/winui/SumaFile-sbom.spdx.json
+          if-no-files-found: error
           retention-days: 30

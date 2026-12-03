@@ -163,6 +163,67 @@ test('the shared action resolves WiX with the build script\'s own Resolve-WixBin
   assert.ok(validateWorkflows(workflows, dependabot, file => (file === path ? broken : readScript(file)))
     .some(error => error.includes('shared WiX resolver')));
 });
+test('a release carries a software bill of materials and an attestation of where its files were built', () => {
+  const { workflows, dependabot } = source();
+  const build = workflows['release.yml'].jobs.build;
+  // Job permissions replace the workflow's: contents to upload, and the two an attestation needs.
+  assert.deepEqual(build.permissions, { contents: 'write', 'id-token': 'write', attestations: 'write' });
+  const at = predicate => build.steps.findIndex(predicate);
+  const staged = at(step => step.name === 'Stage WinUI release assets');
+  const sbom = at(step => step.uses === './.github/actions/make-sbom');
+  const attest = at(step => step.uses?.startsWith('actions/attest-build-provenance@'));
+  const upload = at(step => step.uses?.startsWith('softprops/action-gh-release@'));
+  assert.ok(staged < sbom && sbom < attest && attest < upload, 'staged, listed, attested, uploaded');
+  assert.equal(build.steps[sbom].with['output-file'], 'release-assets/SumaFile-sbom.spdx.json');
+  // Every file of the release, the SBOM among them.
+  assert.equal(build.steps[attest].with['subject-path'], 'release-assets/*');
+  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+
+  const unattested = source();
+  unattested.workflows['release.yml'].jobs.build.steps = unattested.workflows['release.yml'].jobs.build.steps
+    .filter(step => !step.uses?.startsWith('actions/attest-build-provenance@'));
+  assert.ok(validateWorkflows(unattested.workflows, unattested.dependabot, readScript)
+    .some(error => error.includes('Release: attest the release assets after the SBOM and before the upload')));
+  const unlisted = source();
+  unlisted.workflows['release.yml'].jobs.build.steps = unlisted.workflows['release.yml'].jobs.build.steps
+    .filter(step => step.uses !== './.github/actions/make-sbom');
+  assert.ok(validateWorkflows(unlisted.workflows, unlisted.dependabot, readScript)
+    .some(error => error.includes('Release: make the SBOM into release-assets')));
+  const unpermitted = source();
+  delete unpermitted.workflows['release.yml'].jobs.build.permissions;
+  assert.ok(validateWorkflows(unpermitted.workflows, unpermitted.dependabot, readScript)
+    .some(error => error.includes('Release: the build needs id-token and attestations write permissions')));
+});
+test('a release build without a release makes the same SBOM, to try it', () => {
+  const { workflows } = source();
+  const job = workflows['release-build.yml'].jobs['windows-release-build'];
+  const sbom = job.steps.find(step => step.uses === './.github/actions/make-sbom');
+  assert.equal(sbom?.with['output-file'], 'dist/winui/SumaFile-sbom.spdx.json');
+  const upload = job.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.match(upload.with.path, /^\s*dist\/winui\/SumaFile-sbom\.spdx\.json$/m);
+  assert.equal(upload.with['if-no-files-found'], 'error', 'a missing file fails the run');
+});
+test('the SBOM lists the packages of the shipped program, and is checked for both kinds', () => {
+  const action = parseWorkflow(readScript('.github/actions/make-sbom/action.yml'));
+  assert.equal(action.runs.using, 'composite');
+  assert.equal(action.inputs['output-file'].required, true);
+  const syft = action.runs.steps.find(step => step.uses?.startsWith('anchore/sbom-action@'));
+  assert.deepEqual(
+    { path: syft.with.path, config: syft.with.config, format: syft.with.format, artifact: syft.with['upload-artifact'], release: syft.with['upload-release-assets'] },
+    { path: '.', config: '.github/syft.yaml', format: 'spdx-json', artifact: false, release: false });
+  // What is not shipped is left out: build tooling, tests, the plugin template, an evaluation tool, build output.
+  const config = parseWorkflow(readScript('.github/syft.yaml'));
+  for (const pattern of ['./node_modules/**', './target/**', './dist/**', './release-assets/**', './package-lock.json',
+    './src-winui/SimpleFile.Tests/**', './templates/**', './tools/**', '**/bin/**', '**/obj/**']) {
+    assert.ok(config.exclude.includes(pattern), pattern);
+  }
+  // A list that misses the Rust crates or the NuGet packages fails the step: a crate and a package that ship.
+  const check = action.runs.steps.find(step => step.name === 'Check that the list has both kinds of package');
+  assert.equal(check.shell, 'pwsh');
+  assert.equal(check.env.SBOM, '${{ inputs.output-file }}');
+  assert.match(check.run, /'serde'/);
+  assert.match(check.run, /'CommunityToolkit\.Mvvm'/);
+});
 test('the dispatched merge-gate handoff stays narrow and gated', () => {
   const { workflows, dependabot } = source();
   workflows['ci.yml'].jobs['merge-gate'].permissions = { actions: 'write', contents: 'write' };

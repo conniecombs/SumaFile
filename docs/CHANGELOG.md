@@ -871,6 +871,22 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
 ### Maintenance, CI and releases
 
+- Every file of a release is attested with GitHub's build provenance:
+  `gh attestation verify <file> --repo conniecombs/SumaFile` checks that it
+  was built by the release workflow from the tagged commit. A release also
+  carries `SumaFile-sbom.spdx.json`, the Rust crates and NuGet packages it is
+  built from; the step fails when the list misses either kind.
+- Every push to the development branch runs CI in full, with the installer
+  verification; the nightly takes a passing run as its gate.
+- Every action a workflow uses is pinned to a commit, with its version in a
+  comment, and Dependabot keeps the pins, those of the composite actions
+  included, up to date.
+- The four workflows that build installers set WiX and NSIS up with one
+  shared action.
+- The Release build workflow's "Clean" option is passed to the build; it did
+  nothing. The workflow checker now fails on any option a workflow offers and
+  does not use.
+
 - **Measuring on your own drives.** `scripts/measure-transfers.ps1` runs the
   transfer benchmark between two folders, copies trees of the same shape with
   robocopy and with Windows' own copy, and writes the times side by side to a

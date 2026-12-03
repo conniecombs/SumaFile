@@ -837,6 +837,10 @@ specifications and implementation plans), the
 
 - Report vulnerabilities privately; [docs/SECURITY.md](docs/SECURITY.md) says
   how.
+- Every file of a release is attested: `gh attestation verify <file> --repo
+  conniecombs/SumaFile` checks that it was built by the release workflow from
+  the tagged commit. Each release also lists the packages it is built from in
+  `SumaFile-sbom.spdx.json`. The installers are not code-signed.
 - Plugins run with your permissions and without a sandbox; see
   [Plugins in docs/SECURITY.md](docs/SECURITY.md#plugins).
 - Archive extraction validates destination paths before writing, and TAR

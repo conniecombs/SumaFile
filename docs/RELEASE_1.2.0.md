@@ -294,6 +294,14 @@ prerelease tagged `nightly`; the README links to it beside the stable
 release. A nightly does not update itself and is never offered by the
 updater. See [Nightly builds](CI_MAINTENANCE.md#nightly-builds).
 
+## Verifying a download
+
+Every file of this release is attested: `gh attestation verify <file> --repo
+conniecombs/SumaFile` checks that it was built by the release workflow from
+the tagged commit. `SumaFile-sbom.spdx.json` lists the Rust crates and NuGet
+packages the release is built from. The installers are still not
+code-signed, so Windows SmartScreen shows them as from an unknown publisher.
+
 ## Manual verification
 
 1. Set a bandwidth limit and copy a folder that holds one large file and a few

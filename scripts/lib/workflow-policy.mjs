@@ -14,6 +14,8 @@ const runs = job => steps(job).flatMap(step => (step.run ?? '').split(/\r?\n/))
 const action = (job, name) => steps(job).find(step => step.uses?.startsWith(`${name}@`));
 
 const COMMIT = /^[a-f0-9]{40}$/;
+/** The composite action that makes a release's software bill of materials. */
+const MAKE_SBOM = '.github/actions/make-sbom';
 /** The composite action that sets the installer tools up. */
 const INSTALLER_TOOLS = '.github/actions/setup-installer-tools';
 
@@ -173,6 +175,29 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   command('release.yml', 'build', /build-winui-release\.ps1.*-RequireInstaller.*-RequireUpdaterSignature/, 'signed installer build');
   check(action(release?.jobs?.build, 'softprops/action-gh-release')?.with?.fail_on_unmatched_files === true,
     'Release: fail if expected assets are absent');
+  // The software bill of materials and the attestation of where the files were built: listed after the files are
+  // staged, attested with them, and both before the upload, so that a release never goes out without them.
+  const releaseSteps = steps(release?.jobs?.build);
+  const releaseAt = predicate => releaseSteps.findIndex(predicate);
+  const stagedAt = releaseAt(step => step.name === 'Stage WinUI release assets');
+  const sbomAt = releaseAt(step => step.uses === `./${MAKE_SBOM}` && /^release-assets\//.test(step.with?.['output-file'] ?? ''));
+  const attestAt = releaseAt(step => step.uses?.startsWith('actions/attest-build-provenance@')
+    && step.with?.['subject-path'] === 'release-assets/*');
+  const uploadAt = releaseAt(step => step.uses?.startsWith('softprops/action-gh-release@'));
+  check(sbomAt > stagedAt && stagedAt >= 0, 'Release: make the SBOM into release-assets, after the assets are staged');
+  check(attestAt > sbomAt && sbomAt >= 0 && attestAt < uploadAt, 'Release: attest the release assets after the SBOM and before the upload');
+  const buildPermissions = release?.jobs?.build?.permissions ?? {};
+  check(buildPermissions['id-token'] === 'write' && buildPermissions.attestations === 'write' && buildPermissions.contents === 'write',
+    'Release: the build needs id-token and attestations write permissions, and contents write for the upload');
+  const tryBuild = workflows['release-build.yml']?.jobs?.['windows-release-build'];
+  check(steps(tryBuild).some(step => step.uses === `./${MAKE_SBOM}`) && /SumaFile-sbom\.spdx\.json/.test(action(tryBuild, 'actions/upload-artifact')?.with?.path ?? ''),
+    'Release build: make the SBOM and keep it with the artifacts');
+  let sbom = null;
+  try { sbom = parseWorkflow(readScript(`${MAKE_SBOM}/action.yml`)); } catch { /* reported below */ }
+  const syft = (sbom?.runs?.steps ?? []).find(step => step.uses?.startsWith('anchore/sbom-action@'));
+  check(syft?.with?.config === '.github/syft.yaml' && syft?.with?.format === 'spdx-json'
+    && (sbom?.runs?.steps ?? []).some(step => step.name === 'Check that the list has both kinds of package'),
+  `${MAKE_SBOM}: list with .github/syft.yaml in SPDX JSON, and check the list`);
 
   for (const [file, id] of [['release.yml', 'build'], ['release-build.yml', 'windows-release-build'], ['installer-smoke.yml', 'windows-installer-smoke']]) {
     const current = job(file, id);
