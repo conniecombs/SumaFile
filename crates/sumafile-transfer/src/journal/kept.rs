@@ -22,6 +22,21 @@ pub struct KeptFile {
     pub staged: PathBuf,
     /// How many of its bytes are on the drive.
     pub bytes: u64,
+    /// The ID of the pass that made the file and named it.
+    pub pass: String,
+}
+
+impl KeptFile {
+    /// What the record of a kept file and its checkpoints say of it.
+    pub(super) fn of(record: Record, checkpoints: &Kept) -> Self {
+        Self {
+            pass: record.resume.map(|header| header.pass).unwrap_or_default(),
+            source: record.source,
+            destination: record.destination,
+            staged: record.staged,
+            bytes: checkpoints.at,
+        }
+    }
 }
 
 /// The state of a file's own record and what its checkpoints add up to, from
@@ -262,12 +277,7 @@ impl StagingLease {
     pub fn keep(self) -> KeptFile {
         // Dropped unsettled: the record stays, and the list of the folders
         // the transfer writes into stays with it for the next start.
-        KeptFile {
-            source: self.record.source.clone(),
-            destination: self.record.destination.clone(),
-            staged: self.record.staged.clone(),
-            bytes: self.kept.as_ref().map_or(0, |kept| kept.at),
-        }
+        KeptFile::of(self.record.clone(), &self.kept.clone().unwrap_or_default())
     }
 
     /// Records the partial file's identity as it is now. For a file that
@@ -318,12 +328,7 @@ pub fn kept_files(directory: &Path, now: SystemTime) -> Vec<KeptFile> {
             && !is_only_copy(&record)
             && is_kept(&record, &checkpoints, now)
         {
-            kept.push(KeptFile {
-                source: record.source,
-                destination: record.destination,
-                staged: record.staged,
-                bytes: checkpoints.at,
-            });
+            kept.push(KeptFile::of(record, &checkpoints));
         }
     }
     kept

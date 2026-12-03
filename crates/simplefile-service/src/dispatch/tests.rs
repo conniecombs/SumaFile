@@ -688,6 +688,7 @@ fn leftover_domain_methods_are_wired() {
         (123, "get_media_status"),
         (124, "recover_interrupted_transfers"),
         (125, "preflight_transfer"),
+        (126, "discard_kept_files"),
         (24, "get_app_version"),
         (25, "get_app_about_info"),
         (26, "cancel_disk_cleanup"),
@@ -757,6 +758,81 @@ fn transfer_drives_answers_the_drives_of_the_paths() {
         &request("transfer_drives", 2, json!({})),
     ));
     assert!(refused.error.is_some(), "a destination is required");
+}
+
+/// The app deletes what a transfer kept to be continued by naming the
+/// destinations: when its row is removed, when the task is cancelled, or
+/// from the message at start. The answer counts what was deleted. A
+/// destination nothing is kept for is passed over.
+#[test]
+fn discard_kept_files_deletes_what_is_kept_for_the_destinations() {
+    use sumafile_transfer::journal::{kept_files, StagingLease};
+    use sumafile_transfer::resume::{modified_nanos, Header};
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_discard_kept_{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    fs::create_dir_all(root.join("out")).unwrap();
+    let keep = |name: &str, bytes: usize| {
+        let source = root.join(name);
+        fs::write(&source, vec![7u8; 2 * bytes]).unwrap();
+        let destination = root.join("out").join(name);
+        let staged =
+            sumafile_transfer::staging::staging_path_for(&destination, "op_1700000000_1").unwrap();
+        let meta = fs::metadata(&source).unwrap();
+        let mut lease = StagingLease::begin_resumable(
+            &source.to_string_lossy(),
+            &destination,
+            &staged,
+            None,
+            Header {
+                pass: "op_1700000000_1".into(),
+                source_len: meta.len(),
+                source_modified: modified_nanos(meta.modified().unwrap()),
+            },
+        )
+        .unwrap();
+        fs::write(&staged, vec![7u8; bytes]).unwrap();
+        lease.checkpoint(bytes as u64, None, &[]).unwrap();
+        lease.keep().destination
+    };
+    let (first, second, stays) = (
+        keep("a.mkv", 3 * 1024),
+        keep("b.mkv", 5 * 1024),
+        keep("c.mkv", 1024),
+    );
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+
+    let outcome = dispatch(
+        &mut state,
+        &request(
+            "discard_kept_files",
+            1,
+            json!({ "destinations": [first, second, root.join("out").join("never.mkv")] }),
+        ),
+    );
+    assert!(
+        matches!(outcome, Dispatch::Blocking { .. }),
+        "files are deleted off the session loop"
+    );
+    assert_eq!(
+        reply(outcome).result,
+        Some(json!({ "files": 2, "bytes": 8 * 1024 }))
+    );
+    let left = kept_files(&root.join("out"), SystemTime::now());
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].destination, stays);
+    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 2);
+
+    let nothing = reply(dispatch(
+        &mut state,
+        &request("discard_kept_files", 2, json!({})),
+    ));
+    assert_eq!(nothing.result, Some(json!({ "files": 0, "bytes": 0 })));
+    fs::remove_dir_all(root).unwrap();
 }
 
 /// Pause and Resume reach a running transfer by its ID, and say whether

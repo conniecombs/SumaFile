@@ -179,7 +179,12 @@
     },
     "ResumableTransfer": {
       "source": "crates/simplefile-service/src/interrupted_transfers.rs",
-      "fields": ["operation", "destination", "items"]
+      "fields": ["operation", "destination", "items", "keptFiles", "keptBytes", "ended"],
+      "notes": "items: each selected item whose source is still there (empty when ended). keptFiles: the large files of the transfer that were kept to be continued, as ResumableItem; keptBytes: how many bytes of them are on the drive. ended: the transfer was not cut short, or was offered as cut short at an earlier start, and is continued for its kept files only. A transfer with kept files is told at every start for as long as one of them is there."
+    },
+    "KeptFilesDiscarded": {
+      "source": "crates/simplefile-service/src/interrupted_transfers.rs",
+      "fields": ["files", "bytes"]
     },
     "ResumableItem": {
       "source": "crates/simplefile-service/src/interrupted_transfers.rs",

@@ -123,6 +123,13 @@ public interface ISimpleFileIpc : IAsyncDisposable
     /// done. The service does the work once in its life; every later request answers that nothing was done.
     /// </summary>
     Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes the large files that were kept to be continued for these destination paths, and answers how
+    /// many were deleted. A destination nothing is kept for is passed over, and so is a file a running
+    /// transfer holds.
+    /// </summary>
+    Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default);
     Task<ThumbnailResult[]> GenerateThumbnailsAsync(string[] paths, uint size, CancellationToken ct = default);
 
     /// <summary>

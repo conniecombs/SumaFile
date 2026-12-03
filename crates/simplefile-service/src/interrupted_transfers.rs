@@ -51,8 +51,10 @@ pub struct InterruptedTransfersReply {
     recycled: Vec<String>,
     /// How many such names there are.
     recycled_count: usize,
-    /// The first of the transfers that were cut short, were cleaned up now
-    /// and can be continued. Each is told at one start only.
+    /// The first of the transfers that can be continued: those that were
+    /// cut short and were cleaned up now, each told at one start only, and
+    /// those with large files that were kept to be continued, told at every
+    /// start for as long as one of the files is there.
     resumable: Vec<ResumableTransfer>,
 }
 
@@ -65,8 +67,50 @@ pub struct ResumableTransfer {
     operation: &'static str,
     /// The folder the transfer went into.
     destination: String,
-    /// Each selected item whose source is still there.
+    /// Each selected item whose source is still there. Empty for a
+    /// transfer that is continued for its kept files only.
     items: Vec<ResumableItem>,
+    /// The large files of the transfer that were kept to be continued
+    /// (`sumafile_transfer::resume`), each with the path it is written for.
+    kept_files: Vec<ResumableItem>,
+    /// How many bytes of the kept files are on the drive.
+    kept_bytes: u64,
+    /// The transfer was not cut short, or was offered as cut short at an
+    /// earlier start: it is continued for its kept files alone.
+    ended: bool,
+}
+
+/// `discard_kept_files`'s answer: how many kept files were deleted, and how
+/// many bytes they had on the drive.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct KeptFilesDiscarded {
+    files: usize,
+    bytes: u64,
+}
+
+/// Deletes what was kept to be continued for each of `destinations`, with
+/// its record. A destination nothing is kept for is passed over, and so is
+/// one whose file a running pass holds or that may be the only copy of a
+/// moved file (`sumafile_transfer::journal::discard_kept`).
+pub fn discard_kept(destinations: &[String]) -> KeptFilesDiscarded {
+    let mut discarded = KeptFilesDiscarded::default();
+    for destination in destinations {
+        match sumafile_transfer::journal::discard_kept(Path::new(destination)) {
+            Ok(Some(bytes)) => {
+                discarded.files += 1;
+                discarded.bytes = discarded.bytes.saturating_add(bytes);
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("kept files: {destination} was not deleted: {error}"),
+        }
+    }
+    log::info!(
+        "kept files: {} deleted ({} bytes) of {} asked for",
+        discarded.files,
+        discarded.bytes,
+        destinations.len()
+    );
+    discarded
 }
 
 /// One item of a [`ResumableTransfer`]: its source, and the path it goes to.
@@ -114,6 +158,16 @@ impl From<&Report> for InterruptedTransfersReply {
                             destination: destination.to_string_lossy().into_owned(),
                         })
                         .collect(),
+                    kept_files: transfer
+                        .kept
+                        .iter()
+                        .map(|kept| ResumableItem {
+                            source: kept.source.clone(),
+                            destination: kept.destination.to_string_lossy().into_owned(),
+                        })
+                        .collect(),
+                    kept_bytes: transfer.kept.iter().map(|kept| kept.bytes).sum(),
+                    ended: transfer.ended,
                 })
                 .collect(),
         }
@@ -198,11 +252,20 @@ fn write_to_log(report: &Report) {
     );
     for transfer in &report.resumable {
         log::info!(
-            "interrupted transfers: the {} into {} can be continued ({} item(s) left)",
+            "interrupted transfers: the {} into {} can be continued ({} item(s) left, {} large file(s) kept)",
             transfer.kind.name(),
             transfer.destination.display(),
-            transfer.items.len()
+            transfer.items.len(),
+            transfer.kept.len()
         );
+        for kept in &transfer.kept {
+            log::info!(
+                "interrupted transfers: kept to be continued: {} ({} bytes of {})",
+                kept.staged.display(),
+                kept.bytes,
+                kept.source
+            );
+        }
     }
     for path in &report.recycled {
         log::warn!(
@@ -381,6 +444,8 @@ mod tests {
                 PathBuf::from("/src/album"),
                 PathBuf::from(format!("/out/{index}/album")),
             )],
+            kept: Vec::new(),
+            ended: false,
         };
         let mut report = sumafile_transfer::interrupted::Report::default();
         report.resumable.push(transfer(0, TaskKind::Move));
@@ -399,9 +464,52 @@ mod tests {
                 "operation": "move",
                 "destination": "/out/0",
                 "items": [{ "source": "/src/album", "destination": "/out/0/album" }],
+                "keptFiles": [], "keptBytes": 0, "ended": false,
             })
         );
         assert_eq!(json["resumable"][1]["operation"], "copy");
+    }
+
+    /// A transfer with large files that were kept to be continued names
+    /// them, each with where it comes from and goes to, and says how much of
+    /// them is on the drive. One that had ended is continued for those
+    /// files alone, which is what `ended` tells the app.
+    #[test]
+    fn the_reply_names_kept_files_and_bytes() {
+        use sumafile_transfer::interrupted::Resumable;
+        use sumafile_transfer::journal::KeptFile;
+        let kept = |name: &str, bytes| KeptFile {
+            source: format!("/src/{name}"),
+            destination: PathBuf::from(format!("/out/{name}")),
+            staged: PathBuf::from(format!("/out/.{name}.0123456789abcdef.sumafile-partial")),
+            bytes,
+            pass: "op_1700000000_1".into(),
+        };
+        let mut report = sumafile_transfer::interrupted::Report::default();
+        report.resumable.push(Resumable {
+            kind: TaskKind::Copy,
+            destination: PathBuf::from("/out"),
+            items: Vec::new(),
+            kept: vec![kept("a.mkv", 100), kept("b.mkv", 250)],
+            ended: true,
+        });
+
+        let json = serde_json::to_value(InterruptedTransfersReply::from(&report)).unwrap();
+
+        assert_eq!(
+            json["resumable"][0],
+            serde_json::json!({
+                "operation": "copy",
+                "destination": "/out",
+                "items": [],
+                "keptFiles": [
+                    { "source": "/src/a.mkv", "destination": "/out/a.mkv" },
+                    { "source": "/src/b.mkv", "destination": "/out/b.mkv" },
+                ],
+                "keptBytes": 350,
+                "ended": true,
+            })
+        );
     }
 
     /// A minute after the stop: an empty record is left alone for its first

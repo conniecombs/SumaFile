@@ -63,7 +63,7 @@ Manual host: `npm run dev:winui` or `dist\winui\payload\SumaFile.exe`.
 
 ---
 
-## 2. IPC commands (91)
+## 2. IPC commands (92)
 
 Each command must appear here. Service registry is `crates/simplefile-service/src/dispatch/`. C# names are `SimpleFile.Ipc.Protocol` + `ISimpleFileIpc`.
 
@@ -107,6 +107,7 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `resume_operation` | Lets a paused transfer go on from where it stopped (added after the migration) | The same button, which reads **Resume** while the task is paused (`ResumeOperationAsync`) | `TransferPauseTests`, `TransferManagerViewModelTests`, service tests in `progress/control.rs` | Resume it; the copy finishes and the files match | `PASS` |
 | `preflight_transfer` | What is in the way of a transfer before it starts: too little room, files the destination's file system cannot hold, a destination that takes no file (added after the migration) | `PreflightTransferAsync`, asked at the start of each transfer; a dialog only when something was found | `TransferPreflightIpcTests`, `TransferPreflightTextTests`, service tests in `preflight.rs` | Copy a file larger than 4 GB to a FAT32 stick: the dialog names it before anything is copied | `MANUAL` |
 | `recover_interrupted_transfers` | Cleans up what a transfer that was cut short left in its destination folders, once in the life of the service (added after the migration, with recovery at start) | `RecoverInterruptedTransfersAsync`, asked once after the first folder is shown; the message bar says what was done | `InterruptedTransfersIpcTests`, `InterruptedTransfersTextTests`, service tests in `interrupted_transfers.rs` and the session test; UI smoke scenario `interrupted-transfer` | End SumaFile's file service during a large copy; start SumaFile again | `PASS` |
+| `discard_kept_files` | Deletes the large files a transfer kept to be continued, by their destination paths, and answers how many and how many bytes (added after the migration, with resumable large files) | `DiscardKeptFilesAsync`: when a row with kept files is removed, when a task with kept files is cancelled, and from Delete kept files in the message at start | `KeptFilesIpcTests`, dispatch test `discard_kept_files_deletes_what_is_kept_for_the_destinations`, `scripts/tests/kept-files.test.mjs` | Stop a copy of a large file by ending SumaFile, start it again, choose Delete kept files; the partial file is gone | `MANUAL` |
 | `watch_directory` | Live refresh | After navigate | Client + MainWindow watch | Create file in Explorer; pane reloads | `MANUAL` |
 | `unwatch_directory` | Drop watch | Shutdown / navigate | Client | — | `PASS` |
 | `calculate_folder_size` | Folder metrics | Metrics dialog | IPC wrapper | Folder metrics on a folder | `MANUAL` |

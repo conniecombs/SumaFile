@@ -197,6 +197,13 @@ pub(crate) struct PreflightTransferParams {
     pub operation: String,
 }
 
+/// `discard_kept_files`: the destinations whose kept files are deleted.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DiscardKeptFilesParams {
+    #[serde(default)]
+    pub destinations: Vec<String>,
+}
+
 /// `transfer_drives`: the paths of a transfer that is about to be queued.
 #[derive(Debug, Deserialize)]
 pub(crate) struct TransferDrivesParams {

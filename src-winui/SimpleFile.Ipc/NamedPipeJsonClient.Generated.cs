@@ -122,6 +122,9 @@ public sealed partial class NamedPipeJsonClient
     public Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default)
         => InvokeAsync<InterruptedTransfers>(Protocol.RecoverInterruptedTransfersMethod, new { }, ct);
 
+    public Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default)
+        => InvokeAsync<KeptFilesDiscarded>(Protocol.DiscardKeptFilesMethod, new { destinations }, ct);
+
     public Task ExtractArchiveAsync(string archivePath, string destination, string? operationId = null, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.ExtractArchiveMethod, new { archivePath, destination, operationId }, ct);
 

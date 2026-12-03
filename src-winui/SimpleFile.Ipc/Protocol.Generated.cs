@@ -7,7 +7,7 @@ namespace SimpleFile.Ipc;
 
 public static partial class Protocol
 {
-    public const int DomainMethodCount = 91;
+    public const int DomainMethodCount = 92;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -77,6 +77,7 @@ public static partial class Protocol
     public const string GetMediaStatusMethod = "get_media_status";
     public const string PreflightTransferMethod = "preflight_transfer";
     public const string RecoverInterruptedTransfersMethod = "recover_interrupted_transfers";
+    public const string DiscardKeptFilesMethod = "discard_kept_files";
     public const string ExtractArchiveMethod = "extract_archive";
     public const string CreateArchiveMethod = "create_archive";
     public const string RegisterArchiveEngineMethod = "register_archive_engine";
@@ -182,6 +183,7 @@ public static partial class Protocol
         "get_media_status",
         "preflight_transfer",
         "recover_interrupted_transfers",
+        "discard_kept_files",
         "extract_archive",
         "create_archive",
         "register_archive_engine",

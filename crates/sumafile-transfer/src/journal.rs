@@ -1630,6 +1630,17 @@ pub fn recover_directory_as_of(
     report: &mut Report,
     now: SystemTime,
 ) -> Result<(), String> {
+    recover_directory_noting(directory, report, now, &mut Vec::new())
+}
+
+/// [`recover_directory_as_of`], adding to `kept` the files it left because
+/// they are kept to be continued.
+pub(crate) fn recover_directory_noting(
+    directory: &Path,
+    report: &mut Report,
+    now: SystemTime,
+    kept: &mut Vec<KeptFile>,
+) -> Result<(), String> {
     let records = match record_files(directory) {
         Ok(records) => records,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1674,6 +1685,7 @@ pub fn recover_directory_as_of(
             // Kept until its time is up; the only copy of a moved file is
             // not a kept file but the file, and `recover` sees to it first.
             if !is_only_copy(&record) && kept::is_kept(&record, &checkpoints, now) {
+                kept.push(KeptFile::of(record, &checkpoints));
                 continue;
             }
             if let Err(error) = recover(&record, report) {

@@ -1,12 +1,13 @@
 use super::params::parse_nullable_params;
 use super::params::{
     parse_params, BatchRenameParams, CompareParams, CopyMoveParams, CreateArchiveParams,
-    DriveListParams, ExternalUrlParams, ExtractArchiveParams, GetFilesWithTagParams,
-    HandshakeParams, NameParams, OpenWithParams, OperationIdParams, PathParams, PathsParams,
-    PluginIdParams, PreflightTransferParams, PreviewParams, RegisterArchiveEngineParams,
-    RenameParams, ResolvedCopyMoveParams, SetTagsForPathParams, SettingKeyParams,
-    SettingKeysParams, SettingValueParams, ShortcutParams, SmartFolderIdParams, SmartFolderParams,
-    TagCreateParams, TagForPathParams, TagIdParams, TagUpdateParams, TransferDrivesParams,
+    DiscardKeptFilesParams, DriveListParams, ExternalUrlParams, ExtractArchiveParams,
+    GetFilesWithTagParams, HandshakeParams, NameParams, OpenWithParams, OperationIdParams,
+    PathParams, PathsParams, PluginIdParams, PreflightTransferParams, PreviewParams,
+    RegisterArchiveEngineParams, RenameParams, ResolvedCopyMoveParams, SetTagsForPathParams,
+    SettingKeyParams, SettingKeysParams, SettingValueParams, ShortcutParams, SmartFolderIdParams,
+    SmartFolderParams, TagCreateParams, TagForPathParams, TagIdParams, TagUpdateParams,
+    TransferDrivesParams,
 };
 use super::{
     async_ops, ArchiveOperation, BlockingJob, BlockingLane, Dispatch, SessionState, APP_VERSION,
@@ -495,6 +496,16 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                 Ok::<_, String>(crate::interrupted_transfers::at_start())
             })
         }
+        // Deleting on a share or a sleeping drive takes its time: beside
+        // the transfers, as the clean-up at start.
+        METHOD_DISCARD_KEPT_FILES => match parse_params::<DiscardKeptFilesParams>(request) {
+            Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {
+                Ok::<_, String>(crate::interrupted_transfers::discard_kept(
+                    &params.destinations,
+                ))
+            }),
+            Err(response) => Dispatch::Reply(response),
+        },
         METHOD_EXTRACT_ARCHIVE => match parse_params::<ExtractArchiveParams>(request) {
             Ok(ExtractArchiveParams {
                 archive_path,

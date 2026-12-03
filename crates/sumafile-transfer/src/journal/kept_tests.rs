@@ -76,6 +76,7 @@ impl Copying {
                 destination: self.destination.clone(),
                 staged: self.stage.clone(),
                 bytes: WRITTEN,
+                pass: self.header.pass.clone(),
             }
         );
     }

@@ -798,8 +798,9 @@ public sealed class InterruptedTransfers
     public int RecycledCount { get; set; }
 
     /// <summary>
-    /// The transfers that were cut short (a crash, a kill, a power cut), were cleaned up now and can be
-    /// continued: at most twenty, each told at one start only.
+    /// The transfers that can be continued, at most twenty: those that were cut short (a crash, a kill, a
+    /// power cut) and were cleaned up now, each told at one start only, and those with large files that were
+    /// kept to be continued, told at every start for as long as one of the files is there.
     /// </summary>
     [JsonPropertyName("resumable")]
     public ResumableTransfer[] Resumable { get; set; } = [];
@@ -825,8 +826,8 @@ public sealed class TransferDrive
 }
 
 /// <summary>
-/// A transfer that was cut short and can be continued: what the app sends to start it, with the selected items
-/// that are left.
+/// A transfer that can be continued: what the app sends to start it, with the selected items that are left
+/// and the large files that were kept to be continued.
 /// </summary>
 public sealed class ResumableTransfer
 {
@@ -838,9 +839,39 @@ public sealed class ResumableTransfer
     [JsonPropertyName("destination")]
     public string Destination { get; set; } = "";
 
-    /// <summary>Each selected item whose source is still there, with the path it goes to.</summary>
+    /// <summary>
+    /// Each selected item whose source is still there, with the path it goes to. Empty for a transfer that is
+    /// continued for its kept files only.
+    /// </summary>
     [JsonPropertyName("items")]
     public TransferItemRequest[] Items { get; set; } = [];
+
+    /// <summary>
+    /// The large files of the transfer that were kept to be continued, each with the path it is written for.
+    /// </summary>
+    [JsonPropertyName("keptFiles")]
+    public TransferItemRequest[] KeptFiles { get; set; } = [];
+
+    /// <summary>How many bytes of the kept files are on the drive.</summary>
+    [JsonPropertyName("keptBytes")]
+    public long KeptBytes { get; set; }
+
+    /// <summary>
+    /// The transfer was not cut short, or was offered as cut short at an earlier start: it is continued for
+    /// its kept files alone.
+    /// </summary>
+    [JsonPropertyName("ended")]
+    public bool Ended { get; set; }
+}
+
+/// <summary>What <c>discard_kept_files</c> answers: how many kept files were deleted, and their bytes.</summary>
+public sealed class KeptFilesDiscarded
+{
+    [JsonPropertyName("files")]
+    public int Files { get; set; }
+
+    [JsonPropertyName("bytes")]
+    public long Bytes { get; set; }
 }
 
 /// <summary>

@@ -423,6 +423,7 @@ mod storage_full_tests {
             destination: "E:/out/film.mkv".into(),
             staged: "E:/out/.film.mkv.0123456789abcdef.sumafile-partial".into(),
             bytes: 7,
+            pass: "op_1".into(),
         };
         let failure = Failure::new("Read source", true).keeping(kept.clone());
 

@@ -7,7 +7,7 @@
 //! each of its folders, as the next transfer into that folder would have, and
 //! says what it did.
 
-use crate::journal::{FOLDER_RECORD_PREFIX, PARTIAL_SUFFIX, RECORD_SUFFIX};
+use crate::journal::{KeptFile, FOLDER_RECORD_PREFIX, PARTIAL_SUFFIX, RECORD_SUFFIX};
 use crate::open_list::{TaskKind, LIST_EXTENSION, LIST_VERSION};
 use crate::ops::{crash_point, Op};
 use serde::{Deserialize, Serialize};
@@ -60,16 +60,25 @@ pub struct Report {
 /// A transfer that was cut short (a crash, a kill, a power loss) and can be
 /// continued: what is left of what was selected, and where it goes.
 ///
-/// It is offered once, at the start at which its folders were cleaned up:
-/// its list is removed then.
+/// It is offered once as cut short, at the start at which its folders were
+/// cleaned up. Its list is removed then, unless large files of it were kept
+/// to be continued ([`crate::resume`]): the list stays for as long as one of
+/// them is there, and the transfer is offered that long, for those files.
+/// So is a transfer that ran to its end and kept files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resumable {
     pub kind: TaskKind,
     /// The folder the transfer went into.
     pub destination: PathBuf,
     /// Each selected item whose source is still there, with the path it
-    /// goes to. A move's sources that are gone have arrived.
+    /// goes to. A move's sources that are gone have arrived. Empty for a
+    /// transfer that is offered for its kept files only.
     pub items: Vec<(PathBuf, PathBuf)>,
+    /// The files of the transfer that were kept to be continued.
+    pub kept: Vec<KeptFile>,
+    /// The transfer was not cut short, or was offered as cut short at an
+    /// earlier start: what is left of it are its kept files.
+    pub ended: bool,
 }
 
 impl Report {
@@ -270,13 +279,24 @@ pub(crate) fn recover_with(
     let Ok(entries) = fs::read_dir(directory) else {
         return report;
     };
+    let at = now;
     let now = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    for path in entries.flatten().map(|entry| entry.path()) {
-        if path.extension().and_then(|extension| extension.to_str()) != Some(LIST_EXTENSION) {
-            continue;
-        }
+    let mut lists: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().and_then(|extension| extension.to_str()) == Some(LIST_EXTENSION)
+        })
+        .collect();
+    // The latest first, by the time in a pass's ID: a kept file that two
+    // lists could offer (the pass that made it, and the retry that took it
+    // over and stopped again) is offered by the last that worked on it.
+    lists.sort_unstable_by(|a, b| b.cmp(a));
+    // The kept files a list has offered, each by its partial file's path.
+    let mut offered: HashSet<PathBuf> = HashSet::new();
+    for path in lists {
         // Held for as long as its folders are looked into, so that a later
         // pass of the same task, or another recovery, waits or passes it by.
         let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else {
@@ -339,6 +359,7 @@ pub(crate) fn recover_with(
         // and a list can name thousands of folders on it.
         let mut out_of_reach: Vec<&Path> = Vec::new();
         let mut failed: Vec<PathBuf> = Vec::new();
+        let mut kept: Vec<KeptFile> = Vec::new();
         for folder in folders {
             if out_of_reach.iter().any(|above| folder.starts_with(above)) {
                 waiting += 1;
@@ -351,7 +372,8 @@ pub(crate) fn recover_with(
                     out_of_reach.push(folder);
                 }
                 Reach::There => {
-                    if let Err(error) = crate::journal::recover_directory_into(folder, &mut report)
+                    if let Err(error) =
+                        crate::journal::recover_directory_noting(folder, &mut report, at, &mut kept)
                     {
                         log::warn!(
                             "Recovery of an interrupted transfer's folder failed [{}]: {error}",
@@ -367,8 +389,16 @@ pub(crate) fn recover_with(
         }
         if waiting == 0 {
             // Cleaned up, so that what is continued starts on tidy folders.
-            report.resumable.extend(resumable(&list));
-            remove(file);
+            kept.retain(|file| is_of(&list, file) && offered.insert(file.staged.clone()));
+            let stays = !kept.is_empty() && list.kind_known;
+            report.resumable.extend(resumable(&list, kept));
+            if !stays {
+                remove(file);
+            } else if !list.told.ended {
+                // Offered as cut short this once. From the next start on the
+                // list stands for its kept files alone.
+                keep_told(&mut file, &path, &[crate::open_list::TOLD_ENDED]);
+            }
             continue;
         }
         let mut tell = Vec::new();
@@ -387,12 +417,39 @@ pub(crate) fn recover_with(
     report
 }
 
-/// What is left to do of the transfer a list is of, when the transfer was
-/// cut short and the list says what was selected.
-fn resumable(list: &ParsedList) -> Option<Resumable> {
-    if list.told.ended || !list.kind_known {
+/// Whether a kept file in one of the list's folders is the list's task's:
+/// its pass made the file, or the file is one of those it was asked to
+/// transfer. Another transfer into the same folder has its own list.
+fn is_of(list: &ParsedList, file: &KeptFile) -> bool {
+    file.pass == list.task
+        || source_of(list, &file.destination)
+            .is_some_and(|source| source == Path::new(&file.source))
+}
+
+/// What is left to do of the transfer a list is of: what was selected, when
+/// the transfer was cut short and the list says it, and the files that were
+/// kept to be continued.
+fn resumable(list: &ParsedList, kept: Vec<KeptFile>) -> Option<Resumable> {
+    if !list.kind_known {
         return None;
     }
+    let items = if list.told.ended {
+        Vec::new()
+    } else {
+        selected_items(list)
+    };
+    (!items.is_empty() || !kept.is_empty()).then(|| Resumable {
+        kind: list.kind,
+        destination: list.destination.clone(),
+        items,
+        kept,
+        ended: list.told.ended,
+    })
+}
+
+/// Each item the list's task was asked to transfer whose source is still
+/// there, with the path it goes to.
+fn selected_items(list: &ParsedList) -> Vec<(PathBuf, PathBuf)> {
     let selected = list.sources.iter().filter_map(|source| {
         let source = PathBuf::from(source);
         let goes_to = list.destination.join(source.file_name()?);
@@ -402,15 +459,10 @@ fn resumable(list: &ParsedList) -> Option<Resumable> {
         .pairs
         .iter()
         .map(|(source, destination)| (PathBuf::from(source), PathBuf::from(destination)));
-    let items: Vec<(PathBuf, PathBuf)> = selected
+    selected
         .chain(paired)
         .filter(|(source, _)| crate::path_conflict::path_exists_no_follow(source))
-        .collect();
-    (!items.is_empty()).then(|| Resumable {
-        kind: list.kind,
-        destination: list.destination.clone(),
-        items,
-    })
+        .collect()
 }
 
 /// Adds to a list what recovery said about it, so that it is not said again
@@ -699,6 +751,8 @@ mod tests {
     use crate::journal::{FolderRecords, StagingLease};
     use crate::open_list::{OpenList, Origin};
     use std::io::Write;
+
+    mod kept;
 
     fn root(name: &str) -> PathBuf {
         let root = crate::test_folder().join(format!(
@@ -1817,6 +1871,8 @@ mod tests {
                     (album.clone(), root.join("out").join("album")),
                     (file.clone(), root.join("out").join("a.txt")),
                 ],
+                kept: Vec::new(),
+                ended: false,
             }]
         );
         assert!(!report.is_empty());
@@ -1847,6 +1903,8 @@ mod tests {
                 kind: TaskKind::Move,
                 destination: root.join("out"),
                 items: vec![(left.clone(), root.join("out").join("left.txt"))],
+                kept: Vec::new(),
+                ended: false,
             }]
         );
 
@@ -1890,6 +1948,8 @@ mod tests {
                     here.clone(),
                     root.join("out").join("deep").join("renamed.txt")
                 )],
+                kept: Vec::new(),
+                ended: false,
             }]
         );
         fs::remove_dir_all(root).unwrap();

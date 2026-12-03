@@ -142,6 +142,8 @@ internal abstract class NullIpc : ISimpleFileIpc
 
     public virtual Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default) => throw NotConfigured();
 
+    public virtual Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default) => throw NotConfigured();
+
     public virtual Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<EncodedImage> RenderImagePreviewAsync(string path, uint maxDimension, CancellationToken ct = default) => throw NotConfigured();
