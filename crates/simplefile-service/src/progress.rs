@@ -3,6 +3,7 @@
 mod adaptive;
 #[cfg(test)]
 mod bench;
+mod checkpoint;
 #[cfg(test)]
 mod control;
 #[cfg(test)]
@@ -13,6 +14,8 @@ mod drives;
 mod execute;
 #[cfg(test)]
 mod fidelity;
+#[cfg(test)]
+mod kept;
 #[cfg(test)]
 mod on_server;
 mod parallel;

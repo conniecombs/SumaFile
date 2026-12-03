@@ -1511,6 +1511,9 @@ fn copy_files_streaming_with_sink(
             || (!worker_cancel.load(Ordering::Relaxed) && !deferred_retries.is_empty())
         {
             if ctx.check_cancelled().is_err() {
+                // The user's cancel, or SumaFile closing: only the first
+                // deletes what a large file would keep to be continued.
+                shared.cancel_by_user();
                 worker_cancel.store(true, Ordering::Relaxed);
                 producer_done = true;
             }

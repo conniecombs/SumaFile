@@ -80,6 +80,12 @@ pub struct Task {
     /// The file server each drive of the task is on, by the drive's root;
     /// `None` for a drive of this PC.
     servers: Mutex<HashMap<PathBuf, Option<String>>>,
+    /// The user cancelled the task: a file that ends now deletes what it
+    /// has written, also what it would otherwise keep to be continued.
+    discards: AtomicBool,
+    /// SumaFile is closing and stops the task: what can be continued is
+    /// kept, whatever cancels the task's work after this.
+    stopping: AtomicBool,
 }
 
 /// How a wait for a drive ended.
@@ -129,6 +135,28 @@ impl Task {
         }
         let recycler = self.recycler.get().or_else(|| RECYCLER.get())?;
         recycler.takes(path).then_some(recycler.as_ref())
+    }
+
+    /// The user cancelled the task. A large file that stops is otherwise
+    /// kept to be continued ([`crate::resume`]); a cancelled one is deleted,
+    /// as every file of a cancelled task is. Nothing changes when the task
+    /// is being stopped ([`Self::stop`]).
+    pub fn cancel_by_user(&self) {
+        if !self.stopping.load(Ordering::Relaxed) {
+            self.discards.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// SumaFile is closing: the task's work ends through the flag that
+    /// cancels it, and its files that can be continued are kept.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a file of the task that ends now deletes what it has
+    /// written instead of keeping it to be continued.
+    pub fn discards(&self) -> bool {
+        self.discards.load(Ordering::Relaxed)
     }
 
     /// Pauses the task: its threads stop at their next pause point, each
@@ -526,6 +554,22 @@ mod tests {
         for name in ["NTFS", "exFAT", "ReFS", "UDF", "", "FAT64", "CSC-CACHE"] {
             assert_eq!(max_file_size_on(name), None, "{name}");
         }
+    }
+
+    /// A stop keeps what can be continued, and a cancel by the user deletes
+    /// it. A task that is being stopped is cancelled through the same flag,
+    /// and stays a stopped one.
+    #[test]
+    fn a_cancelled_task_discards_and_a_stopped_one_keeps() {
+        let task = Task::default();
+        assert!(!task.discards());
+        task.cancel_by_user();
+        assert!(task.discards());
+
+        let closing = Task::default();
+        closing.stop();
+        closing.cancel_by_user();
+        assert!(!closing.discards());
     }
 
     #[test]

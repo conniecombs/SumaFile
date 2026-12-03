@@ -1,5 +1,6 @@
 //! Copy and move execution with progress callbacks.
 
+use super::checkpoint::Checkpointer;
 use super::parallel::ConflictAction;
 use super::reporting::{CopyContext, PROGRESS_BYTE_STEP, PROGRESS_TIME_STEP};
 use super::resources::PooledBuffer;
@@ -81,6 +82,27 @@ fn create_new_staging_sequential(dst: &Path) -> std::io::Result<fs::File> {
         .open(dst)
 }
 
+/// From how many bytes a file copied to `dst` can be continued.
+fn resumable_from(_dst: &Path) -> u64 {
+    #[cfg(test)]
+    if let Some((from, _)) = test_faults::resumable(_dst) {
+        return from;
+    }
+    sumafile_transfer::resume::RESUMABLE_FROM
+}
+
+/// How long and how many bytes after a checkpoint the next one is due.
+fn checkpoint_every(_dst: &Path) -> (Duration, u64) {
+    #[cfg(test)]
+    if let Some((_, every)) = test_faults::resumable(_dst) {
+        return (Duration::ZERO, every);
+    }
+    (
+        sumafile_transfer::resume::CHECKPOINT_AFTER,
+        sumafile_transfer::resume::CHECKPOINT_BYTES,
+    )
+}
+
 /// What an attempt does with the bytes a partial file already holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Partial {
@@ -117,6 +139,7 @@ pub(crate) fn copy_file_attempt(
         buffer_size,
         file_len,
         true,
+        None,
     )
     .map(|(copied, _, _)| copied)
 }
@@ -130,6 +153,104 @@ pub(crate) mod test_faults {
 
     static CORRUPT_ONCE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     static FAIL: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    static RESUMABLE: Mutex<Vec<(PathBuf, u64, u64)>> = Mutex::new(Vec::new());
+
+    /// A file copied to a destination under `root` can be continued from
+    /// `from` bytes, and gets a checkpoint every `every` bytes, however
+    /// little time has passed: a test of that moves megabytes.
+    pub(crate) fn resumable_under(root: &Path, from: u64, every: u64) {
+        RESUMABLE
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), from, every));
+    }
+
+    pub(super) fn resumable(destination: &Path) -> Option<(u64, u64)> {
+        RESUMABLE
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(root, _, _)| destination.starts_with(root))
+            .map(|(_, from, every)| (*from, *every))
+    }
+
+    /// What happens when the copy of a file gets to a byte.
+    pub(crate) enum At {
+        /// The copy fails there. `in_doubt`: as a write does, which leaves
+        /// what was written since the last flush in doubt.
+        Fail { retryable: bool, in_doubt: bool },
+        /// The test does something, and the copy goes on.
+        Then(std::sync::Arc<dyn Fn() + Send + Sync>),
+    }
+
+    impl At {
+        /// The source cannot be read there, and a further try would not help.
+        pub(crate) fn fail_for_good() -> Self {
+            Self::Fail {
+                retryable: false,
+                in_doubt: false,
+            }
+        }
+
+        /// The write there fails, and a further try would not help.
+        pub(crate) fn write_fails_for_good() -> Self {
+            Self::Fail {
+                retryable: false,
+                in_doubt: true,
+            }
+        }
+
+        pub(crate) fn then(what: impl Fn() + Send + Sync + 'static) -> Self {
+            Self::Then(std::sync::Arc::new(what))
+        }
+    }
+
+    type Planted = (String, u64, u32, At);
+    static AT: Mutex<Vec<Planted>> = Mutex::new(Vec::new());
+
+    /// When the copy of a source whose name holds `name` has `offset` bytes
+    /// and is about to copy the next, `what` happens, `times` times.
+    pub(crate) fn at_offset(name: &str, offset: u64, times: u32, what: At) {
+        AT.lock()
+            .unwrap()
+            .push((name.to_string(), offset, times, what));
+    }
+
+    /// Called by the copy routines before they copy the byte after `copied`.
+    pub(super) fn reached(
+        source: &Path,
+        copied: u64,
+    ) -> Option<crate::transfer_reliability::Failure> {
+        let name = source.file_name()?.to_string_lossy().into_owned();
+        let then = {
+            let mut planted = AT.lock().unwrap();
+            let fault = planted.iter_mut().find(|(holds, offset, times, _)| {
+                *times > 0 && copied >= *offset && name.contains(holds.as_str())
+            })?;
+            fault.2 -= 1;
+            match &fault.3 {
+                At::Fail {
+                    retryable,
+                    in_doubt,
+                } => {
+                    let failure = crate::transfer_reliability::Failure::new(
+                        format!("Injected failure at byte {copied} [{}]", source.display()),
+                        *retryable,
+                    );
+                    return Some(if *in_doubt {
+                        failure.restart_file()
+                    } else {
+                        failure
+                    });
+                }
+                At::Then(then) => then.clone(),
+            }
+        };
+        then();
+        None
+    }
     static FILE_SIZE_LIMITS: Mutex<Vec<(PathBuf, String, u64)>> = Mutex::new(Vec::new());
 
     /// A destination under `root` is on a file system of this name that
@@ -473,6 +594,7 @@ pub(crate) fn copy_file_attempt_versioned(
     buffer_size: usize,
     file_len: u64,
     must_sync: bool,
+    mut checkpoints: Option<&mut Checkpointer<'_>>,
 ) -> Result<(u64, SourceVersion, fs::File), Failure> {
     #[cfg(windows)]
     use std::os::windows::fs::MetadataExt;
@@ -647,6 +769,9 @@ pub(crate) fn copy_file_attempt_versioned(
         }
         None => resume_from,
     };
+    if let Some(checkpoints) = checkpoints.as_deref_mut() {
+        checkpoints.writes_to(&dst_file, resume_from);
+    }
     let remaining = file_len.saturating_sub(resume_from);
     let multi_streams = ctx.policy.budgeted_streams(ctx.network);
     let multi_cutoff = ctx.policy.multi_thread_cutoff_bytes();
@@ -690,6 +815,7 @@ pub(crate) fn copy_file_attempt_versioned(
             file_len,
             buffer_size,
             need_hash.then_some(&mut stream_hasher),
+            checkpoints.as_deref_mut(),
         )?
     } else {
         None
@@ -723,6 +849,7 @@ pub(crate) fn copy_file_attempt_versioned(
             } else {
                 None
             },
+            checkpoints.as_deref_mut(),
         )?
     } else {
         copy_file_stream_with_hash(
@@ -740,6 +867,7 @@ pub(crate) fn copy_file_attempt_versioned(
             } else {
                 None
             },
+            checkpoints.as_deref_mut(),
         )?
     };
 
@@ -798,6 +926,12 @@ pub(crate) fn copy_file_attempt_versioned(
         dst_file
             .sync_all()
             .map_err(|e| Failure::io("Finalize temporary destination", dst, e).restart_file())?;
+    }
+    // Every byte is written, and on the drive if the file was flushed just
+    // now: a file that then fails its check or its rename is not written
+    // again.
+    if let Some(checkpoints) = checkpoints {
+        checkpoints.complete(file_len, must_sync || verify_checksum);
     }
     #[cfg(test)]
     test_faults::after_write(dst);
@@ -937,6 +1071,7 @@ fn copy_file_overlapped_with_hash(
     file_len: u64,
     buffer_size: usize,
     mut hasher: Option<&mut ContentHasher>,
+    mut checkpoints: Option<&mut Checkpointer<'_>>,
 ) -> Result<u64, Failure> {
     let (free_tx, free_rx) = mpsc::sync_channel::<PooledBuffer>(OVERLAPPED_RING_SLOTS);
     let (full_tx, full_rx) =
@@ -998,6 +1133,11 @@ fn copy_file_overlapped_with_hash(
                 write_result = Err(Failure::new(err, false));
                 break;
             }
+            #[cfg(test)]
+            if let Some(failure) = test_faults::reached(src, copied) {
+                write_result = Err(failure);
+                break;
+            }
             match full_rx.recv() {
                 Ok(Ok((buf, read))) => {
                     if let Some(limiter) = ctx.progress.rate_limit {
@@ -1021,6 +1161,12 @@ fn copy_file_overlapped_with_hash(
                     ctx.progress.write_finished(write_started, read);
                     let _ = free_tx.send(buf);
                     copied = copied.saturating_add(read as u64);
+                    if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                        if let Err(failure) = checkpoints.wrote(copied) {
+                            write_result = Err(failure);
+                            break;
+                        }
+                    }
                     if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
                         ctx.progress.emit(
                             completed_bytes + copied,
@@ -1303,6 +1449,7 @@ fn copy_file_past_the_cache(
     file_len: u64,
     buffer_size: usize,
     mut hasher: Option<&mut ContentHasher>,
+    mut checkpoints: Option<&mut Checkpointer<'_>>,
 ) -> Result<Option<u64>, Failure> {
     use sumafile_transfer::direct_io::{self, AlignedBuffer, ALIGNMENT};
 
@@ -1409,6 +1556,11 @@ fn copy_file_past_the_cache(
                 write_result = Err(Failure::new(err, false));
                 break;
             }
+            #[cfg(test)]
+            if let Some(failure) = test_faults::reached(src, copied) {
+                write_result = Err(failure);
+                break;
+            }
             match full_rx.recv() {
                 Ok(Piece::Bytes(buf, read)) => {
                     if let Some(limiter) = ctx.progress.rate_limit {
@@ -1463,6 +1615,12 @@ fn copy_file_past_the_cache(
                     ctx.progress.write_finished(write_started, read);
                     let _ = free_tx.send(buf);
                     copied = copied.saturating_add(read as u64);
+                    if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                        if let Err(failure) = checkpoints.wrote(copied) {
+                            write_result = Err(failure);
+                            break;
+                        }
+                    }
                     if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
                         ctx.progress.emit(
                             completed_bytes + copied,
@@ -1868,6 +2026,7 @@ pub(super) fn copy_file_stream(
         file_len,
         buffer_size,
         None,
+        None,
     )
 }
 
@@ -1883,6 +2042,7 @@ fn copy_file_stream_with_hash(
     file_len: u64,
     buffer_size: usize,
     mut hasher: Option<&mut ContentHasher>,
+    mut checkpoints: Option<&mut Checkpointer<'_>>,
 ) -> Result<u64, Failure> {
     // A buffer cut to this file's length is of no use to any other file;
     // only the configured size is worth keeping for the next one.
@@ -1897,6 +2057,10 @@ fn copy_file_stream_with_hash(
     while copied < file_len {
         ctx.progress.task.wait_while_paused(ctx.progress.cancel);
         ctx.progress.check_cancelled()?;
+        #[cfg(test)]
+        if let Some(failure) = test_faults::reached(src, copied) {
+            return Err(failure);
+        }
         let requested = buffer_size.min((file_len - copied) as usize);
         if let Some(limiter) = ctx.progress.rate_limit {
             limiter.wait(requested, ctx.progress.cancel)?;
@@ -1925,6 +2089,9 @@ fn copy_file_stream_with_hash(
             .map_err(|e| Failure::io("Write temporary destination", dst, e).restart_file())?;
         ctx.progress.write_finished(write_started, read);
         copied += read as u64;
+        if let Some(checkpoints) = checkpoints.as_deref_mut() {
+            checkpoints.wrote(copied)?;
+        }
         if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
             ctx.progress.emit(
                 completed_bytes + copied,
@@ -2310,6 +2477,20 @@ fn copy_file_once(
             moving.then_some(file_len),
         )?
         .in_list(ctx.records.list())
+    } else if let Some(header) = resume_header(ctx, dst, file_len, source_modified) {
+        // A large file keeps a record of its own, which gains a line for
+        // every checkpoint: stopped, it is continued and not copied again.
+        if let Some(folder) = staged_path.parent() {
+            ctx.records.enter(folder);
+        }
+        crate::transfer_journal::StagingLease::begin_resumable(
+            &src.to_string_lossy(),
+            dst,
+            &staged_path,
+            moving.then_some(file_len),
+            header,
+        )?
+        .in_list(ctx.records.list())
     } else {
         let begin = || {
             ctx.records.begin(
@@ -2374,7 +2555,11 @@ fn copy_file_once(
         } else {
             Partial::Compare
         };
-        match copy_file_attempt_versioned(
+        let mut checkpoints = lease
+            .as_mut()
+            .filter(|owner| owner.kept().is_some())
+            .map(|owner| Checkpointer::new(owner, &staged_path, file_len, checkpoint_every(dst)));
+        let attempt = copy_file_attempt_versioned(
             src,
             &staged_path,
             staged_file,
@@ -2385,7 +2570,17 @@ fn copy_file_once(
             ctx.buffer_size(),
             file_len,
             must_sync,
-        ) {
+            checkpoints.as_mut(),
+        );
+        if let (Some(checkpoints), Err(error)) = (checkpoints.as_mut(), &attempt) {
+            // What the try has written is not in doubt: the next try, or
+            // whoever continues the file, goes on from there.
+            if !error.restart && !error.is_cancelled() {
+                checkpoints.give_up();
+            }
+        }
+        drop(checkpoints);
+        match attempt {
             Ok(copied) => break Ok(copied),
             Err(error) if error.is_cancelled() => break Err(error),
             Err(error) => {
@@ -2408,8 +2603,15 @@ fn copy_file_once(
             );
             if ctx.progress.check_cancelled().is_err() {
                 drop(written_file.take());
-                let cleanup = lease.take().map_or(Ok(()), |owner| owner.abort());
-                return Err(Failure::cancelled().after_cleanup(cleanup));
+                return Err(keep_or_clean_up(
+                    lease.take(),
+                    Failure::cancelled(),
+                    ctx,
+                    src,
+                    &staged_path,
+                    file_len,
+                    source_modified,
+                ));
             }
             let mut not_durable = None;
             if !use_inplace {
@@ -2433,19 +2635,29 @@ fn copy_file_once(
                     Ok(renamed) => renamed,
                     Err(error) => {
                         drop(written_file.take());
-                        // The clean-up's own failure used to be dropped here, so
-                        // the report did not say a partial file was left behind.
-                        let cleanup = lease.take().map_or(Ok(()), |owner| owner.abort());
                         let failure = error;
-                        return Err(if failure.is_conflict() || failure.is_cancelled() {
+                        let failure = if failure.is_conflict() || failure.is_cancelled() {
                             failure
                         } else {
                             Failure::with_kind(
                                 format!("Finalize destination [{}]: {}", dst.display(), failure),
                                 failure.kind,
                             )
-                        }
-                        .after_cleanup(cleanup));
+                        };
+                        // A complete file that could not be given its name
+                        // (another program has it open) is kept: the next
+                        // try is a rename, not a copy. A file that is not
+                        // kept is cleaned up, and a clean-up that fails is
+                        // part of the report.
+                        return Err(keep_or_clean_up(
+                            lease.take(),
+                            failure,
+                            ctx,
+                            src,
+                            &staged_path,
+                            file_len,
+                            source_modified,
+                        ));
                     }
                 };
                 *named = true;
@@ -2498,20 +2710,97 @@ fn copy_file_once(
             {
                 return Err(error);
             }
-            let cleanup = if let Some(owner) = lease.take() {
-                owner.abort()
-            } else {
-                cleanup_owned_path(&staged_path)
+            let Some(owner) = lease.take() else {
+                return Err(match cleanup_owned_path(&staged_path) {
+                    Ok(()) => error,
+                    Err(cleanup) => Failure::with_kind(format!("{error}; {cleanup}"), error.kind),
+                });
             };
-            match cleanup {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(Failure::with_kind(
-                    format!("{error}; {cleanup}"),
-                    error.kind,
-                )),
-            }
+            Err(keep_or_clean_up(
+                Some(owner),
+                error,
+                ctx,
+                src,
+                &staged_path,
+                file_len,
+                source_modified,
+            ))
         }
     }
+}
+
+/// What a record says of the source of a file that can be continued; `None`
+/// for a file that cannot: one under the size, or whose source has no
+/// modification time to know it by.
+fn resume_header(
+    ctx: &CopyContext,
+    dst: &Path,
+    file_len: u64,
+    source_modified: Option<std::time::SystemTime>,
+) -> Option<sumafile_transfer::resume::Header> {
+    (file_len >= resumable_from(dst)).then_some(())?;
+    Some(sumafile_transfer::resume::Header {
+        pass: ctx.operation_id.to_string(),
+        source_len: file_len,
+        source_modified: sumafile_transfer::resume::modified_nanos(source_modified?),
+    })
+}
+
+/// Ends the lease of a file that failed or was stopped, and answers the
+/// failure to report.
+///
+/// A file with a checkpoint is kept with its record, to be continued, and
+/// the failure says how much of it is on the drive. It is cleaned up, as
+/// every other file is, when the user cancelled the task or when its source
+/// has changed: the kept bytes would be of a file that is no longer there.
+/// A source that cannot be looked at (its drive dropped out) has not changed.
+fn keep_or_clean_up(
+    lease: Option<crate::transfer_journal::StagingLease>,
+    failure: Failure,
+    ctx: &CopyContext,
+    src: &Path,
+    staged: &Path,
+    file_len: u64,
+    source_modified: Option<std::time::SystemTime>,
+) -> Failure {
+    let Some(mut owner) = lease else {
+        return failure;
+    };
+    let has_checkpoint = owner.kept().is_some_and(|kept| kept.at > 0);
+    let keep = has_checkpoint && !ctx.progress.task.discards() && {
+        count(Op::Stat, src);
+        !fs::metadata(src)
+            .is_ok_and(|now| now.len() != file_len || now.modified().ok() != source_modified)
+    };
+    if !keep {
+        let kind = failure.kind;
+        return match owner.abort() {
+            Ok(()) => failure,
+            Err(_) if matches!(kind, FailureKind::Conflict | FailureKind::Cancelled) => failure,
+            Err(cleanup) => failure.after_cleanup(Err(cleanup)),
+        };
+    }
+    // A complete file whose last flush was left out ("Flush to disk before
+    // finishing each file" is off) is flushed now, so that it is kept whole.
+    // Not when the task is being stopped: closing does not wait for a flush.
+    let whole = fs::symlink_metadata(staged).is_ok_and(|meta| meta.len() == file_len);
+    let needs_flush = owner.kept().is_some_and(|kept| kept.at < file_len)
+        && whole
+        && !failure.restart
+        && !failure.is_cancelled()
+        && ctx.policy.check_mode != CheckMode::Checksum;
+    if needs_flush {
+        count(Op::Flush, staged);
+        crash_point(Op::Flush, staged);
+        let flushed = fs::OpenOptions::new()
+            .write(true)
+            .open(staged)
+            .and_then(|file| file.sync_all());
+        if flushed.is_ok() {
+            let _ = owner.checkpoint(file_len, None, &[]);
+        }
+    }
+    failure.keeping(owner.keep())
 }
 
 /// Forces a moved file to disk under its final name, before its source is

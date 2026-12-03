@@ -45,6 +45,9 @@ pub struct Failure {
     /// attempt at this file must write it again from its first byte instead
     /// of continuing where the failed attempt stopped.
     pub restart: bool,
+    /// The file was kept to be continued ([`crate::resume`]): so many of its
+    /// bytes are on the drive.
+    pub kept: Option<u64>,
 }
 
 impl Failure {
@@ -66,6 +69,7 @@ impl Failure {
                 message: rest.trim().to_string(),
                 kind: FailureKind::Retryable,
                 restart: false,
+                kept: None,
             };
         }
         let kind = if kind == FailureKind::Permanent && message.starts_with(CONFLICT_PREFIX) {
@@ -79,7 +83,15 @@ impl Failure {
             message,
             kind,
             restart: false,
+            kept: None,
         }
+    }
+
+    /// Says that the file was kept to be continued, with `bytes` of it on
+    /// the drive.
+    pub fn keeping(mut self, bytes: u64) -> Self {
+        self.kept = Some(bytes);
+        self
     }
 
     /// Marks the failure as one that leaves the destination's bytes in
@@ -155,6 +167,7 @@ impl Failure {
     pub fn context(self, phase: &str, path: &str) -> Self {
         let mut failure = Self::with_kind(format!("{phase} [{path}]: {}", self.message), self.kind);
         failure.restart = self.restart;
+        failure.kept = self.kept;
         failure
     }
 
@@ -173,6 +186,7 @@ impl Failure {
         }
         let mut failure = Self::with_kind(format!("{}; {cleanup}", self.message), self.kind);
         failure.restart = self.restart;
+        failure.kept = self.kept;
         failure
     }
 
