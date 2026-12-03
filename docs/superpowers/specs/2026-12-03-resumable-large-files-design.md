@@ -1,8 +1,8 @@
 # Large files that can be continued: design
 
-Date: 2026-12-03. Branch: `WorkingBranch`. Status: waiting for the user's
-approval; nothing of it is built. One question is open and marked as such
-(closing SumaFile, in part 2).
+Date: 2026-12-03. Branch: `WorkingBranch`. Status: approved by the user on
+2026-12-03 ("Yes. Do it"), with the proposal on closing SumaFile (part 2).
+The plan is `docs/superpowers/plans/2026-12-03-resumable-large-files.md`.
 
 ## What is wanted, and why
 
@@ -193,16 +193,16 @@ it is flushed and gets a checkpoint at its full written length first. When a
 write or a flush failed, its earlier checkpoints stand and what came after
 the last one is dropped.
 
-**Closing SumaFile: open, the user's to decide.** Today closing SumaFile
-cancels its transfers and cleans up what they wrote. Proposed here: closing
-stops them instead, and so do signing out and a restart of Windows. Files
-with checkpoints are kept and offered at the next start, as after a crash;
-everything else is cleaned up as today. The close does not wait for a flush:
-what is kept is what the last checkpoint says. The Cancel button stays the
-way to say "delete it". The other answer is that closing stays a cancel;
-then the close has to wait until the clean-up is done, because today the
-service is ended a second and a half after the window, and a clean-up of
-large files on a share that loses that race would leave them kept by
+**Closing SumaFile stops its transfers** (the user approved this proposal).
+Until now closing SumaFile cancelled its transfers and cleaned up what they
+wrote. Now closing stops them, and so do signing out and a restart of
+Windows. Files with checkpoints are kept and offered at the next start, as
+after a crash; everything else is cleaned up as before. The close does not
+wait for a flush: what is kept is what the last checkpoint says. The Cancel
+button stays the way to say "delete it". The answer that was not chosen,
+closing stays a cancel, would have made the close wait for the clean-up:
+the service is ended a second and a half after the window, and a clean-up
+of large files on a share that loses that race would leave them kept by
 accident.
 
 ### 3. A kept file is taken over
@@ -352,8 +352,7 @@ stays kept: Retry later costs no copying.
   before it are on it. In Checksum mode they are read back as well.
 * "A round copies the file again from its first byte" becomes "takes the
   kept file over".
-* If the user says so: "Closing SumaFile cancels its transfers" becomes
-  "stops them" (part 2).
+* "Closing SumaFile cancels its transfers" becomes "stops them" (part 2).
 
 ## Calls I made (for the user to correct)
 
