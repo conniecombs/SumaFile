@@ -176,6 +176,20 @@ pub struct TransferBatchOutcome {
     pub skipped: Vec<TransferResult>,
     pub failed: Vec<TransferFailure>,
     pub pending: Vec<String>,
+    /// The large files this pass did not finish and left on the drive to be
+    /// continued (`sumafile_transfer::resume`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_files: Vec<TransferKept>,
+}
+
+/// A file that was kept to be continued: `bytes` of it are on the drive.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct TransferKept {
+    pub source: String,
+    /// The destination the file is written for, as its record names it: the
+    /// name `discard_kept_files` deletes it by.
+    pub destination: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -872,6 +886,7 @@ fn transfer_with_policy_blocking(
     let mut stopped: Option<String> = None;
     let mut partial_roots = HashSet::new();
     let mut failed_bytes = 0u64;
+    let mut kept_files = Vec::new();
     if !cancelled_early && (!files.is_empty() || !roots.is_empty()) {
         let records = crate::transfer_journal::FolderRecords::new(&operation_id);
         let ctx = reporting::CopyContext {
@@ -883,6 +898,16 @@ fn transfer_with_policy_blocking(
         };
         let result =
             parallel::copy_selection(&roots, files, &ctx, &mut completed_bytes, &mut session);
+        kept_files = result
+            .copy
+            .kept_files
+            .iter()
+            .map(|kept| TransferKept {
+                source: kept.source.clone(),
+                destination: kept.destination.to_string_lossy().into_owned(),
+                bytes: kept.bytes,
+            })
+            .collect();
         cancelled = result.copy.cancelled || cancel.load(Ordering::Relaxed);
         stopped = result.copy.stopped.clone().filter(|_| !cancelled);
         // Either way, folders may hold files that were never started.
@@ -1045,12 +1070,10 @@ fn transfer_with_policy_blocking(
             })
             .cloned()
             .collect();
-        return Err(TransferBatchError::cancelled(
-            operation_id,
-            transferred,
-            skipped,
-            pending,
-        ));
+        return Err(
+            TransferBatchError::cancelled(operation_id, transferred, skipped, pending)
+                .keeping(kept_files),
+        );
     }
 
     if let Some(message) = stopped {
@@ -1082,7 +1105,8 @@ fn transfer_with_policy_blocking(
             skipped,
             failed,
             pending,
-        ));
+        )
+        .keeping(kept_files));
     }
 
     if !failed.is_empty() {
@@ -1103,7 +1127,8 @@ fn transfer_with_policy_blocking(
             skipped,
             failed,
             Vec::new(),
-        ));
+        )
+        .keeping(kept_files));
     }
 
     progress.emit_with_total(final_total, final_total, String::new(), "completed", None);
@@ -1111,6 +1136,12 @@ fn transfer_with_policy_blocking(
 }
 
 impl TransferBatchError {
+    /// Names the files the pass left on the drive to be continued.
+    fn keeping(mut self, kept_files: Vec<TransferKept>) -> Self {
+        self.outcome.kept_files = kept_files;
+        self
+    }
+
     fn cancelled(
         operation_id: String,
         committed: Vec<TransferResult>,
@@ -1126,6 +1157,7 @@ impl TransferBatchError {
                 skipped,
                 failed: Vec::new(),
                 pending,
+                kept_files: Vec::new(),
             }),
         }
     }
@@ -1147,6 +1179,7 @@ impl TransferBatchError {
                 skipped,
                 failed,
                 pending,
+                kept_files: Vec::new(),
             }),
         }
     }

@@ -256,12 +256,18 @@ impl StagingLease {
     }
 
     /// Ends the lease of a file that stopped and leaves the file with its
-    /// record, to be continued. Answers how many of its bytes are on the
-    /// drive; 0 when it has no checkpoint, and then recovery removes it.
-    pub fn keep(self) -> u64 {
+    /// record, to be continued. Answers what was kept, as the record names
+    /// it; with 0 bytes when it has no checkpoint, and then recovery removes
+    /// it.
+    pub fn keep(self) -> KeptFile {
         // Dropped unsettled: the record stays, and the list of the folders
         // the transfer writes into stays with it for the next start.
-        self.kept.as_ref().map_or(0, |kept| kept.at)
+        KeptFile {
+            source: self.record.source.clone(),
+            destination: self.record.destination.clone(),
+            staged: self.record.staged.clone(),
+            bytes: self.kept.as_ref().map_or(0, |kept| kept.at),
+        }
     }
 
     /// Records the partial file's identity as it is now. For a file that

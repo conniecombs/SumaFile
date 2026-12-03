@@ -143,12 +143,28 @@ impl Copying {
         request: Request,
         policy: Policy,
     ) -> (Outcome, Vec<ProgressUpdate>) {
+        self.pass_called(
+            &super::generate_transfer_operation_id(),
+            operation,
+            request,
+            policy,
+        )
+    }
+
+    /// A pass with the ID `id`, by which its task is found while it runs.
+    pub(super) fn pass_called(
+        &self,
+        id: &str,
+        operation: &'static str,
+        request: Request,
+        policy: Policy,
+    ) -> (Outcome, Vec<ProgressUpdate>) {
         let seen = Mutex::new(Vec::new());
         let outcome = transfer_with_policy_blocking(
             operation,
             request,
             self.out().to_string_lossy().into_owned(),
-            super::generate_transfer_operation_id(),
+            id.to_string(),
             self.cancel.clone(),
             &|update| seen.lock().unwrap().push(update),
             &|_| {},
@@ -841,4 +857,430 @@ fn a_try_that_goes_on_still_verifies_what_the_try_before_wrote() {
     assert_same(copying.there("kept-earlier.bin"), &bytes_of(4 * MIB));
     // 2.5 MiB, the rest, and the whole file again from its first block.
     assert_eq!(written(&updates), 5 * MIB / 2 + 3 * MIB / 2 + 4 * MIB);
+}
+
+/// Holds the file that is being copied until its pass has told it to end:
+/// the pass looks at its own flag between two reports, not at every byte.
+fn until_told_to_end() {
+    while !sumafile_transfer::task::cancelled() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// What a pass kept, as its outcome names it: source, destination, bytes.
+fn kept_by(outcome: &Outcome) -> Vec<(String, String, u64)> {
+    outcome
+        .as_ref()
+        .expect_err("the pass did not finish")
+        .outcome
+        .kept_files
+        .iter()
+        .map(|kept| (kept.source.clone(), kept.destination.clone(), kept.bytes))
+        .collect()
+}
+
+/// The app is told what a pass kept, so that it can say what can be
+/// continued and delete it when the user gives the task up.
+#[test]
+fn a_failed_file_is_named_among_the_kept() {
+    let copying = Copying::new("named-kept");
+    let source = copying.source("kept-named-kept.bin", 4 * MIB);
+    test_faults::at_offset("kept-named-kept.bin", 5 * MIB / 2, 1, At::fail_for_good());
+
+    let (outcome, _) = copying.copy(&[&source], Copying::policy());
+
+    assert_eq!(
+        kept_by(&outcome),
+        [(
+            source.to_string_lossy().into_owned(),
+            copying
+                .there("kept-named-kept.bin")
+                .to_string_lossy()
+                .into_owned(),
+            5 * MIB / 2
+        )]
+    );
+    // As the app reads it.
+    let told = serde_json::to_value(&*outcome.unwrap_err().outcome).unwrap();
+    assert_eq!(
+        told["kept_files"],
+        serde_json::json!([{
+            "source": source.to_string_lossy(),
+            "destination": copying.there("kept-named-kept.bin").to_string_lossy(),
+            "bytes": 5 * MIB / 2,
+        }])
+    );
+
+    // A file that was not kept is not named, and the outcome of a pass that
+    // kept nothing reads as it did before files were kept.
+    let small = copying.source("kept-small-one.bin", MIB / 2);
+    test_faults::at_offset("kept-small-one.bin", MIB / 4, 1, At::fail_for_good());
+    let (outcome, _) = copying.copy(&[&small], Copying::policy());
+    assert_eq!(kept_by(&outcome), []);
+    let told = serde_json::to_value(&*outcome.unwrap_err().outcome).unwrap();
+    assert!(told.get("kept_files").is_none(), "{told}");
+}
+
+/// A full drive stops the pass. The file that met it is reported as failed,
+/// and what it has on the drive stays for the Retry that follows when room
+/// was made.
+#[test]
+fn a_full_drive_keeps_the_file_that_met_it() {
+    let copying = Copying::new("full");
+    let source = copying.source("kept-full.bin", 4 * MIB);
+    let waiting = copying.source("kept-waiting.bin", 4 * MIB);
+    test_faults::fill_destination_under(&copying.out(), 0);
+
+    let (outcome, _) = copying.copy(&[&source, &waiting], Copying::policy());
+    test_faults::make_room_under(&copying.out());
+
+    let stopped = outcome.as_ref().unwrap_err();
+    assert_eq!(stopped.outcome.status, "failed");
+    assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
+    // The file that met the full drive is done again with the rest.
+    assert_eq!(
+        stopped.outcome.pending,
+        [source.to_string_lossy(), waiting.to_string_lossy()]
+    );
+    assert_eq!(
+        kept_by(&outcome),
+        [(
+            source.to_string_lossy().into_owned(),
+            copying
+                .there("kept-full.bin")
+                .to_string_lossy()
+                .into_owned(),
+            4 * MIB
+        )]
+    );
+
+    let (outcome, updates) = copying.copy(&[&source, &waiting], Copying::policy());
+    outcome.unwrap();
+    // The first file was whole and got its name; the second is copied.
+    assert_eq!(written(&updates), 4 * MIB);
+}
+
+/// The files that were being copied when the pass stopped are not failed:
+/// they are left to be done, and what they have on the drive is kept too.
+#[test]
+fn a_stopped_pass_keeps_the_files_in_flight() {
+    let copying = Copying::new("in-flight");
+    let large = copying.source("kept-in-flight.bin", 4 * MIB);
+    let small = copying.source("kept-meets-full.bin", MIB / 8);
+    test_faults::fill_destination_under(&copying.out(), 0);
+    // The small file waits until the large one is at 2.5 MiB, and the large
+    // one goes on once the small one met the full drive and stopped the pass.
+    let go = Arc::new(AtomicBool::new(false));
+    let held = go.clone();
+    test_faults::at_offset(
+        "kept-meets-full.bin",
+        0,
+        1,
+        At::then(move || {
+            while !held.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }),
+    );
+    test_faults::at_offset(
+        "kept-in-flight.bin",
+        5 * MIB / 2,
+        1,
+        At::then(move || {
+            go.store(true, Ordering::Relaxed);
+            until_told_to_end();
+        }),
+    );
+
+    let (outcome, _) = copying.copy(
+        &[&large, &small],
+        Policy {
+            manual_concurrency: 2,
+            ..Copying::policy()
+        },
+    );
+    test_faults::make_room_under(&copying.out());
+
+    let stopped = outcome.as_ref().unwrap_err();
+    assert_eq!(stopped.outcome.status, "failed");
+    assert_eq!(failed_sources(&outcome), [small.to_string_lossy()]);
+    assert_eq!(
+        stopped.outcome.pending,
+        [large.to_string_lossy(), small.to_string_lossy()]
+    );
+    // Stopped between two checkpoints: the one before counts.
+    assert_eq!(
+        kept_by(&outcome),
+        [(
+            large.to_string_lossy().into_owned(),
+            copying
+                .there("kept-in-flight.bin")
+                .to_string_lossy()
+                .into_owned(),
+            2 * MIB
+        )]
+    );
+    assert_eq!(copying.kept("kept-in-flight.bin"), Some(2 * MIB));
+}
+
+/// A file that takes another name because its own is taken (Keep both) is
+/// named as kept with the name it was being written for: that is the one
+/// its record has, and the one it is deleted by.
+#[test]
+fn a_kept_file_is_named_with_the_destination_of_its_record() {
+    let copying = Copying::new("keep-both");
+    let source = copying.source("kept-both.bin", 4 * MIB);
+    fs::write(copying.there("kept-both.bin"), b"what was there").unwrap();
+    test_faults::at_offset("kept-both.bin", 5 * MIB / 2, 1, At::fail_for_good());
+
+    let (outcome, _) = copying.pass(
+        "copy",
+        Request::Selection {
+            sources: vec![source.to_string_lossy().into_owned()],
+            conflict_action: "keep-both".into(),
+        },
+        Copying::policy(),
+    );
+
+    let kept = kept_by(&outcome);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_ne!(kept[0].1, copying.there("kept-both.bin").to_string_lossy());
+    let recorded = kept_files(&copying.out(), SystemTime::now());
+    assert_eq!(kept[0].1, recorded[0].destination.to_string_lossy());
+    assert_eq!(
+        sumafile_transfer::journal::discard_kept(Path::new(&kept[0].1)),
+        Ok(Some(5 * MIB / 2))
+    );
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// The user's cancel deletes, and names nothing as kept.
+#[test]
+fn a_cancelled_pass_keeps_nothing() {
+    let copying = Copying::new("cancelled");
+    let source = copying.source("kept-cancelled.bin", 4 * MIB);
+    let cancel = copying.cancel.clone();
+    test_faults::at_offset(
+        "kept-cancelled.bin",
+        5 * MIB / 2,
+        1,
+        At::then(move || cancel.store(true, Ordering::Relaxed)),
+    );
+
+    let (outcome, _) = copying.copy(&[&source], Copying::policy());
+
+    assert_eq!(outcome.as_ref().unwrap_err().outcome.status, "cancelled");
+    assert_eq!(kept_by(&outcome), []);
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// A file that stopped waits for its next round while the other files are
+/// copied. The user's cancel in that time deletes it as well: nothing of a
+/// cancelled transfer is left on the drive.
+#[test]
+fn a_cancel_deletes_the_file_that_waited_for_its_next_round() {
+    let copying = Copying::new("waited");
+    let waits = copying.source("kept-waits.bin", 4 * MIB);
+    let other = copying.source("kept-other.bin", 4 * MIB);
+    // Both tries of the first round stop at the same byte.
+    test_faults::at_offset("kept-waits.bin", 5 * MIB / 2, 2, At::fail_for_now());
+    let cancel = copying.cancel.clone();
+    test_faults::at_offset(
+        "kept-other.bin",
+        MIB / 2,
+        1,
+        At::then(move || cancel.store(true, Ordering::Relaxed)),
+    );
+
+    let (outcome, _) = copying.copy(
+        &[&waits, &other],
+        Policy {
+            low_level_retries: 2,
+            high_level_retries: 2,
+            ..Copying::policy()
+        },
+    );
+
+    assert_eq!(outcome.as_ref().unwrap_err().outcome.status, "cancelled");
+    assert_eq!(kept_by(&outcome), []);
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// What a pass names as kept is what the drive has when the pass ends. A
+/// file that was kept in one round and started again in the next, because
+/// its source had changed, is no longer there to be continued.
+#[test]
+fn a_kept_file_that_was_started_again_is_no_longer_named() {
+    let copying = Copying::new("started-again");
+    let changes = copying.source("kept-changes.bin", 4 * MIB);
+    let other = copying.source("kept-meanwhile.bin", MIB / 2);
+    test_faults::at_offset("kept-changes.bin", 5 * MIB / 2, 2, At::fail_for_now());
+    // While the file waits for its next round, its source gets another
+    // length; the round that follows starts it again, and a write fails
+    // before its first checkpoint: nothing of it can be trusted.
+    let source = changes.clone();
+    test_faults::at_offset(
+        "kept-meanwhile.bin",
+        0,
+        1,
+        At::then(move || {
+            fs::write(&source, bytes_of(3 * MIB)).unwrap();
+            test_faults::at_offset("kept-changes.bin", MIB / 2, 1, At::write_fails_for_good());
+        }),
+    );
+
+    let (outcome, _) = copying.copy(
+        &[&changes, &other],
+        Policy {
+            low_level_retries: 2,
+            high_level_retries: 2,
+            ..Copying::policy()
+        },
+    );
+
+    assert_eq!(failed_sources(&outcome), [changes.to_string_lossy()]);
+    assert_eq!(kept_by(&outcome), []);
+    assert_eq!(copying.left(), Vec::<String>::new());
+}
+
+/// A later try that fails before it comes to the file (its source is gone)
+/// leaves the kept file where it is: it is still named.
+#[test]
+fn a_kept_file_stays_named_when_a_later_try_does_not_reach_it() {
+    let copying = Copying::new("not-reached");
+    let gone = copying.source("kept-gone.bin", 4 * MIB);
+    let other = copying.source("kept-while.bin", MIB / 2);
+    test_faults::at_offset("kept-gone.bin", 5 * MIB / 2, 2, At::fail_for_now());
+    let source = gone.clone();
+    test_faults::at_offset(
+        "kept-while.bin",
+        0,
+        1,
+        At::then(move || fs::remove_file(&source).unwrap()),
+    );
+
+    let (outcome, _) = copying.copy(
+        &[&gone, &other],
+        Policy {
+            low_level_retries: 2,
+            high_level_retries: 2,
+            ..Copying::policy()
+        },
+    );
+
+    assert_eq!(failed_sources(&outcome), [gone.to_string_lossy()]);
+    assert_eq!(
+        kept_by(&outcome),
+        [(
+            gone.to_string_lossy().into_owned(),
+            copying
+                .there("kept-gone.bin")
+                .to_string_lossy()
+                .into_owned(),
+            5 * MIB / 2
+        )]
+    );
+    assert_eq!(copying.left().len(), 2);
+}
+
+/// The same wait, ended by SumaFile closing: the file is kept, and named.
+#[test]
+fn a_stop_keeps_the_file_that_waited_for_its_next_round() {
+    let copying = Copying::new("waited-stop");
+    let waits = copying.source("kept-waits-on.bin", 4 * MIB);
+    let other = copying.source("kept-other-on.bin", 4 * MIB);
+    test_faults::at_offset("kept-waits-on.bin", 5 * MIB / 2, 2, At::fail_for_now());
+    let id = super::generate_transfer_operation_id();
+    let (cancel, pass) = (copying.cancel.clone(), id.clone());
+    test_faults::at_offset(
+        "kept-other-on.bin",
+        MIB / 2,
+        1,
+        At::then(move || {
+            sumafile_transfer::task::find(&pass).unwrap().stop();
+            cancel.store(true, Ordering::Relaxed);
+            until_told_to_end();
+        }),
+    );
+
+    let (outcome, _) = copying.pass_called(
+        &id,
+        "copy",
+        Request::Selection {
+            sources: vec![
+                waits.to_string_lossy().into_owned(),
+                other.to_string_lossy().into_owned(),
+            ],
+            conflict_action: "error".into(),
+        },
+        Policy {
+            low_level_retries: 2,
+            high_level_retries: 2,
+            ..Copying::policy()
+        },
+    );
+
+    assert_eq!(outcome.as_ref().unwrap_err().outcome.status, "cancelled");
+    // The other file had no checkpoint yet: nothing of it is kept.
+    assert_eq!(
+        kept_by(&outcome),
+        [(
+            waits.to_string_lossy().into_owned(),
+            copying
+                .there("kept-waits-on.bin")
+                .to_string_lossy()
+                .into_owned(),
+            5 * MIB / 2
+        )]
+    );
+    assert_eq!(copying.left().len(), 2);
+}
+
+/// Closing SumaFile ends its transfers through the flag that cancels them,
+/// after telling each that it is being stopped: what has a checkpoint stays,
+/// and is offered at the next start.
+#[test]
+fn a_pass_stopped_for_closing_keeps_its_files() {
+    let copying = Copying::new("closing");
+    let source = copying.source("kept-closing.bin", 4 * MIB);
+    let id = super::generate_transfer_operation_id();
+    let (cancel, pass) = (copying.cancel.clone(), id.clone());
+    test_faults::at_offset(
+        "kept-closing.bin",
+        5 * MIB / 2,
+        1,
+        At::then(move || {
+            sumafile_transfer::task::find(&pass)
+                .expect("the pass has a task while it runs")
+                .stop();
+            cancel.store(true, Ordering::Relaxed);
+            until_told_to_end();
+        }),
+    );
+
+    let (outcome, _) = copying.pass_called(
+        &id,
+        "copy",
+        Request::Selection {
+            sources: vec![source.to_string_lossy().into_owned()],
+            conflict_action: "error".into(),
+        },
+        Copying::policy(),
+    );
+
+    assert_eq!(outcome.as_ref().unwrap_err().outcome.status, "cancelled");
+    // Closing does not wait for a flush: what is kept is what the last
+    // checkpoint says, here the one at 2 MiB.
+    assert_eq!(
+        kept_by(&outcome),
+        [(
+            source.to_string_lossy().into_owned(),
+            copying
+                .there("kept-closing.bin")
+                .to_string_lossy()
+                .into_owned(),
+            2 * MIB
+        )]
+    );
+    assert_eq!(copying.kept("kept-closing.bin"), Some(2 * MIB));
 }

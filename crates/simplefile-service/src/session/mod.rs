@@ -446,7 +446,9 @@ where
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     state.entry_facts_cancel.clear();
-    operations.cancel_all().await;
+    // The client is gone, which is not the user's cancel: a transfer keeps
+    // the large files it was copying, to be continued at the next start.
+    operations.stop_all().await;
     searches.cancel_all().await;
     duplicate_scans.cancel_all().await;
     cleanup_scans.cancel_all().await;

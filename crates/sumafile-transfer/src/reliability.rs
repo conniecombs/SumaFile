@@ -45,9 +45,10 @@ pub struct Failure {
     /// attempt at this file must write it again from its first byte instead
     /// of continuing where the failed attempt stopped.
     pub restart: bool,
-    /// The file was kept to be continued ([`crate::resume`]): so many of its
-    /// bytes are on the drive.
-    pub kept: Option<u64>,
+    /// The file was kept to be continued ([`crate::resume`]): for which
+    /// destination, under which name, and how many of its bytes are on the
+    /// drive.
+    pub kept: Option<Box<crate::journal::KeptFile>>,
 }
 
 impl Failure {
@@ -87,10 +88,9 @@ impl Failure {
         }
     }
 
-    /// Says that the file was kept to be continued, with `bytes` of it on
-    /// the drive.
-    pub fn keeping(mut self, bytes: u64) -> Self {
-        self.kept = Some(bytes);
+    /// Says that the file was kept to be continued.
+    pub fn keeping(mut self, file: crate::journal::KeptFile) -> Self {
+        self.kept = Some(Box::new(file));
         self
     }
 
@@ -412,6 +412,26 @@ mod storage_full_tests {
         );
         assert!(!denied.storage_full());
         assert!(!Failure::new("os error 112 without its brackets", false).storage_full());
+    }
+
+    /// What a failure says was kept goes with it through every layer that
+    /// words it anew: the pass reports the file from there.
+    #[test]
+    fn a_kept_file_stays_named_when_the_failure_is_worded_anew() {
+        let kept = crate::journal::KeptFile {
+            source: "C:/in/film.mkv".into(),
+            destination: "E:/out/film.mkv".into(),
+            staged: "E:/out/.film.mkv.0123456789abcdef.sumafile-partial".into(),
+            bytes: 7,
+        };
+        let failure = Failure::new("Read source", true).keeping(kept.clone());
+
+        let worded = failure
+            .context("Copy", "C:/in/film.mkv")
+            .after_cleanup(Err("Delete record: access denied".into()));
+
+        assert_eq!(worded.kept.as_deref(), Some(&kept));
+        assert_eq!(Failure::new("Read source", true).kept, None);
     }
 
     /// A drive that came back as another one stops the task, as a full

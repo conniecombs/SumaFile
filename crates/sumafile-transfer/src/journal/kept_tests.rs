@@ -68,7 +68,16 @@ impl Copying {
         partial.sync_all().unwrap();
         drop(partial);
         lease.checkpoint(WRITTEN, None, &[]).unwrap();
-        assert_eq!(lease.keep(), WRITTEN);
+        // What was kept is named as the record names it.
+        assert_eq!(
+            lease.keep(),
+            KeptFile {
+                source: self.source.to_string_lossy().into_owned(),
+                destination: self.destination.clone(),
+                staged: self.stage.clone(),
+                bytes: WRITTEN,
+            }
+        );
     }
 
     fn take_over(&self) -> Option<TakenOver> {
@@ -135,7 +144,7 @@ fn a_file_without_a_checkpoint_is_cleaned_up_as_before() {
         .unwrap()
         .write_all(b"a few bytes")
         .unwrap();
-    assert_eq!(lease.keep(), 0);
+    assert_eq!(lease.keep().bytes, 0);
 
     assert!(kept_files(copying.destination.parent().unwrap(), SystemTime::now()).is_empty());
     recover_directory(copying.destination.parent().unwrap()).unwrap();
@@ -417,7 +426,7 @@ fn a_torn_checkpoint_line_is_passed_over() {
         .write_all(&[7u8; 1024])
         .unwrap();
     taken.lease.checkpoint(4 * 1024, None, &[]).unwrap();
-    assert_eq!(taken.lease.keep(), 4 * 1024);
+    assert_eq!(taken.lease.keep().bytes, 4 * 1024);
     assert_eq!(
         copying.take_over().unwrap().lease.kept().unwrap().at,
         4 * 1024

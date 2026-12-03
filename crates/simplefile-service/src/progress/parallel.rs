@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
+use sumafile_transfer::journal::KeptFile;
 use sumafile_transfer::tuning::{lane_index, LaneReport};
 
 /// Up to this many tasks are gathered before the first dispatch so the adaptive
@@ -292,6 +293,11 @@ pub(crate) struct CopyResult {
     /// neither copied nor failed; the caller reports it as pending.
     pub stopped: Option<String>,
     pub cancelled: bool,
+    /// The large files the pass did not finish and left on the drive to be
+    /// continued, as the drive has them when the pass ends.
+    pub kept_files: Vec<KeptFile>,
+    /// What the failures of the files not yet done said was kept, by file.
+    told_kept: BTreeMap<usize, KeptFile>,
     #[cfg(test)]
     pub retained_tasks_peak: usize,
 }
@@ -311,11 +317,66 @@ impl CopyResult {
             scan_error: None,
             stopped: None,
             cancelled: false,
+            kept_files: Vec::new(),
+            told_kept: BTreeMap::new(),
             #[cfg(test)]
             retained_tasks_peak: 0,
         }
     }
 
+    /// Takes note of how a try at file `index` ended. A file that was kept
+    /// stays noted until a later try finishes it: a try that fails before it
+    /// comes to the file (a source that cannot be opened) leaves it where it
+    /// is, which is why the drive is asked when the pass ends
+    /// ([`kept_on_the_drive`]).
+    fn note_kept(&mut self, index: usize, status: &Result<FileOutcome, Failure>) {
+        match status {
+            Ok(_) => {
+                self.told_kept.remove(&index);
+            }
+            Err(failure) => {
+                if let Some(file) = failure.kept.as_deref() {
+                    self.told_kept.insert(index, file.clone());
+                }
+            }
+        }
+    }
+}
+
+/// What is left of the files a pass was told were kept.
+///
+/// `discard`: the user cancelled. The files that were being copied deleted
+/// what they had; a file that waited for its next round is deleted here, so
+/// that nothing of a cancelled transfer stays on the drive.
+fn kept_on_the_drive(told: BTreeMap<usize, KeptFile>, discard: bool) -> Vec<KeptFile> {
+    if discard {
+        for file in told.values() {
+            if let Err(error) = sumafile_transfer::journal::discard_kept(&file.destination) {
+                log::warn!(
+                    "A file kept to be continued could not be deleted [{}]: {error}",
+                    file.staged.display()
+                );
+            }
+        }
+        return Vec::new();
+    }
+    // One listing per folder, whatever number of its files were kept.
+    let mut folders: BTreeMap<PathBuf, Vec<KeptFile>> = BTreeMap::new();
+    let now = SystemTime::now();
+    told.into_values()
+        .filter_map(|file| {
+            let folder = file.destination.parent()?.to_path_buf();
+            folders
+                .entry(folder)
+                .or_insert_with_key(|folder| sumafile_transfer::journal::kept_files(folder, now))
+                .iter()
+                .find(|there| there.staged == file.staged && there.destination == file.destination)
+                .cloned()
+        })
+        .collect()
+}
+
+impl CopyResult {
     /// The error a caller that handles one failure at a time should see.
     #[cfg(test)]
     pub(crate) fn first_error(&self) -> Option<String> {
@@ -1415,6 +1476,7 @@ fn copy_files_streaming_with_sink(
                         last_item.clone_from(&file.path);
                     }
                     let written = finished.map(|file| file.current).unwrap_or(0);
+                    result.note_kept(index, &status);
                     match status {
                         Ok(FileOutcome::Copied {
                             reused,
@@ -1859,6 +1921,10 @@ fn copy_files_streaming_with_sink(
             result.cancelled = true;
         }
     });
+    result.kept_files = kept_on_the_drive(
+        std::mem::take(&mut result.told_kept),
+        result.cancelled && shared.discards(),
+    );
     session.observe([0, 1].map(|lane| LaneReport {
         bytes: lane_done[lane],
         files: lane_files[lane],
@@ -1873,6 +1939,33 @@ mod tests {
     use super::super::tuning::{CheckMode, Mode, OrderBy, Policy};
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// A pass notes which of its files were kept from what their tries
+    /// report: a file is noted until a try finishes it, and a try that says
+    /// nothing of it (it failed before it came to the file) changes nothing.
+    #[test]
+    fn a_kept_file_is_noted_until_a_try_finishes_it() {
+        let kept = KeptFile {
+            source: "C:/in/film.mkv".into(),
+            destination: "E:/out/film.mkv".into(),
+            staged: "E:/out/.film.mkv.0123456789abcdef.sumafile-partial".into(),
+            bytes: 7,
+        };
+        let mut result = CopyResult::new();
+
+        result.note_kept(
+            3,
+            &Err(Failure::new("Read source", true).keeping(kept.clone())),
+        );
+        result.note_kept(4, &Err(Failure::new("Read source", true)));
+        assert_eq!(result.told_kept, BTreeMap::from([(3, kept.clone())]));
+
+        result.note_kept(3, &Err(Failure::new("Open source", true)));
+        assert_eq!(result.told_kept, BTreeMap::from([(3, kept)]));
+
+        result.note_kept(3, &Ok(FileOutcome::Skipped));
+        assert_eq!(result.told_kept, BTreeMap::new());
+    }
 
     fn queued_task(name: &str, size: u64) -> FileTask {
         FileTask {
