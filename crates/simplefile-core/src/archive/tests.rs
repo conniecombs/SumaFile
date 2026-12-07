@@ -296,6 +296,93 @@ fn mark_zip_entries_encrypted(zip_path: &Path) {
     fs::write(zip_path, bytes).unwrap();
 }
 
+/// Mark only the entry named `name` as encrypted, in both of its headers.
+fn mark_zip_entry_encrypted(zip_path: &Path, name: &str) {
+    let mut bytes = fs::read(zip_path).unwrap();
+    let mut index = 0;
+    while index + 4 <= bytes.len() {
+        let (flags_at, name_len_at, name_at) = match &bytes[index..index + 4] {
+            b"PK\x03\x04" => (index + 6, index + 26, index + 30),
+            b"PK\x01\x02" => (index + 8, index + 28, index + 46),
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        let name_len = u16::from_le_bytes([bytes[name_len_at], bytes[name_len_at + 1]]) as usize;
+        if &bytes[name_at..name_at + name_len] == name.as_bytes() {
+            bytes[flags_at] |= 1;
+        }
+        index += 4;
+    }
+    fs::write(zip_path, bytes).unwrap();
+}
+
+/// One protected entry does not keep the others from being opened: every
+/// entry was read as if to extract it while the one asked for was looked
+/// for, and the protected one failed the search.
+#[test]
+fn an_open_entry_is_extracted_from_a_zip_that_also_holds_a_protected_one() {
+    let root = unique_temp_dir("mixed-encrypted-zip");
+    let zip_path = root.join("mixed.zip");
+    write_test_zip(
+        &zip_path,
+        &[("locked.txt", b"hidden"), ("open.txt", b"plain")],
+    );
+    mark_zip_entry_encrypted(&zip_path, "locked.txt");
+    let virtual_path = build_virtual_archive_path(&zip_path, Path::new("open.txt"));
+
+    let materialized = materialize_archive_entry_to_temp(&virtual_path).expect("the open entry");
+
+    assert_eq!(fs::read(materialized.path()).unwrap(), b"plain");
+    drop(materialized);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Nothing is created below a file: "readme.txt\\sub" beside the file
+/// "readme.txt" made an archive that could not be extracted.
+#[test]
+fn nothing_is_created_below_a_file_in_a_zip() {
+    let root = unique_temp_dir("zip-below-file");
+    let zip_path = root.join("a.zip");
+    write_test_zip(&zip_path, &[("docs/readme.txt", b"hi")]);
+    let below_file = build_virtual_archive_path(&zip_path, Path::new("docs/readme.txt/deeper"));
+
+    let created = create_archive_directory(below_file, "sub".to_string());
+
+    assert!(created.is_err(), "{created:?}");
+    let names: Vec<String> = list_archive(zip_path.to_string_lossy().to_string())
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert_eq!(names, ["docs/readme.txt"]);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A rename that changes only the case of a name is a rename. On a file
+/// system that takes both spellings for one name it was left out, and the
+/// archive was written again unchanged and reported as renamed.
+#[test]
+fn a_tar_entry_can_be_renamed_by_case_alone() {
+    let root = unique_temp_dir("tar-case-rename");
+    let tar_path = root.join("a.tar");
+    write_test_tar(&tar_path, &[("readme.txt", b"hi")]);
+    let entry = build_virtual_archive_path(&tar_path, Path::new("readme.txt"));
+
+    rename_archive_entry(entry, "README.txt".to_string()).expect("renamed");
+
+    let names: Vec<String> = list_archive(tar_path.to_string_lossy().to_string())
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert_eq!(names, ["README.txt"]);
+    let _ = fs::remove_dir_all(root);
+}
+
 /// A zip with password-protected entries is still listable (names and sizes
 /// live in the central directory), and extraction refuses it up front with a
 /// clear message instead of failing half way through.

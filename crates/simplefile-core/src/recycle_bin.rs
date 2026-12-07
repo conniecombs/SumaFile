@@ -413,8 +413,9 @@ pub fn is_recycle_bin_item_path(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    let is_data_entry =
-        name.len() > 2 && name.starts_with('$') && name[1..2].eq_ignore_ascii_case("R");
+    // By bytes: the second character of a name may be several bytes long,
+    // and a slice that ends inside it panics.
+    let is_data_entry = name.len() > 2 && matches!(name.as_bytes()[..2], [b'$', b'R' | b'r']);
     if !is_data_entry {
         return false;
     }
@@ -1227,6 +1228,19 @@ mod tests {
         // A file at the top of a volume lies beside that volume's bin.
         assert_eq!(above(&volume.join("a").join("notes.txt")), both);
         let _ = fs::remove_dir_all(&volume);
+    }
+
+    /// A name that starts with `$` and a character of several bytes is an
+    /// ordinary name. Sliced at byte 2, inside that character, the check
+    /// panicked, and with it every permanent delete of such a file.
+    #[test]
+    fn a_dollar_name_with_a_wide_second_character_is_no_recycle_item() {
+        for name in ["$€budget.xlsx", "$é.txt", "$日本語.txt", "$R", "$"] {
+            assert!(
+                !is_recycle_bin_item_path(&Path::new("/tmp/any").join(name)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

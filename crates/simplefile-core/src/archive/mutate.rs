@@ -414,7 +414,9 @@ pub fn rename_archive_entry(path: String, new_name: String) -> Result<String, St
                 "A file or directory with that name already exists: {new_name}"
             ));
         }
-        if !same_archive_path(&source_path, &new_path) {
+        // Also when only the case changes: the two spellings are one path
+        // to `same_archive_path`, and the rename was left out.
+        if source_path.file_name() != new_path.file_name() {
             fs::rename(&source_path, &new_path).map_err(|e| format!("Failed to rename: {e}"))?;
         }
         Ok(Some(new_path))

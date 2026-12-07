@@ -480,9 +480,7 @@ fn extract_mp4_metadata(path: &Path) -> Result<FileMetadata, String> {
         fields.push(("Brand".to_string(), brand.to_ascii_uppercase()));
     }
 
-    let duration = if timescale > 0 && duration_units > 0 {
-        let secs = duration_units as f64 / timescale as f64;
-        let duration = Duration::from_secs_f64(secs.max(0.0));
+    let duration = if let Some(duration) = mp4_duration(timescale, duration_units) {
         let text = format_duration(duration);
         fields.push(("Duration".to_string(), text.clone()));
         Some(text)
@@ -582,7 +580,9 @@ fn scan_mp4_atoms<R: Read + Seek>(
         }
 
         let content_size = size - header_len;
-        let content_end = atom_start + size;
+        let Some(content_end) = atom_end(atom_start, size) else {
+            break;
+        };
         if content_end > stream_end {
             break;
         }
@@ -661,6 +661,23 @@ fn scan_mp4_atoms<R: Read + Seek>(
     Ok(())
 }
 
+/// The duration a movie header gives, when it gives one: all ones, in the
+/// 32-bit or the 64-bit form, says that it is not known (fragmented and
+/// streamed files), and so does a number no `Duration` can hold.
+fn mp4_duration(timescale: u32, duration_units: u64) -> Option<Duration> {
+    let unknown = duration_units == u64::MAX || duration_units == u64::from(u32::MAX);
+    if timescale == 0 || duration_units == 0 || unknown {
+        return None;
+    }
+    Duration::try_from_secs_f64(duration_units as f64 / f64::from(timescale)).ok()
+}
+
+/// Where an atom of `size` bytes at `atom_start` ends; none when a crafted
+/// size would take it past what a u64 counts.
+fn atom_end(atom_start: u64, size: u64) -> Option<u64> {
+    atom_start.checked_add(size)
+}
+
 fn parse_mvhd(buf: &[u8], timescale: &mut u32, duration_units: &mut u64) {
     if buf.is_empty() {
         return;
@@ -684,8 +701,10 @@ fn parse_tkhd(buf: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     let version = buf[0];
+    // Version 1 has its two times and its duration in eight bytes each,
+    // twelve more than version 0 in all.
     let (width_off, height_off) = if version == 1 {
-        (90usize, 94usize)
+        (88usize, 92usize)
     } else {
         (76usize, 80usize)
     };
@@ -2509,6 +2528,38 @@ mod tests {
         let err = ensure_size_limit(&path, 16, "test").unwrap_err();
         assert!(err.contains("too large"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// "Unknown" is written as all ones, in the 64-bit form too, and a
+    /// duration is not said for it. Taken for a number, it was more seconds
+    /// than a `Duration` holds when the timescale was 1: the reader panicked.
+    #[test]
+    fn an_unknown_mp4_duration_is_not_a_duration() {
+        assert_eq!(mp4_duration(1, u64::MAX), None);
+        assert_eq!(mp4_duration(1000, u64::MAX), None);
+        assert_eq!(mp4_duration(1000, u64::from(u32::MAX)), None);
+        assert_eq!(mp4_duration(0, 5), None);
+        assert_eq!(mp4_duration(1000, 2500), Some(Duration::from_millis(2500)));
+    }
+
+    /// In the 64-bit track header the two times and the duration are eight
+    /// bytes each, twelve more in all: width and height are at 88 and 92.
+    #[test]
+    fn a_64_bit_track_header_gives_its_width_and_height() {
+        let mut buf = vec![0u8; 96];
+        buf[0] = 1;
+        buf[88..92].copy_from_slice(&(1920u32 << 16).to_be_bytes());
+        buf[92..96].copy_from_slice(&(1080u32 << 16).to_be_bytes());
+
+        assert_eq!(parse_tkhd(&buf), Some((1920, 1080)));
+    }
+
+    /// An atom that claims to end past the end of what a u64 counts is not
+    /// read: added without a check, its end wrapped around to the front.
+    #[test]
+    fn an_atom_that_would_end_past_u64_is_refused() {
+        assert_eq!(atom_end(16, u64::MAX - 4), None);
+        assert_eq!(atom_end(16, 32), Some(48));
     }
 
     #[test]

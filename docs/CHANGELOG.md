@@ -94,6 +94,22 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   request, Cancel included; so did the start of a folder watch and, for file
   changes, a disk read made while the list of open views was locked. All of
   them now run beside the loop.
+- Advanced Rename with "include what is inside folders" works when a folder
+  and entries inside it are renamed together (B13). The folder was renamed
+  first, and nothing inside it was found under its old path: the rename
+  always failed. Entries are now renamed deepest first, one level at a time.
+- A batch rename that fails part way puts every name back, also names that
+  were swapped or handed on in a chain (B14). Put straight back, they could
+  stay swapped.
+- Deleting permanently a file whose name starts with "$" and a non-ASCII
+  character ("$€budget.xlsx") no longer fails with an internal error (B8).
+- Video details: a file with an unknown duration (fragmented and streamed
+  MP4) no longer fails to be read, the size of a video with 64-bit headers
+  is shown, and a header that claims an impossible size is refused (B17).
+- A file can be opened or previewed from a ZIP that also holds
+  password-protected files; nothing can be created below a file inside a
+  ZIP; and a rename that changes only the case of a name inside a .tar or
+  .tar.gz is no longer reported done without being done (B30).
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

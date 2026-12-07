@@ -273,6 +273,14 @@ pub(super) fn try_rename(
 }
 
 /// True when the archive has `key` as an entry or as a folder of one.
+/// True when `key` is a file, or lies below one: nothing is put there. An
+/// entry below a file makes an archive that cannot be extracted.
+fn below_a_file(entries: &[Entry], key: &[String]) -> bool {
+    entries
+        .iter()
+        .any(|entry| !entry.is_dir && !entry.key.is_empty() && is_within(key, &entry.key))
+}
+
 fn exists(entries: &[Entry], key: &[String]) -> bool {
     !key.is_empty() && entries.iter().any(|entry| is_within(&entry.key, key))
 }
@@ -317,10 +325,7 @@ pub(super) fn try_create(
 
     let mut parts = parts_of(parent);
     let parent_key = key_of(&parts);
-    if entries
-        .iter()
-        .any(|entry| !entry.is_dir && entry.key == parent_key)
-    {
+    if below_a_file(&entries, &parent_key) {
         return Err(format!(
             "Destination is not a directory: {}",
             shown(archive_path, &parts)
@@ -372,10 +377,7 @@ fn place(
     conflict_action: &str,
 ) -> Result<Placement, String> {
     let dest_key = key_of(dest);
-    if entries
-        .iter()
-        .any(|entry| !entry.is_dir && entry.key == dest_key)
-    {
+    if below_a_file(entries, &dest_key) {
         return Err(format!(
             "Destination is not a directory: {}",
             shown(archive_path, dest)

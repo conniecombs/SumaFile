@@ -454,9 +454,79 @@ pub fn batch_rename(entries: Vec<RenameRequest>) -> Result<Vec<String>, String> 
         }
     }
 
+    // Deepest entries first, one depth at a time: a folder is renamed only
+    // when everything inside it has its new name. In the order given, a
+    // folder renamed before its entries took their old paths away.
+    let depth = |plan: &RenamePlan| plan.source_path.components().count();
+    let mut depths: Vec<usize> = plans.iter().map(depth).collect();
+    depths.sort_unstable_by(|a, b| b.cmp(a));
+    depths.dedup();
+    let mut done: Vec<Vec<usize>> = Vec::new();
+    for at in depths {
+        let group: Vec<usize> = (0..plans.len())
+            .filter(|&index| depth(&plans[index]) == at)
+            .collect();
+        if let Err(error) = rename_group(&mut plans, &group) {
+            // The entries renamed before, inside the folders of this group,
+            // get their names back too.
+            let mut failures = Vec::new();
+            for earlier in done.iter().rev() {
+                let renamed: Vec<(PathBuf, PathBuf)> = earlier
+                    .iter()
+                    .map(|&index| {
+                        (
+                            plans[index].final_path.clone(),
+                            plans[index].source_path.clone(),
+                        )
+                    })
+                    .collect();
+                put_back(&renamed, &mut failures);
+            }
+            if failures.is_empty() {
+                return Err(error);
+            }
+            return Err(format!(
+                "{error}. Some paths could not be restored: {}",
+                failures.join("; ")
+            ));
+        }
+        done.push(group);
+    }
+
+    // Each entry's path as it is now: under the new names of the folders
+    // above it that were renamed with it.
+    let renamed_folders: Vec<(PathBuf, PathBuf)> = {
+        let mut folders: Vec<(PathBuf, PathBuf)> = plans
+            .iter()
+            .map(|plan| (plan.source_path.clone(), plan.final_path.clone()))
+            .collect();
+        folders.sort_by_key(|(source, _)| std::cmp::Reverse(source.components().count()));
+        folders
+    };
+    Ok(plans
+        .into_iter()
+        .map(|plan| {
+            let mut path = plan.final_path;
+            for (source, renamed) in &renamed_folders {
+                if *source != plan.source_path {
+                    if let Ok(below) = path.strip_prefix(source) {
+                        path = renamed.join(below);
+                    }
+                }
+            }
+            path.to_string_lossy().to_string()
+        })
+        .collect())
+}
+
+/// Renames the entries `group` of `plans`, which lie at one depth: all to
+/// spare names first, so that names can be swapped or handed on, then each
+/// to its new name. When one fails, all of them have their old names again.
+fn rename_group(plans: &mut [RenamePlan], group: &[usize]) -> Result<(), String> {
     // Phase 1: move all to temp names
     let mut moved_to_temp: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (idx, plan) in plans.iter_mut().enumerate() {
+    for &idx in group {
+        let plan = &mut plans[idx];
         let parent = plan
             .source_path
             .parent()
@@ -487,19 +557,17 @@ pub fn batch_rename(entries: Vec<RenameRequest>) -> Result<Vec<String>, String> 
 
     // Phase 2: move from temp to final names
     let mut finalized: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for plan in &plans {
+    for &idx in group {
+        let plan = &plans[idx];
         let temp_path = plan
             .temp_path
             .as_ref()
             .ok_or_else(|| "Batch rename temp path was not prepared".to_string())?;
-        if let Err(e) = rename_no_replace(temp_path, &plan.final_path) {
+        if let Err(e) = finalize_rename(temp_path, &plan.final_path) {
             let mut recovery_failures = Vec::new();
-            for (final_path, source_path) in finalized.iter().rev() {
-                if let Err(rollback_err) = rename_no_replace(final_path, source_path) {
-                    recovery_failures.push(rollback_detail(final_path, source_path, &rollback_err));
-                }
-            }
-            for remaining in &plans {
+            put_back(&finalized, &mut recovery_failures);
+            for &remaining in group {
+                let remaining = &plans[remaining];
                 if let Some(temp_path) = remaining.temp_path.as_ref() {
                     if path_exists_no_follow(temp_path) {
                         if let Err(rollback_err) =
@@ -518,11 +586,33 @@ pub fn batch_rename(entries: Vec<RenameRequest>) -> Result<Vec<String>, String> 
         }
         finalized.push((plan.final_path.clone(), plan.source_path.clone()));
     }
+    Ok(())
+}
 
-    Ok(plans
-        .into_iter()
-        .map(|p| p.final_path.to_string_lossy().to_string())
-        .collect())
+/// Gives the entries `(where it is now, the name it had)` their names back,
+/// each by way of a spare name: put straight back, B could not return to A
+/// while A's entry sat at B, and swapped or chained names stayed as they
+/// were. What cannot be put back is added to `failures`.
+fn put_back(renamed: &[(PathBuf, PathBuf)], failures: &mut Vec<String>) {
+    let mut spare: Vec<(PathBuf, &PathBuf)> = Vec::new();
+    for (idx, (now, source)) in renamed.iter().enumerate().rev() {
+        let Some(parent) = source.parent() else {
+            continue;
+        };
+        match move_to_unique_rename_temp(now, parent, idx) {
+            Ok(temp) => spare.push((temp, source)),
+            Err(error) => failures.push(format!(
+                "{} -> {} ({error})",
+                now.display(),
+                source.display()
+            )),
+        }
+    }
+    for (temp, source) in spare {
+        if let Err(error) = rename_no_replace(&temp, source) {
+            failures.push(rollback_detail(&temp, source, &error));
+        }
+    }
 }
 
 // ============================================================================
@@ -603,6 +693,33 @@ fn rename_no_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     rename_exclusive(source, destination)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_FINALIZING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The rename that gives an entry the name `name` fails once, on this thread.
+#[cfg(test)]
+fn fail_finalizing(name: &str) {
+    FAIL_FINALIZING.with(|failing| *failing.borrow_mut() = Some(name.to_string()));
+}
+
+/// A batch's rename to a final name.
+fn finalize_rename(temp: &Path, final_path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_FINALIZING.with(|failing| {
+        let mut failing = failing.borrow_mut();
+        let hit = failing.as_deref() == final_path.file_name().and_then(|name| name.to_str());
+        if hit {
+            *failing = None;
+        }
+        hit
+    }) {
+        return Err(std::io::Error::other("injected: the name is refused"));
+    }
+    rename_no_replace(temp, final_path)
+}
+
 fn move_to_unique_rename_temp(source: &Path, parent: &Path, idx: usize) -> Result<PathBuf, String> {
     for _ in 0..128 {
         let candidate = unique_rename_temp_path(parent, idx)?;
@@ -631,6 +748,142 @@ fn batch_rename_recovery_error(
             phase_error,
             recovery_failures.join("; ")
         )
+    }
+}
+
+#[cfg(test)]
+mod batch_rename_tests {
+    use super::{batch_rename, RenameRequest};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "simplefile-batch-rename-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn rename(path: &Path, new_name: &str) -> RenameRequest {
+        RenameRequest {
+            path: path.to_string_lossy().into_owned(),
+            new_name: new_name.to_string(),
+        }
+    }
+
+    /// A rename that fails after others got their new names puts them all
+    /// back, also names that were swapped or handed on in a chain: each goes
+    /// by way of a spare name. Put straight back, B could not return to A
+    /// while A's file sat at B, and the two stayed swapped.
+    #[test]
+    fn a_failed_batch_puts_swapped_and_chained_names_back() {
+        let dir = scratch("rollback");
+        for (name, content) in [
+            ("a", "was a"),
+            ("b", "was b"),
+            ("c", "was c"),
+            ("x", "was x"),
+        ] {
+            fs::write(dir.join(name), content).unwrap();
+        }
+        super::fail_finalizing("y");
+
+        let failed = batch_rename(vec![
+            // A swap, and a chain behind it.
+            rename(&dir.join("a"), "b"),
+            rename(&dir.join("b"), "a"),
+            rename(&dir.join("c"), "d"),
+            rename(&dir.join("x"), "y"),
+        ]);
+
+        assert!(failed.is_err());
+        for (name, content) in [
+            ("a", "was a"),
+            ("b", "was b"),
+            ("c", "was c"),
+            ("x", "was x"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(dir.join(name)).unwrap(),
+                content,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            4,
+            "a spare name was left"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A folder and entries inside it are renamed in one batch, as a
+    /// recursive Advanced Rename asks: the entries first, while the folder
+    /// still has its name. Renamed in the order given, the folder went first
+    /// and nothing inside it was found under its old path. The names come
+    /// back as they are afterwards, in the order asked.
+    #[test]
+    fn a_folder_and_what_is_inside_it_are_renamed_together() {
+        let dir = scratch("nested");
+        let trip = dir.join("Trip 2024");
+        fs::create_dir_all(trip.join("day 1")).unwrap();
+        fs::write(trip.join("img 1.jpg"), b"one").unwrap();
+        fs::write(trip.join("day 1").join("img 2.jpg"), b"two").unwrap();
+
+        let renamed = batch_rename(vec![
+            rename(&trip, "Trip_2024"),
+            rename(&trip.join("img 1.jpg"), "img_1.jpg"),
+            rename(&trip.join("day 1"), "day_1"),
+            rename(&trip.join("day 1").join("img 2.jpg"), "img_2.jpg"),
+        ])
+        .expect("the folder and its entries are renamed");
+
+        let new_trip = dir.join("Trip_2024");
+        assert_eq!(
+            renamed,
+            [
+                new_trip.clone(),
+                new_trip.join("img_1.jpg"),
+                new_trip.join("day_1"),
+                new_trip.join("day_1").join("img_2.jpg"),
+            ]
+            .map(|path| path.to_string_lossy().into_owned())
+        );
+        assert_eq!(fs::read(new_trip.join("img_1.jpg")).unwrap(), b"one");
+        assert_eq!(
+            fs::read(new_trip.join("day_1").join("img_2.jpg")).unwrap(),
+            b"two"
+        );
+        assert!(!trip.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// When the folder's own rename fails, what was renamed inside it gets
+    /// its old names back too.
+    #[test]
+    fn a_failed_folder_rename_puts_its_entries_back() {
+        let dir = scratch("nested-rollback");
+        let trip = dir.join("Trip 2024");
+        fs::create_dir_all(&trip).unwrap();
+        fs::write(trip.join("img 1.jpg"), b"one").unwrap();
+        super::fail_finalizing("Trip_2024");
+
+        let failed = batch_rename(vec![
+            rename(&trip, "Trip_2024"),
+            rename(&trip.join("img 1.jpg"), "img_1.jpg"),
+        ]);
+
+        assert!(failed.is_err());
+        assert_eq!(fs::read(trip.join("img 1.jpg")).unwrap(), b"one");
+        assert_eq!(fs::read_dir(&trip).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
     }
 }
 

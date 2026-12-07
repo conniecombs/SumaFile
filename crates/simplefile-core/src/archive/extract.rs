@@ -493,7 +493,9 @@ fn extract_zip_entry(
     let mut selected: Vec<(usize, PathBuf, bool, u64)> = Vec::new();
     let mut declared_total = 0u64;
     for i in 0..archive.len() {
-        let file = archive.by_index(i).map_err(|e| e.to_string())?;
+        // Its name and size only: opened to be read, a protected entry
+        // failed here and kept every other entry from being found.
+        let file = archive.by_index_raw(i).map_err(|e| e.to_string())?;
         let name = file
             .name()
             .map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
