@@ -32,6 +32,10 @@ test('the scenario presses Continue and the copy finishes what was left', () => 
   assert.match(scenario, /SmokeInvoke\(\(Button\)MessageBar\.ActionButton\)/u);
   assert.match(scenario, /TransferOperationStatus\.Completed/u);
   assert.match(scenario, /SequenceEqual\(contents\)/u, 'the file arrives with the bytes of its source');
+  // A finished copy puts its receipt in the bar, with an Undo button. The scenario looks for the offer's own
+  // button afterwards, not for any button: asking for none could never hold.
+  assert.match(scenario, /MessageBar\.ActionButton is not Button \{ Content: "Continue" \}/u);
+  assert.doesNotMatch(scenario, /MessageBar\.ActionButton is null/u);
   // What the button starts is a pass of exact items: the service then recognizes what was already transferred.
   const transfer = read('src-winui/SimpleFile.App/MainWindow.Transfer.cs');
   assert.match(transfer, /TransferItemRequest\[\]\? retryItems = startItems;/u);

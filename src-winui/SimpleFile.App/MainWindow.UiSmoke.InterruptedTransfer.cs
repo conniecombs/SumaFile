@@ -80,7 +80,11 @@ public sealed partial class MainWindow
             continued.Status == TransferOperationStatus.Completed,
             $"The continued copy ended as {continued.Status}: {continued.ErrorMessage}");
         SmokeAssert(File.Exists(final) && (await File.ReadAllBytesAsync(final)).SequenceEqual(contents), "The continued copy did not bring the file");
-        SmokeAssert(!MessageBar.IsOpen || MessageBar.ActionButton is null, "The Continue button stayed after it was pressed");
+        // The bar may be open again by now, with the receipt of the copy and its Undo button: only the offer's
+        // own button must be gone.
+        SmokeAssert(
+            MessageBar.ActionButton is not Button { Content: "Continue" } && MessageBar.Message != message,
+            $"The offer to continue stayed after it was used; the bar says: {MessageBar.Message}");
         SmokeAssert(File.Exists(kept), "The continued copy touched a file that was there");
         // Left as the scenarios after this one expect to find things: no row, and no Transfers window yet.
         _transfer.ClearCompleted();
