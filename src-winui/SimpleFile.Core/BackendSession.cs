@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using SimpleFile.Ipc;
@@ -238,6 +239,44 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
         return _client ?? throw IpcException.Transport("Reconnecting to SumaFile's file service did not produce a client.");
     }
 
+    /// <summary>
+    /// Refuses a pipe served by any process but the file service this session launched. Its name can be guessed
+    /// by another user on the PC, who could create it first and receive the auth token and every request.
+    /// <paramref name="serverProcessId"/> is null where Windows cannot say (not Windows): CurrentUserOnly alone
+    /// guards the pipe there.
+    /// </summary>
+    internal static void RequireServer(int? serverProcessId, int launchedProcessId)
+    {
+        if (serverProcessId is { } server && server != launchedProcessId)
+        {
+            throw new UnauthorizedAccessException(
+                $"The file service's pipe is served by process {server}, not by the file service SumaFile started "
+                + $"({launchedProcessId}).");
+        }
+    }
+
+    /// <summary>The process serving <paramref name="pipe"/>; null where Windows cannot be asked.</summary>
+    private static int? ServerProcessId(NamedPipeClientStream pipe)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var processId))
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        return checked((int)processId);
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
+        out uint serverProcessId);
+
     private async Task StartUnlockedAsync(CancellationToken cancellationToken)
     {
         var timer = new StartupTimer("BackendSession.Start");
@@ -306,9 +345,12 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
 
         try
         {
+            var launched = _service.Id;
             _client = await NamedPipeJsonClient.ConnectAsync(
                     PipeName,
                     Protocol.ConnectTimeout,
+                    PipeOptions.CurrentUserOnly,
+                    pipe => RequireServer(ServerProcessId(pipe), launched),
                     cancellationToken)
                 .ConfigureAwait(false);
             timer.Mark("pipe-connected", PipeName);

@@ -62,6 +62,15 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   Compress to .tar or .tar.gz leaves links out of folders, as .zip does: a
   link to a folder above was followed again and again, and a link to a
   folder elsewhere put that folder in the archive.
+- On a PC with more than one signed-in user, another user can no longer
+  stand in for SumaFile's file service or a plugin (B3). The window
+  connected to the service's pipe by a name that can be guessed, without
+  checking who served it: whoever made the pipe first received the session
+  token and every path browsed. It now connects to its own user's pipe and
+  requires the service it started to serve it. The service creates its pipe
+  for its user alone from the first moment, and connects to plugin pipes
+  only when they belong to the same user, at a level that lets the other
+  end identify the service but not act as it.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

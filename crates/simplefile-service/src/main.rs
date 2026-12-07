@@ -42,36 +42,8 @@ async fn run() -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::io::RawHandle;
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, WRITE_DAC,
-        };
-        use windows_sys::Win32::System::Pipes::{
-            CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
-        };
 
-        let pipe_wide: Vec<u16> = pipe.encode_utf16().chain(std::iter::once(0)).collect();
-        let raw = unsafe {
-            CreateNamedPipeW(
-                pipe_wide.as_ptr(),
-                PIPE_ACCESS_DUPLEX
-                    | FILE_FLAG_FIRST_PIPE_INSTANCE
-                    | FILE_FLAG_OVERLAPPED
-                    | WRITE_DAC,
-                PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                std::ptr::null(),
-            )
-        };
-        if raw == INVALID_HANDLE_VALUE {
-            return Err(format!(
-                "failed to create named pipe {pipe}: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
+        let raw = create_service_pipe(&pipe)?;
         eprintln!(
             "simplefile-service startup pipe-created total_ms={:.1}",
             startup.elapsed().as_secs_f64() * 1000.0
@@ -81,7 +53,6 @@ async fn run() -> Result<(), String> {
         }
         .map_err(|error| format!("failed to register named pipe with tokio: {error}"))?;
 
-        apply_creator_only_dacl(&server)?;
         eprintln!(
             "simplefile-service startup pipe-ready total_ms={:.1}",
             startup.elapsed().as_secs_f64() * 1000.0
@@ -185,19 +156,89 @@ fn read_required_auth_token() -> Result<String, String> {
     Ok(token)
 }
 
+/// The pipe, created for the current user alone. The descriptor is given at
+/// creation: applied after it, it left a moment in which the pipe had the
+/// default descriptor, and another user could take its one instance.
 #[cfg(windows)]
-fn apply_creator_only_dacl(
-    server: &tokio::net::windows::named_pipe::NamedPipeServer,
-) -> Result<(), String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{LocalFree, HANDLE};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+fn create_service_pipe(pipe: &str) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
     };
-    use windows_sys::Win32::Security::{
-        GetTokenInformation, SetKernelObjectSecurity, TokenUser, DACL_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
+    use windows_sys::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
+
+    let descriptor = CreatorOnly::new()?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let pipe_wide: Vec<u16> = pipe.encode_utf16().chain(std::iter::once(0)).collect();
+    let raw = unsafe {
+        CreateNamedPipeW(
+            pipe_wide.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS | PIPE_WAIT,
+            1,
+            65536,
+            65536,
+            0,
+            &attributes,
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "failed to create named pipe {pipe}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(raw)
+}
+
+/// A security descriptor that grants the current user everything and
+/// nobody else anything; freed on drop.
+#[cfg(windows)]
+struct CreatorOnly(windows_sys::Win32::Security::PSECURITY_DESCRIPTOR);
+
+#[cfg(windows)]
+impl CreatorOnly {
+    fn new() -> Result<Self, String> {
+        use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+
+        let sddl = format!("D:P(A;;GA;;;{})", current_user_sid()?);
+        let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut descriptor = std::ptr::null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_wide.as_ptr(),
+                1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err("failed to build creator-only security descriptor".to_string());
+        }
+        Ok(Self(descriptor))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CreatorOnly {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::LocalFree(self.0.cast()) };
+    }
+}
+
+/// The current user's SID, as a string.
+#[cfg(windows)]
+fn current_user_sid() -> Result<String, String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     unsafe {
@@ -205,61 +246,33 @@ fn apply_creator_only_dacl(
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
             return Err("failed to open process token for pipe DACL".to_string());
         }
-
         let mut needed = 0u32;
         GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
         let mut buffer = vec![0u8; needed.max(1) as usize];
-        if GetTokenInformation(
+        let queried = GetTokenInformation(
             token,
             TokenUser,
             buffer.as_mut_ptr().cast(),
             needed,
             &mut needed,
-        ) == 0
-        {
-            windows_sys::Win32::Foundation::CloseHandle(token);
+        );
+        CloseHandle(token);
+        if queried == 0 {
             return Err("failed to query process user SID for pipe DACL".to_string());
         }
-        windows_sys::Win32::Foundation::CloseHandle(token);
-
         let user = &*(buffer.as_ptr() as *const TOKEN_USER);
         let mut sid_string = std::ptr::null_mut();
         if ConvertSidToStringSidW(user.User.Sid, &mut sid_string) == 0 {
             return Err("failed to convert user SID for pipe DACL".to_string());
         }
-        let sid = {
-            let mut len = 0usize;
-            while *sid_string.add(len) != 0 {
-                len += 1;
-            }
-            String::from_utf16_lossy(std::slice::from_raw_parts(sid_string, len))
-        };
+        let mut len = 0usize;
+        while *sid_string.add(len) != 0 {
+            len += 1;
+        }
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(sid_string, len));
         LocalFree(sid_string.cast());
-
-        let sddl = format!("D:P(A;;GA;;;{sid})");
-        let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl_wide.as_ptr(),
-            1,
-            &mut sd,
-            std::ptr::null_mut(),
-        ) == 0
-        {
-            return Err("failed to build creator-only security descriptor".to_string());
-        }
-
-        let ok = SetKernelObjectSecurity(
-            server.as_raw_handle() as HANDLE,
-            DACL_SECURITY_INFORMATION,
-            sd,
-        );
-        LocalFree(sd.cast());
-        if ok == 0 {
-            return Err("failed to apply creator-only DACL to named pipe".to_string());
-        }
+        Ok(sid)
     }
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -330,6 +343,66 @@ mod tests {
     fn live_parent_is_not_reported_exited() {
         let parent = super::open_parent_process(std::process::id()).expect("open self");
         assert!(!super::parent_has_exited(&parent, 50));
+    }
+
+    /// The pipe grants the current user, and only them, from the moment it
+    /// exists: there is no later step that would leave a moment open.
+    #[cfg(windows)]
+    #[test]
+    fn the_service_pipe_is_created_for_its_user_alone() {
+        use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
+        };
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+        let name = format!(r"\\.\pipe\SumaFile.test.dacl.{}", std::process::id());
+        let pipe = super::create_service_pipe(&name).expect("the pipe is created");
+        let mut descriptor = std::ptr::null_mut();
+        let found = unsafe {
+            GetSecurityInfo(
+                pipe,
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(found, 0, "GetSecurityInfo");
+        let mut text = std::ptr::null_mut();
+        let mut len = 0u32;
+        let converted = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                &mut len,
+            )
+        };
+        assert_ne!(
+            converted, 0,
+            "ConvertSecurityDescriptorToStringSecurityDescriptorW"
+        );
+        let sddl = unsafe {
+            let mut end = 0usize;
+            while *text.add(end) != 0 {
+                end += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, end))
+        };
+        unsafe {
+            LocalFree(text.cast());
+            LocalFree(descriptor);
+            CloseHandle(pipe);
+        }
+
+        assert!(sddl.starts_with("D:P"), "{sddl}");
+        assert_eq!(sddl.matches("(A;").count(), 1, "{sddl}");
+        assert!(sddl.contains(&super::current_user_sid().unwrap()), "{sddl}");
     }
 
     #[test]

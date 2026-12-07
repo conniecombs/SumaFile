@@ -25,6 +25,33 @@ public class BackendSessionTests
             flags.Value & JobObject.JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK);
     }
 
+    /// <summary>
+    /// The file service's pipe has a name another user on the PC can guess. Created first by them, it was
+    /// connected to as the service: the auth token and every path the user browsed went to them, and their
+    /// answers came back as the service's. The session refuses a pipe served by any process but the service it
+    /// launched. (Where Windows cannot say which process serves it, null, CurrentUserOnly alone guards it.)
+    /// </summary>
+    [Fact]
+    public void ThePipeMustBeServedByTheServiceTheSessionLaunched()
+    {
+        BackendSession.RequireServer(4321, launchedProcessId: 4321);
+        BackendSession.RequireServer(null, launchedProcessId: 4321);
+
+        var refused = Assert.Throws<UnauthorizedAccessException>(() => BackendSession.RequireServer(999, launchedProcessId: 4321));
+        Assert.Contains("999", refused.Message);
+    }
+
+    [Fact]
+    public void TheSessionConnectsToItsOwnUsersPipeAndChecksWhoServesIt()
+    {
+        var session = File.ReadAllText(FindCoreSource("BackendSession.cs")).ReplaceLineEndings("\n");
+        var connect = session[session.IndexOf("_client = await NamedPipeJsonClient.ConnectAsync(", StringComparison.Ordinal)..];
+        connect = connect[..connect.IndexOf(".ConfigureAwait(false);", StringComparison.Ordinal)];
+
+        Assert.Contains("PipeOptions.CurrentUserOnly", connect);
+        Assert.Contains("RequireServer(", connect);
+    }
+
     [Fact]
     public void JobObject_CreateAndAssignApisAreHardFail()
     {
