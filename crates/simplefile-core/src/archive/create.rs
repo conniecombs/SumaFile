@@ -238,7 +238,14 @@ pub(super) fn create_tar_archive(
     compression: Option<&str>,
 ) -> Result<(), String> {
     let file = create_new_archive_file(archive_path)?;
+    write_tar(file, paths, compression)
+}
 
+pub(super) fn write_tar<F: std::io::Write>(
+    file: F,
+    paths: &[String],
+    compression: Option<&str>,
+) -> Result<(), String> {
     fn add_paths_to_tar<W: std::io::Write>(
         archive: &mut tar::Builder<W>,
         paths: &[String],
@@ -255,8 +262,9 @@ pub(super) fn create_tar_archive(
                     .map_err(|e| e.to_string())?;
             } else if path.is_dir() {
                 archive
-                    .append_dir_all(name.as_ref(), path)
+                    .append_dir(name.as_ref(), path)
                     .map_err(|e| e.to_string())?;
+                add_dir_to_tar(archive, path, Path::new(name.as_ref()))?;
             }
         }
         Ok(())
@@ -267,7 +275,13 @@ pub(super) fn create_tar_archive(
             let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
             let mut archive = tar::Builder::new(encoder);
             add_paths_to_tar(&mut archive, paths)?;
-            archive.finish().map_err(|e| e.to_string())?;
+            // The last block and the gzip trailer are written here. Left to
+            // the encoder's drop, a failure to write them was never seen.
+            archive
+                .into_inner()
+                .map_err(|e| e.to_string())?
+                .finish()
+                .map_err(|e| e.to_string())?;
         }
         None => {
             let mut archive = tar::Builder::new(file);
@@ -275,6 +289,40 @@ pub(super) fn create_tar_archive(
             archive.finish().map_err(|e| e.to_string())?;
         }
         _ => return Err("Unsupported compression".to_string()),
+    }
+    Ok(())
+}
+
+/// Adds what `dir` holds under `prefix`, as `add_dir_to_zip` does: links are
+/// left out. Followed, a link to a folder above walked the tree again and
+/// again, and a link to a folder elsewhere put that folder in the archive.
+fn add_dir_to_tar<W: std::io::Write>(
+    archive: &mut tar::Builder<W>,
+    dir: &Path,
+    prefix: &Path,
+) -> Result<(), String> {
+    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = prefix.join(entry.file_name());
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            archive
+                .append_dir(&name, &path)
+                .map_err(|e| e.to_string())?;
+            add_dir_to_tar(archive, &path, &name)?;
+        } else if file_type.is_file() {
+            archive
+                .append_path_with_name(&path, &name)
+                .map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }

@@ -55,6 +55,13 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   (paths longer than 260 characters), failed to remove a folder link moved
   into an archive, and made a copied link whose folder was gone into a
   file's link.
+- A .tar.gz whose end cannot be written (the drive filled up) is reported
+  as failed (B29). The last compressed block and the gzip trailer were left
+  to be written as the stream was dropped, where a failure was never seen,
+  and an edit inside the archive then replaced it with the cut-off file.
+  Compress to .tar or .tar.gz leaves links out of folders, as .zip does: a
+  link to a folder above was followed again and again, and a link to a
+  folder elsewhere put that folder in the archive.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

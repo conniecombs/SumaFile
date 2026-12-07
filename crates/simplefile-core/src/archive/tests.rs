@@ -809,6 +809,101 @@ fn a_folder_junction_is_removed_as_a_link() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// A link to a folder, `link` in `dir`, to `target`: a junction on Windows.
+fn folder_link(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    json_engine::make_junction(link, target).expect("junction");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+}
+
+/// A folder put in a tar keeps its links out of it, as a zip does: followed,
+/// a link to a folder above it was walked again and again, and a link to a
+/// folder elsewhere put that folder's files in the archive.
+#[test]
+fn a_tar_of_a_folder_leaves_its_links_out() {
+    let root = unique_temp_dir("tar-links");
+    let folder = root.join("work");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("a.txt"), b"a").unwrap();
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), b"secret").unwrap();
+    folder_link(&folder.join("loop"), &folder);
+    folder_link(&folder.join("elsewhere"), &outside);
+    let tar_path = root.join("work.tar");
+
+    super::create::create_tar_archive(
+        &[folder.to_string_lossy().into_owned()],
+        &tar_path.to_string_lossy(),
+        None,
+    )
+    .expect("the tar is written");
+
+    let mut names: Vec<String> = tar::Archive::new(fs::File::open(&tar_path).unwrap())
+        .entries()
+        .unwrap()
+        .map(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .collect();
+    names.sort();
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_dir(folder.join("loop"));
+        let _ = fs::remove_dir(folder.join("elsewhere"));
+    }
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(names, ["work", "work/a.txt"]);
+}
+
+/// A writer that takes the gzip header (ten bytes) and refuses what comes
+/// after it, as a drive does that fills up meanwhile.
+struct RefusesAfterTheHeader(usize);
+
+impl std::io::Write for RefusesAfterTheHeader {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let room = 10usize.saturating_sub(self.0);
+        if room == 0 {
+            return Err(std::io::Error::other("no space left"));
+        }
+        let taken = bytes.len().min(room);
+        self.0 += taken;
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The end of a .tar.gz (the last compressed block and the gzip trailer) is
+/// written when the stream is finished. Finished by its drop, a failure was
+/// never seen: the archive was reported written, and an edit replaced the
+/// user's archive with the cut-off one.
+#[test]
+fn a_tar_gz_whose_end_cannot_be_written_fails() {
+    let root = unique_temp_dir("tar-gz-end");
+    let file = root.join("a.txt");
+    fs::write(&file, b"small").unwrap();
+
+    let written = super::create::write_tar(
+        RefusesAfterTheHeader(0),
+        &[file.to_string_lossy().into_owned()],
+        Some("gz"),
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    assert!(written.is_err(), "{written:?}");
+}
+
 #[test]
 fn materialize_archive_entry_rejects_oversized_extract() {
     let root = unique_temp_dir("materialize-oversize");
