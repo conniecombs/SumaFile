@@ -226,9 +226,18 @@ impl ListingViews {
             .zip(target.file_name())
             .map(|(parent, name)| (parent.to_string_lossy(), name.to_string_lossy()));
 
+        // Looked up once, only when some view shows the folder by its names,
+        // and with the views free: the disk may be a share slow to answer,
+        // and a page or a close of any view would wait for it.
+        let wanted = parent_and_name.as_ref().is_some_and(|(folder, _)| {
+            self.lock().views.values().any(|view| {
+                !same_folder(view.path(), path)
+                    && same_folder(view.path(), folder)
+                    && view.follows_names()
+            })
+        });
+        let current: Option<Option<FileEntry>> = wanted.then(|| lookup(path));
         let mut registry = self.lock();
-        // Looked up once, and only when some view shows the folder.
-        let mut current: Option<Option<FileEntry>> = None;
         for (view_id, view) in registry.views.iter_mut() {
             if same_folder(view.path(), path) {
                 changes.refresh.push(view_id.clone());
@@ -240,7 +249,12 @@ impl ListingViews {
                         changes.refresh.push(view_id.clone());
                         continue;
                     }
-                    let entry = current.get_or_insert_with(|| lookup(path)).clone();
+                    // A view opened while the path was read: it reads the
+                    // folder again.
+                    let Some(entry) = current.clone() else {
+                        changes.refresh.push(view_id.clone());
+                        continue;
+                    };
                     let delta = view.apply_entry(name, entry);
                     if !delta.changes.is_empty() || delta.reset {
                         changes.deltas.push(delta);
@@ -281,8 +295,14 @@ impl ListingViews {
         }
 
         let mut changes = ViewChanges::default();
+        // Read with the views free, as in `apply_path_change`.
+        let wanted = self.lock().views.values().any(|view| {
+            !(same_folder(view.path(), to) || same_folder(view.path(), from))
+                && same_folder(view.path(), &to_folder)
+                && view.follows_names()
+        });
+        let current: Option<Option<FileEntry>> = wanted.then(|| lookup(to));
         let mut registry = self.lock();
-        let mut current: Option<Option<FileEntry>> = None;
         for (view_id, view) in registry.views.iter_mut() {
             if same_folder(view.path(), to) || same_folder(view.path(), from) {
                 changes.refresh.push(view_id.clone());
@@ -291,7 +311,10 @@ impl ListingViews {
                     changes.refresh.push(view_id.clone());
                     continue;
                 }
-                let entry = current.get_or_insert_with(|| lookup(to)).clone();
+                let Some(entry) = current.clone() else {
+                    changes.refresh.push(view_id.clone());
+                    continue;
+                };
                 let delta = view.apply_rename(&from_name, &to_name, entry);
                 if !delta.changes.is_empty() || delta.reset {
                     changes.deltas.push(delta);
@@ -557,6 +580,41 @@ mod tests {
         assert!(views
             .reconfigure("secondary", r"C:\work", descending, 0)
             .is_none());
+    }
+
+    /// What a changed path is now is read from the disk, which a share slow
+    /// to answer can hold. It is read with the views free: under their lock,
+    /// a page or a close of any view waited for it, on the session loop.
+    #[test]
+    fn a_changed_path_is_looked_up_with_the_views_free() {
+        let (folder, file, renamed) = if cfg!(windows) {
+            (r"C:\work", r"C:\work\b.txt", r"C:\work\c.txt")
+        } else {
+            ("/work", "/work/b.txt", "/work/c.txt")
+        };
+        let views = ListingViews::default();
+        open_now(
+            &views,
+            "primary",
+            listing(folder, &["a.txt", "b.txt"]),
+            true,
+            ListingViewOptions::default(),
+            0,
+        );
+        let free = std::cell::Cell::new(None);
+        let looked_up = |_: &str| {
+            free.set(Some(views.inner.try_lock().is_ok()));
+            Some(entry("b.txt", 9))
+        };
+
+        views.apply_path_change(file, looked_up);
+        assert_eq!(free.take(), Some(true), "looked up under the views' lock");
+
+        views.apply_path_rename(file, renamed, |_| {
+            free.set(Some(views.inner.try_lock().is_ok()));
+            Some(entry("c.txt", 9))
+        });
+        assert_eq!(free.take(), Some(true), "looked up under the views' lock");
     }
 
     #[test]

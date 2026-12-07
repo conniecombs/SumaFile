@@ -148,9 +148,10 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         }
         // File operations
         METHOD_CREATE_DIRECTORY => match parse_params::<NameParams>(request) {
-            // Inside an archive this can reach an engine, which may call
-            // back into this connection: never run it on the session loop.
-            Ok(p) if simplefile_core::archive::is_archive_path(&p.path) => {
+            // Off the session loop: inside an archive this can reach an
+            // engine that calls back into this connection, and a share that
+            // stopped answering would hold every other request.
+            Ok(p) => {
                 let cache = state.cache.clone();
                 reply_blocking(request, BlockingLane::General, move || {
                     let created = simplefile_core::file_ops::create_directory(&p.path, &p.name)?;
@@ -158,21 +159,13 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                     Ok::<_, String>(created)
                 })
             }
-            Ok(p) => match simplefile_core::file_ops::create_directory(&p.path, &p.name) {
-                Ok(r) => {
-                    state.cache.invalidate_paths([p.path.as_str(), r.as_str()]);
-                    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), json!(r)))
-                }
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_CREATE_FILE => match parse_params::<NameParams>(request) {
-            // Inside an archive this can reach an engine, which may call
-            // back into this connection: never run it on the session loop.
-            Ok(p) if simplefile_core::archive::is_archive_path(&p.path) => {
+            // Off the session loop: inside an archive this can reach an
+            // engine that calls back into this connection, and a share that
+            // stopped answering would hold every other request.
+            Ok(p) => {
                 let cache = state.cache.clone();
                 reply_blocking(request, BlockingLane::General, move || {
                     let created = simplefile_core::file_ops::create_file(&p.path, &p.name)?;
@@ -180,31 +173,17 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                     Ok::<_, String>(created)
                 })
             }
-            Ok(p) => match simplefile_core::file_ops::create_file(&p.path, &p.name) {
-                Ok(r) => {
-                    state.cache.invalidate_paths([p.path.as_str(), r.as_str()]);
-                    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), json!(r)))
-                }
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_CREATE_SHORTCUT => match parse_params::<ShortcutParams>(request) {
             Ok(p) => {
-                let parent_path = p.path.clone();
-                match simplefile_core::file_ops::create_shortcut(p) {
-                    Ok(r) => {
-                        state
-                            .cache
-                            .invalidate_paths([parent_path.as_str(), r.as_str()]);
-                        Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), json!(r)))
-                    }
-                    Err(m) => {
-                        Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                    }
-                }
+                let cache = state.cache.clone();
+                reply_blocking(request, BlockingLane::General, move || {
+                    let parent_path = p.path.clone();
+                    let created = simplefile_core::file_ops::create_shortcut(p)?;
+                    cache.invalidate_paths([parent_path.as_str(), created.as_str()]);
+                    Ok::<_, String>(created)
+                })
             }
             Err(r) => Dispatch::Reply(r),
         },
@@ -274,7 +253,7 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             simplefile_core::recycle_bin::empty_recycle_bin().map(|()| Value::Null)
         }),
         METHOD_RENAME_ENTRY => match parse_params::<RenameParams>(request) {
-            Ok(p) if simplefile_core::archive::is_archive_path(&p.path) => {
+            Ok(p) => {
                 let cache = state.cache.clone();
                 reply_blocking(request, BlockingLane::General, move || {
                     let renamed = simplefile_core::file_ops::rename_entry(&p.path, &p.new_name)?;
@@ -283,38 +262,28 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                     Ok::<_, String>(renamed)
                 })
             }
-            Ok(p) => match simplefile_core::file_ops::rename_entry(&p.path, &p.new_name) {
-                Ok(r) => {
-                    state.cache.invalidate_paths([p.path.as_str(), r.as_str()]);
-                    carry_labels(&[(p.path.clone(), r.clone())]);
-                    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), json!(r)))
-                }
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_BATCH_RENAME => match parse_params::<BatchRenameParams>(request) {
             Ok(p) => {
-                let old_paths: Vec<String> =
-                    p.entries.iter().map(|entry| entry.path.clone()).collect();
-                match simplefile_core::file_ops::batch_rename(p.entries) {
-                    Ok(r) => {
-                        state.cache.invalidate_paths(&old_paths);
-                        state.cache.invalidate_paths(&r);
-                        // One new path per entry, in the order they were given.
-                        if r.len() == old_paths.len() {
-                            let renamed: Vec<(String, String)> =
-                                old_paths.iter().cloned().zip(r.iter().cloned()).collect();
-                            carry_labels(&renamed);
-                        }
-                        Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), json!(r)))
+                let cache = state.cache.clone();
+                reply_blocking(request, BlockingLane::General, move || {
+                    let old_paths: Vec<String> =
+                        p.entries.iter().map(|entry| entry.path.clone()).collect();
+                    let renamed = simplefile_core::file_ops::batch_rename(p.entries)?;
+                    cache.invalidate_paths(&old_paths);
+                    cache.invalidate_paths(&renamed);
+                    // One new path per entry, in the order they were given.
+                    if renamed.len() == old_paths.len() {
+                        let pairs: Vec<(String, String)> = old_paths
+                            .iter()
+                            .cloned()
+                            .zip(renamed.iter().cloned())
+                            .collect();
+                        carry_labels(&pairs);
                     }
-                    Err(m) => {
-                        Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                    }
-                }
+                    Ok::<_, String>(renamed)
+                })
             }
             Err(r) => Dispatch::Reply(r),
         },
@@ -370,18 +339,12 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                         serde_json::to_value(cached).unwrap_or(Value::Null),
                     ));
                 }
-                match simplefile_core::file_ops::get_entry_info_simple(&p.path) {
-                    Ok(r) => {
-                        state.cache.put_entry_info(&p.path, r.clone());
-                        Dispatch::Reply(JsonRpcResponse::result(
-                            request.id.clone(),
-                            serde_json::to_value(r).unwrap_or(Value::Null),
-                        ))
-                    }
-                    Err(m) => {
-                        Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                    }
-                }
+                let cache = state.cache.clone();
+                reply_blocking(request, BlockingLane::General, move || {
+                    let found = simplefile_core::file_ops::get_entry_info_simple(&p.path)?;
+                    cache.put_entry_info(&p.path, found.clone());
+                    Ok::<_, String>(found)
+                })
             }
             Err(r) => Dispatch::Reply(r),
         },
@@ -393,75 +356,51 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                         serde_json::to_value(cached).unwrap_or(Value::Null),
                     ));
                 }
-                match simplefile_core::file_ops::list_subdirectories(&p.path) {
-                    Ok(r) => {
-                        state.cache.put_subdirectories(&p.path, r.clone());
-                        Dispatch::Reply(JsonRpcResponse::result(
-                            request.id.clone(),
-                            serde_json::to_value(r).unwrap_or(Value::Null),
-                        ))
-                    }
-                    Err(m) => {
-                        Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                    }
-                }
+                let cache = state.cache.clone();
+                reply_blocking(request, BlockingLane::General, move || {
+                    let found = simplefile_core::file_ops::list_subdirectories(&p.path)?;
+                    cache.put_subdirectories(&p.path, found.clone());
+                    Ok::<_, String>(found)
+                })
             }
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_OPEN_FILE => match parse_params::<PathParams>(request) {
-            // An archive entry is materialized through the engine first.
-            Ok(p) if simplefile_core::archive::is_archive_virtual_path(&p.path) => {
-                reply_blocking(request, BlockingLane::General, move || {
-                    crate::shell::open_file(&p.path).map(|()| Value::Null)
-                })
-            }
-            Ok(p) => match crate::shell::open_file(&p.path) {
-                Ok(()) => Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null)),
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
+            // An archive entry is materialized through the engine first; a
+            // local path can be on a share that stopped answering.
+            Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                crate::shell::open_file(&p.path).map(|()| Value::Null)
+            }),
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_REVEAL_IN_FOLDER => match parse_params::<PathParams>(request) {
-            Ok(p) if simplefile_core::archive::is_archive_virtual_path(&p.path) => {
-                reply_blocking(request, BlockingLane::General, move || {
-                    crate::shell::reveal_in_folder(&p.path).map(|()| Value::Null)
-                })
-            }
-            Ok(p) => match crate::shell::reveal_in_folder(&p.path) {
-                Ok(()) => Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null)),
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
+            // An archive entry is materialized through the engine first; a
+            // local path can be on a share that stopped answering.
+            Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                crate::shell::reveal_in_folder(&p.path).map(|()| Value::Null)
+            }),
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_OPEN_EXTERNAL_URL => match parse_params::<ExternalUrlParams>(request) {
-            Ok(p) => match crate::shell::open_external_url(&p.url) {
-                Ok(()) => Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null)),
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
+            Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                crate::shell::open_external_url(&p.url).map(|()| Value::Null)
+            }),
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_OPEN_TERMINAL => match parse_params::<PathParams>(request) {
-            Ok(p) => match simplefile_core::terminal::open_terminal(p.path) {
-                Ok(()) => Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null)),
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
+            // The folder is looked at first, which a share that stopped
+            // answering would hold.
+            Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                simplefile_core::terminal::open_terminal(p.path).map(|()| Value::Null)
+            }),
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_OPEN_POWERSHELL_ADMIN => match parse_params::<PathParams>(request) {
-            Ok(p) => match simplefile_core::terminal::open_powershell_admin(p.path) {
-                Ok(()) => Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null)),
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
+            // The folder is looked at first, which a share that stopped
+            // answering would hold.
+            Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                simplefile_core::terminal::open_powershell_admin(p.path).map(|()| Value::Null)
+            }),
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_LIST_ARCHIVE => match parse_params::<PathParams>(request) {
@@ -658,18 +597,10 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_OPEN_FILE_WITH => match parse_params::<OpenWithParams>(request) {
-            Ok(p) if simplefile_core::archive::is_archive_virtual_path(&p.path) => {
-                reply_blocking(request, BlockingLane::General, move || {
-                    simplefile_core::open_with::open_file_with(p.path, p.application)
-                        .map(|()| Value::Null)
-                })
-            }
-            Ok(p) => match simplefile_core::open_with::open_file_with(p.path, p.application) {
-                Ok(()) => Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null)),
-                Err(m) => {
-                    Dispatch::Reply(JsonRpcResponse::application_error(request.id.clone(), m))
-                }
-            },
+            Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                simplefile_core::open_with::open_file_with(p.path, p.application)
+                    .map(|()| Value::Null)
+            }),
             Err(r) => Dispatch::Reply(r),
         },
         METHOD_COMPARE_FILES => match parse_params::<CompareParams>(request) {

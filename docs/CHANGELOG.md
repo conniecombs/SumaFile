@@ -87,6 +87,13 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   every walk still running, which then ran to its end, holding the
   background lane. Finished requests are let go instead, and a running walk
   that must be let go is stopped.
+- A share that stops answering, or a drive that sleeps, no longer freezes
+  the file service (B27). Creating, renaming, opening, showing in Explorer,
+  opening a terminal, reading one entry's details and listing subfolders ran
+  inside the service's one request loop, where a slow disk held every other
+  request, Cancel included; so did the start of a folder watch and, for file
+  changes, a disk read made while the list of open views was locked. All of
+  them now run beside the loop.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

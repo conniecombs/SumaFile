@@ -241,11 +241,17 @@ where
                                 &change,
                             );
                         });
-                    let response = match watching.done().await {
-                        Ok(()) => JsonRpcResponse::result(id, Value::Null),
-                        Err(message) => JsonRpcResponse::application_error(id, message),
-                    };
-                    write_json(&writer, &response).await?;
+                    // Answered when the folders are open, by a task of its
+                    // own: awaited here, a share slow to answer held every
+                    // other request of the session.
+                    let writer = writer.clone();
+                    tokio::spawn(async move {
+                        let response = match watching.done().await {
+                            Ok(()) => JsonRpcResponse::result(id, Value::Null),
+                            Err(message) => JsonRpcResponse::application_error(id, message),
+                        };
+                        let _ = write_json(&writer, &response).await;
+                    });
                 }
                 Dispatch::UnwatchDirectory { id } => {
                     crate::watcher::unwatch_directory(&mut watcher_state);

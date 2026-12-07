@@ -123,6 +123,11 @@ pub fn start_watch<F>(paths: Vec<String>, state: &mut WatcherState, emit: F) -> 
 where
     F: Fn(WatchChange) + Send + Sync + 'static,
 {
+    #[cfg(test)]
+    if let Some(held) = test_hold::take() {
+        let _ = (paths, state, emit);
+        return PendingWatch(Ok(held));
+    }
     let mut unique_paths = Vec::new();
     let mut seen_keys = std::collections::HashSet::new();
     for path in paths {
@@ -166,6 +171,28 @@ where
         } else {
             PendingWatch(Err("Watching folders requires Windows".to_string()))
         }
+    }
+}
+
+/// A watch whose folders take their time to open, as on a share that is
+/// slow to answer: the next one waits until the test answers it.
+#[cfg(test)]
+pub(crate) mod test_hold {
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+
+    type Answer = oneshot::Receiver<Result<(), String>>;
+    static NEXT: Mutex<Option<Answer>> = Mutex::new(None);
+
+    /// The next watch is held until the returned sender answers it.
+    pub(crate) fn hold_next() -> oneshot::Sender<Result<(), String>> {
+        let (reply, answer) = oneshot::channel();
+        *NEXT.lock().unwrap() = Some(answer);
+        reply
+    }
+
+    pub(super) fn take() -> Option<Answer> {
+        NEXT.lock().unwrap().take()
     }
 }
 

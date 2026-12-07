@@ -1148,19 +1148,66 @@ fn archive_entry_shell_calls_and_mutations_run_on_the_general_lane() {
         }
     }
 
-    let missing = root.join("missing.txt");
-    let outcome = dispatch(
-        &mut state,
-        &request(
-            "open_file",
-            50,
-            json!({ "path": missing.to_string_lossy() }),
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A call that touches the disk runs off the session loop, local paths too:
+/// a path on a share that stopped answering, or a drive that sleeps, held
+/// the loop, and with it every other request of the session, Cancel
+/// included.
+#[test]
+fn filesystem_and_shell_calls_leave_the_session_loop() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    let root = std::env::temp_dir().join(format!(
+        "simplefile-service-dispatch-local-lanes-{}",
+        simplefile_core::utils::generate_operation_id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("a.txt");
+    fs::write(&file, b"a").unwrap();
+    let folder = root.to_string_lossy().into_owned();
+    let file = file.to_string_lossy().into_owned();
+
+    let cases = [
+        ("open_file", json!({ "path": file })),
+        ("reveal_in_folder", json!({ "path": file })),
+        (
+            "open_file_with",
+            json!({ "path": file, "application": "notepad.exe" }),
         ),
-    );
-    assert!(
-        matches!(outcome, Dispatch::Reply(_)),
-        "a local path stays inline: {outcome:?}"
-    );
+        (
+            "open_external_url",
+            json!({ "url": "https://example.com/" }),
+        ),
+        ("open_terminal", json!({ "path": folder })),
+        ("open_powershell_admin", json!({ "path": folder })),
+        ("create_directory", json!({ "path": folder, "name": "new" })),
+        ("create_file", json!({ "path": folder, "name": "n.txt" })),
+        (
+            "create_shortcut",
+            json!({ "path": folder, "name": "s.lnk", "targetPath": file }),
+        ),
+        ("rename_entry", json!({ "path": file, "newName": "b.txt" })),
+        (
+            "batch_rename",
+            json!({ "entries": [{ "path": file, "new_name": "c.txt" }] }),
+        ),
+        ("get_entry_info", json!({ "path": file })),
+        ("list_subdirectories", json!({ "path": folder })),
+    ];
+    for (index, (method, params)) in cases.into_iter().enumerate() {
+        // The job is dropped unrun, so nothing is launched or changed.
+        match dispatch(&mut state, &request(method, 60 + index as u64, params)) {
+            Dispatch::Blocking { job, .. } => {
+                assert_eq!(job.lane(), BlockingLane::General, "{method}");
+            }
+            other => panic!("{method} must leave the session loop: {other:?}"),
+        }
+    }
+    assert!(std::path::Path::new(&file).exists(), "a job ran");
     let _ = fs::remove_dir_all(root);
 }
 

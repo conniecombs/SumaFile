@@ -356,6 +356,35 @@ async fn serve_test_session() -> (
     (client, server)
 }
 
+/// A watch whose folders take their time to open (a share slow to answer)
+/// no longer holds the session: the session read no further request until
+/// the watcher's thread had opened them.
+#[tokio::test]
+async fn a_slow_watch_does_not_hold_the_session() {
+    let (mut client, _server) = serve_test_session().await;
+    let answer = crate::watcher::test_hold::hold_next();
+
+    send_request(
+        &mut client,
+        "watch_directory",
+        2,
+        json!({ "paths": ["/slow"] }),
+    )
+    .await;
+    send_request(&mut client, "health", 3, json!({})).await;
+
+    let health = read_response_with_id(&mut client, 3, std::time::Duration::from_secs(5)).await;
+    assert!(
+        health.is_some(),
+        "health was not answered while the watch was opening"
+    );
+    answer.send(Ok(())).unwrap();
+    let watched = read_response_with_id(&mut client, 2, std::time::Duration::from_secs(5))
+        .await
+        .expect("the watch is answered once its folders are open");
+    assert!(watched.get("error").is_none(), "{watched}");
+}
+
 /// Reads frames until the response carrying `id` arrives, or the deadline passes.
 async fn read_response_with_id(
     client: &mut tokio::io::DuplexStream,
