@@ -3,10 +3,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Remote paths are POSIX: only `/` separates components. A backslash is an
 /// ordinary character in a file name, and converting it used to make
-/// delete/rename/download act on a different entry.
+/// delete/rename/download act on a different entry. So are spaces at either
+/// end of a name: trimmed, " report.txt" became "report.txt".
 pub(crate) fn normalize_remote_path(path: &str) -> String {
     let parts: Vec<&str> = path
-        .trim()
         .split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
@@ -22,7 +22,6 @@ pub(crate) fn join_remote_path(parent: &str, child: &str) -> String {
     // A child name cannot climb out of its parent: `..` and `.` components
     // and empty segments are dropped, so rename/create stay in the folder.
     let child = child
-        .trim()
         .split('/')
         .filter(|part| !part.is_empty() && *part != "." && *part != "..")
         .collect::<Vec<_>>()
@@ -123,6 +122,26 @@ mod tests {
             join_remote_path("/dir", r"report\final.txt"),
             r"/dir/report\final.txt"
         );
+    }
+
+    /// POSIX names may start or end with spaces. Trimmed, a listed
+    /// " report.txt" was deleted, renamed or downloaded as "report.txt",
+    /// another file when one had that name.
+    #[test]
+    fn spaces_around_remote_names_are_part_of_them() {
+        assert_eq!(
+            normalize_remote_path("/dir/ report.txt"),
+            "/dir/ report.txt"
+        );
+        assert_eq!(normalize_remote_path("/dir/notes.txt "), "/dir/notes.txt ");
+        assert_eq!(normalize_remote_path("/ dir /a"), "/ dir /a");
+        assert_eq!(join_remote_path("/dir", " report.txt"), "/dir/ report.txt");
+        assert_eq!(join_remote_path("/dir", "notes.txt "), "/dir/notes.txt ");
+        assert_eq!(
+            sibling_remote_path("/dir/ report.txt", "old report.txt "),
+            "/dir/old report.txt "
+        );
+        assert_eq!(remote_file_name("/dir/notes.txt "), "notes.txt ");
     }
 
     #[test]

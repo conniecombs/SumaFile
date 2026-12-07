@@ -149,7 +149,9 @@ impl RemoteProvider for FtpRemoteProvider {
                 Ok(line) => {
                     let mut entry = parse_ftp_list_line(
                         &parent_remote_path(&path).unwrap_or_else(|| "/".into()),
-                        line.trim(),
+                        // The line opens with a space (RFC 3659); a name
+                        // may end with one.
+                        line.trim_start().trim_end_matches(['\r', '\n']),
                     )?;
                     entry.path = path.clone();
                     entry.name = super::path::remote_file_name(&path);

@@ -17,6 +17,26 @@ under 1.2.0 below.
 
 See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
+### Fixed after the code audit of 2026-12-05
+
+Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-12-05.md).
+
+- A transfer stopped by a full drive no longer hands back the conflicts it met
+  as selections it never started (B15). They went into the next pass without
+  the user's answer, so a Replace or Keep both was asked again or lost, and
+  "N selected items were not started" counted the file that had failed.
+- Retry of a folder no longer meets again the files the user answered for:
+  the answers go with the next pass as items of their own, and the folder's
+  walk leaves those files alone (B7). In a move, a file the user skipped,
+  whose destination held the same bytes, used to lose its source. A file in a
+  retried folder that the destination already held, and that the stopped pass
+  never reached, is now a conflict, as in the first pass; its source was
+  deleted without a question.
+- Remote names that start or end with a space keep it (B6). Trimmed, a
+  listed " report.txt" was deleted, renamed or downloaded as "report.txt",
+  another file when one had that name. Names typed for New folder and Rename
+  still lose the spaces around them.
+
 ### Thumbnails, previews and properties
 
 - SumaFile makes its own thumbnails and previews for more picture formats,

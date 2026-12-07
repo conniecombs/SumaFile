@@ -569,10 +569,12 @@ impl PluginHandler for RemoteHandler {
                 let sessions = self.sessions.clone();
                 to_value(
                     blocking(move || {
+                        // A typed name loses the spaces around it; a
+                        // name from a listing keeps them (path.rs).
                         sessions.create_directory(
                             &params.remote_session_id,
                             &params.path,
-                            &params.name,
+                            params.name.trim(),
                         )
                     })
                     .await?,
@@ -586,7 +588,7 @@ impl PluginHandler for RemoteHandler {
                         sessions.rename_entry(
                             &params.remote_session_id,
                             &params.path,
-                            &params.new_name,
+                            params.new_name.trim(),
                         )
                     })
                     .await?,
