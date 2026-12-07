@@ -1108,6 +1108,44 @@ fn a_failed_file_is_named_among_the_kept() {
     assert!(told.get("kept_files").is_none(), "{told}");
 }
 
+/// A conflict met before a full drive stopped the pass is the user's to
+/// answer: it is reported, and not handed back as a selection the pass never
+/// started. Handed back, it went into the next pass with "error" in place of
+/// the user's answer, and a Skip was lost.
+#[test]
+fn a_full_drive_does_not_hand_back_a_conflict_as_not_started() {
+    let copying = Copying::new("full_conflict");
+    let conflict = copying.source("a-conflict.txt", 1024);
+    fs::write(copying.there("a-conflict.txt"), b"already there").unwrap();
+    let big = copying.source("b-big.bin", 4 * MIB);
+    let waiting = copying.source("c-waiting.bin", 4 * MIB);
+    test_faults::fill_destination_under(&copying.out(), 0);
+
+    let (outcome, _) = copying.copy(&[&conflict, &big, &waiting], Copying::policy());
+    test_faults::make_room_under(&copying.out());
+
+    let stopped = outcome.as_ref().unwrap_err();
+    assert_eq!(stopped.outcome.status, "failed");
+    let failed: Vec<(String, String)> = stopped
+        .outcome
+        .failed
+        .iter()
+        .map(|failure| (failure.source.clone(), failure.kind.clone()))
+        .collect();
+    assert!(
+        failed.contains(&(conflict.to_string_lossy().into_owned(), "conflict".into())),
+        "{failed:?}"
+    );
+    assert_eq!(
+        stopped.outcome.pending,
+        [big.to_string_lossy(), waiting.to_string_lossy()]
+    );
+    assert_eq!(
+        fs::read(copying.there("a-conflict.txt")).unwrap(),
+        b"already there"
+    );
+}
+
 /// A full drive stops the pass. The file that met it is reported as failed,
 /// and what it has on the drive stays for the Retry that follows when room
 /// was made.

@@ -591,6 +591,21 @@ fn plan_item(
     }))
 }
 
+/// The sources of `items` that lie inside the folder `root`, by
+/// `path_collision_key`: in a pass of exact items, the folder's walk leaves
+/// them to their own items.
+fn items_inside<'a>(items: impl Iterator<Item = &'a Path>, root: &Path) -> HashSet<String> {
+    let root_key = simplefile_core::path_conflict::path_collision_key(root);
+    items
+        .map(simplefile_core::path_conflict::path_collision_key)
+        .filter(|key| {
+            key.len() > root_key.len()
+                && key.starts_with(&root_key)
+                && key[root_key.len()..].starts_with(['\\', '/'])
+        })
+        .collect()
+}
+
 enum RenameOutcome {
     Done(PathBuf),
     Conflict(String),
@@ -888,6 +903,14 @@ fn transfer_with_policy_blocking(
                 conflict: plan.conflict,
                 delete_source: is_move,
                 retry,
+                left_to_items: if retry {
+                    items_inside(
+                        plans.iter().map(|other| other.source_path.as_path()),
+                        &plan.source_path,
+                    )
+                } else {
+                    HashSet::new()
+                },
             });
         } else {
             files.push(FileTask {
@@ -1117,10 +1140,19 @@ fn transfer_with_policy_blocking(
             "error",
             Some(message.clone()),
         );
+        // The file that met the stop is done again with the rest, but a
+        // conflict waits for the user's answer: handed back as not started,
+        // it went into the next pass without that answer.
         let settled: HashSet<&str> = transferred
             .iter()
             .chain(skipped.iter())
             .map(|item| item.source.as_str())
+            .chain(
+                failed
+                    .iter()
+                    .filter(|item| item.is_conflict())
+                    .map(|item| item.source.as_str()),
+            )
             .collect();
         let pending = requested_sources
             .iter()
@@ -3328,6 +3360,86 @@ mod tests {
         assert_eq!(results[0].destination, copied.to_string_lossy());
         assert!(!file.exists(), "the retried move left its source behind");
         assert_eq!(fs::read(&copied).unwrap(), vec![3u8; 4096]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder retried after a stopped pass carries the answers the user gave
+    /// for its files as items of their own. The folder's walk leaves those
+    /// files to their items: walked as retries, a Skipped file whose
+    /// destination already held the same bytes had its source deleted.
+    #[test]
+    fn a_retried_folder_leaves_its_answered_files_to_their_items() {
+        let root = unique_temp_path("retry_answered");
+        let source = root.join("source").join("Docs");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(destination.join("Docs")).unwrap();
+        let skipped = source.join("report.txt");
+        fs::write(&skipped, b"same bytes").unwrap();
+        let there = destination.join("Docs").join("report.txt");
+        fs::write(&there, b"same bytes").unwrap();
+        let replaced = source.join("notes.txt");
+        fs::write(&replaced, b"new notes").unwrap();
+        let old_notes = destination.join("Docs").join("notes.txt");
+        fs::write(&old_notes, b"old notes").unwrap();
+        let rest = source.join("rest.bin");
+        fs::write(&rest, vec![5u8; 4096]).unwrap();
+
+        let results = retry_items(
+            "move",
+            vec![
+                retry_item(&source, &destination.join("Docs")),
+                retry_item_with(&skipped, &there, "skip"),
+                retry_item_with(&replaced, &old_notes, "replace"),
+            ],
+            &destination,
+        )
+        .expect("the folder and its answered files are done");
+
+        assert!(!results.is_empty());
+        assert!(skipped.exists(), "a Skipped file's source was deleted");
+        assert_eq!(fs::read(&there).unwrap(), b"same bytes");
+        assert!(!replaced.exists(), "the replaced file was not moved");
+        assert_eq!(fs::read(&old_notes).unwrap(), b"new notes");
+        assert!(!rest.exists());
+        assert_eq!(
+            fs::read(destination.join("Docs").join("rest.bin")).unwrap(),
+            vec![5u8; 4096]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A file in a retried folder that the destination already holds, the
+    /// same bytes, was never transferred by this task: the stopped pass did
+    /// not reach it, or it would have been reported. It is a conflict, as it
+    /// was in the first pass. Counted as moved, its source was deleted
+    /// without a question, and with it the times and streams it had.
+    #[test]
+    fn a_retried_folder_asks_about_a_file_the_destination_already_had() {
+        let root = unique_temp_path("retry_unreached");
+        let source = root.join("source").join("Docs");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(destination.join("Docs")).unwrap();
+        let unreached = source.join("unreached.txt");
+        fs::write(&unreached, b"same bytes").unwrap();
+        let there = destination.join("Docs").join("unreached.txt");
+        fs::write(&there, b"same bytes").unwrap();
+
+        let error = retry_items(
+            "move",
+            vec![retry_item(&source, &destination.join("Docs"))],
+            &destination,
+        )
+        .expect_err("the file the destination already had is the user's to answer");
+
+        assert_eq!(error.outcome.failed.len(), 1);
+        assert!(error.outcome.failed[0].is_conflict());
+        assert_eq!(error.outcome.failed[0].source, unreached.to_string_lossy());
+        assert!(
+            unreached.exists(),
+            "its source was deleted without a question"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -47,19 +47,67 @@ public class TransferRetryPlanTests
     }
 
     /// <summary>
-    /// The file that met the full drive lies in a folder that is pending: the folder's retry copies it, and a
-    /// second item for the file would aim two copies at one name.
+    /// What the user chose for a file in a folder that is pending goes as an item of its own: the file service
+    /// leaves the files a pass names as items out of the folder's walk. Left to the folder, a Replace or Keep
+    /// both was lost, and the file came back as a conflict, or as a retry. The pending folder itself is not
+    /// sent twice.
     /// </summary>
     [Fact]
-    public void AFileInsideAPendingFolderIsLeftToTheFolder()
+    public void AChoiceForAFileInsideAPendingFolderGoesAsItsOwnItem()
     {
         var items = TransferRetryPlan.WithPending(
-            [Item(@"D:\Photos\2025\big.raw", @"E:\Backup\Photos\2025\big.raw"), Item(@"D:\photos", @"E:\Backup\photos")],
+            [
+                Item(@"D:\Photos\2025\big.raw", @"E:\Backup\Photos\2025\big.raw"),
+                Item(@"D:\Photos\a.jpg", @"E:\Backup\Photos\a.jpg", "replace"),
+                Item(@"D:\photos", @"E:\Backup\photos"),
+            ],
             [@"D:\Photos"],
             Destination,
             null);
 
-        Assert.Equal([@"D:\Photos -> E:\Backup\Photos (error)"], Shape(items));
+        Assert.Equal(
+            [
+                @"D:\Photos\2025\big.raw -> E:\Backup\Photos\2025\big.raw (error)",
+                @"D:\Photos\a.jpg -> E:\Backup\Photos\a.jpg (replace)",
+                @"D:\Photos -> E:\Backup\Photos (error)",
+            ],
+            Shape(items));
+    }
+
+    /// <summary>
+    /// A conflict the user skipped in a folder that is pending goes as a "skip" item: the folder's walk would
+    /// meet the file again and, in a move, could delete its source. A skipped file outside every pending folder
+    /// is simply not sent.
+    /// </summary>
+    [Fact]
+    public void ASkippedFileInsideAPendingFolderGoesAsASkip()
+    {
+        var items = TransferRetryPlan.WithPending(
+            [],
+            [@"D:\Docs"],
+            Destination,
+            null,
+            [Item(@"D:\Docs\report.txt", @"E:\Backup\Docs\report.txt"), Item(@"D:\loose.txt", @"E:\Backup\loose.txt")]);
+
+        Assert.Equal(
+            [
+                @"D:\Docs\report.txt -> E:\Backup\Docs\report.txt (skip)",
+                @"D:\Docs -> E:\Backup\Docs (error)",
+            ],
+            Shape(items));
+    }
+
+    /// <summary>
+    /// The file that met the full drive is pending with the selections the pass never started, so that Retry
+    /// does it again with them. It was started: "not started" counts only the others.
+    /// </summary>
+    [Fact]
+    public void TheFailedFileIsNotCountedAsNotStarted()
+    {
+        var full = Failure(@"D:\big.bin", "error", "Write destination: There is not enough space on the disk. (os error 112)");
+
+        Assert.Equal(0, TransferRetryPlan.NotStarted([@"D:\big.bin"], [full]));
+        Assert.Equal(2, TransferRetryPlan.NotStarted([@"D:\BIG.bin", @"D:\c.bin", @"D:\Photos"], [full]));
     }
 
     /// <summary>A pass of exact items (an earlier retry) keeps each item's own destination and action.</summary>
@@ -78,6 +126,7 @@ public class TransferRetryPlanTests
     }
 
     [Theory]
+    [InlineData(0, false, "The destination drive is full.")]
     [InlineData(1, false, "The destination drive is full. 1 selected item was not copied.")]
     [InlineData(4, false, "The destination drive is full. 4 selected items were not copied.")]
     [InlineData(4, true, "The destination drive is full. 4 selected items were not moved.")]

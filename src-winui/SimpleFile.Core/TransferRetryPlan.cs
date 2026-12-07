@@ -14,13 +14,16 @@ public static class TransferRetryPlan
     /// selection goes into <paramref name="destination"/> under its own name with the retry action, which
     /// merges into a folder that is half there and leaves alone the files that arrived. In a pass of exact items
     /// (<paramref name="passItems"/>) it keeps the destination and action it had. A chosen item that lies in a
-    /// pending folder is left to the folder: two items would aim two copies at one name.
+    /// pending folder goes as an item of its own, with what the user chose for it: the file service leaves the
+    /// files a pass names as items out of their folder's walk. A conflict the user skipped (<paramref
+    /// name="skipped"/>) that lies in a pending folder goes as a "skip" item, so that the walk leaves it alone.
     /// </summary>
     public static TransferItemRequest[] WithPending(
         TransferItemRequest[] chosen,
         IReadOnlyList<string> pending,
         string destination,
-        IReadOnlyList<TransferItemRequest>? passItems)
+        IReadOnlyList<TransferItemRequest>? passItems,
+        IReadOnlyList<TransferItemRequest>? skipped = null)
     {
         if (pending.Count == 0)
         {
@@ -28,7 +31,16 @@ public static class TransferRetryPlan
         }
 
         var items = new List<TransferItemRequest>(chosen.Length + pending.Count);
-        items.AddRange(chosen.Where(item => !pending.Any(source => IsSameOrInside(item.Source, source))));
+        items.AddRange(chosen.Where(item => !pending.Any(source => PathRules.PathsEqual(item.Source, source))));
+        foreach (var skip in skipped ?? [])
+        {
+            if (pending.Any(source => IsInside(skip.Source, source))
+                && !items.Any(item => PathRules.PathsEqual(item.Source, skip.Source)))
+            {
+                items.Add(new TransferItemRequest { Source = skip.Source, Destination = skip.Destination, Action = "skip" });
+            }
+        }
+
         foreach (var source in pending)
         {
             var known = passItems?.FirstOrDefault(item => PathRules.PathsEqual(item.Source, source));
@@ -42,6 +54,14 @@ public static class TransferRetryPlan
 
         return [.. items];
     }
+
+    /// <summary>
+    /// How many of the <paramref name="pending"/> selections a stopped pass never started. The file that met the
+    /// stop is pending too, so that Retry does it again with the rest, but it was started: it is among
+    /// <paramref name="failures"/>.
+    /// </summary>
+    public static int NotStarted(IReadOnlyList<string> pending, IReadOnlyList<TransferFailure> failures) =>
+        pending.Count(source => !failures.Any(failure => PathRules.PathsEqual(failure.Source, source)));
 
     /// <summary>
     /// The failure that says why a pass was stopped: the first that is no conflict. A stopped pass reports the
@@ -72,18 +92,18 @@ public static class TransferRetryPlan
     /// <summary>What is said when the user lets the failed file go and selections are left that never started.</summary>
     public static string StoppedMessage(string reason, int pending, bool move)
     {
+        if (pending <= 0)
+        {
+            return reason.Trim();
+        }
+
         var verb = move ? "moved" : "copied";
         var left = pending == 1 ? $"1 selected item was not {verb}." : $"{pending} selected items were not {verb}.";
         return $"{reason.Trim()} {left}";
     }
 
-    private static bool IsSameOrInside(string path, string folder)
+    private static bool IsInside(string path, string folder)
     {
-        if (PathRules.PathsEqual(path, folder))
-        {
-            return true;
-        }
-
         var prefix = folder.TrimEnd('\\', '/');
         return path.Length > prefix.Length + 1
             && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)

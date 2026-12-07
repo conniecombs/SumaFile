@@ -16,7 +16,7 @@ use crate::transfer_staging::{SourceVersion, TreeCopyManifest};
 use serde::Serialize;
 use simplefile_core::models::ProgressUpdate;
 use simplefile_core::path_conflict::path_exists_no_follow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -233,6 +233,10 @@ pub(crate) struct RootTask {
     /// A targeted retry: a destination that already holds the same file is this
     /// operation's own earlier copy, not a conflict.
     pub retry: bool,
+    /// Entries in this folder that the request names as items of their own
+    /// (`path_collision_key` of each source): the walk leaves them to those
+    /// items, which carry the user's answer for them.
+    pub left_to_items: HashSet<String>,
 }
 
 /// One failed file or directory, with the destination it was headed for.
@@ -637,6 +641,13 @@ pub(crate) fn copy_selection(
                         let entry =
                             entry_res.map_err(|e| Failure::io("Read directory", &src_dir, e))?;
                         let child_src = entry.path();
+                        if !root.left_to_items.is_empty()
+                            && root.left_to_items.contains(
+                                &simplefile_core::path_conflict::path_collision_key(&child_src),
+                            )
+                        {
+                            continue;
+                        }
                         let child_dst = dst_dir.join(entry.file_name());
                         let file_type = match entry.file_type() {
                             Ok(ft) => ft,
@@ -678,7 +689,13 @@ pub(crate) fn copy_selection(
                                 top_level: false,
                                 merge_root: merged_roots[root_index].then_some(root_index),
                                 delete_source,
-                                retry: root.retry && root.conflict == ConflictAction::Error,
+                                // Only an item is this task's own earlier
+                                // copy when the destination holds the same
+                                // bytes. A file in a folder the walk meets
+                                // again was not reached, or it would have been
+                                // reported and come back as an item: what the
+                                // destination holds was there before.
+                                retry: false,
                                 in_new_folder: created_here,
                             };
                             if task_tx.send(Ok(task)).is_err() {
@@ -909,6 +926,7 @@ pub(crate) fn copy_tree(
         },
         delete_source: ctx.progress.operation_type == "move",
         retry: false,
+        left_to_items: HashSet::new(),
     };
     let mut result = copy_selection(&[root], Vec::new(), ctx, completed_bytes, session);
     if let Some(error) = result.copy.first_error() {

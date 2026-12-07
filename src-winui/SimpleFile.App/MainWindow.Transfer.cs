@@ -757,7 +757,7 @@ public sealed partial class MainWindow
 
                     var items = await ResolveTransferFailuresAsync(
                         failures, destination, move, sources, conflictSession, cancellationToken, preDecided,
-                        exception.Outcome.Pending.Length, exception.Outcome.KeptFiles);
+                        TransferRetryPlan.NotStarted(exception.Outcome.Pending, failures), exception.Outcome.KeptFiles);
                     if (items is null)
                     {
                         return TransferOperationStatus.Cancelled;
@@ -776,7 +776,7 @@ public sealed partial class MainWindow
                         operation.SetErrorMessage(reason);
                         ShowMessage(
                             move ? "Move stopped" : "Copy stopped",
-                            TransferRetryPlan.StoppedMessage(reason, pending.Length, move),
+                            TransferRetryPlan.StoppedMessage(reason, TransferRetryPlan.NotStarted(pending, failures), move),
                             InfoBarSeverity.Warning);
                         return TransferOperationStatus.Failed;
                     }
@@ -805,7 +805,13 @@ public sealed partial class MainWindow
                         cancellationToken);
 
                     // Counted above by what the user chose; the pending selections join them only now.
-                    retryItems = TransferRetryPlan.WithPending(items, pending, destination, retryItems);
+                    // A conflict the user skipped inside a folder that goes on is sent as a skip, or the
+                    // folder's walk would meet the file again.
+                    var skippedConflicts = skippedFailures
+                        .Where(failure => failure.IsConflict)
+                        .Select(failure => new TransferItemRequest { Source = failure.Source, Destination = failure.Destination })
+                        .ToArray();
+                    retryItems = TransferRetryPlan.WithPending(items, pending, destination, retryItems, skippedConflicts);
                     // The service marks replaced files ineligible. Other additions in this merge
                     // remain undoable, including files copied before the conflict was reported.
                     replacedOnRetry |= items.Any(item => TransferConflictActions.MayReplace(item.Action));
