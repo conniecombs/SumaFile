@@ -50,7 +50,8 @@ public static class RemotePaneCommands
         },
         RemotePane.Remote => command switch
         {
-            RemotePaneCommand.Open => state.SelectionIsOneFolder,
+            // Opening a folder lists it, and the session does one thing at a time.
+            RemotePaneCommand.Open => state.SelectionIsOneFolder && state.CanMutateRemote,
             RemotePaneCommand.Parent or RemotePaneCommand.Refresh or RemotePaneCommand.NewFolder => state.CanMutateRemote,
             RemotePaneCommand.Download => state.SelectedCount > 0 && state.CanTransfer,
             RemotePaneCommand.Rename => state.SelectedCount == 1 && state.CanMutateRemote,

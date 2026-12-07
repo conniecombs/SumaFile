@@ -134,9 +134,13 @@ internal sealed partial class RemoteManagerWindow
     private static bool IsKeyDown(VirtualKey key) =>
         InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
 
+    // A folder on the server is opened only while the session is free: it does one thing at a time, and during a
+    // transfer the backend refused the listing with an error.
     private Task OpenEntryAsync(RemotePane pane, RemoteFileEntry folder) => pane == RemotePane.Local
         ? RunRemoteActionAsync(() => _viewModel.NavigateLocalEntryAsync(folder))
-        : RunRemoteActionAsync(() => _viewModel.NavigateRemoteEntryAsync(folder));
+        : _viewModel.CanMutateRemoteEntries
+            ? RunRemoteActionAsync(() => _viewModel.NavigateRemoteEntryAsync(folder))
+            : Task.CompletedTask;
 
     /// <summary>Runs a list's command through the method its toolbar button calls.</summary>
     private Task RunPaneCommandAsync(ListView list, RemotePane pane, RemotePaneCommand command) => (pane, command) switch

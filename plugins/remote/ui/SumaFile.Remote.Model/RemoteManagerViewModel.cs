@@ -260,14 +260,44 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
 
         EnterBusy();
+        RemoteSession? made = null;
         try
         {
             var profileName = SelectedProfile.Name;
-            CurrentSession = await _backend.ConnectAsync(SelectedProfile.Id, secret, ct);
+            // Cancelling stops the wait, not the backend, which goes on connecting: the session it then makes is
+            // let go. Left, it stayed in the backend, with a thread of its own, until SumaFile closed.
+            var connecting = _backend.ConnectAsync(SelectedProfile.Id, secret, CancellationToken.None);
+            try
+            {
+                made = await connecting.WaitAsync(ct);
+            }
+            catch (OperationCanceledException) when (!connecting.IsCanceled)
+            {
+                _ = LetGoWhenConnectedAsync(connecting);
+                throw;
+            }
+
+            CurrentSession = made;
             RemotePath = NormalizeRemotePath(CurrentSession.RootPath);
             await RefreshRemoteDirectoryCoreAsync(RemotePath, ct);
             StatusText = $"Connected to {profileName}";
             return ConnectOutcome.Success;
+        }
+        catch (OperationCanceledException) when (made is not null)
+        {
+            // Cancelled after the server took the session on (while its first folder was read): the session is let
+            // go, or the window said "connected" over an empty list.
+            var session = made;
+            made = null;
+            if (ReferenceEquals(CurrentSession, session))
+            {
+                CurrentSession = null;
+                RemoteEntries.Clear();
+                RemotePath = "/";
+            }
+
+            await LetGoAsync(session.SessionId);
+            throw;
         }
         catch (Exception exception) when (IsSessionLost(exception))
         {
@@ -285,6 +315,31 @@ public sealed class RemoteManagerViewModel : ObservableObject
         finally
         {
             ExitBusy();
+        }
+    }
+
+    private async Task LetGoWhenConnectedAsync(Task<RemoteSession> connecting)
+    {
+        try
+        {
+            var session = await connecting.ConfigureAwait(false);
+            await LetGoAsync(session.SessionId).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // It never connected: there is nothing to let go.
+        }
+    }
+
+    private async Task LetGoAsync(string sessionId)
+    {
+        try
+        {
+            await _backend.DisconnectAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The session is gone either way.
         }
     }
 

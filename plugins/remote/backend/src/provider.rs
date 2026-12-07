@@ -86,6 +86,7 @@ impl RemoteProviderFactory for DefaultRemoteProviderFactory {
             inner,
             profile: profile.clone(),
             secret: secret.cloned(),
+            coarse_lists: false,
         }))
     }
 }
@@ -96,6 +97,21 @@ struct ReconnectingProvider {
     inner: Box<dyn RemoteProvider>,
     profile: RemoteProfile,
     secret: Option<RemoteSecret>,
+    coarse_lists: bool,
+}
+
+impl ReconnectingProvider {
+    /// Puts `fresh` in place of the connection that was lost. What that one
+    /// had learned of the server's listings holds for the new one, which
+    /// starts out believing they are exact: after a reconnect in the middle
+    /// of a folder download, the coarse times of a listing read before were
+    /// compared with exact ones, and every file left was refused as changed.
+    fn replace_connection(&mut self, fresh: Box<dyn RemoteProvider>) {
+        if !self.inner.list_matches_stat_precision() {
+            self.coarse_lists = true;
+        }
+        self.inner = fresh;
+    }
 }
 fn connect_raw_typed(
     profile: &RemoteProfile,
@@ -111,7 +127,7 @@ impl RemoteProvider for ReconnectingProvider {
         self.inner.transfer_buffer_bytes()
     }
     fn list_matches_stat_precision(&self) -> bool {
-        self.inner.list_matches_stat_precision()
+        !self.coarse_lists && self.inner.list_matches_stat_precision()
     }
     fn stat(&mut self, path: &str) -> Result<Option<FileEntry>, String> {
         self.inner.stat(path)
@@ -142,10 +158,78 @@ impl RemoteProvider for ReconnectingProvider {
         self.inner.upload(path, source)
     }
     fn reconnect(&mut self) -> Result<(), RemoteTransferError> {
-        self.inner = connect_raw_typed(&self.profile, self.secret.as_ref())?;
+        let fresh = connect_raw_typed(&self.profile, self.secret.as_ref())?;
+        self.replace_connection(fresh);
         Ok(())
     }
     fn disconnect(&mut self) -> Result<(), String> {
         self.inner.disconnect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A connection that only says how exact its listings' times are.
+    struct Lists(bool);
+
+    impl RemoteProvider for Lists {
+        fn list_matches_stat_precision(&self) -> bool {
+            self.0
+        }
+        fn list_directory(&mut self, _: &str) -> Result<DirectoryListing, String> {
+            Err("not listed".into())
+        }
+        fn create_directory(&mut self, _: &str, _: &str) -> Result<FileEntry, String> {
+            Err("not created".into())
+        }
+        fn rename_entry(&mut self, _: &str, _: &str) -> Result<FileEntry, String> {
+            Err("not renamed".into())
+        }
+        fn delete_entries(&mut self, _: &[String]) -> Result<Vec<String>, String> {
+            Err("not deleted".into())
+        }
+        fn download(&mut self, _: &str, _: &mut dyn Write) -> Result<u64, RemoteTransferError> {
+            Err(RemoteTransferError::new("not downloaded", false))
+        }
+        fn upload(&mut self, _: &str, _: &mut dyn Read) -> Result<u64, RemoteTransferError> {
+            Err(RemoteTransferError::new("not uploaded", false))
+        }
+    }
+
+    /// What a connection learned of the server's listings holds for the one
+    /// that replaces it. A new connection starts out believing its listings
+    /// are exact; after a reconnect in the middle of a folder download, the
+    /// coarse times of the listing read before were compared with exact ones,
+    /// and every file left was refused as "changed during download".
+    #[test]
+    fn a_reconnect_keeps_what_was_learned_of_the_servers_listings() {
+        let profile = RemoteProfile {
+            id: "p".into(),
+            name: "p".into(),
+            protocol: RemoteProtocol::Ftp,
+            host: "h".into(),
+            port: 21,
+            username: "u".into(),
+            root_path: "/".into(),
+            auth_kind: crate::models::RemoteAuthKind::Password,
+            insecure_plain_ftp: true,
+            passive_mode: true,
+            credential_target: None,
+            private_key_path: None,
+            trusted_host_fingerprint: None,
+        };
+        let mut provider = ReconnectingProvider {
+            inner: Box::new(Lists(false)),
+            profile,
+            secret: None,
+            coarse_lists: false,
+        };
+        assert!(!provider.list_matches_stat_precision());
+
+        provider.replace_connection(Box::new(Lists(true)));
+
+        assert!(!provider.list_matches_stat_precision());
     }
 }

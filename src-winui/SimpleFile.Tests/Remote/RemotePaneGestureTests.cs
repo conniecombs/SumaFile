@@ -86,6 +86,19 @@ public class RemotePaneGestureTests
         Assert.Equal(RemotePaneCommand.None, RemotePaneKeys.CommandFor(RemotePane.Remote, RemotePaneKeys.Delete, false, false, shift: true));
     }
 
+    /// <summary>
+    /// Opening a folder on the server lists it, and the session does one thing at a time: during a transfer the
+    /// backend refused the listing, and Enter or a double-click showed "the session is busy" as an error.
+    /// </summary>
+    [Fact]
+    public void OpeningARemoteFolder_WaitsForTheSessionToBeFree()
+    {
+        Assert.False(RemotePaneCommands.IsAvailable(RemotePaneCommand.Open, Remote(selected: 1, canMutate: false, canTransfer: false) with { SelectionIsOneFolder = true }));
+        Assert.True(RemotePaneCommands.IsAvailable(RemotePaneCommand.Open, Remote(selected: 1) with { SelectionIsOneFolder = true }));
+        // The local list is the PC's own: it opens folders whatever the session does.
+        Assert.True(RemotePaneCommands.IsAvailable(RemotePaneCommand.Open, Local(selected: 1, canTransfer: false) with { SelectionIsOneFolder = true }));
+    }
+
     [Fact]
     public void Commands_FollowTheFlagsThatDisableTheToolbarButtons()
     {

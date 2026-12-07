@@ -156,6 +156,13 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   second pane no longer lands in the first when dual pane is closed at that
   moment (B16). The text put on a drag of SumaFile's own rows is read back
   whole (B12; no drop used that text).
+- Remote: a folder download goes on after the connection was made again in
+  the middle of it, on FTP servers that list with LIST only; the files
+  left were refused as "changed during download". A Connect that is
+  cancelled lets go of the session it made, also one that connects after
+  the cancel, instead of leaving it open until SumaFile closes. Enter or a
+  double-click on a remote folder during a transfer waits instead of
+  showing "the session is busy" (B34).
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename
