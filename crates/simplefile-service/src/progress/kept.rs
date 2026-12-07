@@ -1678,6 +1678,56 @@ fn hold_the_last_stream_for_the_checkpoint(copying: &Copying, name: &'static str
     );
 }
 
+/// A file written in several streams reaches its full length as soon as its
+/// last stream has written, with holes where the others have not. When one
+/// stream fails before the file has a checkpoint and the file cannot be
+/// emptied, its bytes are in doubt: it is not kept. Taken for a whole file
+/// whose name was refused, it was flushed and noted as complete, and the
+/// next pass named it, holes and all; a move then deleted the source.
+#[test]
+fn a_file_in_streams_that_could_not_be_emptied_is_not_kept_as_whole() {
+    let copying = Copying::new("streams_holes");
+    test_faults::several_streams_under(&copying.out());
+    // No checkpoint before the file is done.
+    test_faults::resumable_under(&copying.out(), MIB, 64 * MIB);
+    let name = "kept-holes.bin";
+    let source = copying.source(name, 4 * MIB);
+    let out = copying.out();
+    // A write of the second stream fails for good once the last stream has
+    // written the end of the file: what the streams wrote is in doubt.
+    test_faults::at_byte(
+        name,
+        5 * MIB / 4,
+        At::then(move || {
+            let at_full_length = || {
+                fs::read_dir(&out).unwrap().any(|entry| {
+                    let entry = entry.unwrap();
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .contains(".sumafile-partial")
+                        && entry.metadata().is_ok_and(|meta| meta.len() == 4 * MIB)
+                })
+            };
+            while !at_full_length() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }),
+    );
+    test_faults::at_byte(name, 3 * MIB / 2, At::write_fails_for_good());
+    test_faults::fail_emptying(name, 1);
+
+    let (outcome, _) = copying.copy(&[&source], in_streams());
+
+    assert_eq!(failed_sources(&outcome), [source.to_string_lossy()]);
+    assert_ne!(copying.kept(name), Some(4 * MIB), "kept as a whole file");
+
+    let (outcome, _) = copying.retry(&[&source], in_streams());
+
+    outcome.unwrap();
+    assert_same(copying.there(name), &bytes_of(4 * MIB));
+}
+
 /// A file written in several streams has bytes at four places at once, and
 /// reaches as far as its furthest stream has written. What is on the drive
 /// is noted for each stream, and the next pass has each stream go on where

@@ -2547,16 +2547,28 @@ pub(crate) fn copy_file_multistream(
 /// record says where its holes are, and the next try fills them.
 fn discard_stripes(dst_file: &fs::File, dst: &Path, failure: Failure) -> Failure {
     crash_point(Op::Set, dst);
-    match dst_file.set_len(0) {
+    #[cfg(test)]
+    let emptied = if test_faults::emptying_fails(dst) {
+        Err(std::io::Error::other("injected: the file cannot be cut"))
+    } else {
+        dst_file.set_len(0)
+    };
+    #[cfg(not(test))]
+    let emptied = dst_file.set_len(0);
+    match emptied {
         Ok(()) => failure,
         Err(_) if failure.is_cancelled() => failure,
+        // What the streams wrote is left with holes where the others had
+        // not got to: the file must be written again from its start, never
+        // kept as it is.
         Err(error) => Failure::with_kind(
             format!(
                 "{failure}; the partial file could not be emptied [{}]: {error}",
                 dst.display()
             ),
             FailureKind::Permanent,
-        ),
+        )
+        .restart_file(),
     }
 }
 
@@ -3285,6 +3297,7 @@ fn copy_file_once(
                     &staged_path,
                     file_len,
                     source_modified,
+                    true,
                 ));
             }
             let mut not_durable = None;
@@ -3339,6 +3352,7 @@ fn copy_file_once(
                             &staged_path,
                             file_len,
                             source_modified,
+                            true,
                         ));
                     }
                 };
@@ -3406,6 +3420,7 @@ fn copy_file_once(
                 &staged_path,
                 file_len,
                 source_modified,
+                false,
             ))
         }
     }
@@ -3451,6 +3466,10 @@ fn resume_header(
 /// every other file is, when the user cancelled the task or when its source
 /// has changed: the kept bytes would be of a file that is no longer there.
 /// A source that cannot be looked at (its drive dropped out) has not changed.
+/// `written_whole`: the copy wrote the whole file, and what failed came
+/// after it (its name, or a stop before it). Only such a file may be flushed
+/// and kept as complete without a checkpoint.
+#[allow(clippy::too_many_arguments)]
 fn keep_or_clean_up(
     lease: Option<crate::transfer_journal::StagingLease>,
     failure: Failure,
@@ -3459,6 +3478,7 @@ fn keep_or_clean_up(
     staged: &Path,
     file_len: u64,
     source_modified: Option<std::time::SystemTime>,
+    written_whole: bool,
 ) -> Failure {
     let Some(mut owner) = lease else {
         return failure;
@@ -3484,9 +3504,10 @@ fn keep_or_clean_up(
     // Not when the task is being stopped: closing does not wait for a flush.
     // Not a file whose record notes ranges: it has its full length from its
     // first write, with holes that only the record knows of.
-    let needs_flush = owner
-        .kept()
-        .is_some_and(|kept| kept.at < file_len && kept.ranges.is_empty())
+    let needs_flush = written_whole
+        && owner
+            .kept()
+            .is_some_and(|kept| kept.at < file_len && kept.ranges.is_empty())
         && !failure.restart
         && !failure.is_cancelled()
         && ctx.policy.check_mode != CheckMode::Checksum

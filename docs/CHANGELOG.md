@@ -38,6 +38,13 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   characters, and only the plain one was escaped: "Bob’s Docs" failed, and a
   name made for it could run code, elevated in the administrator variant.
   The folder now reaches PowerShell encoded, never inside a quoted string.
+- A file copied in several streams whose copy failed before its first
+  checkpoint, and that could then not be emptied, is no longer kept as a
+  complete file (B4). Its last stream had given it its full length, with
+  holes where the others had not got to; it was flushed and noted as whole,
+  and the next pass named it as it was (a move then deleted the source). It
+  is now written again from its start. Only a file written whole whose name
+  was refused is kept as complete without a checkpoint.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename
