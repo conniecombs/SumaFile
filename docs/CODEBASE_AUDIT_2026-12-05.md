@@ -19,9 +19,10 @@
 
 ## Verification and fixes (2026-12-07)
 
-Each of the 37 items was checked against the code at `fdedf2f` before anything was changed. 33 were real at least
-in part and are fixed on `WorkingBranch`, each with a test that failed first. The rest of this document is the
-audit as written; where a claim did not hold, the table says so.
+Each of the 37 items was checked against the code at `fdedf2f` before anything was changed. 34 were real at least
+in part and are fixed on `WorkingBranch`, each with a test that failed first. Three more (B2, B5, B12) are in the
+code as described but cannot be reached today; they are closed as well. The rest of this document is the audit as
+written; where a claim did not hold, the table says so.
 
 **Not yet run:** the fixes were built and tested on Linux, and the Rust code was type-checked for Windows. Tests that need Windows
 (junctions, named pipes, the real `7za.exe`, the installer's version resource) and the WinUI app and Remote window
