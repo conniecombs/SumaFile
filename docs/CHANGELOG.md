@@ -32,6 +32,12 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   retried folder that the destination already held, and that the stopped pass
   never reached, is now a conflict, as in the first pass; its source was
   deleted without a question.
+- Opening a terminal, or PowerShell as administrator, in a folder whose name
+  holds a typographic quote (’ and its kin) works, and the name can no
+  longer run commands (B1). PowerShell ends a quoted string at five quote
+  characters, and only the plain one was escaped: "Bob’s Docs" failed, and a
+  name made for it could run code, elevated in the administrator variant.
+  The folder now reaches PowerShell encoded, never inside a quoted string.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename
