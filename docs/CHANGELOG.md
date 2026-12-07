@@ -110,6 +110,12 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   password-protected files; nothing can be created below a file inside a
   ZIP; and a rename that changes only the case of a name inside a .tar or
   .tar.gz is no longer reported done without being done (B30).
+- Tags and labels follow a file that is moved with Replace (B24). A moved
+  file that replaced what was there was reported with nothing moved, so
+  that Undo would not offer it, and its tags stayed on a path that no
+  longer exists; "Replace for all" into an existing folder lost the tags of
+  every file. After a Retry or an Undo of a merge, the folders moved out of
+  no longer show their old sizes.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

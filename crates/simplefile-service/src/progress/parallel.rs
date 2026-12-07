@@ -759,16 +759,18 @@ pub(crate) fn copy_selection(
         let mut completed =
             |task: &FileTask, _: &SourceVersion, reused: bool| -> Result<(), String> {
                 if let Some(index) = task.merge_root {
+                    let relative = task
+                        .destination
+                        .strip_prefix(&roots_ref[index].destination)
+                        .expect("file in merge root")
+                        .to_string_lossy()
+                        .into_owned();
+                    let receipt = changes[index].as_mut().expect("merge receipt");
                     if !reused && !task.conflict.may_replace() {
-                        let relative = task
-                            .destination
-                            .strip_prefix(&roots_ref[index].destination)
-                            .expect("file in merge root");
-                        changes[index]
-                            .as_mut()
-                            .expect("merge receipt")
-                            .files
-                            .push(relative.to_string_lossy().into_owned());
+                        receipt.files.push(relative);
+                    } else {
+                        // Not undoable, and still moved: its labels follow.
+                        receipt.replaced.push(relative);
                     }
                 }
                 Ok(())

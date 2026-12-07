@@ -1060,11 +1060,12 @@ pub(super) fn spawn_copy_move_with_progress(
         let operation_type = if is_copy { "copy" } else { "move" };
         let events_for_task = events.clone();
         let op_id_for_task = op_id.clone();
-        let sources_for_cache = sources.clone();
+        let items = params.items;
+        let sources_for_cache =
+            moved_from(&sources, items.iter().flatten().map(|item| &item.source));
         let destination_for_cache = destination.clone();
         let cancel_for_task = cancel.clone();
 
-        let items = params.items;
         let mut result = scheduler
             .run_transfer(move || {
                 let emit = |update| events_for_task.emit_progress(&update);
@@ -1412,5 +1413,32 @@ mod tests {
             ThumbnailLane::Background
         );
         assert_eq!(lane(&[]), ThumbnailLane::Background);
+    }
+}
+
+/// The paths a move takes its entries from: the selection, and the sources
+/// of a pass of exact items (a retry, an Undo of a merge), which names no
+/// selection. Their cached listings and folder sizes are dropped after it.
+fn moved_from<'a>(
+    sources: &'a [String],
+    item_sources: impl Iterator<Item = &'a String>,
+) -> Vec<String> {
+    sources.iter().chain(item_sources).cloned().collect()
+}
+
+#[cfg(test)]
+mod moved_from_tests {
+    /// A pass of exact items names no selection. With the selection alone,
+    /// nothing cached for the folders it moved out of was dropped: they kept
+    /// their old listings and sizes.
+    #[test]
+    fn a_pass_of_exact_items_names_what_it_moved_from() {
+        let item_sources = ["/from/a.txt".to_string()];
+
+        assert_eq!(super::moved_from(&[], item_sources.iter()), ["/from/a.txt"]);
+        assert_eq!(
+            super::moved_from(&["/from/b".to_string()], [].iter()),
+            ["/from/b"]
+        );
     }
 }

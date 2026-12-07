@@ -90,8 +90,12 @@ impl TransferResult {
             Some(changes) => changes
                 .files
                 .iter()
+                .chain(&changes.replaced)
                 .map(|relative| {
                     let join = |root: &str| {
+                        if relative.is_empty() {
+                            return root.to_string();
+                        }
                         std::path::Path::new(root)
                             .join(relative)
                             .to_string_lossy()
@@ -114,6 +118,12 @@ pub struct TransferChanges {
     /// Set by the IPC writer when these paths were sent before the response.
     #[serde(skip_serializing_if = "is_zero")]
     pub streamed_paths: usize,
+    /// Files that were moved but cannot be undone, because they replaced
+    /// what was there: relative paths, the empty one for the item itself.
+    /// Not sent to the app, which reads `files` for what Undo can take
+    /// back; what is kept by path (labels) follows these too.
+    #[serde(skip)]
+    pub replaced: Vec<String>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -978,8 +988,13 @@ fn transfer_with_policy_blocking(
             transferred.push(TransferResult {
                 source: task.source.to_string_lossy().into(),
                 destination: destination.to_string_lossy().into(),
-                changes: (result.copy.reused.contains(index) || task.conflict.may_replace())
-                    .then(TransferChanges::default),
+                // Not undoable, and still moved.
+                changes: (result.copy.reused.contains(index) || task.conflict.may_replace()).then(
+                    || TransferChanges {
+                        replaced: vec![String::new()],
+                        ..TransferChanges::default()
+                    },
+                ),
             });
         }
         for (_, task) in &result.copy.skipped {
@@ -3094,6 +3109,64 @@ mod tests {
             action: action.into(),
             ..retry_item(source, destination)
         }
+    }
+
+    /// A moved file that replaced what was there cannot be undone, and says so
+    /// with an empty list of files. It was still moved: the labels kept by
+    /// its path follow it. Said by that list alone, a replaced file's labels
+    /// stayed behind on a path that no longer exists.
+    #[test]
+    fn a_move_that_replaced_still_names_the_paths_it_moved() {
+        let root = unique_temp_path("moved_replaced");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(source.join("Album")).unwrap();
+        fs::create_dir_all(destination.join("Album")).unwrap();
+        let loose = source.join("loose.txt");
+        fs::write(&loose, b"new").unwrap();
+        fs::write(destination.join("loose.txt"), b"old").unwrap();
+        fs::write(source.join("Album").join("a.jpg"), b"new a").unwrap();
+        fs::write(destination.join("Album").join("a.jpg"), b"old a").unwrap();
+        fs::write(source.join("Album").join("b.jpg"), b"new b").unwrap();
+
+        let results = retry_items(
+            "move",
+            vec![
+                retry_item_with(&loose, &destination.join("loose.txt"), "replace"),
+                retry_item_with(&source.join("Album"), &destination.join("Album"), "replace"),
+            ],
+            &destination,
+        )
+        .expect("both are moved");
+
+        let mut moved: Vec<(PathBuf, PathBuf)> = results
+            .iter()
+            .flat_map(super::TransferResult::moved_paths)
+            .map(|(from, to)| (PathBuf::from(from), PathBuf::from(to)))
+            .collect();
+        moved.sort();
+        assert_eq!(
+            moved,
+            [
+                (
+                    source.join("Album").join("a.jpg"),
+                    destination.join("Album").join("a.jpg")
+                ),
+                (
+                    source.join("Album").join("b.jpg"),
+                    destination.join("Album").join("b.jpg")
+                ),
+                (loose.clone(), destination.join("loose.txt")),
+            ]
+        );
+        // Still not undoable: the app reads `files` for that.
+        for result in &results {
+            assert!(result
+                .changes
+                .as_ref()
+                .is_some_and(|changes| changes.files.is_empty()));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// One retried item whose source is gone used to fail the whole retry
