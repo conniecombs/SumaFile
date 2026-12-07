@@ -154,10 +154,13 @@ run folder by hand.
   must match its source byte for byte.
 - A copy slowed to 4 MB/s is paused and resumed with its row's own button in
   the Transfers window, found by the name a screen reader reads (the
-  `transfer-pause` scenario). After Pause the row says Paused and its button
-  Resume, it shows no speed and no time left, and for a second and a half its
-  percentage stands still and no further file arrives. After Resume the copy
-  completes, and each of its six files has the bytes of its source.
+  `transfer-pause` scenario). The copy runs in 64 KB buffers, because a
+  transfer stops between two buffers, and it is paused once its first bytes
+  have arrived. After Pause the row says Paused and its button Resume, it
+  shows no speed and no time left, and once what was in flight is written,
+  its percentage stands still for a second and a half and no further file
+  arrives. After Resume the copy completes, and each of its six files has the
+  bytes of its source.
 - A row whose task failed and kept a large file to be continued says so
   ("1 file can be continued (3 GB kept)"), and its Retry button is on, found
   by the name a screen reader reads (the `transfer-kept-files` scenario).

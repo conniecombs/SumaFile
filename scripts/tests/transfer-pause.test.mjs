@@ -31,6 +31,15 @@ test('the UI smoke pauses and resumes a real copy through the row\'s own button'
   assert.match(scenario, /TransferOperationStatus\.Completed/u, 'and the copy finishes after Resume');
   assert.match(scenario, /SequenceEqual\(/u, 'with the bytes of the source');
   assert.match(scenario, /SmokeCaptureAsync\(/u, 'a picture of the paused row for the report');
+  // A 4 MB file in 4 MB buffers is one buffer: a file that was waiting for its bandwidth when Pause came is still
+  // written while the row says Paused. The scenario copies in small buffers and pauses once bytes have arrived.
+  assert.match(scenario, /BufferSizeKib = 64/u, 'buffers small enough to stop between');
+  assert.match(scenario, /o\.CanPause && o\.ProgressPercent > 0/u, 'paused part-way, not before the first byte');
+  assert.match(
+    scenario,
+    /finally\s*\{\s*await TransferPolicyStore\.SaveAsync\(backend, policy\);/u,
+    'the settings of the scenarios around it are put back',
+  );
 });
 
 test('the service and its schema know the two requests and the status', () => {

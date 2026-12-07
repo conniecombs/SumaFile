@@ -15,7 +15,9 @@ public sealed partial class MainWindow
     /// </summary>
     /// <remarks>
     /// Runs while the bandwidth limit of the scenarios before it (4 MB/s, four files at once) is still set: 24 MB
-    /// take six seconds, which is time enough to pause part-way.
+    /// take six seconds, which is time enough to pause part-way. For its own copy the buffer is made small. A
+    /// transfer stops between two buffers, and a 4 MB file in the usual 4 MB buffer is one buffer: a file that was
+    /// waiting for its share of the 4 MB/s when Pause came would be written seconds later, with the row paused.
     /// </remarks>
     private async Task SmokeTransferPauseAsync(string root, FrameworkElement view, List<object> results)
     {
@@ -30,11 +32,33 @@ public sealed partial class MainWindow
             await File.WriteAllBytesAsync(Path.Combine(source, $"part-{i}.bin"), block);
         }
 
+        var backend = _workspace!.FileOps!;
+        var policy = await TransferPolicyStore.LoadAsync(backend);
+        await TransferPolicyStore.SaveAsync(backend, policy with { BufferSizeKib = 64 });
+        try
+        {
+            await SmokePauseAndResumeAsync(root, source, destination, block, view, results);
+        }
+        finally
+        {
+            await TransferPolicyStore.SaveAsync(backend, policy);
+        }
+    }
+
+    private async Task SmokePauseAndResumeAsync(
+        string root,
+        string source,
+        string destination,
+        byte[] block,
+        FrameworkElement view,
+        List<object> results)
+    {
         _transfer!.ClearCompleted();
         var transfer = TransferWithConflictAsync([source], destination, move: false);
+        // Part-way: once bytes have arrived. Before the first byte a readout that stands still says nothing.
         await SmokeWaitAsync(
-            () => _transfer.Operations.Any(o => o.Sources.Contains(source) && (o.CanPause || o.IsTerminal)),
-            "a transfer that can be paused");
+            () => _transfer.Operations.Any(o => o.Sources.Contains(source) && ((o.CanPause && o.ProgressPercent > 0) || o.IsTerminal)),
+            "a transfer that has copied something and can be paused");
         var operation = _transfer.Operations.First(o => o.Sources.Contains(source));
         SmokeAssert(!operation.IsTerminal, "The copy ended before it could be paused");
         SmokeAssert(operation.PauseLabel == "Pause" && operation.StatusLabel == "Running", $"A running row reads {operation.StatusLabel} / {operation.PauseLabel}");
@@ -52,14 +76,25 @@ public sealed partial class MainWindow
                 && SmokeDescendants<TextBlock>(view).Any(text => text.Text == "Resume"),
             "the row's Paused badge and Resume button");
 
-        // The files in flight stop before their next buffer. After that nothing moves: at 4 MB/s the readout
-        // would be a quarter further after a second and a half.
-        await Task.Delay(700);
+        // The files in flight stop before their next buffer: what was past that point when Pause came is written
+        // out first, one small buffer of each file. The readout is taken once it has stood for half a second.
         int Arrived() => Directory.Exists(Path.Combine(destination, "pause-source"))
             ? Directory.GetFiles(Path.Combine(destination, "pause-source"), "part-*.bin").Length
             : 0;
-        var percent = operation.ProgressPercent;
-        var arrived = Arrived();
+        double percent;
+        int arrived;
+        var settling = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            percent = operation.ProgressPercent;
+            arrived = Arrived();
+            await Task.Delay(500);
+        }
+        while ((Math.Abs(operation.ProgressPercent - percent) >= 0.01 || Arrived() != arrived)
+            && settling.Elapsed < TimeSpan.FromSeconds(10));
+
+        // After that nothing moves: at 4 MB/s the readout would be a quarter further after a second and a half.
+        SmokeAssert(percent > 0 && percent < 100, $"The copy was paused at {percent:0.##}%, not part-way");
         await SmokeCaptureAsync(view, Path.Combine(root, "transfer-paused.png"));
         await Task.Delay(1500);
         SmokeAssert(operation.IsPaused && !operation.IsTerminal, $"A paused transfer became {operation.Status}");
