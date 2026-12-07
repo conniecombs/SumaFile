@@ -450,15 +450,20 @@ fn open_pipe(pipe_path: &str) -> Result<File, String> {
     }
 }
 
-/// Whether the pipe's owner is the user this service runs as.
+/// Whether the pipe was made by a process of this user at this process's
+/// elevation: its owner is the owner Windows gives what this process
+/// makes. That is the user for an ordinary process and the Administrators
+/// group for an elevated one, so the user's own SID is the wrong thing to
+/// compare with; .NET's `PipeOptions.CurrentUserOnly` compares the same way.
+/// A pipe an unelevated process made is refused by an elevated service.
 #[cfg(windows)]
 fn owned_by_this_user(pipe: &File) -> Result<bool, String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     use windows_sys::Win32::Security::{
-        EqualSid, GetTokenInformation, TokenUser, OWNER_SECURITY_INFORMATION, TOKEN_QUERY,
-        TOKEN_USER,
+        EqualSid, GetTokenInformation, TokenOwner, OWNER_SECURITY_INFORMATION, TOKEN_OWNER,
+        TOKEN_QUERY,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -484,11 +489,12 @@ fn owned_by_this_user(pipe: &File) -> Result<bool, String> {
             return Err("Could not open this process's token".to_string());
         }
         let mut needed = 0u32;
-        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
-        let mut buffer = vec![0u8; needed.max(1) as usize];
+        GetTokenInformation(token, TokenOwner, std::ptr::null_mut(), 0, &mut needed);
+        // Aligned for TOKEN_OWNER, which starts with a pointer.
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
         let queried = GetTokenInformation(
             token,
-            TokenUser,
+            TokenOwner,
             buffer.as_mut_ptr().cast(),
             needed,
             &mut needed,
@@ -496,10 +502,10 @@ fn owned_by_this_user(pipe: &File) -> Result<bool, String> {
         CloseHandle(token);
         if queried == 0 {
             LocalFree(descriptor);
-            return Err("Could not read this process's user".to_string());
+            return Err("Could not read the owner this process gives what it makes".to_string());
         }
-        let user = &*(buffer.as_ptr() as *const TOKEN_USER);
-        let same = EqualSid(owner, user.User.Sid) != 0;
+        let ours = &*(buffer.as_ptr() as *const TOKEN_OWNER);
+        let same = EqualSid(owner, ours.Owner) != 0;
         LocalFree(descriptor);
         Ok(same)
     }
@@ -507,8 +513,9 @@ fn owned_by_this_user(pipe: &File) -> Result<bool, String> {
 
 #[cfg(all(test, windows))]
 mod pipe_owner_tests {
-    /// A pipe this user made is this user's: the check lets the plugin's own
-    /// pipe through.
+    /// A pipe this process made is this user's: the check lets the plugin's
+    /// own pipe through. Also when the process is elevated, as on the CI
+    /// runner, where what it makes belongs to the Administrators group.
     #[test]
     fn a_pipe_this_user_made_is_theirs() {
         let name = format!(r"\\.\pipe\SumaFile.test.owner.{}", std::process::id());

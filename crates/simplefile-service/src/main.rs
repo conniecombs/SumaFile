@@ -402,7 +402,41 @@ mod tests {
 
         assert!(sddl.starts_with("D:P"), "{sddl}");
         assert_eq!(sddl.matches("(A;").count(), 1, "{sddl}");
-        assert!(sddl.contains(&super::current_user_sid().unwrap()), "{sddl}");
+        assert_eq!(sddl.matches("(").count(), 1, "{sddl}");
+        // Windows writes an account it has a short name for by that name
+        // (`LA` for the built-in Administrator the CI runs as), so the two
+        // are compared as SIDs, not as text.
+        let trustee = sddl
+            .trim_end_matches(')')
+            .rsplit(';')
+            .next()
+            .expect("the entry names its account");
+        assert!(
+            same_account(trustee, &super::current_user_sid().unwrap()),
+            "{sddl}"
+        );
+    }
+
+    #[cfg(windows)]
+    fn same_account(left: &str, right: &str) -> bool {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+        use windows_sys::Win32::Security::{EqualSid, PSID};
+
+        let sid = |text: &str| -> PSID {
+            let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut sid: PSID = std::ptr::null_mut();
+            let converted = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) };
+            assert_ne!(converted, 0, "{text} is not an account");
+            sid
+        };
+        let (left, right) = (sid(left), sid(right));
+        let same = unsafe { EqualSid(left, right) } != 0;
+        unsafe {
+            LocalFree(left);
+            LocalFree(right);
+        }
+        same
     }
 
     #[test]
