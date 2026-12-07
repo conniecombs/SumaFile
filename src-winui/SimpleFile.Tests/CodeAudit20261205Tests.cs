@@ -13,6 +13,54 @@ public class CodeAudit20261205Tests
 {
     private static string App(string file) => Read(file).ReplaceLineEndings("\n");
 
+    /// <summary>
+    /// B12: the text of an internal drag is read back as it was written, its first path included. The reader
+    /// dropped the first line, which holds the marker and the first path.
+    /// </summary>
+    [Fact]
+    public void InternalDragText_IsReadBackAsItWasWritten()
+    {
+        string[] one = [@"C:\a.txt"];
+        string[] three = [@"C:\a.txt", @"C:\folder\b.txt", @"D:\c d.txt"];
+
+        Assert.Equal(one, InternalDragText.Read(InternalDragText.Write(one)));
+        Assert.Equal(three, InternalDragText.Read(InternalDragText.Write(three)));
+        Assert.Empty(InternalDragText.Read(@"C:\a.txt"));
+        Assert.Empty(InternalDragText.Read(null));
+
+        var window = App("MainWindow.Transfer.cs");
+        Assert.Contains("data.SetText(InternalDragText.Write(_dragPaths));", window);
+        Assert.Contains("InternalDragText.Read(", Slice(window, "private async Task<List<string>> ReadDroppedPathsAsync(", "\n    }\n"));
+    }
+
+    /// <summary>
+    /// B16: work queued for the second pane stays the second pane's. "The second pane" means the first while dual
+    /// pane is off, so a re-sort queued for the second pane and run after dual pane was closed put the second
+    /// pane's rows into the first. A row change is applied to the pane that still has the view, checked under the
+    /// lock it is applied under.
+    /// </summary>
+    [Fact]
+    public void ListingViews_QueuedWorkStaysWithThePaneItWasQueuedFor()
+    {
+        var controller = File.ReadAllText(Path.Combine(FindRepoRoot(), "SimpleFile.Core", "WorkspaceControllers", "ListingViewController.cs"))
+            .ReplaceLineEndings("\n");
+        foreach (var method in new[]
+        {
+            "private void ReconcilePane(ExplorerWorkspace workspace, PaneId paneId)",
+            "private Task ReloadAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch)",
+            "private async Task ReopenAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch, ListingViewRequest request)",
+        })
+        {
+            var body = Slice(controller, method, "\n    }\n");
+            Assert.Contains("Bound(workspace, paneId)", body);
+            Assert.DoesNotContain("workspace.Pane(paneId)", body);
+        }
+
+        var delta = Slice(controller, "public void OnDelta(ExplorerWorkspace workspace, ListingViewDelta delta)", "\n    }\n");
+        var locked = delta[delta.IndexOf("lock (workspace.Gate)", StringComparison.Ordinal)..];
+        Assert.Contains("pane.ListingViewId, delta.ViewId", locked);
+    }
+
     /// <summary>B19: empty duplicates add nothing to the selected size, and were impossible to put in the bin.</summary>
     [Fact]
     public void DuplicateChecker_TheBinButtonGoesByWhatIsSelectedNotByItsSize()

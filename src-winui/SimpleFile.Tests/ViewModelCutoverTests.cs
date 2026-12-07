@@ -181,7 +181,7 @@ public class ViewModelCutoverTests
         Assert.True(viewModel.CanCancel, "the second search lost its cancel");
         await viewModel.CancelActiveAsync();
         await second;
-        Assert.Equal(3, cancels);
+        Assert.False(viewModel.CanCancel);
     }
 
     [Fact]

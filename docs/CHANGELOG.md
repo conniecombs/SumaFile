@@ -149,6 +149,13 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 - A folder cannot be copied or moved into an archive that lies inside it
   (B5; no command of the app did this). The service no longer keeps a time
   for every folder ever listed (B28).
+- A bundled plugin that names a signing key is enabled without asking only
+  when its signature holds (B2; the bundled plugins carry no key today). A
+  plugin that stops just as it starts an operation no longer leaves a
+  "running" row in Transfers for good (B36). A re-sort queued for the
+  second pane no longer lands in the first when dual pane is closed at that
+  moment (B16). The text put on a drag of SumaFile's own rows is read back
+  whole (B12; no drop used that text).
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

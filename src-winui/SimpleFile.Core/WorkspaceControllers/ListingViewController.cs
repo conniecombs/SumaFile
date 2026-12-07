@@ -236,9 +236,17 @@ internal sealed class ListingViewController
         }
     }
 
+    /// <summary>
+    /// The pane <paramref name="paneId"/> names, whether or not it is shown. Work that was queued for the second
+    /// pane stays its own: <see cref="ExplorerWorkspace.Pane"/> gives the first pane for it while dual pane is off,
+    /// and a re-sort that ran after dual pane was closed put the second pane's rows into the first.
+    /// </summary>
+    private static ExplorerPane Bound(ExplorerWorkspace workspace, PaneId paneId) =>
+        paneId == PaneId.Secondary ? workspace.Secondary : workspace.Primary;
+
     private void ReconcilePane(ExplorerWorkspace workspace, PaneId paneId)
     {
-        var pane = workspace.Pane(paneId);
+        var pane = Bound(workspace, paneId);
         ListingViewRequest desired;
         int epoch;
         lock (workspace.Gate)
@@ -265,7 +273,7 @@ internal sealed class ListingViewController
     /// <summary>Reads the view's first page again and fills behind it (a row change could not be applied).</summary>
     private Task ReloadAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch)
     {
-        var pane = workspace.Pane(paneId);
+        var pane = Bound(workspace, paneId);
         ListingViewRequest request;
         lock (workspace.Gate)
         {
@@ -286,7 +294,7 @@ internal sealed class ListingViewController
     /// </summary>
     private async Task ReopenAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch, ListingViewRequest request)
     {
-        var pane = workspace.Pane(paneId);
+        var pane = Bound(workspace, paneId);
         if (workspace.Backend.ListingViews is not { } views)
         {
             return;
@@ -367,20 +375,22 @@ internal sealed class ListingViewController
     /// <summary>A row change the service reported for one of its views (any thread).</summary>
     public void OnDelta(ExplorerWorkspace workspace, ListingViewDelta delta)
     {
-        var paneId = string.Equals(workspace.Pane(PaneId.Primary).ListingViewId, delta.ViewId, StringComparison.Ordinal)
+        var paneId = string.Equals(workspace.Primary.ListingViewId, delta.ViewId, StringComparison.Ordinal)
             ? PaneId.Primary
             : PaneId.Secondary;
-        var pane = workspace.Pane(paneId);
-        if (!string.Equals(pane.ListingViewId, delta.ViewId, StringComparison.Ordinal))
-        {
-            return;
-        }
-
+        var pane = Bound(workspace, paneId);
         bool changed;
         bool reload;
         int epoch;
         lock (workspace.Gate)
         {
+            // Under the lock: the panes can be swapped between the look above and here, and the change would go
+            // to the pane that no longer has this view.
+            if (!string.Equals(pane.ListingViewId, delta.ViewId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             if (pane.Listing is not { } listing)
             {
                 // A navigation has not published its rows yet: its publish applies what follows from its page.

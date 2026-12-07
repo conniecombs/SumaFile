@@ -17,7 +17,6 @@ namespace SimpleFile.App;
 
 public sealed partial class MainWindow
 {
-    private const string InternalDragFormat = "simplefile-internal";
     private enum TransferRunStatus
     {
         NoOp,
@@ -69,7 +68,7 @@ public sealed partial class MainWindow
             return false;
         }
 
-        data.SetText($"{InternalDragFormat}|{string.Join('\n', _dragPaths)}");
+        data.SetText(InternalDragText.Write(_dragPaths));
         data.RequestedOperation = DataPackageOperation.Copy | DataPackageOperation.Move;
 
         // Defer StorageItem resolution so we don't block the UI thread on slow/network paths.
@@ -286,11 +285,7 @@ public sealed partial class MainWindow
         {
             if (e.DataView.Contains(StandardDataFormats.Text))
             {
-                var text = await e.DataView.GetTextAsync();
-                if (text.StartsWith(InternalDragFormat, StringComparison.Ordinal))
-                {
-                    return text.Split('\n').Skip(1).Where(path => path.Length > 0).ToList();
-                }
+                return [.. InternalDragText.Read(await e.DataView.GetTextAsync())];
             }
 
             return [];
