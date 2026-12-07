@@ -891,6 +891,73 @@ public class NamedPipeJsonClientTests
         await client.DisposeAsync();
     }
 
+    /// <summary>
+    /// The loop that reads replies ends on a frame it cannot read, and the pipe stays open. A call let in at
+    /// that moment had its request written and nothing left to answer it: with no token it waited until the
+    /// client was disposed. The moment is a few instructions wide, so callers are kept at it over many rounds.
+    /// </summary>
+    [Fact]
+    public async Task ACallMadeAsTheReadLoopEnds_IsFailedAndNotLeftWaiting()
+    {
+        for (var round = 0; round < 150; round++)
+        {
+            var (server, client) = await FakeIpcServer.ConnectAsync();
+            await using var serverLifetime = server;
+            try
+            {
+                _ = DropRequestsAsync(server);
+                var callers = Enumerable.Range(0, 4)
+                    .Select(_ => Task.Run(() =>
+                    {
+                        var calls = new List<Task>();
+                        while (client.IsConnected && calls.Count < 20_000)
+                        {
+                            calls.Add(client.GetHomeDirAsync());
+                        }
+
+                        return calls;
+                    }))
+                    .ToArray();
+                SpinWait.SpinUntil(() => client.InFlightCount > 0, TimeSpan.FromSeconds(5));
+                await server.SendBinaryFrameAsync("not a frame"u8.ToArray());
+
+                var calls = (await Task.WhenAll(callers)).SelectMany(made => made).ToArray();
+                var settled = Task.WhenAll(calls.Select(async call =>
+                {
+                    try
+                    {
+                        await call;
+                    }
+                    catch (IpcException)
+                    {
+                    }
+                }));
+                Assert.True(
+                    settled == await Task.WhenAny(settled, Task.Delay(TimeSpan.FromSeconds(5))),
+                    $"round {round}: {calls.Count(call => !call.IsCompleted)} of {calls.Length} calls were left waiting");
+            }
+            finally
+            {
+                await client.DisposeAsync();
+            }
+        }
+
+        static async Task DropRequestsAsync(FakeIpcServer server)
+        {
+            try
+            {
+                while (true)
+                {
+                    _ = await server.ReadRequestAsync();
+                }
+            }
+            catch
+            {
+                // The server was closed.
+            }
+        }
+    }
+
     [Fact]
     public async Task ShutdownAndShowMainWindow_AcceptNullResult()
     {

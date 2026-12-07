@@ -168,6 +168,10 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   listing calls a link is refused before 7-Zip extracts it, with the same
   "Archive entry is a link" as before, and no longer after the link was
   on disk for a moment (B35).
+- A request made at the moment the connection to the service (or to a
+  plugin's backend) ended on a frame it could not read is failed at once.
+  It was written to the pipe with nothing left to answer it, and waited
+  until the connection was made again (B26).
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

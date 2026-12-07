@@ -28,14 +28,17 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
     private int _nextId;
     private int _disposed;
 
+    // Written by the read loop and read by every caller: a caller must see the loop's end at once.
+    private volatile bool _connected;
+
     private NamedPipeJsonClient(NamedPipeClientStream pipe)
     {
         _pipe = pipe;
-        IsConnected = true;
+        _connected = true;
         _receiveLoop = Task.Run(ReceiveLoopAsync);
     }
 
-    public bool IsConnected { get; private set; }
+    public bool IsConnected => _connected;
 
     public int InFlightCount => _pending.Count;
 
@@ -408,6 +411,16 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
             throw new IpcException(Protocol.ErrInternal, $"Duplicate IPC request id {id}.");
         }
 
+        // The read loop fails the calls that are waiting once, when it ends, and it can end between the check
+        // above and the line that added this call. Looked at again now, after the call is in the table: either
+        // the loop sees this call when it ends, or this line sees that the loop has ended.
+        if (!IsConnected || Volatile.Read(ref _disposed) != 0)
+        {
+            _pending.TryRemove(id, out _);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            throw IpcException.Transport("IPC client is not connected.");
+        }
+
         // Cancel only drops this await. It must not write a JSON-RPC cancel;
         // backend cancellation stays named commands when those exist.
         using var registration = cancellationToken.Register(() =>
@@ -600,7 +613,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
         }
         finally
         {
-            IsConnected = false;
+            _connected = false;
             if (_disposed == 0)
             {
                 FailAllPending(IpcException.Transport("IPC pipe closed.", fault));
@@ -931,7 +944,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
         }
 
         FailAllPending(new ObjectDisposedException(nameof(NamedPipeJsonClient)));
-        IsConnected = false;
+        _connected = false;
         await _pipe.DisposeAsync().ConfigureAwait(false);
         _writeLock.Dispose();
         _loopCts.Dispose();
