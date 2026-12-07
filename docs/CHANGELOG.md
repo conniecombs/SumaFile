@@ -172,6 +172,10 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   plugin's backend) ended on a frame it could not read is failed at once.
   It was written to the pipe with nothing left to answer it, and waited
   until the connection was made again (B26).
+- An update is started only when the downloaded installer is the version
+  the update names. The list of updates is not signed, the installer is: a
+  changed list could name a new version and point at an older installer,
+  which passed the signature check (B31).
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

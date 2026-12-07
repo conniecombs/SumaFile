@@ -124,6 +124,10 @@ where
         .to_string()
     })?;
     let downloaded = download_verified_update(&package, public_key, progress)?;
+    if let Err(error) = verify_installer_version(&downloaded.path, &manifest.version) {
+        let _ = std::fs::remove_file(&downloaded.path);
+        return Err(error);
+    }
     launch_installer(&downloaded.path)
 }
 
@@ -452,6 +456,92 @@ fn verify_downloaded_signature(
     verify_payload_signature(&payload, signature_b64, public_key_b64)
 }
 
+/// The manifest is not signed, the installer is. The installer says which
+/// version it is in its own, signed bytes: one that is not the version the
+/// manifest names is not started. Without this a changed manifest could
+/// name a new version and point at an older installer with that
+/// installer's valid signature.
+fn verify_installer_version(path: &Path, manifest_version: &str) -> Result<(), String> {
+    require_installer_version(installer_version(path)?, manifest_version)
+}
+
+/// Compares major, minor and patch. A prerelease tag or build metadata in
+/// the manifest's version has no counterpart in the installer.
+fn require_installer_version(installer: [u64; 3], manifest_version: &str) -> Result<(), String> {
+    let (named, _) = version_parts(manifest_version);
+    let agrees = !named.is_empty()
+        && (0..3).all(|index| installer[index] == named.get(index).copied().unwrap_or(0));
+    if agrees {
+        return Ok(());
+    }
+    let [major, minor, patch] = installer;
+    Err(format!(
+        "The downloaded installer is SumaFile {major}.{minor}.{patch}, not the {} the update names. \
+         It was not started.",
+        manifest_version.trim().trim_start_matches('v')
+    ))
+}
+
+/// Major, minor and patch of the product version in the file's version
+/// resource (`VIProductVersion` in the installer script).
+#[cfg(windows)]
+fn installer_version(path: &Path) -> Result<[u64; 3], String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+
+    let unreadable = || "The downloaded installer does not say which version it is.".to_string();
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut ignored = 0u32;
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    let size = unsafe { GetFileVersionInfoSizeW(wide.as_ptr(), &mut ignored) };
+    if size == 0 {
+        return Err(unreadable());
+    }
+    let mut block = vec![0u8; size as usize];
+    // SAFETY: `block` holds `size` writable bytes.
+    if unsafe { GetFileVersionInfoW(wide.as_ptr(), 0, size, block.as_mut_ptr().cast()) } == 0 {
+        return Err(unreadable());
+    }
+    let root: [u16; 2] = [u16::from(b'\\'), 0];
+    let mut fixed: *mut core::ffi::c_void = std::ptr::null_mut();
+    let mut fixed_len = 0u32;
+    // SAFETY: `block` was filled by GetFileVersionInfoW; on success `fixed`
+    // points into it and `fixed_len` is the length of what it points at.
+    let found = unsafe {
+        VerQueryValueW(
+            block.as_ptr().cast(),
+            root.as_ptr(),
+            &mut fixed,
+            &mut fixed_len,
+        )
+    };
+    if found == 0
+        || fixed.is_null()
+        || (fixed_len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+    {
+        return Err(unreadable());
+    }
+    // SAFETY: checked above that `fixed` points at a whole VS_FIXEDFILEINFO
+    // inside `block`; the resource need not be aligned for the struct.
+    let info = unsafe { std::ptr::read_unaligned(fixed.cast::<VS_FIXEDFILEINFO>()) };
+    Ok([
+        u64::from(info.dwProductVersionMS >> 16),
+        u64::from(info.dwProductVersionMS & 0xFFFF),
+        u64::from(info.dwProductVersionLS >> 16),
+    ])
+}
+
+#[cfg(not(windows))]
+fn installer_version(_path: &Path) -> Result<[u64; 3], String> {
+    Err("Automatic update installation is only supported on Windows.".to_string())
+}
+
 #[cfg(windows)]
 fn launch_installer(path: &Path) -> Result<(), String> {
     std::process::Command::new(path)
@@ -468,10 +558,13 @@ fn launch_installer(_path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::installer_version;
     use super::{
-        download_file, download_text_with_agent, http_agent, is_newer_version, validate_sha256,
-        validate_update_url, verify_download_metadata, verify_downloaded_signature,
-        verify_payload_signature, DownloadedUpdate, HttpTimeouts, ManifestPlatform, UpdatePackage,
+        download_file, download_text_with_agent, http_agent, is_newer_version,
+        require_installer_version, validate_sha256, validate_update_url, verify_download_metadata,
+        verify_downloaded_signature, verify_payload_signature, DownloadedUpdate, HttpTimeouts,
+        ManifestPlatform, UpdatePackage,
     };
     use std::path::PathBuf;
     use std::time::Duration;
@@ -577,6 +670,49 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let error = result.err().expect("oversized body must be rejected");
         assert!(error.contains("exceeds"), "{error}");
+    }
+
+    /// The manifest is not signed, the installer is. A manifest that names
+    /// a new version and points at an older installer, with that
+    /// installer's own valid signature, would take the user back to it.
+    #[test]
+    fn an_installer_must_be_the_version_the_manifest_names() {
+        assert_eq!(require_installer_version([1, 2, 0], "v1.2.0"), Ok(()));
+        assert_eq!(require_installer_version([1, 2, 0], "1.2.0-beta.1"), Ok(()));
+        assert_eq!(require_installer_version([1, 2, 0], "1.2"), Ok(()));
+        assert_eq!(
+            require_installer_version([1, 10, 3], "1.10.3+build7"),
+            Ok(())
+        );
+
+        assert_eq!(
+            require_installer_version([1, 0, 1], "9.9.9"),
+            Err(
+                "The downloaded installer is SumaFile 1.0.1, not the 9.9.9 the update names. \
+                 It was not started."
+                    .to_string()
+            )
+        );
+        assert!(require_installer_version([1, 2, 0], "1.2.1").is_err());
+        assert!(require_installer_version([1, 2, 0], "").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_installers_version_is_read_from_the_file_itself() {
+        let system_root = std::env::var_os("SystemRoot").expect("SystemRoot is set");
+        let cmd = PathBuf::from(system_root).join("System32").join("cmd.exe");
+        let version = installer_version(&cmd).unwrap();
+        assert!(version[0] >= 10, "cmd.exe says it is {version:?}");
+
+        let plain = std::env::temp_dir().join(format!(
+            "sumafile-updater-no-version-{}.exe",
+            std::process::id()
+        ));
+        std::fs::write(&plain, b"not a program").unwrap();
+        let read = installer_version(&plain);
+        let _ = std::fs::remove_file(&plain);
+        assert!(read.is_err(), "{read:?}");
     }
 
     #[test]
