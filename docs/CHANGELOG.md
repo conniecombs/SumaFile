@@ -163,6 +163,11 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   the cancel, instead of leaving it open until SumaFile closes. Enter or a
   double-click on a remote folder during a transfer waits instead of
   showing "the session is busy" (B34).
+- 7-Zip plugin: a folder the listing marks only with `Folder = +` (a tar
+  or zip under a `.7z` name) is a folder, not an empty file. An entry the
+  listing calls a link is refused before 7-Zip extracts it, with the same
+  "Archive entry is a link" as before, and no longer after the link was
+  on disk for a moment (B35).
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

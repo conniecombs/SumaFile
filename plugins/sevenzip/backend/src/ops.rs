@@ -128,6 +128,7 @@ impl SevenZip {
     ) -> Result<(), String> {
         prepare_destination(destination)?;
         let entries = self.validated(archive, observer)?;
+        refuse_links(entries.iter())?;
         let total = declared_bytes(entries.iter());
         observer.total(total);
         observer.progress(0, None);
@@ -163,6 +164,7 @@ impl SevenZip {
         if selected.is_empty() {
             return Err(format!("Archive entry not found: {entry}"));
         }
+        refuse_links(selected.iter().copied())?;
         if selected.len() as u64 > u64::from(limits.max_entries) {
             return Err(format!(
                 "Archive extract exceeds entry limit of {} entries",
@@ -438,6 +440,17 @@ fn declared_bytes<'a>(entries: impl Iterator<Item = &'a Listed>) -> u64 {
     entries.fold(0u64, |sum, listed| sum.saturating_add(listed.entry.size))
 }
 
+/// Fails on the first of `entries` the listing calls a link, with the text
+/// `check_no_links` gives for one found on disk. Asked before 7-Zip
+/// extracts, so that no link is written, not even for the moment until the
+/// check after it.
+fn refuse_links<'a>(mut entries: impl Iterator<Item = &'a Listed>) -> Result<(), String> {
+    match entries.find(|listed| listed.entry.is_link) {
+        Some(link) => Err(format!("Archive entry is a link: {}", link.path)),
+        None => Ok(()),
+    }
+}
+
 /// An empty folder; a missing one is created.
 fn prepare_destination(destination: &Path) -> Result<(), String> {
     match std::fs::read_dir(destination) {
@@ -694,6 +707,34 @@ mod tests {
             std::fs::read_to_string(listfile.path()).unwrap(),
             "\" a\"\n\"b\"\n"
         );
+    }
+
+    fn listed(path: &str, is_link: bool) -> Listed {
+        Listed {
+            path: path.to_string(),
+            entry: SevenZipEntry {
+                path: path.replace('/', "\\"),
+                is_dir: false,
+                is_link,
+                size: 0,
+                compressed_size: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn a_link_in_the_listing_is_refused_by_name() {
+        let entries = [
+            listed("docs/a.txt", false),
+            listed("docs/latest", true),
+            listed("other", true),
+        ];
+
+        assert_eq!(
+            refuse_links(entries.iter()),
+            Err("Archive entry is a link: docs/latest".to_string())
+        );
+        assert_eq!(refuse_links(entries[..1].iter()), Ok(()));
     }
 
     #[test]

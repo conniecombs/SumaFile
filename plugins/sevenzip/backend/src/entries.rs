@@ -7,6 +7,8 @@
 pub struct SevenZipEntry {
     pub path: String,
     pub is_dir: bool,
+    /// A symbolic or hard link, as far as the listing says.
+    pub is_link: bool,
     pub size: u64,
     pub compressed_size: u64,
 }
@@ -17,10 +19,15 @@ struct EntryBlock {
     size: Option<u64>,
     compressed_size: Option<u64>,
     attributes: Option<String>,
+    folder: bool,
+    link: bool,
 }
 
 /// Parses the technical listing (`l -slt`): one `Key = Value` block per
 /// entry after the `----------` line that ends the archive's own block.
+/// A folder is an entry with `D` among its attributes, a `Folder = +` line
+/// (the handlers that print no attributes print that), or a name that ends
+/// in a separator.
 pub fn parse_list_output(output: &str) -> Vec<SevenZipEntry> {
     let mut entries = Vec::new();
     let mut block = EntryBlock::default();
@@ -51,6 +58,8 @@ pub fn parse_list_output(output: &str) -> Vec<SevenZipEntry> {
             "Size" => block.size = parse_u64(value),
             "Packed Size" => block.compressed_size = parse_u64(value),
             "Attributes" => block.attributes = Some(value.to_string()),
+            "Folder" => block.folder = value.trim() == "+",
+            "Symbolic Link" | "Hard Link" => block.link |= !value.trim().is_empty(),
             _ => {}
         }
     }
@@ -65,13 +74,30 @@ fn push_entry_block(block: &mut EntryBlock, entries: &mut Vec<SevenZipEntry>) {
         return;
     };
     let attributes = finished.attributes.unwrap_or_default();
-    let is_dir = attributes.contains('D') || path.ends_with(['\\', '/']);
+    let is_dir = finished.folder || attributes.contains('D') || path.ends_with(['\\', '/']);
+    let is_link = finished.link || has_posix_link_mode(&attributes);
     entries.push(SevenZipEntry {
         path,
         is_dir,
+        is_link,
         size: finished.size.unwrap_or(0),
         compressed_size: finished.compressed_size.unwrap_or(0),
     });
+}
+
+/// True when `attributes` carries a Unix mode whose type is a symbolic
+/// link, as 7-Zip prints it after the Windows letters: `A lrwxrwxrwx`.
+/// The Windows letter `L` (a reparse point) is not taken for a link: cloud
+/// placeholders and deduplicated files carry it too, and are stored and
+/// extracted as ordinary files.
+fn has_posix_link_mode(attributes: &str) -> bool {
+    attributes.split_whitespace().any(|part| {
+        part.len() == 10
+            && part.starts_with('l')
+            && part[1..]
+                .chars()
+                .all(|ch| matches!(ch, 'r' | 'w' | 'x' | 's' | 'S' | 't' | 'T' | '-'))
+    })
 }
 
 fn parse_u64(value: &str) -> Option<u64> {
@@ -197,6 +223,52 @@ Attributes = A
         assert_eq!(entries[1].compressed_size, 14);
         assert_eq!(entries[2].path, r"folder\beta.txt");
         assert_eq!(entries[2].compressed_size, 0);
+    }
+
+    fn entries_of(blocks: &str) -> Vec<SevenZipEntry> {
+        parse_list_output(&format!("--\nPath = a.7z\n\n----------\n{blocks}"))
+    }
+
+    /// The tar and zip handlers print `Folder`; 7za picks the handler by
+    /// what the file holds, and a tar's entries have no `Attributes`.
+    #[test]
+    fn parser_reads_a_folder_marked_only_by_its_folder_line() {
+        let entries = entries_of(
+            "Path = docs\nFolder = +\nSize = 0\n\n\
+             Path = docs/a.txt\nFolder = -\nSize = 3\n\n\
+             Path = empty\nFolder = +\nSize = 0\nAttributes = \n",
+        );
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry.is_dir))
+                .collect::<Vec<_>>(),
+            [("docs", true), ("docs/a.txt", false), ("empty", true)]
+        );
+    }
+
+    #[test]
+    fn parser_marks_the_entries_that_are_links() {
+        let entries = entries_of(
+            "Path = latest\nSize = 9\nAttributes = A lrwxrwxrwx\n\n\
+             Path = older\nSize = 9\nAttributes = A_ lrwxr-xr-x\n\n\
+             Path = sym\nSize = 0\nSymbolic Link = ../outside\n\n\
+             Path = hard\nSize = 0\nHard Link = a.txt\n\n\
+             Path = a.txt\nSize = 3\nAttributes = A -rw-r--r--\nSymbolic Link = \nHard Link = \n\n\
+             Path = docs\nSize = 0\nAttributes = D drwxr-xr-x\n\n\
+             Path = Lists\nSize = 3\nAttributes = A\n\n\
+             Path = cloud.txt\nSize = 3\nAttributes = AL\n",
+        );
+
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.is_link)
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["latest", "older", "sym", "hard"]
+        );
     }
 
     #[test]
