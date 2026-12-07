@@ -221,6 +221,75 @@ fn discard_removes_only_the_selected_untracked_paths() {
     assert_eq!(status.changes[0].path, "keep.txt");
 }
 
+/// A repository with no commit yet has no HEAD to restore from, and
+/// `git restore --staged` ends with "could not resolve HEAD": Unstage always
+/// failed there, and so did Discard of anything staged. The index entry is
+/// removed instead, which is what unstaging means before the first commit.
+#[test]
+fn unstage_and_discard_work_before_the_first_commit() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.write("b.txt", "b\n");
+    repo.git(&["add", "a.txt", "b.txt"]);
+    let git = repo.git_under_test();
+    let cache = cache();
+    let root = text(&repo.root);
+
+    unstage(&git, &cache, &root, &[text(&repo.path("a.txt"))]).expect("unstaged");
+
+    assert!(repo.path("a.txt").exists(), "unstaging keeps the file");
+    assert_eq!(
+        repo.git(&["status", "--porcelain", "--", "a.txt"]).trim(),
+        "?? a.txt"
+    );
+
+    discard(&git, &cache, &root, &[text(&repo.path("b.txt"))]).expect("discarded");
+
+    assert!(
+        !repo.path("b.txt").exists(),
+        "discarding a new file removes it"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]).trim(), "?? a.txt");
+}
+
+/// A file both branches added is in conflict, and Discard gives the working
+/// tree back what the current branch has. Taken for a newly added file, it
+/// was unstaged and then left on disk with the conflict markers in it.
+#[test]
+fn discard_restores_a_file_both_branches_added() {
+    let repo = TestRepo::new();
+    repo.write("base.txt", "base\n");
+    repo.commit_all("initial");
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    repo.write("both.txt", "theirs\n");
+    repo.commit_all("theirs");
+    repo.git(&["checkout", "-q", "-"]);
+    repo.write("both.txt", "ours\n");
+    repo.commit_all("ours");
+    let _ = repo
+        .command_in(&repo.root, &["merge", "other"])
+        .output()
+        .unwrap();
+    assert!(repo
+        .git(&["status", "--porcelain"])
+        .starts_with("AA both.txt"));
+    let git = repo.git_under_test();
+    let cache = cache();
+
+    discard(
+        &git,
+        &cache,
+        &text(&repo.root),
+        &[text(&repo.path("both.txt"))],
+    )
+    .expect("discarded");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path("both.txt")).unwrap(),
+        "ours\n"
+    );
+}
+
 #[test]
 fn discard_refuses_the_repository_root() {
     let repo = TestRepo::new();

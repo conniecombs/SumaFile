@@ -116,6 +116,11 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   longer exists; "Replace for all" into an existing folder lost the tags of
   every file. After a Retry or an Undo of a merge, the folders moved out of
   no longer show their old sizes.
+- Git: Unstage and Discard work in a repository that has no commit yet
+  (B33); they failed with "could not resolve HEAD". Unstage with staged and
+  untracked files selected together unstages the staged ones instead of
+  failing whole. Discard of a file both branches added restores this
+  branch's file instead of leaving the conflict markers on disk.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

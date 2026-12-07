@@ -90,10 +90,25 @@ pub fn unstage(
         git,
         &root,
         "unstage",
-        &["restore", "--staged", "--"],
+        unstage_args(git, &root),
         &pathspecs,
         "Unstaged selected Git path(s).",
     )
+}
+
+/// How the index entries of some paths are taken back. With a commit to
+/// restore from, `git restore --staged`. Before the first commit there is no
+/// HEAD ("could not resolve HEAD"): the entries are removed from the index,
+/// and the files stay.
+fn unstage_args(git: &Git, root: &Path) -> &'static [&'static str] {
+    if git
+        .query(root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .is_ok()
+    {
+        &["restore", "--staged", "--"]
+    } else {
+        &["rm", "--cached", "-r", "--quiet", "--"]
+    }
 }
 
 fn path_is_within(pathspec: &str, prefix: &str) -> bool {
@@ -155,6 +170,11 @@ pub fn discard(
 
         push_unique_pathspec(&mut staged_restore, pathspec.clone());
         match change_of(pathspec) {
+            // A conflict (a file both sides added shows "A" too) is not a new
+            // file: the working tree gets back what this branch has.
+            Some(change) if change.conflicted => {
+                push_unique_pathspec(&mut worktree_restore, pathspec.clone());
+            }
             Some(change) if change.index_status == "A" || change.index_status == "C" => {
                 push_unique_pathspec(&mut cleanable, pathspec.clone());
             }
@@ -177,7 +197,7 @@ pub fn discard(
             git,
             &root,
             "discard",
-            &["restore", "--staged", "--"],
+            unstage_args(git, &root),
             &staged_restore,
             "Unstaged selected Git path(s).",
         )?);

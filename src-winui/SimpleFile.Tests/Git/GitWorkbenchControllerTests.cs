@@ -345,6 +345,37 @@ public class GitWorkbenchControllerTests
         Assert.Empty(refreshBackend.Calls);
     }
 
+    /// <summary>
+    /// A command runs on the selected paths it applies to. Sent every selected path, Unstage of a staged file and
+    /// an untracked one failed whole: git knows nothing of the untracked file ("did not match any file(s) known to
+    /// git") and unstaged nothing.
+    /// </summary>
+    [Fact]
+    public async Task UnstageSelected_SendsOnlyThePathsThatAreStaged()
+    {
+        var (_, backend, _, _, controller) = Create();
+        backend.Status = (_, _) => Task.FromResult(new GitRepositoryStatus
+        {
+            IsRepo = true,
+            Root = Repo,
+            Changes =
+            [
+                new GitFileStatus { Path = "staged.txt", AbsolutePath = @"R:\repo\staged.txt", Status = "modified", Staged = true },
+                new GitFileStatus { Path = "new.txt", AbsolutePath = @"R:\repo\new.txt", Status = "untracked", Untracked = true },
+            ],
+        });
+
+        await controller.ExecuteAsync(
+            Context(GitCommandIds.UnstageSelected, @"R:\repo\staged.txt", @"R:\repo\new.txt"),
+            CancellationToken.None);
+
+        Assert.Equal([@"unstage R:\repo [R:\repo\staged.txt]"], backend.CallsOf("unstage"));
+
+        // Nothing staged among them: nothing is sent.
+        await controller.ExecuteAsync(Context(GitCommandIds.UnstageSelected, @"R:\repo\new.txt"), CancellationToken.None);
+        Assert.Single(backend.CallsOf("unstage"));
+    }
+
     [Fact]
     public async Task AfterStageCommitAndDiscard_InvalidatesDecorations()
     {
@@ -354,7 +385,18 @@ public class GitWorkbenchControllerTests
 
         await controller.ExecuteAsync(Context(GitCommandIds.StageSelected, @"R:\repo\a.txt"), CancellationToken.None);
         Assert.Equal((1, 0), (host.Invalidations, host.WorkspaceRefreshes));
+        // Unstage runs on what is staged: the file is, for this one command.
+        var unstaged = backend.Status;
+        backend.Status = (_, _) => Task.FromResult(new GitRepositoryStatus
+        {
+            IsRepo = true,
+            Root = Repo,
+            Branch = "main",
+            Staged = 1,
+            Changes = [new GitFileStatus { Path = "a.txt", AbsolutePath = Repo + @"\a.txt", Status = "modified", Staged = true }],
+        });
         await controller.ExecuteAsync(Context(GitCommandIds.UnstageSelected, @"R:\repo\a.txt"), CancellationToken.None);
+        backend.Status = unstaged;
         Assert.Equal((2, 0), (host.Invalidations, host.WorkspaceRefreshes));
         await controller.ExecuteAsync(Context(GitCommandIds.Commit), CancellationToken.None);
         Assert.Equal((3, 0), (host.Invalidations, host.WorkspaceRefreshes));

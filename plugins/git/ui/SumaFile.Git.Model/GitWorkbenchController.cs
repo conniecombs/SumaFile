@@ -422,7 +422,7 @@ public sealed class GitWorkbenchController : IDisposable
 
     private async Task RunPathsCommandAsync(Command command, string path, IReadOnlyList<string> fileSelection, CancellationToken ct)
     {
-        var (rows, paths) = await ResolveSelectionAsync(path, fileSelection, ct);
+        var (selected, _) = await ResolveSelectionAsync(path, fileSelection, ct);
         var panelRows = PanelSelection(path);
         if (panelRows.Count > 0 && !panelRows.Any(command.Applies!))
         {
@@ -430,7 +430,15 @@ public sealed class GitWorkbenchController : IDisposable
             return;
         }
 
-        if (paths.Count == 0)
+        // Only what the command applies to goes to git: sent a path it knows nothing of (an untracked file to
+        // Unstage), git fails the whole command.
+        var rows = selected.Where(command.Applies!).ToArray();
+        var paths = rows
+            .Select(row => row.AbsolutePath)
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (paths.Length == 0)
         {
             Notify(SelectChangedPathsMessage, isError: false);
             return;
