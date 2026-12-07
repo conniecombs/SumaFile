@@ -24,6 +24,13 @@ Out of scope:
   FTP, FTPS and SFTP are served by the bundled remote plugin.
 - macOS or Linux builds and installers.
 
+## Taken from other file managers
+
+- What SumaFile takes from [Arke](https://github.com/Koimsurai/Arke), in which
+  order, and what keeps the rest as it is:
+  [Taking Arke's strengths into SumaFile](superpowers/plans/2026-12-07-arke-strengths-integration.md).
+  A plan; nothing in it is built yet.
+
 ## Performance
 
 The session cache, service-side sorting and filtering, paged listings, row
