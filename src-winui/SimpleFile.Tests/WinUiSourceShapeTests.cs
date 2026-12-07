@@ -1871,8 +1871,9 @@ public class WinUiSourceShapeTests
         var dialogs = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileOperationDialogService.cs"));
         var show = MethodBody(dialogs, "public async Task ShowSettingsAsync(");
         var applied = show.IndexOf("_applyCommandSurfaceLayout();", StringComparison.Ordinal);
-        Assert.True(applied > show.IndexOf("settingsWindow.ApplyTo(workspace.Settings);", StringComparison.Ordinal));
-        Assert.True(show.IndexOf("await workspace.SaveUiSettingsAsync(", StringComparison.Ordinal) > applied);
+        // The workspace there is when Save is clicked (audit B20: a reconnect can replace it meanwhile).
+        Assert.True(applied > show.IndexOf("settingsWindow.ApplyTo(current.Settings);", StringComparison.Ordinal));
+        Assert.True(show.IndexOf("await current.SaveUiSettingsAsync(", StringComparison.Ordinal) > applied);
     }
 
     [Fact]

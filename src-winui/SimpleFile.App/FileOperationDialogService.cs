@@ -624,34 +624,47 @@ internal sealed partial class FileOperationDialogService
             }
             catch (OperationCanceledException)
             {
+                CloseUnshown(settingsWindow);
                 return;
             }
             catch (Exception exception)
             {
+                CloseUnshown(settingsWindow);
                 _showMessage("Settings", exception.Message, InfoBarSeverity.Error);
-                return;
-            }
-
-            if (!ReferenceEquals(_workspace(), workspace)
-                || utilityCts.IsCancellationRequested
-                || await settingsWindow.ShowAsync() != ContentDialogResult.Primary)
-            {
                 return;
             }
 
             if (!ReferenceEquals(_workspace(), workspace) || utilityCts.IsCancellationRequested)
             {
+                CloseUnshown(settingsWindow);
+                return;
+            }
+
+            if (await settingsWindow.ShowAsync() != ContentDialogResult.Primary)
+            {
+                return;
+            }
+
+            // What the user saved goes to the workspace there is now. A reconnect while Settings was open cancels
+            // the operation that opened it and can replace the workspace; the Save was dropped without a word.
+            var current = _workspace();
+            if (current is null)
+            {
+                _showMessage(
+                    "Settings",
+                    "The settings were not saved: SumaFile is reconnecting to its file service. Open Settings again in a moment.",
+                    InfoBarSeverity.Warning);
                 return;
             }
 
             try
             {
-                settingsWindow.ApplyTo(workspace.Settings);
-                workspace.ApplyUiSettings(workspace.Settings, applyViewDefaultsToPanes: false);
-                _applyTheme(workspace.Settings.Theme);
+                settingsWindow.ApplyTo(current.Settings);
+                current.ApplyUiSettings(current.Settings, applyViewDefaultsToPanes: false);
+                _applyTheme(current.Settings.Theme);
                 _applyKeyboardShortcuts();
                 _applyCommandSurfaceLayout();
-                await workspace.SaveUiSettingsAsync(utilityCts.Token);
+                await current.SaveUiSettingsAsync(CancellationToken.None);
             }
             catch (OperationCanceledException)
             {
@@ -664,6 +677,27 @@ internal sealed partial class FileOperationDialogService
         finally
         {
             _finishUtilityOperation(utilityCts);
+        }
+    }
+
+    /// <summary>
+    /// Closes a Settings window that was never shown (its settings could not be loaded) and forgets it. Left as it
+    /// was, every later click on Settings only activated that window.
+    /// </summary>
+    private void CloseUnshown(SettingsWindow settingsWindow)
+    {
+        if (ReferenceEquals(_settingsWindow, settingsWindow))
+        {
+            _settingsWindow = null;
+        }
+
+        try
+        {
+            settingsWindow.Close();
+        }
+        catch (Exception)
+        {
+            // Already closing.
         }
     }
 

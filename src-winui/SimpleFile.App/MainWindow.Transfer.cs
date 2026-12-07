@@ -1946,7 +1946,7 @@ public sealed partial class MainWindow
             return;
         }
 
-        await ToggleSidebarAsync();
+        await RunUiActionAsync("Sidebar", () => ToggleSidebarAsync());
     }
 
     private void OnPreviewDividerPressed(object sender, PointerRoutedEventArgs e)

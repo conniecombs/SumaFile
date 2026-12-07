@@ -80,7 +80,8 @@ public sealed partial class MainWindow
     private static async Task<bool> TrySetWindowsFileClipboardAsync(
         string[] paths,
         ClipboardOperation operation,
-        string stamp)
+        string stamp,
+        Func<bool> stillCurrent)
     {
         try
         {
@@ -107,6 +108,13 @@ public sealed partial class MainWindow
             if (items.Count > 0)
             {
                 package.SetStorageItems(items);
+            }
+
+            // Resolving the items took a while. A copy or cut made since has the clipboard now, and this older
+            // one must not replace it.
+            if (!stillCurrent())
+            {
+                return true;
             }
 
             Clipboard.SetContent(package);

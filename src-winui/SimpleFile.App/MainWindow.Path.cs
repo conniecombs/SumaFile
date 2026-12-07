@@ -56,6 +56,8 @@ public sealed partial class MainWindow
             _editingPrimaryPath = false;
         }
 
+        // A lookup of suggestions still on its way is not for this box any more.
+        Interlocked.Increment(ref _pathSuggestToken);
         if (reset && _workspace is not null)
         {
             input.Text = _workspace.Pane(pane).Path;
@@ -102,6 +104,10 @@ public sealed partial class MainWindow
         });
     }
 
+    private bool StillEditingPath(PaneId pane) =>
+        (pane == PaneId.Secondary ? _editingSecondaryPath : _editingPrimaryPath)
+        && (pane == PaneId.Secondary ? SecondaryPathInput : PrimaryPathInput).Visibility == Visibility.Visible;
+
     private async Task UpdatePathSuggestionsAsync(PaneId pane)
     {
         if (_workspace is null)
@@ -133,7 +139,7 @@ public sealed partial class MainWindow
         }
 
         var candidates = await ListFolderCandidatesAsync(pane, directory);
-        if (token != Volatile.Read(ref _pathSuggestToken))
+        if (token != Volatile.Read(ref _pathSuggestToken) || !StillEditingPath(pane))
         {
             return;
         }

@@ -100,10 +100,18 @@ public sealed partial class MainWindow
         {
             _workspace?.Clipboard.SetCopy(paths);
             _workspace?.RememberClipboard();
+            var stamp = _workspace?.Clipboard.Stamp ?? "";
             var exported = await TrySetWindowsFileClipboardAsync(
                 paths,
                 ClipboardOperation.Copy,
-                _workspace?.Clipboard.Stamp ?? "");
+                stamp,
+                () => StillOnClipboard(stamp));
+            if (!StillOnClipboard(stamp))
+            {
+                // Something else was copied or cut meanwhile: this one is over.
+                return;
+            }
+
             if (!exported)
             {
                 _workspace?.Clipboard.MarkLocalOnly();
@@ -123,10 +131,18 @@ public sealed partial class MainWindow
         {
             _workspace?.Clipboard.SetCut(paths);
             _workspace?.RememberClipboard();
+            var stamp = _workspace?.Clipboard.Stamp ?? "";
             var exported = await TrySetWindowsFileClipboardAsync(
                 paths,
                 ClipboardOperation.Cut,
-                _workspace?.Clipboard.Stamp ?? "");
+                stamp,
+                () => StillOnClipboard(stamp));
+            if (!StillOnClipboard(stamp))
+            {
+                // Something else was copied or cut meanwhile: this one is over.
+                return;
+            }
+
             if (!exported)
             {
                 _workspace?.Clipboard.MarkLocalOnly();
@@ -139,12 +155,17 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>True while what was copied or cut under <paramref name="stamp"/> is still what SumaFile holds.</summary>
+    private bool StillOnClipboard(string stamp) =>
+        string.Equals(_workspace?.Clipboard.Stamp ?? "", stamp, StringComparison.Ordinal);
+
     private async Task PasteFromClipboard(string? destinationOverride = null)
     {
         if (_workspace is null) return;
 
         var clipboard = _workspace.Clipboard;
         clipboard.ReconcileWith(await TryReadWindowsClipboardStampAsync());
+        var stamp = clipboard.Stamp;
         var payload = clipboard.HasItems
             ? new ClipboardTransferPayload(clipboard.Operation, clipboard.SourcePaths, IsInternal: true)
             : await TryReadWindowsFileClipboardAsync();
@@ -165,9 +186,11 @@ public sealed partial class MainWindow
             payload.SourcePaths,
             destination,
             payload.Operation == ClipboardOperation.Cut);
+        // Not when something else was copied or cut while the move ran: that is what the clipboard holds now.
         if (payload.IsInternal
             && payload.Operation == ClipboardOperation.Cut
-            && outcome == TransferRunStatus.Completed)
+            && outcome == TransferRunStatus.Completed
+            && clipboard.Stamp == stamp)
         {
             clipboard.Clear();
             RefreshView();

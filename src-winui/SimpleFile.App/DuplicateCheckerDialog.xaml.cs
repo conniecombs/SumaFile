@@ -213,13 +213,15 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
         int filesCount = _groups.Sum(g => g.Files.Count);
         long reclaimable = _groups.Sum(g => g.WastedBytes);
         long selectedSize = _groups.SelectMany(g => g.Files).Where(f => f.IsSelected).Sum(f => f.Size);
+        int selectedCount = _groups.SelectMany(g => g.Files).Count(f => f.IsSelected);
 
         SummaryGroups.Text = groupsCount.ToString();
         SummaryFiles.Text = filesCount.ToString();
         SummaryReclaimable.Text = EntryPresentation.FormatCompactFileSize(reclaimable);
         SummarySelected.Text = EntryPresentation.FormatCompactFileSize(selectedSize);
 
-        TrashButton.IsEnabled = selectedSize > 0;
+        // By what is selected, not by its size: empty duplicates add nothing to it.
+        TrashButton.IsEnabled = selectedCount > 0;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e) => BindFolderPath();

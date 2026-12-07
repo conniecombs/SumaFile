@@ -308,15 +308,17 @@ internal sealed class WorkspaceNavigationController
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            if (token != state.NavigationToken)
-            {
-                return;
-            }
-
             cancellationToken.ThrowIfCancellationRequested();
             string? refreshDrivePath = null;
             lock (workspace.Gate)
             {
+                // Under the lock, with the message it guards: a newer navigation's pane is not told of this one's
+                // failure.
+                if (token != state.NavigationToken)
+                {
+                    return;
+                }
+
                 var drive = workspace.DrivesController.FindDriveForPath(path);
                 workspace.SetErrorMessageCore(
                     drive is not null && DrivePresentation.IsNetwork(drive)
@@ -332,14 +334,21 @@ internal sealed class WorkspaceNavigationController
         }
         finally
         {
-            if (token == state.NavigationToken)
+            // Under the lock, with what it guards: checked outside, an older navigation could end the "loading" of
+            // a newer one that took the pane in between.
+            bool newest;
+            lock (workspace.Gate)
             {
-                lock (workspace.Gate)
+                newest = token == state.NavigationToken;
+                if (newest)
                 {
                     state.IsNavigating = false;
                     state.ListingInProgress = published && partial;
                 }
+            }
 
+            if (newest)
+            {
                 workspace.NotifyChanged();
                 RedecorateIfGenerationChanged(workspace, target, published, generation);
                 if (published && partial)
@@ -714,6 +723,13 @@ internal sealed class WorkspaceNavigationController
 
                 state.PathIsNetwork = listing.IsNetwork || workspace.DrivesController.IsNetworkFsPath(state.Path);
                 state.SyncActiveTab();
+                // A row the user selected while the folder was read is the selection now, not the one found when
+                // the refresh started.
+                if (state.SelectedPath is { } chosen && (selected is null || !PathRules.PathsEqual(chosen, selected)))
+                {
+                    selected = chosen;
+                }
+
                 // With only a view's first rows in hand, the selected row may be among the rows still to be read.
                 state.SelectedPath = selected is not null
                     && (partial || state.Entries.Any(entry => PathRules.PathsEqual(entry.Path, selected)))
@@ -752,13 +768,19 @@ internal sealed class WorkspaceNavigationController
         }
         finally
         {
-            if (token == state.NavigationToken)
+            // Under the lock, as in a navigation.
+            bool newest;
+            lock (workspace.Gate)
             {
-                lock (workspace.Gate)
+                newest = token == state.NavigationToken;
+                if (newest)
                 {
                     state.ListingInProgress = published && partial;
                 }
+            }
 
+            if (newest)
+            {
                 workspace.NotifyChanged();
                 RedecorateIfGenerationChanged(workspace, target, published, generation);
                 if (published && partial)

@@ -121,6 +121,22 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   untracked files selected together unstages the staged ones instead of
   failing whole. Discard of a file both branches added restores this
   branch's file instead of leaving the conflict markers on disk.
+- Find Duplicates: empty duplicate files can be moved to the Recycle Bin
+  (B19). The button went by the size selected, which is zero for them.
+- Settings opens again after it once failed to load (B20): the unshown
+  window was kept, and every later click only brought it forward. A Save
+  made after SumaFile reconnected to its file service is applied and saved
+  instead of dropped without a word.
+- The address bar no longer opens a list of suggestions after it was left;
+  "Stop calculating" appears in a column header's menu while a column is
+  being read; and showing or hiding a column from that menu works every
+  time in a narrow pane (B21).
+- A double-click on the sidebar divider that fails to save is reported
+  instead of ending the app. A Cut that finishes after something else was
+  copied no longer empties the clipboard, and a slow Copy no longer
+  replaces a later one. Changes in two folders at once refresh both. A
+  change to the file shown in the preview pane renews its thumbnail. A row
+  selected while its folder was being refreshed stays selected (B37).
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

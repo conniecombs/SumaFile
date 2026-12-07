@@ -1464,12 +1464,6 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            if (!string.IsNullOrEmpty(_previewPresenter.CurrentPath)
-                && string.Equals(change.Path, _previewPresenter.CurrentPath, StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
             if (_search?.IsActive == true)
             {
                 return;
@@ -1478,6 +1472,14 @@ public sealed partial class MainWindow : Window
             var affectedPaths = FileChangeAffectedPaths(change.Path);
             FileListThumbnailHost.InvalidatePaths(affectedPaths);
             ShellIconLoader.InvalidatePath(change.Path);
+            // The file in the preview pane: its thumbnail and icon are made again, and nothing else is refreshed
+            // for it.
+            if (!string.IsNullOrEmpty(_previewPresenter.CurrentPath)
+                && string.Equals(change.Path, _previewPresenter.CurrentPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
             var affectedPanes = _workspace.AffectedVisiblePanes(affectedPaths);
             if (affectedPanes.Count == 0)
             {
@@ -1547,8 +1549,13 @@ public sealed partial class MainWindow : Window
             : [path, parent];
     }
 
+    // What changed since the last refresh ran: a second change within the wait restarts the wait, and the first
+    // one's folders are still to refresh.
+    private readonly HashSet<string> _pendingRefreshPaths = new(StringComparer.OrdinalIgnoreCase);
+
     private async void ScheduleInPlaceRefresh(IReadOnlyList<string> affectedPaths)
     {
+        _pendingRefreshPaths.UnionWith(affectedPaths);
         _folderRefreshCts?.Cancel();
         var cts = new CancellationTokenSource();
         _folderRefreshCts = cts;
@@ -1562,7 +1569,9 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            await _workspace.RefreshAffectedPanesAsync(affectedPaths, cancellationToken);
+            string[] gathered = [.. _pendingRefreshPaths];
+            _pendingRefreshPaths.Clear();
+            await _workspace.RefreshAffectedPanesAsync(gathered, cancellationToken);
         }
         catch (OperationCanceledException)
         {

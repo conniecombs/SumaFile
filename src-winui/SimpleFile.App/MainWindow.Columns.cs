@@ -302,10 +302,11 @@ public sealed partial class MainWindow
         {
             var toggle = new ToggleMenuFlyoutItem { Text = column.Label, IsChecked = layout.IsVisible(column.Id) };
             AutomationProperties.SetAutomationId(toggle, $"Columns.{column.Id}");
-            var (id, shown) = (column.Id, toggle.IsChecked);
+            var id = column.Id;
             toggle.Click += (_, _) =>
             {
-                workspace.SetColumnVisible(pane, id, !shown);
+                // What the toggle says now: the menu is reused, and the state it was built with goes stale.
+                workspace.SetColumnVisible(pane, id, toggle.IsChecked);
                 SyncFromWorkspace();
                 _ = RunUiActionAsync("Columns", () => workspace.SaveUiSettingsAsync());
             };
