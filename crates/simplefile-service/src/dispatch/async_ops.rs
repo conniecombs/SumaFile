@@ -194,14 +194,26 @@ pub(super) fn cancel_folder_metrics(
     cancel_folder_jobs(state, request, Metrics::BOTH)
 }
 
-/// At most this many request ids keep a cancel flag; the app reuses one id per pane, so the map stays small.
+/// At most this many request ids keep a cancel flag. The app asks under a
+/// new id each time (a view, then a sequence number).
 const MAX_ENTRY_FACT_REQUESTS: usize = 64;
 
 pub(super) fn get_entry_facts(state: &mut SessionState, request: &JsonRpcRequest) -> Dispatch {
     match parse_params::<EntryFactsParams>(request) {
         Ok(p) => {
             if state.entry_facts_cancel.len() >= MAX_ENTRY_FACT_REQUESTS {
-                state.entry_facts_cancel.clear();
+                // A request whose job has ended holds the only reference to
+                // its flag: it has nothing left to stop.
+                state
+                    .entry_facts_cancel
+                    .retain(|_, flag| Arc::strong_count(flag) > 1);
+            }
+            if state.entry_facts_cancel.len() >= MAX_ENTRY_FACT_REQUESTS {
+                // Still full of running walks: they stop, rather than run on
+                // with nothing left that could stop them.
+                for (_, flag) in state.entry_facts_cancel.drain() {
+                    flag.store(true, Ordering::Relaxed);
+                }
             }
             let cancel = Arc::new(AtomicBool::new(false));
             // The same id again means the app moved on: the earlier request stops.

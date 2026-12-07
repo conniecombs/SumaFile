@@ -58,6 +58,54 @@ impl Drop for EnvVarGuard {
     }
 }
 
+/// The app asks for facts under a new request ID each time (a view, then a
+/// sequence number). A walk still running when the map of cancel flags
+/// filled up lost its flag: neither a cancel nor the end of the session could
+/// stop it. Flags of finished requests are let go instead, and a live one
+/// that must go is stopped first.
+#[test]
+fn a_running_facts_request_stays_cancellable_after_many_others() {
+    let mut state = SessionState::default();
+    let facts = |id: u64, request_id: &str| {
+        request(
+            "get_entry_facts",
+            id,
+            json!({ "requestId": request_id, "paths": ["/x"], "kinds": ["size"] }),
+        )
+    };
+    let Dispatch::GetEntryFacts {
+        cancel: running, ..
+    } = async_ops::get_entry_facts(&mut state, &facts(1, "view:facts:0"))
+    else {
+        panic!("not a facts job");
+    };
+    for seq in 1..=200u64 {
+        // Each of these finishes at once: its job lets go of its flag.
+        let job =
+            async_ops::get_entry_facts(&mut state, &facts(seq + 1, &format!("view:facts:{seq}")));
+        drop(job);
+    }
+
+    let _ = async_ops::cancel_entry_facts(
+        &mut state,
+        &request(
+            "cancel_entry_facts",
+            999,
+            json!({ "requestId": "view:facts:0" }),
+        ),
+    );
+
+    assert!(
+        running.load(std::sync::atomic::Ordering::Relaxed),
+        "the running walk can no longer be stopped"
+    );
+    assert!(
+        state.entry_facts_cancel.len() <= 64,
+        "{}",
+        state.entry_facts_cancel.len()
+    );
+}
+
 #[test]
 fn rejects_methods_before_handshake() {
     let mut state = SessionState::default();

@@ -82,6 +82,11 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   folder's saved one; the results now go only when the pane moves. A search
   started while the backend was still answering a Cancel no longer loses its
   results.
+- Folder sizes and counts for the lazy columns can be stopped again after a
+  long browse (B25). After 64 requests the service forgot the stop switch of
+  every walk still running, which then ran to its end, holding the
+  background lane. Finished requests are let go instead, and a running walk
+  that must be let go is stopped.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename
