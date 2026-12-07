@@ -1,8 +1,9 @@
 # Taking Arke's strengths into SumaFile
 
-A plan, written 2026-12-07. Nothing in it is built yet. Each item below becomes its own design and
-implementation plan before any code is written; this page says what is taken, in which order, where
-it goes in SumaFile, and what keeps the rest of SumaFile as it is.
+A plan, written 2026-12-07 and decided the same day (see [Decisions](#decisions)). Nothing in it
+is built yet. Each item below becomes its own design and implementation plan before any code is
+written; this page says what is taken, in which order, where it goes in SumaFile, and what keeps
+the rest of SumaFile as it is.
 
 **Goal.** SumaFile gains what [Arke](https://github.com/Koimsurai/Arke) does better, without a
 regression and without a major change to SumaFile's architecture.
@@ -25,7 +26,7 @@ source files.
 | The full Windows context menu, hosted outside the app | "More options": the Windows menu, from a helper process | 2 |
 | Quick Look for Word, Excel, PowerPoint, archives; EPUB covers | The same three previews | 2 |
 | Two panes that browse in sync and compare; pinned and named tabs | Linked browsing, folder compare, pinned tabs | 2 |
-| Big folders go to the Recycle Bin at once | The same, behind a switch | 2 |
+| Big folders go to the Recycle Bin at once | The same, as an option the user turns on | 2 |
 | Whole-PC name search as you type, without administrator rights | A name index in the file service | 3 |
 | Folder sizes answered from the index | The same, for indexed drives | 3 |
 | Updates that wait for a good moment | Download in the background, install at the next start | 4 |
@@ -38,11 +39,14 @@ Not taken, and why:
 - **The GPU toolkit and the single small exe.** It is a different application, not an addition.
 - **Dragging a tab out into its own window.** SumaFile has one main window, and much of
   `MainWindow` assumes it. A second window is an architectural change, which this plan excludes.
-- **Tabs in a vertical sidebar.** A matter of taste with a large layout cost. Revisit on request.
+  Left alone (decision 4).
+- **Tabs in a vertical sidebar.** A matter of taste with a large layout cost. Left alone
+  (decision 4).
 - **A copy through the Windows shell engine.** SumaFile's own transfer engine does more.
 - **"No plugins."** SumaFile keeps its plugins; their backends already run as separate processes.
-- **An administrator service that reads the drive's file table.** Listed in Phase 3 as a later,
-  separate decision. It is the one thing here that would add to the architecture.
+- **An administrator service that reads the drive's file table.** Not built. It is the one thing
+  here that would add to the architecture; item 3.3 documents it so that it can be taken up later
+  (decision 5).
 
 ## Ground rules
 
@@ -52,8 +56,8 @@ SumaFile stays what [ARCHITECTURE.md](../../ARCHITECTURE.md) describes: the WinU
 service on a named pipe, the media and video processes the service owns, and the plugin backends.
 
 - New work is a module in an existing crate or project. The table under each item names it.
-- At most **one new process**: a helper that hosts the Windows context menu (item 2.1). It is of
-  the kind SumaFile already has (`sumafile-media.exe`): started and owned by the file service on
+- **One new process** (decision 1): a helper that hosts the Windows context menu (item 2.1). It
+  is of the kind SumaFile already has (`sumafile-media.exe`): started and owned by the file service on
   first use, in the job object, replaced when it dies. Code from other programs is never loaded
   into the app or the file service.
 - The IPC contract grows by addition only, schema first, as
@@ -69,8 +73,9 @@ Every item is delivered under all of these:
 1. **Test first.** The failing test is written and seen to fail before the code. A change to the
    file system gets its crash-point reasoning written down, as the transfer engine's has.
 2. **A switch.** Each item has a setting. A risky item ships switched off and is switched on by
-   default only in a later release (marked "off first" below). Switched off, it costs nothing:
-   no thread, no file, no call.
+   default only in a later release (marked "off first" below). The Recycle Bin shortcut is an
+   option for good: it is on only where the user turned it on (marked "optional"). Switched off,
+   an item costs nothing: no thread, no file, no call.
 3. **Today's behaviour is the fallback.** When the new path cannot be sure (a drive it does not
    know, an error it did not expect, a time limit), it steps aside and the present code runs.
 4. **The startup limits do not move.** Nothing new runs before `MainWindow.Connect.ready`, and
@@ -235,7 +240,7 @@ Three small additions in `SimpleFile.Core/WorkspaceControllers`, none of them in
 
 Tests are view-model tests, plus one smoke scenario. Risk: low.
 
-### 2.4 Big folders go to the Recycle Bin at once (off first)
+### 2.4 Big folders go to the Recycle Bin at once (optional)
 
 - **Today.** Delete to the Recycle Bin goes through Windows' engine, which visits every file of a
   folder first. Arke measures 47 seconds for 20,000 files that way.
@@ -251,9 +256,12 @@ Tests are view-model tests, plus one smoke scenario. Risk: low.
   worst a record without an item, which Windows ignores.
 - **Where.** `simplefile-core` (`recycle_bin.rs`, `file_ops.rs`). The transfer engine's own use
   of the bin (`recycler.rs`) is not touched.
-- **Risk.** The highest in this plan: it writes into a folder Windows owns. It ships switched
-  off, labelled experimental, and is the last item of the phase. If its proof cannot be made
-  complete on CI and on a real PC, it is dropped rather than shipped.
+- **An option, not a default** (decision 2). It is included, switched off, and stays the user's
+  choice under Settings: no later release switches it on by itself. The setting says what it
+  does and that Windows' own way is used wherever SumaFile cannot be sure.
+- **Risk.** The highest in this plan: it writes into a folder Windows owns. It is the last item
+  of the phase. If its proof cannot be made complete on CI and on a real PC, the option is not
+  shipped.
 
 ## Phase 3: find anything
 
@@ -292,13 +300,33 @@ With the index on, the Size of a folder on an indexed drive is answered from it 
 of the folder. It closes the roadmap's question about "…" in every folder's Size, for those
 drives.
 
-### 3.3 Later, and a separate decision: reading the drive's file table
+### 3.3 Saved for later: reading the drive's file table
 
-Arke's optional service reads the NTFS file table and change journal with administrator rights:
-an index in seconds, exact after any time away. For SumaFile that is a Windows service, an
-installer change and a security review, and so a change to the architecture. It is not part of
-this plan. It is worth deciding only if 3.1 is in use and its rebuild after a start is a real
-complaint.
+Not built, by decision 5. Written down here so that it can be taken up without starting over.
+
+- **What it is.** Arke's optional search service reads the NTFS file table and the change journal
+  with administrator rights. Its index of a drive is built in seconds instead of by a walk, and
+  after any time away it is brought up to date from the journal instead of walked again.
+- **What it would add to SumaFile.** A Windows service installed with administrator approval,
+  running whether SumaFile runs or not; a pipe between it and the file service that only the
+  installed SumaFile of that user may use; an installer and an uninstaller that put it in and
+  take it out for both NSIS and MSI; and a security review of all three, since it reads the names
+  of every file on the drive for whoever can reach its pipe. That is a second program with
+  rights SumaFile has nowhere else, which is why it is not part of this plan.
+- **What it would not change.** The index itself. Item 3.1 is to be built so that where the
+  names come from is behind one seam: a first listing of a drive, and a stream of changes. The
+  walk and the folder watching of 3.1 are one source; the file table and the journal would be
+  another, feeding the same index, the same queries and the same Settings page.
+- **What 3.1 must therefore do now.** Keep that seam, and store with the saved index which
+  source built it and how far it had read, so that a second source can be added without a new
+  format.
+- **When to take it up.** When 3.1 is in use and one of these is measured, not guessed: the
+  walk after a start takes long enough that searches are answered from a stale index often; or
+  the background walk's use of the disk is itself the complaint.
+- **What is known about the journal** from Arke's own notes: it is shared with other programs
+  and limited in size (about a day of ordinary use at its default), so an index that was away
+  longer has to be rebuilt in any case; and Windows makes a journal larger on request but never
+  smaller again, so SumaFile would only ever read it.
 
 ## Phase 4: reach and polish
 
@@ -335,7 +363,7 @@ Independent items, taken by demand.
 | 2.2 Office, archive, EPUB previews | medium | low | 0 | on |
 | 2.3 Linked browsing, compare, pinned tabs | medium | low | 0 | on |
 | 2.1 Windows context menu | medium | medium | 0 | on |
-| 2.4 Recycle Bin at once | medium | high | 1.3 | off first |
+| 2.4 Recycle Bin at once | medium | high | 1.3 | optional, off |
 | 3.1 Name index | large | medium | 1.3 | off first |
 | 3.2 Folder sizes from the index | small | low | 3.1 | with 3.1 |
 | 4.1 Updates that wait | small | low | 0 | on |
@@ -347,16 +375,17 @@ Phase 1 comes first because it is cheap and guards against hangs and unwanted do
 Phase 2 the two low-risk items come before the context menu, and the Recycle Bin last. Phase 3
 starts when Phase 1 is in, since the stall recorder is how its background work is watched.
 
-## Decisions that are yours
+## Decisions
 
-The plan makes these calls; each can be changed before its item starts.
+Made by the owner on 2026-12-07.
 
-1. **One new process** for the Windows context menu (2.1). Without it there is no safe way to
-   show that menu.
-2. **The Recycle Bin shortcut (2.4) is in, switched off.** The alternative is to leave it out.
-3. **The name index (3.1) ships switched off** in its first release, with its cost shown.
-4. **No tab windows and no vertical tabs.**
-5. **The administrator service (3.3) is not planned.**
+1. **One new process for the Windows context menu (2.1): yes.**
+2. **The Recycle Bin shortcut (2.4): included, as an option.** It is off unless the user turns it
+   on, and no release turns it on by itself.
+3. **The name index (3.1) ships switched off in its first release: yes**, with its cost shown.
+4. **Tab windows and vertical tabs: left alone.** Neither is built.
+5. **The administrator service (3.3): documented and saved for later.** Item 3.3 holds what it
+   is, what it would add, and when to take it up; the roadmap names it as saved.
 
 ## What this plan rests on
 

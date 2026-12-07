@@ -29,7 +29,12 @@ Out of scope:
 - What SumaFile takes from [Arke](https://github.com/Koimsurai/Arke), in which
   order, and what keeps the rest as it is:
   [Taking Arke's strengths into SumaFile](superpowers/plans/2026-12-07-arke-strengths-integration.md).
-  A plan; nothing in it is built yet.
+  A plan, decided on 2026-12-07; nothing in it is built yet.
+- Saved for later, not planned: a service with administrator rights that
+  reads a drive's file table and change journal, so that the name index is
+  built in seconds and is exact after any time away. What it would add and
+  when to take it up is in
+  [item 3.3 of that plan](superpowers/plans/2026-12-07-arke-strengths-integration.md#33-saved-for-later-reading-the-drives-file-table).
 
 ## Performance
 
