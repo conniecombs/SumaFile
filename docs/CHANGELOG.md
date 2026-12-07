@@ -77,6 +77,11 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   windows now close their dialogs as they close, as plugin windows do. A
   second close of Settings while "Discard changes?" is open no longer asks
   twice, and a failure there no longer ends the app.
+- A Smart Folder opened from another folder keeps its results (B18). They
+  went at the next refresh, which compared the pane's folder with the smart
+  folder's saved one; the results now go only when the pane moves. A search
+  started while the backend was still answering a Cancel no longer loses its
+  results.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

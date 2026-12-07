@@ -33,6 +33,8 @@ public sealed partial class SearchViewModel : ObservableObject
 
     private string? _activeSearchId;
     private string? _searchRoot;
+    // The folder the pane showed when the search started: the search goes when the pane moves away.
+    private string? _paneAtStart;
     private CancellationTokenSource? _searchCts;
     private int _searchCounter;
     private bool _useIndex;
@@ -90,18 +92,19 @@ public sealed partial class SearchViewModel : ObservableObject
     public bool IsActiveForPane(PaneId pane) => IsActive && Pane == pane;
 
     /// <summary>
-    /// Checks whether the search root has drifted from the current pane path,
-    /// and clears search state if so. Called during workspace sync.
+    /// Checks whether the pane has moved away from the folder it showed when the search started, and clears search
+    /// state if so. Called during workspace sync. Not the search's own folder: a smart folder searches its saved
+    /// folder from wherever the pane is, and compared with that, its results went at the next sync.
     /// </summary>
     public bool CheckSearchRootDrift()
     {
-        if (!IsActive || _searchRoot is null)
+        if (!IsActive || _paneAtStart is null)
         {
             return false;
         }
 
         var currentPath = _workspace.Pane(Pane).Path;
-        if (!string.Equals(currentPath, _searchRoot, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(currentPath, _paneAtStart, StringComparison.OrdinalIgnoreCase))
         {
             ClearState();
             return true;
@@ -249,8 +252,12 @@ public sealed partial class SearchViewModel : ObservableObject
         }
         finally
         {
-            _activeSearchId = null;
-            CanCancel = false;
+            // A search started while the backend answered is not this one's to clear: its results would be dropped.
+            if (_activeSearchId == searchId)
+            {
+                _activeSearchId = null;
+                CanCancel = false;
+            }
         }
     }
 
@@ -261,6 +268,7 @@ public sealed partial class SearchViewModel : ObservableObject
     {
         IsActive = false;
         _searchRoot = null;
+        _paneAtStart = null;
         _searchCts?.Cancel();
         _searchCts = null;
         _activeSearchId = null;
@@ -296,6 +304,7 @@ public sealed partial class SearchViewModel : ObservableObject
         IsActive = true;
         Pane = pane;
         _searchRoot = root;
+        _paneAtStart = workspace.Pane(pane).Path;
         ExecutedQuery = options.Query ?? "";
         _results.Clear();
         CanCancel = true;

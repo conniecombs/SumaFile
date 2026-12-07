@@ -107,6 +107,83 @@ public class ViewModelCutoverTests
         Assert.False(viewModel.CanCancel);
     }
 
+    /// <summary>
+    /// A smart folder searches its saved folder without taking the pane there. The results stood only until the next
+    /// workspace sync, which compared the pane's folder with the search's and cleared them. They now go only when the
+    /// pane moves.
+    /// </summary>
+    [Fact]
+    public async Task SearchViewModel_ASmartFolderFromAnotherFolderKeepsItsResults()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        var ipc = new ConfigurableIpc();
+        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
+        await workspace.InitializeAsync();
+        ipc.SearchFilesHandler = (options, onBatch, onComplete, ct) => Task.FromResult(
+            new[] { new SearchResult { Name = "found.txt", Path = @"C:\found.txt", MatchType = "name" } });
+        var viewModel = new SearchViewModel(workspace) { IsPathIndexedCheck = _ => false };
+
+        await viewModel.StartSmartFolderAsync(new SearchOptions { Query = "found", SearchPath = @"C:\" }, PaneId.Primary, action => action());
+
+        Assert.Equal(@"C:\Users\test", workspace.Pane(PaneId.Primary).Path);
+        Assert.False(viewModel.CheckSearchRootDrift());
+        Assert.True(viewModel.IsActive);
+        Assert.Equal(1, viewModel.ResultCount);
+
+        await workspace.NavigateToAsync(@"C:\Users\test\Desktop");
+
+        Assert.True(viewModel.CheckSearchRootDrift());
+        Assert.False(viewModel.IsActive);
+    }
+
+    /// <summary>
+    /// A cancel whose backend answer comes after the next search started must leave that search alone. It cleared
+    /// the active search's ID when it ended, and the new search's results were then dropped.
+    /// </summary>
+    [Fact]
+    public async Task SearchViewModel_ALateCancelLeavesTheNextSearchAlone()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        var ipc = new ConfigurableIpc();
+        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
+        await workspace.InitializeAsync();
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelAnswered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var searches = 0;
+        ipc.SearchFilesHandler = async (options, onBatch, onComplete, ct) =>
+        {
+            if (Interlocked.Increment(ref searches) == 1)
+            {
+                firstStarted.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return [];
+            }
+
+            secondStarted.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return [];
+        };
+        var cancels = 0;
+        ipc.CancelSearchHandler = (id, ct) => Interlocked.Increment(ref cancels) == 1 ? cancelAnswered.Task : Task.CompletedTask;
+        var viewModel = new SearchViewModel(workspace) { Query = "first", IsPathIndexedCheck = _ => false };
+
+        var first = viewModel.StartAsync(PaneId.Primary, action => action());
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var cancel = viewModel.CancelActiveAsync();
+        viewModel.Query = "second";
+        var second = viewModel.StartAsync(PaneId.Primary, action => action());
+        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        cancelAnswered.SetResult();
+        await cancel;
+        await first;
+
+        Assert.True(viewModel.CanCancel, "the second search lost its cancel");
+        await viewModel.CancelActiveAsync();
+        await second;
+        Assert.Equal(3, cancels);
+    }
+
     [Fact]
     public async Task ToolbarViewModel_OwnsNavigationAndStatusSnapshots()
     {
