@@ -55,25 +55,52 @@ pub(super) fn decode(path: &Path) -> Result<Decoded, RenderError> {
         .and_then(|value| u8::try_from(value).ok())
         .and_then(Orientation::from_exif);
 
-    let floats = |samples: &mut dyn Iterator<Item = f32>| autoscale(&samples.collect::<Vec<_>>());
+    let channels = usize::from(channels);
+    let has_alpha = matches!(colour, ColorType::GrayA(_) | ColorType::RGBA(_));
+    // What "fully opaque" is, for samples of fractions and of whole numbers.
+    let floats = |samples: &mut dyn Iterator<Item = f32>, alpha_full: f32| {
+        autoscale(
+            &samples.collect::<Vec<_>>(),
+            channels,
+            has_alpha.then_some(alpha_full),
+        )
+    };
     let samples: Vec<u8> = match decoder.read_image().map_err(tiff_error)? {
         DecodingResult::U8(samples) => samples,
         // The photo as it is: each sample's high byte. Oculante spreads these
         // from the darkest to the brightest sample, which changes the picture.
         DecodingResult::U16(samples) => samples.iter().map(|sample| (sample >> 8) as u8).collect(),
         DecodingResult::F16(samples) => {
-            floats(&mut samples.iter().map(|sample| f32::from(*sample)))
+            floats(&mut samples.iter().map(|sample| f32::from(*sample)), 1.0)
         }
-        DecodingResult::F32(samples) => autoscale(&samples),
-        DecodingResult::F64(samples) => floats(&mut samples.iter().map(|sample| *sample as f32)),
-        DecodingResult::U32(samples) => floats(&mut samples.iter().map(|sample| *sample as f32)),
-        DecodingResult::U64(samples) => floats(&mut samples.iter().map(|sample| *sample as f32)),
-        DecodingResult::I8(samples) => floats(&mut samples.iter().map(|sample| f32::from(*sample))),
-        DecodingResult::I16(samples) => {
-            floats(&mut samples.iter().map(|sample| f32::from(*sample)))
+        DecodingResult::F32(samples) => floats(&mut samples.iter().copied(), 1.0),
+        DecodingResult::F64(samples) => {
+            floats(&mut samples.iter().map(|sample| *sample as f32), 1.0)
         }
-        DecodingResult::I32(samples) => floats(&mut samples.iter().map(|sample| *sample as f32)),
-        DecodingResult::I64(samples) => floats(&mut samples.iter().map(|sample| *sample as f32)),
+        DecodingResult::U32(samples) => floats(
+            &mut samples.iter().map(|sample| *sample as f32),
+            u32::MAX as f32,
+        ),
+        DecodingResult::U64(samples) => floats(
+            &mut samples.iter().map(|sample| *sample as f32),
+            u64::MAX as f32,
+        ),
+        DecodingResult::I8(samples) => floats(
+            &mut samples.iter().map(|sample| f32::from(*sample)),
+            f32::from(i8::MAX),
+        ),
+        DecodingResult::I16(samples) => floats(
+            &mut samples.iter().map(|sample| f32::from(*sample)),
+            f32::from(i16::MAX),
+        ),
+        DecodingResult::I32(samples) => floats(
+            &mut samples.iter().map(|sample| *sample as f32),
+            i32::MAX as f32,
+        ),
+        DecodingResult::I64(samples) => floats(
+            &mut samples.iter().map(|sample| *sample as f32),
+            i64::MAX as f32,
+        ),
     };
 
     let image = match colour {
@@ -100,18 +127,45 @@ pub(super) fn decode(path: &Path) -> Result<Decoded, RenderError> {
     Ok(whole(image))
 }
 
-/// Samples spread from the lowest (0) to the highest (255).
-fn autoscale(values: &[f32]) -> Vec<u8> {
+/// Samples spread from the lowest (0) to the highest (255), `channels` to a
+/// pixel. `alpha_full`: the last of them is opacity, and this value is fully
+/// opaque; opacity keeps its own scale. Spread with the colours of a picture
+/// brighter than white, an opaque picture came out nearly see-through.
+fn autoscale(values: &[f32], channels: usize, alpha_full: Option<f32>) -> Vec<u8> {
+    let channels = channels.max(1);
+    let is_alpha = |index: usize| alpha_full.is_some() && index % channels == channels - 1;
+    // Only real numbers say how dark and how bright the picture is: one
+    // sample beyond every number made the range endless and the rest black.
     let mut lowest = f32::MAX;
     let mut highest = f32::MIN;
-    for value in values {
-        lowest = lowest.min(*value);
-        highest = highest.max(*value);
+    for (index, value) in values.iter().enumerate() {
+        if value.is_finite() && !is_alpha(index) {
+            lowest = lowest.min(*value);
+            highest = highest.max(*value);
+        }
     }
     let range = highest - lowest;
+    let unit = |value: f32| (value.clamp(0.0, 1.0) * 255.0) as u8;
     values
         .iter()
-        .map(|value| ((value - lowest) / range * 255.0) as u8)
+        .enumerate()
+        .map(|(index, value)| {
+            if is_alpha(index) {
+                return unit(value / alpha_full.unwrap_or(1.0));
+            }
+            if !value.is_finite() {
+                // Brighter than everything, darker than everything, or no
+                // number at all.
+                return if *value == f32::INFINITY { 255 } else { 0 };
+            }
+            if range > 0.0 {
+                unit((value - lowest) / range)
+            } else {
+                // One value everywhere: shown as it is. Divided by a range
+                // of zero it was no number, and the picture black.
+                unit(*value)
+            }
+        })
         .collect()
 }
 
@@ -297,5 +351,46 @@ mod tests {
 
         assert!(matches!(cut, Some(RenderError::Decode(_))), "{cut:?}");
         assert!(matches!(text, Some(RenderError::Decode(_))), "{text:?}");
+    }
+
+    /// One value everywhere has no darkest and brightest to spread between:
+    /// it is shown as it is, not as black (the division by a range of zero
+    /// gave no number at all).
+    #[test]
+    fn a_picture_of_one_value_is_not_black() {
+        assert_eq!(super::autoscale(&[0.5; 4], 1, None), [127; 4]);
+        assert_eq!(super::autoscale(&[7.0; 3], 3, None), [255; 3]);
+    }
+
+    /// A sample that is no number, or beyond every number, does not take the
+    /// rest of the picture with it.
+    #[test]
+    fn samples_beyond_every_number_leave_the_others_as_they_are() {
+        assert_eq!(
+            super::autoscale(
+                &[0.0, 1.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
+                1,
+                None
+            ),
+            [0, 255, 255, 0, 0]
+        );
+    }
+
+    /// Opacity is not light: it keeps its own scale. Spread with the colours
+    /// of a picture brighter than white, an opaque picture came out nearly
+    /// see-through.
+    #[test]
+    fn opacity_is_not_spread_with_the_colours() {
+        let bright_and_opaque = [0.0, 0.0, 0.0, 1.0, 4.0, 4.0, 4.0, 1.0];
+
+        assert_eq!(
+            super::autoscale(&bright_and_opaque, 4, Some(1.0)),
+            [0, 0, 0, 255, 255, 255, 255, 255]
+        );
+        // Whole numbers have their own "fully opaque".
+        assert_eq!(
+            super::autoscale(&[10.0, 65535.0, 20.0, 65535.0], 2, Some(65535.0)),
+            [0, 255, 255, 255]
+        );
     }
 }

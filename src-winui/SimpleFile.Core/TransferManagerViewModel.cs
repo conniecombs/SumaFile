@@ -567,7 +567,11 @@ public sealed class TransferOperationViewModel : ObservableObject
     public void NotePassLeft(IReadOnlyList<TransferItemRequest>? items, TransferBatchOutcome outcome)
     {
         ArgumentNullException.ThrowIfNull(outcome);
-        ForgetKept(outcome.Committed.Select(result => result.Destination));
+        // A folder merged in part names the files it put there: only those are done. Forgotten with the whole
+        // folder, a kept file the pass never reached was left behind by Cancel and Remove.
+        ForgetKept(outcome.Committed.SelectMany(result => result.Changes is { } changes
+            ? changes.Files.Select(file => PathRules.JoinPath(result.Destination, file))
+            : [result.Destination]));
         NoteKept(outcome.KeptFiles);
         NoteLeft(
             outcome.Failed.Where(failure =>

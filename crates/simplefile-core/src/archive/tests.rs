@@ -991,6 +991,41 @@ fn a_tar_gz_whose_end_cannot_be_written_fails() {
     assert!(written.is_err(), "{written:?}");
 }
 
+/// A folder is not copied or moved into an archive that lies inside it. The
+/// archive is written as a new file beside itself, inside that folder, and
+/// was copied into itself until the drive was full; a move then deleted the
+/// folder, and the archive with it.
+#[test]
+fn a_folder_is_not_put_into_an_archive_inside_itself() {
+    let root = unique_temp_dir("archive-inside-source");
+    let work = root.join("work");
+    fs::create_dir_all(work.join("deep")).unwrap();
+    fs::write(work.join("a.txt"), b"a").unwrap();
+    for (name, moved) in [("out.zip", false), ("deep/out.tar", true)] {
+        let archive = work.join(name);
+        if name.ends_with(".zip") {
+            write_test_zip(&archive, &[("x.txt", b"x")]);
+        } else {
+            write_test_tar(&archive, &[("x.txt", b"x")]);
+        }
+        let before = fs::read(&archive).unwrap();
+        let source = work.to_string_lossy().into_owned();
+        let destination = archive.to_string_lossy().into_owned();
+
+        let refused = if moved {
+            move_entry_resolved(source, destination, "error".to_string())
+        } else {
+            copy_entry_resolved(source, destination, "error".to_string())
+        };
+
+        let error = refused.expect_err("refused");
+        assert!(error.contains("inside"), "{error}");
+        assert_eq!(fs::read(&archive).unwrap(), before, "{name} was changed");
+        assert_eq!(fs::read(work.join("a.txt")).unwrap(), b"a");
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn materialize_archive_entry_rejects_oversized_extract() {
     let root = unique_temp_dir("materialize-oversize");

@@ -90,6 +90,23 @@ pub(super) fn is_named_by_its_pass(record: &Record) -> bool {
 
 /// The records in the destination's folder that may be of a kept file for
 /// it, each locked: nobody holds them.
+/// Whether the record file `record` may be that of a destination named
+/// `name`. A partial file is named `.<name>.<hash>…`, and
+/// `.<start of name>~.…` when the name was cut to fit.
+///
+/// `ignore_case`: on Windows two spellings of a name are one name, and the
+/// destination is compared that way further on; compared exactly here, the
+/// kept file of "Video.MKV" was not found for "video.mkv".
+pub(super) fn may_be_record_of(record: &str, name: &str, ignore_case: bool) -> bool {
+    let prefix = format!(".{name}.");
+    let starts = if ignore_case {
+        record.to_lowercase().starts_with(&prefix.to_lowercase())
+    } else {
+        record.starts_with(&prefix)
+    };
+    starts || record.contains('~')
+}
+
 fn records_for(destination: &Path) -> Vec<(PathBuf, File, Record, Kept)> {
     let (Some(directory), Some(name)) = (destination.parent(), destination.file_name()) else {
         return Vec::new();
@@ -97,14 +114,11 @@ fn records_for(destination: &Path) -> Vec<(PathBuf, File, Record, Kept)> {
     let Ok(records) = record_files(directory) else {
         return Vec::new();
     };
-    // A partial file is named `.<name>.<hash>…`, and `.<start of name>~.…`
-    // when the name was cut to fit.
-    let prefix = format!(".{}.", name.to_string_lossy());
+    let name = name.to_string_lossy();
     let mut found = Vec::new();
     for path in records {
         let may_be = path.file_name().is_some_and(|record| {
-            let record = record.to_string_lossy();
-            record.starts_with(&prefix) || record.contains('~')
+            may_be_record_of(&record.to_string_lossy(), &name, cfg!(windows))
         });
         if !may_be {
             continue;

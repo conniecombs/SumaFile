@@ -481,6 +481,18 @@ impl SessionCache {
             },
             estimated_bytes,
         );
+        self.forget_times_without_listings();
+    }
+
+    /// Lets go of the times of listings that are no longer cached: one was
+    /// kept for every folder ever listed. Only once there are more times
+    /// than listings can be, so that a store does not walk the map each time.
+    fn forget_times_without_listings(&self) {
+        if let Ok(mut stored) = self.listing_stored_at.lock() {
+            if stored.len() > DEFAULT_DIR_LISTING_MAX_ENTRIES {
+                stored.retain(|key, _| self.directory_listings.contains_key(key));
+            }
+        }
     }
 
     pub fn get_entry_info(&self, path: &str) -> Option<FileEntry> {
@@ -761,6 +773,9 @@ impl SessionCache {
 
         self.directory_listings
             .remove_where(|key, _| targets.covers(key) || targets.is_parent(key));
+        if let Ok(mut stored) = self.listing_stored_at.lock() {
+            stored.retain(|key, _| !(targets.covers(key) || targets.is_parent(key)));
+        }
         self.subdirectories
             .remove_where(|key, _| targets.covers(key) || targets.is_parent(key));
         self.entry_info.remove_where(|key, _| targets.covers(key));
@@ -778,6 +793,9 @@ impl SessionCache {
 
     pub fn clear_all(&self) {
         self.directory_listings.clear();
+        if let Ok(mut stored) = self.listing_stored_at.lock() {
+            stored.clear();
+        }
         self.entry_info.clear();
         self.file_metadata.clear();
         self.image_metadata.clear();
@@ -1036,6 +1054,44 @@ mod tests {
         assert_eq!(stats.count, 2);
         assert_eq!(stats.estimated_bytes, 80);
         assert_eq!(stats.evictions, 1);
+    }
+
+    /// When each listing was read is kept beside the listings, which are
+    /// limited in number. The times were not: one stayed for every folder
+    /// ever listed, also after its listing was dropped or everything was
+    /// cleared.
+    #[test]
+    fn the_times_of_listings_go_with_their_listings() {
+        let root = unique_temp_dir("stamps");
+        let cache = SessionCache::new();
+        let folders = DEFAULT_DIR_LISTING_MAX_ENTRIES + 40;
+        for index in 0..folders {
+            let folder = root.join(format!("f{index}"));
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.to_string_lossy().to_string();
+            cache.put_directory_listing(
+                &path,
+                DirectoryListing {
+                    path: path.clone(),
+                    parent: None,
+                    entries: vec![],
+                    is_network: false,
+                },
+            );
+        }
+        let times = |cache: &SessionCache| cache.listing_stored_at.lock().unwrap().len();
+        assert!(
+            times(&cache) <= DEFAULT_DIR_LISTING_MAX_ENTRIES,
+            "{} times for at most {DEFAULT_DIR_LISTING_MAX_ENTRIES} listings",
+            times(&cache)
+        );
+
+        cache.invalidate_path(&root.join(format!("f{}", folders - 1)).to_string_lossy());
+        assert!(times(&cache) < DEFAULT_DIR_LISTING_MAX_ENTRIES);
+
+        cache.clear_all();
+        assert_eq!(times(&cache), 0);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

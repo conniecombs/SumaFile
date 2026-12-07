@@ -70,6 +70,9 @@ pub fn copy_entry_resolved(
         }
         (source_parsed, Some(destination_parsed)) => {
             ensure_archive_can_modify(&destination_parsed.kind)?;
+            if source_parsed.is_none() {
+                refuse_archive_inside_source(Path::new(&source), &destination_parsed.archive_path)?;
+            }
             if EngineArchive::of(&destination_parsed).is_some() {
                 return mutate_engine::copy_into(
                     &source,
@@ -903,6 +906,23 @@ fn clear_readonly_recursive(path: &Path) {
             }
         }
     }
+}
+
+/// Refuses a folder that holds the archive it is to be put into. The archive
+/// is written as a new file beside itself, inside that folder: it was copied
+/// into itself until the drive was full, and a move then deleted the folder
+/// with the archive in it.
+fn refuse_archive_inside_source(source: &Path, archive: &Path) -> Result<(), String> {
+    let (Ok(source), Ok(archive)) = (source.canonicalize(), archive.canonicalize()) else {
+        return Ok(());
+    };
+    if source.is_dir() && archive.starts_with(&source) {
+        return Err(format!(
+            "Cannot put a folder into an archive that is inside it: {}",
+            archive.display()
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn remove_local_path(path: &Path) -> Result<(), String> {

@@ -647,3 +647,23 @@ fn an_earlier_build_leaves_the_record_alone() {
         .into_owned();
     assert!(text.contains(&name));
 }
+
+/// A kept file is found by the name of its destination, and Windows takes
+/// "video.mkv" and "Video.MKV" for one name. Looked for by the exact
+/// spelling, the kept file of a source whose name changed case was not
+/// found: the copy started again from nothing and the kept file stayed.
+#[test]
+fn a_record_is_found_by_its_name_whatever_the_case_on_windows() {
+    let record = ".Video.MKV.0123456789abcdef.sumafile-partial.state";
+
+    assert!(super::kept::may_be_record_of(record, "Video.MKV", false));
+    assert!(!super::kept::may_be_record_of(record, "video.mkv", false));
+    assert!(super::kept::may_be_record_of(record, "video.mkv", true));
+    assert!(!super::kept::may_be_record_of(record, "other.mkv", true));
+    // A name that was cut to fit says so with a tilde, and is read to know.
+    assert!(super::kept::may_be_record_of(
+        ".Vide~.0123.sumafile-partial.state",
+        "anything",
+        false
+    ));
+}

@@ -432,6 +432,37 @@ public class TransferKeptFilesTests
     });
 
     /// <summary>
+    /// A folder that a pass merged in part is reported with the files it put there. Only those are done: a kept
+    /// file elsewhere in the folder, which the pass never reached, is still on the drive. Forgotten with the whole
+    /// folder, it was left behind by Cancel and Remove, which delete what the row knows.
+    /// </summary>
+    [Fact]
+    public Task AFolderMergedInPartForgetsOnlyTheFilesItFinished() => FakeUiThread.Run(async () =>
+    {
+        var (_, row) = await EndedAsync(
+            TransferOperationStatus.Failed,
+            Kept("a.mkv", GiB, @"E:\Backup\Films"),
+            Kept("b.mkv", GiB, @"E:\Backup\Films\Later"));
+        var outcome = new TransferBatchOutcome
+        {
+            Committed =
+            [
+                new()
+                {
+                    Source = @"D:\Films",
+                    Destination = @"E:\Backup\Films",
+                    Changes = new TransferChanges { Files = ["a.mkv"] },
+                },
+            ],
+            Pending = [@"D:\Films"],
+        };
+
+        row.NotePassLeft(null, outcome);
+
+        Assert.Equal([@"E:\Backup\Films\Later\b.mkv"], row.KeptFiles.Select(kept => kept.Destination));
+    });
+
+    /// <summary>
     /// The pass that stopped was one of exact items: files deep in folders, each with the destination and the
     /// answer it was given. What it never started goes where that pass was sending it. It used to go into the
     /// top of the destination under its bare name, with the answer forgotten.

@@ -137,6 +137,18 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   replaces a later one. Changes in two folders at once refresh both. A
   change to the file shown in the preview pane renews its thumbnail. A row
   selected while its folder was being refreshed stays selected (B37).
+- Cancel and Remove on a transfer delete every kept partial file again
+  (B22): after a folder was merged in part, the kept files the pass had not
+  reached were forgotten with it and stayed on the drive. A kept file is
+  found again when only the case of its name differs (B23).
+- A folder restored from the Recycle Bin to another drive keeps its links as
+  links, and a deleted link whose target is gone is listed and restored
+  (B31). A float or 32-bit TIFF of one value is no longer shown black, one
+  sample beyond every number no longer blackens the rest, and the opacity
+  of a picture brighter than white is kept (B32).
+- A folder cannot be copied or moved into an archive that lies inside it
+  (B5; no command of the app did this). The service no longer keeps a time
+  for every folder ever listed (B28).
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

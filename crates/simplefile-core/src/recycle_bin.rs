@@ -484,7 +484,8 @@ pub struct RecycleInfo {
 
 fn restore_one(path: &str) -> Result<String, String> {
     let data = PathBuf::from(path);
-    if !data.exists() {
+    // The item itself: a deleted link whose target is gone is still there.
+    if fs::symlink_metadata(&data).is_err() {
         return Err(format!("Recycle Bin item is no longer available: {path}"));
     }
     let info_path = paired_info_path(&data);
@@ -538,7 +539,22 @@ fn rename_or_copy(source: &Path, destination: &Path) -> Result<(), String> {
             destination.display()
         )),
         Err(_) => {
-            if source.is_dir() {
+            // By what the item itself is: a link is restored as a link, not
+            // as a copy of what it points to.
+            let item = fs::symlink_metadata(source)
+                .map_err(|error| format!("Failed to restore: {error}"))?
+                .file_type();
+            if item.is_symlink() {
+                crate::utils::recreate_symlink(source, destination)?;
+                let removed = if crate::utils::link_is_dir(&item) {
+                    fs::remove_dir(source)
+                } else {
+                    fs::remove_file(source)
+                };
+                removed.map_err(|error| {
+                    format!("Restored, but could not remove Recycle Bin copy: {error}")
+                })?;
+            } else if item.is_dir() {
                 copy_dir_all(source, destination)?;
                 fs::remove_dir_all(source).map_err(|error| {
                     format!("Restored, but could not remove Recycle Bin copy: {error}")
@@ -563,7 +579,15 @@ fn copy_dir_all(source: &Path, destination: &Path) -> Result<(), String> {
     {
         let entry = entry.map_err(|error| format!("Failed to restore folder: {error}"))?;
         let next = destination.join(entry.file_name());
-        if entry.path().is_dir() {
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("Failed to restore folder: {error}"))?;
+        if kind.is_symlink() {
+            // Made again as a link: followed, a link to a folder elsewhere
+            // was restored as a copy of that folder, and one whose target is
+            // gone failed the restore.
+            crate::utils::recreate_symlink(&entry.path(), &next)?;
+        } else if kind.is_dir() {
             copy_dir_all(&entry.path(), &next)?;
         } else {
             fs::copy(entry.path(), next)
@@ -636,7 +660,7 @@ fn for_each_item(recycle_root: &Path, mut found: impl FnMut(&Path, &Path, Recycl
                 continue;
             };
             let data_path = paired_data_path(&info_path);
-            if !data_path.exists() {
+            if fs::symlink_metadata(&data_path).is_err() {
                 continue;
             }
             found(&info_path, &data_path, parsed);
@@ -1241,6 +1265,43 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// A folder restored to another drive is copied there, and a link in it
+    /// is made again as a link. Followed, a link to a folder elsewhere was
+    /// restored as a copy of that whole folder, and a link whose target is
+    /// gone failed the restore.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_restored_by_copy_keeps_its_links_as_links() {
+        let root = std::env::temp_dir().join(format!(
+            "simplefile-recycle-links-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let folder = root.join("bin").join("folder");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(folder.join("a.txt"), b"a").unwrap();
+        std::fs::write(outside.join("big.bin"), b"elsewhere").unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("out")).unwrap();
+        std::os::unix::fs::symlink(root.join("nowhere"), folder.join("gone")).unwrap();
+        let restored = root.join("restored");
+
+        super::copy_dir_all(&folder, &restored).expect("the folder is restored");
+
+        let is_link = |name: &str| {
+            std::fs::symlink_metadata(restored.join(name))
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+        };
+        assert_eq!(std::fs::read(restored.join("a.txt")).unwrap(), b"a");
+        assert!(is_link("out"), "the link was followed");
+        assert!(is_link("gone"), "the link whose target is gone was lost");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
