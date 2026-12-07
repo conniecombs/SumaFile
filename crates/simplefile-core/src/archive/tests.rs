@@ -754,6 +754,61 @@ fn materialize_handoff_keeps_temp_until_caller_cleans() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// Opening an archive entry, or showing it in Explorer, hands its extracted
+/// copy to a program that opens it later. The copy stays for it: deleted as
+/// the call returned, the program found nothing. It lies in an
+/// `archive-open-*` folder, which the sweep of day-old copies removes.
+#[test]
+fn an_entry_handed_to_the_shell_stays_for_it() {
+    let root = unique_temp_dir("shell-handoff");
+    let zip_path = root.join("sample.zip");
+    write_test_zip(&zip_path, &[("docs/keep.txt", b"keep")]);
+    let virtual_path = build_virtual_archive_path(&zip_path, Path::new("docs/keep.txt"));
+
+    let launch_path = crate::open_with::for_the_shell(
+        materialize_archive_entry_to_temp(&virtual_path).expect("materialize"),
+    );
+
+    assert_eq!(
+        fs::read(&launch_path).expect("the copy is still there"),
+        b"keep"
+    );
+    let work_root = launch_path
+        .parent()
+        .and_then(Path::parent)
+        .expect("work root");
+    assert!(
+        work_root
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("archive-open-")),
+        "{}",
+        work_root.display()
+    );
+    let _ = fs::remove_dir_all(work_root);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A folder junction moved into an archive is removed as a link once it is
+/// copied, and its folder stays. Taken for a file's link, the removal failed.
+#[cfg(windows)]
+#[test]
+fn a_folder_junction_is_removed_as_a_link() {
+    let root = unique_temp_dir("remove-junction");
+    let target = root.join("target");
+    let link = root.join("link");
+    json_engine::make_junction(&link, &target).expect("junction");
+    fs::write(target.join("kept.txt"), b"kept").expect("write");
+
+    super::mutate::remove_local_path(&link).expect("the link is removed");
+
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(
+        fs::read(target.join("kept.txt")).expect("its folder stays"),
+        b"kept"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn materialize_archive_entry_rejects_oversized_extract() {
     let root = unique_temp_dir("materialize-oversize");

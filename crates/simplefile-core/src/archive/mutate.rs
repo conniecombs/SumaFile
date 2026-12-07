@@ -903,10 +903,10 @@ fn clear_readonly_recursive(path: &Path) {
     }
 }
 
-fn remove_local_path(path: &Path) -> Result<(), String> {
+pub(super) fn remove_local_path(path: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("Failed to stat path: {e}"))?;
     if meta.file_type().is_symlink() {
-        if meta.is_dir() {
+        if crate::utils::link_is_dir(&meta.file_type()) {
             fs::remove_dir(path).map_err(|e| format!("Failed to delete symlink: {}", e))?;
         } else {
             fs::remove_file(path).map_err(|e| format!("Failed to delete symlink: {}", e))?;

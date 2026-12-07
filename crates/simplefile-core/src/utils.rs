@@ -217,6 +217,25 @@ pub fn get_file_entry(path: &PathBuf) -> Option<FileEntry> {
     )
 }
 
+/// Whether a link (a symlink or a junction) is a folder's, by the link's own
+/// type and not by its target. On Windows a folder link carries the
+/// directory attribute, but `FileType::is_dir` is false for every link: a
+/// folder link taken for a file's was removed with `remove_file` (access
+/// denied), listed as a file, and recreated as a file link. A POSIX link is
+/// removed as a file whatever it points to.
+pub fn link_is_dir(file_type: &fs::FileType) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        file_type.is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file_type;
+        false
+    }
+}
+
 /// Build a `FileEntry` from a `DirEntry` without re-opening the path for normal
 /// files. `DirEntry::metadata()` reuses find-data on Windows; we only
 /// `read_link` (never full follow-stat) when the entry is a symlink/reparse.
@@ -230,7 +249,7 @@ pub fn get_file_entry_from_dir_entry(entry: &fs::DirEntry) -> Option<FileEntry> 
     let is_dir = if is_symlink {
         // Symlink file_type is not a dir; directory symlinks still carry the
         // directory attribute on the reparse metadata on Windows.
-        meta.is_dir() || file_type.is_dir()
+        meta.is_dir() || file_type.is_dir() || link_is_dir(&file_type)
     } else {
         file_type.is_dir() || meta.is_dir()
     };
@@ -680,9 +699,10 @@ fn classify_symlink_target(
         });
     }
 
+    // The target is not there (a dangling link): the link's own type says.
     let source_metadata =
         fs::symlink_metadata(source_path).map_err(|e| format!("Failed to stat symlink: {e}"))?;
-    Ok(if source_metadata.is_dir() {
+    Ok(if link_is_dir(&source_metadata.file_type()) {
         SymlinkTargetKind::Directory
     } else {
         SymlinkTargetKind::File
@@ -781,6 +801,78 @@ pub fn effective_extension(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A folder junction in `dir`, named `link`, to `dir/target`.
+    #[cfg(windows)]
+    fn junction(dir: &std::path::Path) -> std::path::PathBuf {
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = dir.join("link");
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .expect("run mklink");
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        link
+    }
+
+    #[cfg(windows)]
+    fn scratch(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sumafile-utils-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The slow listing, used where the fast one cannot be, lists a folder
+    /// junction as a folder, as the fast one does.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_junction_is_listed_as_a_folder() {
+        let dir = scratch("junction-listed");
+        let link = junction(&dir);
+        let entry = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.path() == link)
+            .unwrap();
+
+        let listed = super::get_file_entry_from_dir_entry(&entry).unwrap();
+
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(listed.is_dir);
+        assert!(listed.is_symlink);
+    }
+
+    /// A folder link whose target is gone is still a folder link: copied, it
+    /// is made again as one.
+    #[cfg(windows)]
+    #[test]
+    fn a_dangling_folder_junction_is_a_folder_link() {
+        let dir = scratch("junction-dangling");
+        let link = junction(&dir);
+        std::fs::remove_dir(dir.join("target")).unwrap();
+        let target = std::fs::read_link(&link).unwrap();
+
+        let kind = super::classify_symlink_target(&link, &target);
+
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(kind, Ok(super::SymlinkTargetKind::Directory)));
+    }
+
     #[test]
     fn a_dotfile_is_known_by_the_text_after_its_dot() {
         use super::effective_extension;

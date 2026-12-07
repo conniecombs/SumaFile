@@ -45,6 +45,16 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   and the next pass named it as it was (a move then deleted the source). It
   is now written again from its start. Only a file written whole whose name
   was refused is kept as complete without a checkpoint.
+- A file opened from inside an archive, or shown in Explorer, is there when
+  the program or Explorer looks for it (B9). Its extracted copy was deleted
+  as soon as the program was started, before it opened the file. The copy
+  now stays, as for Open with, and copies older than a day are swept.
+- A folder link or junction can be deleted permanently (B10): it was taken
+  for a file's link, and Windows refused to remove it that way. The same
+  mistake listed folder links as files where the slow listing is used
+  (paths longer than 260 characters), failed to remove a folder link moved
+  into an archive, and made a copied link whose folder was gone into a
+  file's link.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

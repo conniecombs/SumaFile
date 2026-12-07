@@ -210,6 +210,19 @@ pub fn open_file_with(path: String, application: String) -> Result<(), String> {
     Ok(())
 }
 
+/// The path to hand to a program that opens it on its own time: the shell's
+/// default application, or Explorer showing it. Neither can be waited for,
+/// so an archive entry's extracted copy is left in place for it (deleted as
+/// the call returned, the program found nothing), and copies older than a
+/// day are swept.
+pub fn for_the_shell(source: crate::archive::MaterializedSource) -> PathBuf {
+    let (path, cleanup_root) = source.into_open_with_handoff();
+    if cleanup_root.is_some() {
+        sweep_expired_archive_open_temps(ARCHIVE_OPEN_TEMP_MAX_AGE);
+    }
+    path
+}
+
 /// Age after which leftover `%TEMP%\SimpleFile\archive-open-*` dirs may be swept.
 const ARCHIVE_OPEN_TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 

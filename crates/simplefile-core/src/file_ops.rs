@@ -97,7 +97,7 @@ pub fn delete_entry(path: &str) -> Result<(), String> {
     let path_buf = validate_path_no_follow(path)?;
     let lstat = fs::symlink_metadata(&path_buf).map_err(|e| format!("Failed to stat path: {e}"))?;
     if lstat.file_type().is_symlink() {
-        if lstat.is_dir() {
+        if crate::utils::link_is_dir(&lstat.file_type()) {
             fs::remove_dir(&path_buf)
                 .map_err(|e| format!("Failed to delete directory symlink: {}", e))?;
         } else {
@@ -652,6 +652,41 @@ mod tests {
         ));
         fs::create_dir_all(&path).expect("create temp dir");
         path
+    }
+
+    /// Deleting a folder junction removes the link and leaves its folder. Taken
+    /// for a file's link, it was removed with `remove_file`, which Windows
+    /// refuses for a folder link: the delete always failed.
+    #[test]
+    fn deleting_a_folder_junction_removes_the_link_and_keeps_its_folder() {
+        let dir = temp_dir("junction-delete");
+        let target = dir.join("target");
+        fs::create_dir_all(&target).expect("create target");
+        fs::write(target.join("kept.txt"), b"kept").expect("write file");
+        let link = dir.join("link");
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .expect("run mklink");
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+
+        delete_entry(&link.to_string_lossy()).expect("the link is deleted");
+
+        assert!(
+            fs::symlink_metadata(&link).is_err(),
+            "the link is still there"
+        );
+        assert_eq!(
+            fs::read(target.join("kept.txt")).expect("its folder stays"),
+            b"kept"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[allow(clippy::permissions_set_readonly_false)]

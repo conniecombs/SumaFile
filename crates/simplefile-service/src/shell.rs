@@ -11,11 +11,11 @@ pub fn open_file(path: &str) -> Result<(), String> {
             simplefile_core::utils::validate_path_no_follow(path)?,
         )
     };
-    let path_buf = materialized.path();
-    if path_buf.is_dir() {
+    if materialized.path().is_dir() {
         return Err("Cannot open a directory as a file".to_string());
     }
-
+    // The application opens the file after this returns.
+    let path_buf = simplefile_core::open_with::for_the_shell(materialized);
     opener::open(path_buf).map_err(|e| format!("Failed to open file: {e}"))
 }
 
@@ -28,8 +28,10 @@ pub fn reveal_in_folder(path: &str) -> Result<(), String> {
             simplefile_core::utils::validate_path_no_follow(path)?,
         )
     };
+    // Explorer shows the file after this returns.
+    let path_buf = simplefile_core::open_with::for_the_shell(materialized);
     Command::new("explorer.exe")
-        .args(["/select,", &materialized.path().to_string_lossy()])
+        .args(["/select,", &path_buf.to_string_lossy()])
         .spawn()
         .map_err(|e| format!("Failed to reveal in folder: {e}"))?;
     Ok(())
