@@ -24,15 +24,19 @@ in part and are fixed on `WorkingBranch`, each with a test that failed first. Th
 code as described but cannot be reached today; they are closed as well. The rest of this document is the audit as
 written; where a claim did not hold, the table says so.
 
-**Not yet run:** the fixes were built and tested on Linux, and the Rust code was type-checked for Windows. Tests that need Windows
-(junctions, named pipes, the real `7za.exe`, the installer's version resource) and the WinUI app and Remote window
-(not compiled on Linux) run for the first time in the Windows CI of the push that carries commit `7829e70` or later.
+**What has run:** the fixes were built and tested on Linux, and the Rust code was type-checked for Windows. The
+Rust tests that need Windows (junctions, named pipes, the real `7za.exe`, the installer's version resource) ran in
+CI run 47871583605 on `65358f5`. That run found one error in a fix: the owner check added for B3 refused an
+elevated service's own plugin pipes (corrected in `c6cbb8c`), and one source check that took a query from B10 for
+a change to the disk (`3b4d222`). **Not yet run:** the WinUI app and Remote window are not compiled on Linux, and
+their job was skipped in that run because the Rust job failed. They are compiled for the first time in the CI of
+the push that carries `c6cbb8c`.
 
 | Item | Verdict | Fixed in | What did not hold, or what else was found |
 | :--- | :--- | :--- | :--- |
 | B1 | Confirmed | `8dc44f8` | |
 | B2 | The code is as described; not reachable today | `4b53629` | No bundled plugin is signed and the plugin folder is per user. The guard is in place for when one is. |
-| B3 | Partly | `7f300c8` | The plugin pipe client had no owner check (a window after a backend exits). The service pipe's DACL window allows a denial of service only. Found in addition: the app connected to the service's pipe without checking who serves it. |
+| B3 | Partly | `7f300c8`, `c6cbb8c` | The plugin pipe client had no owner check (a window after a backend exits). The service pipe's DACL window allows a denial of service only. Found in addition: the app connected to the service's pipe without checking who serves it. |
 | B4 | Confirmed | `2ccee34` | |
 | B5 | The code is as described; not reachable from the UI | `b7dfeb8` | Only undo and redo reach it. |
 | B6 | Confirmed | `827b924` | |
