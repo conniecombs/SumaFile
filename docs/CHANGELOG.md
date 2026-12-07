@@ -990,6 +990,11 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Other changes
 
+- Uninstalling SumaFile removes its Start menu and desktop shortcuts also
+  when one of them is open elsewhere at that moment (the shell showing its
+  icon, a virus scanner reading it). The uninstaller tried once and said
+  nothing, and the shortcut stayed, pointing at a folder that was gone. It
+  now tries for five seconds.
 - An Undo that fails can be taken out of the undo history. The message now
   has a **Remove from undo history** button. A step that could never succeed,
   such as undoing the copy of a file that is in use for good, used to stand

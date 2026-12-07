@@ -259,3 +259,28 @@ function Wait-PathsExist([string[]]$Paths, [int]$Seconds, [string]$Because) {
     } while ((Get-Date) -lt $deadline)
     throw "$Because Missing after $Seconds s: $($missing -join ', ')"
 }
+
+# The two per-user shortcuts the NSIS installer makes and its uninstaller deletes.
+function Get-SumaFileShortcutPaths {
+    @(
+        (Join-Path ([Environment]::GetFolderPath('Programs')) "SumaFile.lnk"),
+        (Join-Path ([Environment]::GetFolderPath('Desktop')) "SumaFile.lnk")
+    )
+}
+
+# Waits until none of $Paths exists. The uninstaller deletes its shortcuts without a word when it cannot, so the
+# smoke that uninstalled looks here: what stayed is named with its times, which say whether it is the installer's
+# shortcut or one that was made again afterwards.
+function Wait-ShortcutsGone([string[]]$Paths, [int]$TimeoutSeconds = 15, [string]$Label = "The uninstall") {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $left = @($Paths | Where-Object { Test-Path -LiteralPath $_ })
+        if ($left.Count -eq 0) { return }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+    $described = $left | ForEach-Object {
+        $item = Get-Item -LiteralPath $_ -Force
+        "$_ (made $($item.CreationTimeUtc.ToString('o')), written $($item.LastWriteTimeUtc.ToString('o')))"
+    }
+    throw "$Label left $($described -join ', ')."
+}

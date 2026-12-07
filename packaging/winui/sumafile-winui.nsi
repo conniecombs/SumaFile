@@ -68,6 +68,23 @@ Function .onInit
   Pop $0
 FunctionEnd
 
+; Deletes a shortcut, trying for five seconds. A shortcut the shell or a virus scanner still has open cannot be
+; deleted, and Delete says nothing: it stayed on the desktop, pointing at a folder that is gone.
+!macro DeleteShortcut PATH
+  StrCpy $1 0
+  ${Do}
+    Delete "${PATH}"
+    ${IfNot} ${FileExists} "${PATH}"
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 >= 10
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+!macroend
+
 Section "Install"
   ; 1.0.4 shipped 7-Zip in tools\7zip; it now ships as the bundled plugin. Replace each bundled plugin folder
   ; whole so no file from an older plugin stays behind. Only those folders: the user's plugins in $INSTDIR\plugins,
@@ -117,8 +134,8 @@ Section "Uninstall"
   nsExec::ExecToLog 'taskkill /F /IM sumafile-git-backend.exe'
   Pop $0
 
-  Delete "$SMPROGRAMS\SumaFile.lnk"
-  Delete "$DESKTOP\SumaFile.lnk"
+  !insertmacro DeleteShortcut "$SMPROGRAMS\SumaFile.lnk"
+  !insertmacro DeleteShortcut "$DESKTOP\SumaFile.lnk"
   Delete "$SMPROGRAMS\SimpleFile (WinUI).lnk"
   Delete "$DESKTOP\SimpleFile (WinUI).lnk"
   Delete "$INSTDIR\uninstall.exe"

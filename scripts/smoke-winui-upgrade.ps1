@@ -170,10 +170,7 @@ $existing = @(Get-SumaFileUninstallEntries -Scope CurrentUser)
 if ($existing.Count -gt 0) {
     throw "SumaFile is already installed for this user at '$($existing[0].InstallLocation)' ($($existing[0].Key)). Uninstall it before running this smoke test."
 }
-$shortcuts = @(
-    (Join-Path ([Environment]::GetFolderPath('Programs')) "SumaFile.lnk"),
-    (Join-Path ([Environment]::GetFolderPath('Desktop')) "SumaFile.lnk")
-) | Where-Object { Test-Path -LiteralPath $_ }
+$shortcuts = Get-SumaFileShortcutPaths | Where-Object { Test-Path -LiteralPath $_ }
 if (@($shortcuts).Count -gt 0) {
     throw "The NSIS installer replaces and its uninstaller deletes $($shortcuts -join ', '); remove or move them before running this smoke test."
 }
@@ -237,6 +234,7 @@ try {
         Write-Host "Uninstalling SumaFile $($upgraded.Registry.DisplayVersion)."
         Invoke-Uninstall $upgraded.Registry
         Wait-FolderGone -Path $installDir -TimeoutSeconds 60
+        Wait-ShortcutsGone -Paths (Get-SumaFileShortcutPaths) -Label "The upgrade smoke's uninstall"
         Assert-SumaFileUninstallEntriesUnchanged -Scope Machine -Before $machineBefore -Label "The upgrade smoke"
         Assert-FolderSnapshotUnchanged -Path $defaultInstallDir -Before $defaultBefore -Label "The upgrade smoke"
         Assert-LegacyPluginLocationsUnchanged -Before $legacy

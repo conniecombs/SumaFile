@@ -14,7 +14,7 @@ const shared = [
   'Write-Step', 'Invoke-Native', 'Start-BackgroundNative', 'Wait-BackgroundNative', 'Stop-BackgroundNative',
   'ConvertTo-NativeArgument', 'Invoke-GitProcess', 'Get-SumaFileDisplayVersion',
   'Find-NewestWinUISetup', 'Resolve-NewInstaller', 'Get-WinUIInstall', 'Test-SameFolder', 'Find-WinUIExecutable',
-  'Invoke-Uninstall', 'Wait-PathsExist',
+  'Invoke-Uninstall', 'Wait-PathsExist', 'Get-SumaFileShortcutPaths', 'Wait-ShortcutsGone',
 ];
 
 test('the library defines every shared helper, and no script defines one again', () => {
@@ -207,4 +207,41 @@ $result = [ordered]@{
   assert.equal(result.stopped, true);
   assert.equal(result.stopNothing, null);
   assert.equal(result.stopFinished, null);
+});
+
+// The uninstaller deletes its two shortcuts without a word when it cannot: one that stayed on the desktop was only
+// found by the next smoke's guard, as a refusal to run. The smoke that uninstalls now looks itself, and says which
+// shortcut stayed and when it was made (before the uninstall, or by something after it).
+test('Wait-ShortcutsGone returns when none is left and names one that stays', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+  const result = run(String.raw`
+$gone = Join-Path $work 'gone.lnk'
+$stays = Join-Path $work 'SumaFile.lnk'
+Set-Content -LiteralPath $stays -Value 'x'
+$result = [ordered]@{
+  none    = Get-Thrown { Wait-ShortcutsGone -Paths @($gone) -TimeoutSeconds 1 -Label 'The uninstall' }
+  stays   = Get-Thrown { Wait-ShortcutsGone -Paths @($gone, $stays) -TimeoutSeconds 1 -Label 'The NSIS uninstall' }
+  # The Start menu and the desktop are Windows' folders: elsewhere there is nothing to name.
+  paths   = if ($env:OS -eq 'Windows_NT') { @(Get-SumaFileShortcutPaths) } else { $null }
+  stayed  = $stays
+}`);
+  assert.equal(result.none, null);
+  assert.ok(result.stays.startsWith(`The NSIS uninstall left ${result.stayed} (made `), result.stays);
+  assert.match(result.stays, /\(made \d{4}-\d\d-\d\dT[^,]+, written \d{4}-\d\d-\d\dT[^)]+\)\.$/);
+  if (result.paths) {
+    assert.equal(result.paths.length, 2);
+    for (const shortcut of result.paths) {
+      assert.match(shortcut, /SumaFile\.lnk$/);
+    }
+  }
+});
+
+test('the smokes that uninstall look for the shortcuts, and the uninstaller tries more than once', () => {
+  for (const file of ['smoke-winui-nsis.ps1', 'smoke-winui-upgrade.ps1']) {
+    const script = readFileSync(path.join(scriptsDir, file), 'utf8');
+    assert.match(script, /Wait-ShortcutsGone -Paths \(Get-SumaFileShortcutPaths\)/, `${file} checks after its uninstall`);
+  }
+  const nsis = readFileSync(path.join(repoRoot, 'packaging', 'winui', 'sumafile-winui.nsi'), 'utf8');
+  assert.match(nsis, /!macro DeleteShortcut PATH/);
+  assert.match(nsis, /!insertmacro DeleteShortcut "\$SMPROGRAMS\\SumaFile\.lnk"/);
+  assert.match(nsis, /!insertmacro DeleteShortcut "\$DESKTOP\\SumaFile\.lnk"/);
 });
