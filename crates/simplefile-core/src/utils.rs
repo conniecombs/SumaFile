@@ -227,6 +227,7 @@ pub fn link_is_dir(file_type: &fs::FileType) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileTypeExt;
+        // crash-point: asks what kind of link this is; changes nothing.
         file_type.is_symlink_dir()
     }
     #[cfg(not(windows))]
