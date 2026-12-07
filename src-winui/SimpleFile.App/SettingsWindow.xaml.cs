@@ -135,6 +135,7 @@ public sealed partial class SettingsWindow : Window
 
         Activate();
         IsShown = true;
+        _xamlRoot ??= Content?.XamlRoot;
         OwnerHwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         return _resultSource.Task;
     }
@@ -935,6 +936,12 @@ public sealed partial class SettingsWindow : Window
 
     private bool _discardConfirmed;
 
+    // True while "Discard changes?" is open: a second close (X twice, Alt+F4) does not queue a second one behind
+    // DialogHost's gate for a window the first one may then close.
+    private bool _askingToDiscard;
+
+    private XamlRoot? _xamlRoot;
+
     private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_result == ContentDialogResult.Primary || _discardConfirmed || !HasUnsavedChanges)
@@ -943,19 +950,37 @@ public sealed partial class SettingsWindow : Window
         }
 
         args.Cancel = true;
-        var dialog = new ContentDialog
+        if (_askingToDiscard)
         {
-            Title = "Discard changes?",
-            Content = "You have unsaved settings changes.",
-            PrimaryButtonText = "Discard",
-            CloseButtonText = "Keep editing",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = Content.XamlRoot,
-        };
-        if (await DialogHost.ShowAsync(dialog) == ContentDialogResult.Primary)
+            return;
+        }
+
+        _askingToDiscard = true;
+        try
         {
-            _discardConfirmed = true;
-            Close();
+            var dialog = new ContentDialog
+            {
+                Title = "Discard changes?",
+                Content = "You have unsaved settings changes.",
+                PrimaryButtonText = "Discard",
+                CloseButtonText = "Keep editing",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot,
+            };
+            if (await DialogHost.ShowAsync(dialog) == ContentDialogResult.Primary)
+            {
+                _discardConfirmed = true;
+                Close();
+            }
+        }
+        catch (Exception)
+        {
+            // The window went meanwhile: there is nothing left to ask about, and an async void handler that throws
+            // would end the app.
+        }
+        finally
+        {
+            _askingToDiscard = false;
         }
     }
 
@@ -967,6 +992,9 @@ public sealed partial class SettingsWindow : Window
     private void OnClosed(object sender, WindowEventArgs args)
     {
         IsClosed = true;
+        // WinUI may never complete the ShowAsync of a dialog whose window closed, and the dialog would hold
+        // DialogHost's app-wide gate: no dialog in the app would open again.
+        DialogHost.HideDialogsOn(_xamlRoot ?? Content?.XamlRoot);
         DetachPlugins();
         _pluginsCts.Cancel();
         _resultSource.TrySetResult(_result);

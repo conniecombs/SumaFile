@@ -71,6 +71,12 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   for its user alone from the first moment, and connects to plugin pipes
   only when they belong to the same user, at a level that lets the other
   end identify the service but not act as it.
+- Closing the Transfers or Settings window while one of its dialogs is open
+  no longer leaves every dialog in the app unable to open (B11). A dialog
+  whose window closed could hold the one gate all dialogs wait at; both
+  windows now close their dialogs as they close, as plugin windows do. A
+  second close of Settings while "Discard changes?" is open no longer asks
+  twice, and a failure there no longer ends the app.
 - Remote names that start or end with a space keep it (B6). Trimmed, a
   listed " report.txt" was deleted, renamed or downloaded as "report.txt",
   another file when one had that name. Names typed for New folder and Rename

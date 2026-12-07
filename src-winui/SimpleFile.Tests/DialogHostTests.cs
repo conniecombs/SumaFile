@@ -10,6 +10,38 @@ namespace SimpleFile.Tests;
 /// </summary>
 public class DialogHostTests
 {
+    /// <summary>
+    /// The Transfers window shows its options dialogs through DialogHost, and the app closes the window on a
+    /// reconnect; the user can close it too. WinUI may never complete a dialog's ShowAsync once its window has
+    /// closed, and the dialog then held the app-wide gate: no dialog in the app opened again. The window hides its
+    /// dialogs as it closes, as the plugin windows do.
+    /// </summary>
+    [Fact]
+    public void TheTransfersWindowHidesItsDialogsWhenItCloses()
+    {
+        var window = UiAuditSprint3Tests.Read("TransferProgressWindow.xaml.cs").ReplaceLineEndings("\n");
+        var closed = UiAuditSprint3Tests.Slice(window, "Closed += (_, _) =>", "};");
+
+        Assert.Contains("DialogHost.HideDialogsOn(", closed);
+    }
+
+    /// <summary>
+    /// Settings shows dialogs through DialogHost too ("Discard changes?", the transfer defaults, plugin consent).
+    /// Closing it hides them, and a second close while "Discard changes?" is open does not queue a second one
+    /// behind the gate for a window that the first one then closes; a failure there does not end the app.
+    /// </summary>
+    [Fact]
+    public void TheSettingsWindowHidesItsDialogsAndAsksAboutDiscardingOnce()
+    {
+        var window = UiAuditSprint3Tests.Read("SettingsWindow.xaml.cs").ReplaceLineEndings("\n");
+        var closed = UiAuditSprint3Tests.Slice(window, "private void OnClosed(object sender, WindowEventArgs args)", "\n    }\n");
+        var closing = UiAuditSprint3Tests.Slice(window, "private async void OnAppWindowClosing(", "\n    }\n");
+
+        Assert.Contains("DialogHost.HideDialogsOn(", closed);
+        Assert.Contains("_askingToDiscard", closing);
+        Assert.Contains("catch (Exception", closing);
+    }
+
     [Fact]
     public void ClosedRootRegistry_RefusesANullOrClosedRootOnly()
     {

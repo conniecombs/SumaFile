@@ -23,12 +23,19 @@ public sealed partial class TransferProgressWindow : Window
         // Escape closes the window; transfers keep running in the background.
         SecondaryWindowChrome.Apply(this, "Transfers", 800, 620, mica: false, cancel: () => CloseRequested?.Invoke());
 
+        // Taken while the window is open: a closed window's root may be gone.
+        Root.Loaded += (_, _) => _xamlRoot ??= Root.XamlRoot;
         Closed += (_, _) =>
         {
             IsClosed = true;
+            // WinUI may never complete the ShowAsync of a dialog whose window closed, and the dialog would hold
+            // DialogHost's app-wide gate: no dialog in the app would open again.
+            DialogHost.HideDialogsOn(_xamlRoot ?? Root.XamlRoot);
             DetachManager();
         };
     }
+
+    private XamlRoot? _xamlRoot;
 
     public bool IsClosed { get; private set; }
 
