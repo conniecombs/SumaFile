@@ -1,9 +1,15 @@
 # Comparing by listings: a faster scan for copies into folders that exist
 
 Date: 2026-12-08. Branch: `WorkingBranch`. Status: written for the owner's approval; nothing is
-built. Three parts were chosen from six options on 2026-12-08: comparing from two listings (1),
-scan limits of their own for each side, tuned by the automatic modes (2), and a comparison that
+built.
+
+Three parts were chosen from six options on 2026-12-08: comparing from two listings (1), scan
+limits of their own for each side, tuned by the automatic modes (2), and a comparison that
 copies nothing (6). The other three are under [Not in this design](#not-in-this-design).
+
+A second reader went through this document as the one who would have to build it. The answers
+to their questions are worked in, and what the author decided alone is listed under
+[Calls made in this design](#calls-made-in-this-design).
 
 ## What is wanted, and why
 
@@ -18,48 +24,61 @@ also for the files that are already there.
 
 ## How it works today
 
-Read from `crates/simplefile-service/src/progress/parallel.rs` and `execute.rs` on 2026-12-08.
+Read from `crates/simplefile-service/src/progress/parallel.rs`, `execute.rs` and
+`crates/sumafile-transfer/src/journal.rs` on 2026-12-08.
 
-* **Scanners** (the setting "Folder scanners", 8 by default, 32 at most in the engine) take
-  folders from a shared queue. A scanner creates the folder at the destination when it is not
-  there, lists the source folder once, puts each subfolder back on the queue and sends each file
-  to the file workers as a task with the size the listing gave. It does not look at the files of
-  the destination folder.
+* **The selected folders** are made ready at the destination one after another, before any
+  scanner starts: each is created, or, when it is there, searched for what an interrupted
+  transfer left (`prepare_directory`).
+* **Scanners** (the setting "Folder scanners", 8 by default, 32 at most in the engine) then take
+  folders from a shared queue. A scanner makes the folder ready at the destination in the same
+  way, lists the source folder once, puts each subfolder back on the queue and sends each file to
+  the file workers as a task with the size the listing gave. The search of an existing
+  destination folder asks only for the names of SumaFile's own records and partial files; the
+  scanner does not see the folder's other files.
+* **A listing that fails** fails its folder and everything below it. It is not tried again.
 * **A file worker** then asks about each file by its path:
   1. With a rule ("Replace if the files are different", "Replace if the copied file is newer"):
-     one look at the destination file and one at the source file (`ConflictAction::for_file`).
-  2. One look at the destination, to know whether the name is taken (`path_exists_no_follow`).
-     Not asked in a folder this pass created.
-  3. When the name is taken and nothing was decided, in a copy: a second look at the destination
-     file and one at the source file, to see whether the two are the same by the check mode. The
-     same file is done ("a folder copied again", `copied_again.rs`); another is a conflict,
-     reported after the pass.
-* A look by path is an open, a query and a close (`sumafile_transfer::ops`). So a file that is
-  already there costs two looks at the destination and one at the source, nine calls, one third of
-  them through the mounted cloud drive. A file that is missing costs one look before its copy.
+     one look at the destination file and one at the source file (`ConflictAction::for_file`),
+     and one more at the destination when the answer is settled (`resolve_file_conflict`), also
+     in a folder the pass created.
+  2. With nothing decided: one look at the destination to know whether the name is taken, not
+     asked in a folder this pass created; when it is taken, a second to see that no folder has
+     the name, and in a copy a third at the destination and one at the source to see whether the
+     two files are the same by the check mode. The same file is done ("a folder copied again",
+     `copied_again.rs`); another is a conflict, reported after the pass.
+  3. With Skip, Replace or Keep both: one to three looks at the destination.
+* A look by path is an open, a query and a close (`sumafile_transfer::ops`). So with nothing
+  decided a file that is already there costs three looks at the destination and one at the
+  source, twelve calls, a quarter of them through the mounted cloud drive; under a rule, two and
+  one. A file that is missing costs one look before its copy, and up to three under a rule.
 * **Every file passes through the workers' queue.** Scanning pauses while "Maximum queued items"
-  (10,000) are queued or in progress, so a scan of files that are already there runs at the pace
-  of the workers.
+  (10,000) are queued or in progress, and what two channels inside the engine hold besides, so a
+  scan of files that are already there runs at the pace of the workers.
 * **The automatic modes** tune one number, the files copied at once, from the slower drive of
   the route, and remember it for the route. "Folder scanners" is the same fixed number in every
   mode and for both sides.
 * The check before a transfer walks the selection for two seconds at most; it is not a scan.
 
-For two million files of which half are there, that is about four million looks, a million of
+For two million files of which half are there, that is about five million looks, a million of
 them at the source.
 
 ## Goals
 
 1. A file that is already at the destination, in a folder that was there before the pass, costs
    no request of its own: both folders are listed once and the two lists are compared.
-2. A file that is missing costs no look before its copy.
+2. A file that is missing costs no look before its copy, whatever the answer for existing files
+   is, also in a folder the pass creates.
 3. Files that are already there never enter the workers' queue.
 4. The source and the destination each have their own number of listings at once. In the
-   automatic modes the engine chooses and adjusts both; in Custom the user can set both.
-5. A comparison that copies nothing says, per selected item and in total, what a copy would
+   automatic modes the engine chooses and adjusts both; in Custom the user can set both. The
+   selected folders are made ready under the same limit, several at once.
+5. A listing that fails for a passing reason is tried again instead of failing its folder.
+6. A comparison that copies nothing says, per selected item and in total, what a copy would
    find: missing, different, the same, and what only the destination has.
-6. What a pass does to files and what it reports is the same as today in every case the present
-   tests cover.
+7. What a pass does to files and what it reports is the same as today in every case the present
+   tests cover. The one intended difference is goal 5: a folder that failed on a passing error
+   can now succeed.
 
 ## Not in this design
 
@@ -128,9 +147,9 @@ them at the source.
 ### The destination's list
 
 After a scanner has listed a source folder, it lists the destination folder of the same place,
-once, when that folder **was there before this pass**. A folder the pass created is empty and is
-not listed, as today nothing is asked in it. A top-level folder counts as created by the pass
-exactly when the pass created it.
+once and in full, when that folder **was there before this pass**. A folder the pass created is
+empty and is not listed. The search for what an interrupted transfer left stays as it is: it
+asks for a few names by their pattern, and is a request of its own.
 
 From the destination's list the scanner makes a table for the time it handles that folder: for
 each entry the key the engine already uses to tell names apart (`path_collision_key`), whether it
@@ -139,33 +158,27 @@ folder's files are handed on.
 
 ### What the scanner decides
 
-For a source entry that is a plain file, and whose key no other entry of the same source folder
-has:
+The scanner decides about a source entry only when it is a plain file whose key no other entry
+of the same source folder has. A link, and names that differ only by case (from a source that
+tells them apart), go to the workers as today.
 
-| The table says | The scanner |
-| --- | --- |
-| No entry of that name | Sends the file to the workers marked **absent** (below). |
-| A plain file, the same as the incoming one | Decides it there, when the pass is a copy and one of the rows of the next table applies. Otherwise sends it to the workers unmarked. |
-| Anything else (another file, a folder, a link) | Sends it to the workers unmarked: they do what they do today. |
-
-"The same" is by the check mode, from the two lists alone: for "Size and modification time" the
-same size and times no more than two seconds apart (the engine's `SAME_TIME_WITHIN`); for "Size
-only" the same size. With Checksum or "Contents, read in full" the scanner decides nothing about
-a file that is there.
-
-| The pass's answer for existing files | A plain file is there | The scanner's outcome |
+| At the destination | The pass's answer for existing files | The scanner |
 | --- | --- | --- |
-| Nothing decided (the default) | and is the same | Done, as "a folder copied again" is today |
-| Rule: replace if the files are different | and is the same | Skipped |
-| Rule: replace if the copied file is newer | and the incoming file is not newer by more than two seconds | Skipped |
-| Skip | whatever it holds | Skipped |
-| Replace, Keep both | | Not decided here: to the workers |
+| No entry of that name | any | Sends the file to the workers marked **absent** (below) |
+| Any entry of that name | Skip | Skipped |
+| A plain file | Nothing decided, in a copy | Done, as "a folder copied again" is today, when the two are the same |
+| A plain file | Rule: replace if the files are different | Skipped, when the two are the same |
+| A plain file | Rule: replace if the copied file is newer | Skipped, when the incoming file is not newer by more than two seconds |
+| Anything else | | To the workers, unmarked: they do what they do today |
+
+"The same" is from the two lists alone: with "Size and modification time", the same size and
+times no more than two seconds apart (the engine's `SAME_TIME_WITHIN`); with "Size only", the
+same size. With Checksum or "Contents, read in full", whether two files are the same is not
+decided here, and such a file goes to the workers. The rows for Skip and for "replace if newer"
+need no such comparison and hold in every check mode.
 
 In a move the scanner decides nothing about a file that is there, as a move asks about each such
 file today; it only marks absent files.
-
-A source entry that is a link, or whose key another entry of its folder shares (names that
-differ only by case, from a source that tells them apart), goes to the workers unmarked.
 
 ### What "decided in the scanner" must equal
 
@@ -180,27 +193,32 @@ no lane, no window and no files-per-second value.
 
 ### The absent mark
 
-A file marked absent is treated as a file in a folder this pass created is treated today
-(`in_new_folder`): the worker does not ask whether its name is taken, and a rule is settled
-without a look (with nothing there, a rule copies). The rename that gives the file its name
-refuses a name that appeared since the listing, as it does today in a new folder. With "Write
-directly to the destination" the worker asks all the same, as it does today, because that way
-has no such rename.
+A file is **absent** when its folder's listing showed no entry of its name, or when the pass
+created its folder. For an absent file the worker asks nothing before the copy, whatever the
+answer for existing files is: the file is written under its partial name and given its name by
+the rename that refuses a name that is taken, as a file in a new folder is today when nothing
+was decided. Today a rule, Skip, Replace and Keep both look at the destination first even in a
+folder the pass has just created; those looks go.
 
-One case changes, and is accepted: with **Replace** for all, a file that somebody else put at
-the destination between the listing and the rename is reported as a conflict instead of being
-replaced.
+The mark is a hint, not a promise. When the rename finds the name taken after all (somebody put
+a file there since the listing), the file is handled once more without the mark, which is
+today's way: look, and replace, skip, compare or report by the answer in force. So the outcome
+of that file is what it would be today; the price is that it was written once for nothing.
+
+With "Write directly to the destination" there is no such rename, and the worker asks first, as
+today.
 
 ### When the destination cannot be listed
 
-A destination folder that is there and cannot be listed (no permission, an error of the share)
-leaves its files to the workers unmarked. They then fail or ask exactly as today.
+A destination folder that is there and cannot be listed (no permission, an error that does not
+pass) leaves its files to the workers unmarked. They then fail or ask exactly as today.
 
 ### Cost
 
-Two listings for a folder that was there, one for a folder the pass creates, and no request for
-a file that is the same or absent. A table holds a name and about three numbers for each entry of
-one destination folder; a scanner holds one table at a time.
+For a folder that was there: one listing at each side, besides the search for an interrupted
+transfer's leftovers that is made today. For a folder the pass creates: the source's listing.
+No request for a file that is the same or absent. A table holds a name and about three numbers
+for each entry of one destination folder; a scanner holds one table at a time.
 
 Whether the listing itself should ask Windows for larger batches than `fs::read_dir` does is
 left to the builder, to be decided by measuring on a share (see
@@ -210,10 +228,22 @@ left to the builder, to be decided by measuring on a share (see
 
 ### Two limits
 
-A listing of a source folder holds one of the source's permits. Creating a destination folder
-and listing it are one visit of the destination and hold one of the destination's permits. The
-number of permits of each side is what is set or tuned. There are as many scanner threads as
-both limits together, 32 at most.
+A listing of a source folder holds one of the source's permits. Making a destination folder
+ready (creating it, or searching it for leftovers) and listing it are one visit of the
+destination and hold one of the destination's permits. The number of permits of each side is
+what is set or tuned. There are as many scanner threads as both limits together, 32 at most.
+
+The selected folders are made ready by the scanners as well, under the destination's permits,
+and no longer one after another before the scanners start. What a pass reports for a selected
+folder that cannot be made ready is the same as today.
+
+### A listing that fails
+
+A listing, at either side, that fails with an error the engine counts as passing for a file's
+read (the list in "Which errors are retried") is tried again by the rules a file's read is tried
+again by: the same number of tries and the same waits. This holds in every mode. While it
+waits, the row says so as it does for a file, naming the folder. An error that does not pass,
+and one that outlasts its tries, fails the folder as today.
 
 ### In the automatic modes
 
@@ -227,9 +257,8 @@ kind that counts items:
   remembered route is.
 * **How far it goes.** While "Folder scanners" is still its default of 8, a side may rise to 32.
   A value the user changed is the ceiling for both sides. Conservative never exceeds 4.
-* **When it steps back.** A listing that fails with an error the engine counts as transient, or
-  that is tried again, halves that side's number, with the same pause before the next try
-  upward as files have.
+* **When it steps back.** A listing that has to be tried again halves that side's number, with
+  the same pause before the next try upward as files have.
 * **Each side by itself.** A slow or failing source lowers the source's number only.
 
 ### In Custom
@@ -268,7 +297,10 @@ A task of its own in the Transfers window ("Comparing *n* items with *folder*"),
 and Pause. The file service runs the scanners, the permits and the tuning of Part 2 and the
 comparison of Part 1, and stops there: no worker starts, nothing is created at the destination,
 nothing is written at either side. A destination folder that is not there is not created; what
-the source holds below it counts as missing, and the source is still listed to count it.
+the source holds below it counts as missing, and the source is still listed to count it. The
+search for an interrupted transfer's leftovers is not made, because it cleans up what it finds:
+a file such a transfer left under its partial name counts as missing here, and the copy that
+follows deals with it as today.
 
 The method is new on the pipe (`compare_with_progress`, beside `copy_with_progress`), with the
 progress events transfers have. While it runs the row shows the folders and files read so far;
@@ -310,15 +342,23 @@ the comparison is kept.
   mode, copy or move, in; a decision for each source entry, out), tested for every row of the
   two tables above, for times at 1, 2 and 3 seconds apart, and for names that differ by case.
 * **Requests made.** With the operation counter: a folder copied again with eight files that are
-  the same, one changed and one missing makes two listings, no look at any of the eight, and no
-  look at the missing one before its copy. The same with each rule, with Skip, and with "Size
-  only". A move looks at every file that is there, as today.
+  the same, one changed and one missing makes one full listing at each side besides the search
+  for leftovers, no look at any of the eight, and no look at the missing one before its copy.
+  The same with each rule, with Skip, with Replace and Keep both for the missing one, and with
+  "Size only". A copy with a rule into a folder the pass creates looks at no file. A move looks
+  at every file that is there, as today.
 * **Sameness of outcome.** `copied_again.rs` unchanged. Result, counts, sizes, receipt and Undo
   entry of a pass are compared before and after for: a copy into an empty folder, into a folder
   that holds everything, into one that holds a part; with each answer for existing files.
 * **Edges.** A destination folder that cannot be listed; a file that appears at the destination
-  after the listing (refused by the rename, reported); "Write directly" on; a link at either
-  side; a folder where a file is expected; a source folder with two names of one key.
+  after the listing, under each answer (the rename refuses it, and the file ends as it would
+  today); "Write directly" on; a link at either side; a folder where a file is expected; a
+  source folder with two names of one key.
+* **Listings tried again.** A source listing and a destination listing that fail twice with a
+  passing error and then succeed: the folder is copied, the side's number was halved, the other
+  side's was not. An error that does not pass fails the folder as today.
+* **Selected folders.** A selection of many folders that are all there is made ready several at
+  once, and a selected folder that cannot be made ready is reported as today.
 * **The queue.** A scan of 20,000 files that are all there, with "Maximum queued items" at its
   lowest, never waits for a worker.
 * **Tuning**, as pure logic: a side rises while its rate rises and stops when it does not; an
@@ -356,8 +396,29 @@ transfer features get their lines.
   about 100 MB for the time it is compared. Measured in this work; a limit is added only if the
   measurement asks for one.
 * **A scan that outruns the copy.** With the files that are there out of the queue, scanners
-  reach the end of a tree long before the copy does. The queue's limit still stops them at
-  10,000 files waiting to be copied.
+  reach the end of a tree long before the copy does. The queue's limit still stops them when
+  about that many files wait to be copied.
+
+## Calls made in this design
+
+Decided by the author without the owner, each for the reason given. Any of them can be changed
+before the plan is written.
+
+1. **"Compare with other pane…" is where the comparison starts**, beside "Copy to other pane".
+   It is where the same two folders are already named, and it needs no new place in the window.
+2. **While "Folder scanners" is still 8, the automatic modes may raise a side to 32.** A ceiling
+   of 8 would leave nothing to tune. A changed value is respected as the ceiling.
+3. **A failing listing is tried again.** A tuner that tries more listings at once will meet the
+   errors a busy server answers with; without a second try each one would drop a folder and
+   everything below it from the pass.
+4. **An absent file is copied without a look under every answer, and in new folders too**, with
+   today's way as the fallback when the name turns out to be taken. Goal 2 would otherwise hold
+   only when nothing was decided, and the two buttons of the comparison start passes with Skip
+   and with a rule.
+5. **The selected folders are made ready by the scanners.** With 300 selected folders, one after
+   another is 300 visits of the NAS before anything else starts.
+6. **The comparison reports by size and time whatever the check mode is**, and never reads a
+   file.
 
 ## What is left to the builder
 
