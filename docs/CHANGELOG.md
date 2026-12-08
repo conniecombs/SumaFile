@@ -496,12 +496,15 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   was the same. Retry, Continue after a restart, and the copy started from
   a comparison go by it without a question: they no longer read again the
   folders that needed nothing. A copy you start yourself is asked each
-  time, "212 of the 300 selected folders were finished on 7 December", with
-  **Read everything** as the default and **Skip finished folders** beside
-  it, because a folder that is not looked at does not show what changed in
-  it since. The marks are used for seven days, under the answer and check
-  mode they were made under, and only ever make a copy not look: they never
-  make it write, replace or delete. See
+  time, "212 of the 300 selected folders were found finished on 7
+  December", with **Read everything** as the default and **Skip finished
+  folders** beside it, because a folder that is not looked at does not show
+  what changed in it since. The question counts what the copy would really
+  skip under the answer it was given for names that are taken: folders
+  whose files were the same hold for every answer, and what Skip called
+  finished holds for a copy that skips. The marks are used for seven days,
+  and only ever make a copy not look: they never make it write, replace or
+  delete. See
   [Going on with a copy](TRANSFER_TUNING.md#going-on-with-a-copy).
 - **Compare with other pane…** A command beside "Copy to other pane" that
   compares the selected items with the other pane's folder, through their

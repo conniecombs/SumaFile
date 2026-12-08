@@ -53,7 +53,7 @@ pub use registry::OperationRegistry;
 pub(crate) use scans::keep_under as keep_saved_scans_under;
 pub use scans::SavedScans;
 pub(crate) use scans::{
-    forget as forget_saved_scan_request, saved_for as saved_scans_for,
+    forget as forget_saved_scan_request, saved_for_a_copy as saved_scans_for,
     use_earlier_for as go_by_saved_scans,
 };
 pub(crate) use tuning::policy_for_operation;
@@ -980,12 +980,7 @@ fn transfer_with_policy_blocking(
         // source. Nor does a copy whose files are not flushed: a folder
         // must not be called finished before its files are on the disk.
         let scans = if operation_type == "copy" {
-            let check = match ctx.policy.check_mode {
-                tuning::CheckMode::SizeAndModTime => "size_and_mod_time",
-                tuning::CheckMode::SizeOnly => "size_only",
-                tuning::CheckMode::Checksum => "checksum",
-                tuning::CheckMode::IgnoreTimes => "ignore_times",
-            };
+            let check = scans::check_name(ctx.policy.check_mode);
             scans::Scans::begin(
                 &scans::Pass {
                     operation_id: &operation_id,

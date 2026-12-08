@@ -1053,17 +1053,22 @@ public sealed class TransferPreflight
     public TransferFinding[] Findings { get; set; } = [];
 
     /// <summary>
-    /// What earlier copies of these sources into this destination saved of the folders they finished. All zero
-    /// for a move, and when nothing is saved.
+    /// What earlier passes over these sources and this destination saved of the folders they finished: one
+    /// entry for each answer under which a copy that begins now would go by it. Empty for a move, and when
+    /// nothing is saved.
     /// </summary>
-    [JsonPropertyName("savedScan")]
-    public SavedScans SavedScan { get; set; } = new();
+    [JsonPropertyName("savedScans")]
+    public SavedScans[] SavedScans { get; set; } = [];
 }
 
-/// <summary>What the scans earlier copies saved say of a copy, in short.</summary>
+/// <summary>What the scans earlier passes saved say of a copy that begins under one answer, in short.</summary>
 public sealed class SavedScans
 {
-    /// <summary>How many of the selected folders have a saved scan.</summary>
+    /// <summary>The answer for files that are there (the copy's conflictAction) this entry is for.</summary>
+    [JsonPropertyName("answer")]
+    public string Answer { get; set; } = "";
+
+    /// <summary>How many of the selected folders have a saved scan such a copy would go by.</summary>
     [JsonPropertyName("selected")]
     public ulong Selected { get; set; }
 

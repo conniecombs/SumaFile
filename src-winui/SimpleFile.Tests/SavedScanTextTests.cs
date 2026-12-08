@@ -6,31 +6,41 @@ using static SimpleFile.Tests.UiAuditSprint3Tests;
 namespace SimpleFile.Tests;
 
 /// <summary>
-/// The question before a copy whose folders an earlier copy finished: whether to go by what that copy saved, or
-/// to read everything again.
+/// The question before a copy whose folders were found finished earlier: whether to go by what was saved, or to
+/// read everything again.
 /// </summary>
 public class SavedScanTextTests
 {
     // 7 December 2026, noon UTC.
     private const ulong Written = 1_796_644_800;
 
-    private static SavedScans Saved(ulong selected, ulong whole, ulong folders) =>
-        new() { Selected = selected, Whole = whole, Folders = folders, Since = Written };
+    private static SavedScans Saved(ulong selected, ulong whole, ulong folders, string answer = "error") =>
+        new() { Answer = answer, Selected = selected, Whole = whole, Folders = folders, Since = Written };
 
-    /// <summary>The app asks only when an earlier copy saved something for this one.</summary>
+    /// <summary>
+    /// The app asks only when something was saved that a copy under the answer in force would go by. What Skip
+    /// called finished may hold files a rule would replace: it is offered to a copy that skips, and to no other.
+    /// </summary>
     [Fact]
-    public void TheQuestionIsAskedOnlyWhenSomethingWasSaved()
+    public void TheQuestionIsAskedOnlyForWhatTheCopyWouldGoBy()
     {
-        Assert.False(SavedScanText.Asks(null));
-        Assert.False(SavedScanText.Asks(new TransferPreflight()));
-        Assert.False(SavedScanText.Asks(new TransferPreflight { SavedScan = Saved(1, 0, 0) }));
-        Assert.True(SavedScanText.Asks(new TransferPreflight { SavedScan = Saved(1, 0, 3) }));
-        Assert.True(SavedScanText.Asks(new TransferPreflight { SavedScan = Saved(300, 212, 9000) }));
+        Assert.Null(SavedScanText.For(null, "error"));
+        Assert.Null(SavedScanText.For(new TransferPreflight(), "error"));
+        Assert.Null(SavedScanText.For(new TransferPreflight { SavedScans = [Saved(1, 0, 0)] }, "error"));
+        Assert.Null(SavedScanText.For(new TransferPreflight { SavedScans = [Saved(1, 0, 3)] }, null));
+
+        var skipped = Saved(300, 212, 9000, "skip");
+        var same = Saved(40, 12, 700, "error");
+        var check = new TransferPreflight { SavedScans = [same, skipped] };
+        Assert.Same(same, SavedScanText.For(check, "error"));
+        Assert.Same(skipped, SavedScanText.For(check, "skip"));
+        Assert.Same(skipped, SavedScanText.For(check, "Skip"));
+        Assert.Null(SavedScanText.For(check, "replace_different"));
     }
 
     /// <summary>
     /// The question says how much was finished and when, and what "not looked at" costs: a change made since
-    /// is not noticed.
+    /// is not noticed. It does not say by what: a copy finished the folders, or a comparison found them the same.
     /// </summary>
     [Fact]
     public void TheQuestionSaysHowMuchWasFinishedAndWhatSkippingCosts()
@@ -39,18 +49,19 @@ public class SavedScanTextTests
             "Folders that were finished are not looked at: files added to them at the source since, or removed at the destination, are not noticed.";
 
         Assert.Equal(
-            "212 of the 300 selected folders were finished on 7 December. " + cost,
+            "212 of the 300 selected folders were found finished on 7 December. " + cost,
             SavedScanText.Question(Saved(300, 212, 9000), 300, TimeZoneInfo.Utc));
         Assert.Equal(
-            "The selected folder was finished on 7 December. " + cost,
+            "The selected folder was found finished on 7 December. " + cost,
             SavedScanText.Question(Saved(1, 1, 40), 1, TimeZoneInfo.Utc));
         // None of the selected folders is whole, but folders below them are finished.
         Assert.Equal(
-            "An earlier copy finished 1,250 folders of this selection on 7 December. " + cost,
+            "1,250 folders of this selection were found finished on 7 December. " + cost,
             SavedScanText.Question(Saved(3, 0, 1250), 3, TimeZoneInfo.Utc));
         Assert.Equal(
-            "An earlier copy finished 1 folder of this selection on 7 December. " + cost,
+            "1 folder of this selection was found finished on 7 December. " + cost,
             SavedScanText.Question(Saved(1, 0, 1), 1, TimeZoneInfo.Utc));
+        Assert.DoesNotContain("copy", SavedScanText.Title + SavedScanText.Question(Saved(1, 0, 1), 1, TimeZoneInfo.Utc));
     }
 
     /// <summary>Reading everything is the default: it never misses a change.</summary>
@@ -60,7 +71,7 @@ public class SavedScanTextTests
         Assert.Equal("Read everything", SavedScanText.ReadEverything);
         Assert.Equal("Skip finished folders", SavedScanText.SkipFinished);
         Assert.Equal("Cancel", SavedScanText.Cancel);
-        Assert.Equal("An earlier copy finished part of this", SavedScanText.Title);
+        Assert.Equal("Part of this is already finished", SavedScanText.Title);
 
         var ask = Slice(
             Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n"),
@@ -91,16 +102,18 @@ public class SavedScanTextTests
             "\n    }\n");
 
         Assert.Contains("var useSavedScan = !move && (startItems is not null || decidedAction is not null);", run);
-        Assert.Contains("if (!move && !useSavedScan && SavedScanText.Asks(preflight))", run);
-        Assert.Contains("await AskAboutSavedScanAsync(preflight!.SavedScan, sources.Length, cancellationToken)", run);
+        Assert.Contains("if (!move && !useSavedScan && SavedScanText.For(preflight, action) is { } saved)", run);
+        Assert.Contains("await AskAboutSavedScanAsync(saved, sources.Length, cancellationToken)", run);
         // The first pass by the answer, a pass of exact items (Retry, Continue) always.
         Assert.Contains("cancellationToken, tuning, operation.PolicyOverride, useSavedScan: true);", run);
         Assert.Contains("cancellationToken, tuning, operation.PolicyOverride, useSavedScan);", run);
-        // The question comes before the one about conflicts, and Cancel ends the task.
-        var asked = run.IndexOf("AskAboutSavedScanAsync(", StringComparison.Ordinal);
+        // The question comes after the one about conflicts, whose answer says what a saved scan holds for,
+        // and before the first pass. Cancel ends the task.
         var conflicts = run.IndexOf("ChooseConflictActionAsync(", StringComparison.Ordinal);
-        Assert.True(asked > 0 && asked < conflicts);
-        Assert.Contains("return TransferOperationStatus.Cancelled;", run[asked..conflicts]);
+        var asked = run.IndexOf("AskAboutSavedScanAsync(", StringComparison.Ordinal);
+        var begins = run.IndexOf("new TransferProgressAccumulator()", StringComparison.Ordinal);
+        Assert.True(conflicts > 0 && conflicts < asked && asked < begins);
+        Assert.Contains("return TransferOperationStatus.Cancelled;", run[asked..begins]);
     }
 
     /// <summary>
@@ -154,10 +167,10 @@ public class SavedScanTextTests
             {
                 files = 1, bytes = 1, complete = true, neededBytes = 1, freeBytes = (ulong?)null, fileSystem = "",
                 maxFileBytes = (ulong?)null, findings = Array.Empty<object>(),
-                savedScan = new { selected = 300, whole = 212, folders = 9000, since = Written },
+                savedScans = new[] { new { answer = "skip", selected = 300, whole = 212, folders = 9000, since = Written } },
             });
-        var saved = (await check).SavedScan;
-        Assert.Equal((300UL, 212UL, 9000UL, Written), (saved.Selected, saved.Whole, saved.Folders, saved.Since));
+        var saved = Assert.Single((await check).SavedScans);
+        Assert.Equal(("skip", 300UL, 212UL, 9000UL, Written), (saved.Answer, saved.Selected, saved.Whole, saved.Folders, saved.Since));
     }
 
     /// <summary>The row's tuning line says how many folders are not read because an earlier copy finished them.</summary>

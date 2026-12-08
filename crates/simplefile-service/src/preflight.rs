@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 /// far as it got, and the transfer starts: the check never holds one up for
 /// long.
 const BUDGET: Duration = Duration::from_secs(2);
+/// How long the scans earlier passes saved are read for, after the walk.
+const SCANS_BUDGET: Duration = Duration::from_secs(1);
 /// How many files a finding names.
 const EXAMPLES: usize = 3;
 
@@ -58,9 +60,10 @@ pub struct TransferPreflight {
     /// The largest file that file system holds, when it has such a limit.
     max_file_bytes: Option<u64>,
     findings: Vec<Finding>,
-    /// What earlier copies of these sources into this destination saved of
-    /// the folders they finished: nothing of it for a move.
-    saved_scan: crate::progress::SavedScans,
+    /// What earlier passes over these sources and this destination saved
+    /// of the folders they finished, for each answer a copy would go by it
+    /// under: nothing of it for a move.
+    saved_scans: Vec<crate::progress::SavedScans>,
 }
 
 /// What is known of the destination's volume.
@@ -187,7 +190,7 @@ fn assess(walk: Walk, destination: Destination) -> TransferPreflight {
         file_system: destination.file_system.unwrap_or_default(),
         max_file_bytes: destination.max_file_bytes,
         findings,
-        saved_scan: crate::progress::SavedScans::default(),
+        saved_scans: Vec::new(),
     }
 }
 
@@ -242,8 +245,11 @@ pub fn check(sources: &[String], destination: &str, operation: &str) -> Transfer
             .iter()
             .map(|source| source.to_string_lossy().into_owned())
             .collect();
-        found.saved_scan =
-            crate::progress::saved_scans_for(&sources, &destination.to_string_lossy());
+        found.saved_scans = crate::progress::saved_scans_for(
+            &sources,
+            &destination.to_string_lossy(),
+            Instant::now() + SCANS_BUDGET,
+        );
     }
     found
 }
@@ -304,7 +310,7 @@ mod tests {
                 file_system: "NTFS".into(),
                 max_file_bytes: None,
                 findings: Vec::new(),
-                saved_scan: crate::progress::SavedScans::default(),
+                saved_scans: Vec::new(),
             }
         );
         fs::remove_dir_all(root).unwrap();

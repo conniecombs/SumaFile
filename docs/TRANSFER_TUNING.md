@@ -250,9 +250,18 @@ a whole folder and does not go below it. Of a finished folder it lists the
 source only, to find its subfolders: its files are not compared, and its
 destination folder is not visited. Every other folder is read as always. A
 scan is gone by when it is of the same source folder and destination folder,
-was made under the same answer for existing files and the same check mode
-(a comparison's holds under every answer, with "Size and modification time"
-or "Size only"), and none of its marks is older than seven days. A copy that
+none of its marks is older than seven days, and the copy would do nothing in
+a folder the scan calls finished:
+
+| The scan was made | A copy goes by it under |
+| --- | --- |
+| With nothing decided, by **Replace**, by "Replace if the files are different", or by a comparison | Each of those three answers, with the check mode the scan was made by (a comparison's is "Size and modification time") or with "Size only". Made by size and time, also "Replace if the copied file is newer" with either of those two check modes |
+| By **Skip**, or by "Replace if the copied file is newer" | The same answer and check mode |
+| In any way | **Skip**, with any check mode: every file of a finished folder is there |
+
+The first row's scans say that the files of a finished folder are the same
+at both ends. What Skip called finished may hold a file a rule would
+replace, so a copy under a rule does not go by it. A copy that
 goes by an earlier scan carries that scan's marks into its own without
 looking at their folders, and with them their age: the seven days are counted
 from when a folder was last looked at, however often the copy is run in
@@ -269,12 +278,16 @@ what the question before a copy warns of.
   pass stopped or failed, Continue after SumaFile or the PC went down, and
   the copy started from a comparison's result.
 * **A copy you start** is asked first, each time: "212 of the 300 selected
-  folders were finished on 7 December. Folders that were finished are not
-  looked at: files added to them at the source since, or removed at the
+  folders were found finished on 7 December. Folders that were finished are
+  not looked at: files added to them at the source since, or removed at the
   destination, are not noticed." **Read everything**, the default, reads
   every folder and saves a new scan. **Skip finished folders** goes by the
-  saved one. **Cancel** starts nothing. With nothing saved there is no
-  question.
+  saved one. **Cancel** starts nothing. The question comes after the one
+  about names that are taken, and counts only the scans a copy under that
+  answer goes by: with nothing saved that holds for it there is no
+  question. The check before a transfer reads the saved scans for a second
+  at most; with more of them than that, the question counts fewer folders
+  than the copy will skip.
 
 Folders that are not read are not counted: the task's totals are of what
 this pass looks at. The tuning line under Details says how many folders an
@@ -501,9 +514,20 @@ of the time a second run took.
 The list is taken once. A file that somebody puts into the folder after it
 was listed is still found: the rename that gives a copied file its name
 refuses a name that is taken, and the file is then handled by the answer in
-force, as if it had been there from the start. With **Write directly to the
+force, as if it had been there from the start. What that copy wrote goes
+when the answer leaves the file that took the name. A
+[file of 64 MiB or more](#large-files-are-continued) that then fails, because
+nothing is decided, is kept and told as a kept file, so that the answer you
+give next finishes it with a rename. With **Write directly to the
 destination** there is no such rename, and every file is asked about before
 it is written, as before.
+
+A file that somebody removes from the folder after it was listed is not
+missed by the list: it counts as there, as it would have a moment after any
+look at it. The list is used while its folder is read at the source. Before
+that it can wait for the source's turn, which is short while folders are
+being read and long while the copy does not keep up; a list that waited more
+than thirty seconds is read again first.
 
 A destination folder that cannot be listed (no permission, an error from the
 server) is not compared. Its files are asked about one by one, and

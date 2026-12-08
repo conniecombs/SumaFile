@@ -163,14 +163,14 @@
     },
     "TransferPreflight": {
       "source": "crates/simplefile-service/src/preflight.rs",
-      "fields": ["files", "bytes", "complete", "neededBytes", "freeBytes", "fileSystem", "maxFileBytes", "findings", "savedScan"],
+      "fields": ["files", "bytes", "complete", "neededBytes", "freeBytes", "fileSystem", "maxFileBytes", "findings", "savedScans"],
       "optional": ["freeBytes", "maxFileBytes"],
-      "notes": "savedScan is SavedScans: what earlier copies of these sources into this destination saved, all zero for a move and when nothing is saved."
+      "notes": "savedScans is SavedScans[]: what earlier passes over these sources and this destination saved, one entry for each answer under which a copy that begins now would go by at least one of the scans. Empty for a move and when nothing is saved."
     },
     "SavedScans": {
       "source": "crates/simplefile-service/src/progress/scans.rs",
-      "fields": ["selected", "whole", "folders", "since"],
-      "notes": "selected: how many of the selected folders have a saved scan and are still at the destination. whole: how many of those are whole (a copy that uses the scan reads nothing of them). folders: the folders the scans call finished or whole. since: when the oldest of their marks was made, in seconds since 1970; a copy that goes by an earlier scan carries its marks, and their age, into its own."
+      "fields": ["answer", "selected", "whole", "folders", "since"],
+      "notes": "answer: the conflictAction of the copy the entry is for (error, skip, replace, replace_different, replace_older). selected: how many of the selected folders have a saved scan such a copy would go by, and are still at the destination. whole: how many of those are whole (a copy that uses the scan reads nothing of them). folders: the folders the scans call finished or whole. since: when the oldest of their marks was made, in seconds since 1970; a copy that goes by an earlier scan carries its marks, and their age, into its own. Scans the check had no time to read are not counted."
     },
     "TransferComparison": {
       "source": "crates/simplefile-service/src/progress/comparing.rs",

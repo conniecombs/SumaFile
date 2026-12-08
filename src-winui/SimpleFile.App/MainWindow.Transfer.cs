@@ -539,20 +539,10 @@ public sealed partial class MainWindow
                 return TransferOperationStatus.Cancelled;
             }
 
-            // An earlier copy may have saved which of these folders it finished. The same job going on goes by
+            // An earlier pass may have saved which of these folders it finished. The same job going on goes by
             // that without a question: a transfer that is continued, and a copy started from a comparison's
-            // result. A copy the user starts is asked each time, since not looking misses what changed since,
-            // and reading everything is the default. A move saves and uses nothing of the kind.
+            // result. A move saves and uses nothing of the kind.
             var useSavedScan = !move && (startItems is not null || decidedAction is not null);
-            if (!move && !useSavedScan && SavedScanText.Asks(preflight))
-            {
-                if (await AskAboutSavedScanAsync(preflight!.SavedScan, sources.Length, cancellationToken) is not { } skipFinished)
-                {
-                    return TransferOperationStatus.Cancelled;
-                }
-
-                useSavedScan = skipFinished;
-            }
 
             // A continued transfer asks nothing at the top either: its folders are there, half filled. Its pass
             // of exact items recognizes what was transferred and reports what differs as a conflict. A transfer
@@ -569,6 +559,20 @@ public sealed partial class MainWindow
             if (action is null)
             {
                 return TransferOperationStatus.Cancelled;
+            }
+
+            // A copy the user starts is asked each time whether to go by what was saved, since not looking
+            // misses what changed since, and reading everything is the default. The question comes once the
+            // answer for files that are there is known: what was saved under one answer does not hold under
+            // every other, and the check says what a copy under this one would really skip.
+            if (!move && !useSavedScan && SavedScanText.For(preflight, action) is { } saved)
+            {
+                if (await AskAboutSavedScanAsync(saved, sources.Length, cancellationToken) is not { } skipFinished)
+                {
+                    return TransferOperationStatus.Cancelled;
+                }
+
+                useSavedScan = skipFinished;
             }
 
             var progressAccumulator = new TransferProgressAccumulator();
@@ -1193,7 +1197,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The question before a copy whose folders an earlier copy finished: true to skip the finished folders,
+    /// The question before a copy whose folders were found finished earlier: true to skip the finished folders,
     /// false to read everything, which is the default, and null for Cancel.
     /// </summary>
     private async Task<bool?> AskAboutSavedScanAsync(SavedScans saved, int selected, CancellationToken cancellationToken)

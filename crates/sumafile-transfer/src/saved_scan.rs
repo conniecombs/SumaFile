@@ -457,15 +457,35 @@ impl SavedScan {
     }
 
     /// Whether a pass with this answer and check mode may go by the scan:
-    /// when its marks were made under the same two, or by a comparison,
-    /// whose marks say "the same by size and time" and hold under every
-    /// answer for a pass that tells files apart by size and time or by
-    /// size.
+    /// when it would do nothing in a folder the scan calls finished.
+    ///
+    /// Every file directly in such a folder was at the destination, which
+    /// is all Skip asks. What more the marks say depends on the answer they
+    /// were made under. A copy with nothing decided, Replace and Replace
+    /// different leave a file only when it is the same by the check of the
+    /// pass, and a comparison marks a folder only when its files are the
+    /// same by size and time. Such a scan holds for those three answers
+    /// under the same check, and under size alone, which every "the same"
+    /// includes; one made by size and time holds for Replace older as well,
+    /// since the same time is not an older one. A scan made under any other
+    /// answer holds for that answer and check, and for Skip.
     pub fn usable_by(&self, answer: &str, check: &str) -> bool {
-        if self.header.answer == COMPARED {
-            matches!(check, "size_and_mod_time" | "size_only")
-        } else {
-            self.header.answer == answer && self.header.check == check
+        let made = self.header.answer.as_str();
+        if answer == "skip" || (made == answer && self.header.check == check) {
+            return true;
+        }
+        // The check its finished folders' files are the same by.
+        let same_by = match made {
+            COMPARED => "size_and_mod_time",
+            "error" | "replace" | "replace_different" => self.header.check.as_str(),
+            _ => return false,
+        };
+        match answer {
+            "error" | "replace" | "replace_different" => same_by == check || check == "size_only",
+            "replace_older" => {
+                same_by == "size_and_mod_time" && matches!(check, "size_and_mod_time" | "size_only")
+            }
+            _ => false,
         }
     }
 
@@ -711,29 +731,114 @@ mod tests {
         let _ = fs::remove_dir_all(folder);
     }
 
-    /// A scan is used under the answer and check mode it was made under. A
-    /// comparison's marks say "the same by size and time", which holds
-    /// under every answer for a pass that goes by size and time, or size.
+    /// A scan is used by a pass that would do nothing in the folders it
+    /// calls finished. Every file in one of them is at the destination,
+    /// which is all Skip asks. A copy with nothing decided, Replace and
+    /// Replace different leave a file only when it is the same by the
+    /// check, and a comparison marks a folder only when its files are the
+    /// same by size and time: such a scan holds for each of those answers
+    /// under the same check, and under size alone. What Skip called
+    /// finished may hold files a rule would replace.
     #[test]
-    fn a_scan_is_used_under_the_answer_it_was_made_under() {
+    fn a_scan_is_used_by_a_pass_that_would_do_nothing_there() {
         let folder = scans();
         let made = |answer: &str, check: &str| {
             let path = folder.join(format!("{answer}-{check}.scan"));
             Writer::create(&path, &Header::new("a", "b", answer, check)).unwrap();
             SavedScan::read(&path, "a", "b", SystemTime::now()).unwrap()
         };
+        const CHECKS: [&str; 4] = ["size_and_mod_time", "size_only", "checksum", "ignore_times"];
+        const ANSWERS: [&str; 5] = [
+            "error",
+            "skip",
+            "replace",
+            "replace_different",
+            "replace_older",
+        ];
+        // The answers a scan is used under, for each check of the pass.
+        let used = |scan: &SavedScan| -> Vec<(&str, Vec<&str>)> {
+            CHECKS
+                .into_iter()
+                .map(|check| {
+                    let answers = ANSWERS
+                        .into_iter()
+                        .filter(|answer| scan.usable_by(answer, check))
+                        .collect();
+                    (check, answers)
+                })
+                .collect()
+        };
+        let same = vec!["error", "skip", "replace", "replace_different"];
+        let same_or_not_older = vec![
+            "error",
+            "skip",
+            "replace",
+            "replace_different",
+            "replace_older",
+        ];
 
+        // Every file is there: Skip leaves it, whatever the check.
         let skip = made("skip", "size_and_mod_time");
-        assert!(skip.usable_by("skip", "size_and_mod_time"));
-        assert!(!skip.usable_by("replace_different", "size_and_mod_time"));
-        assert!(!skip.usable_by("skip", "checksum"));
-
-        let compared = made(COMPARED, "size_and_mod_time");
-        for answer in ["error", "skip", "replace_different", "replace"] {
-            assert!(compared.usable_by(answer, "size_and_mod_time"), "{answer}");
-            assert!(compared.usable_by(answer, "size_only"), "{answer}");
-            assert!(!compared.usable_by(answer, "checksum"), "{answer}");
+        for (check, answers) in used(&skip) {
+            assert_eq!(answers, ["skip"], "made by Skip, used by {check}");
         }
+
+        // The same by size and time: not older either.
+        for answer in ["error", "replace", "replace_different", COMPARED] {
+            let scan = made(answer, "size_and_mod_time");
+            assert_eq!(
+                used(&scan),
+                [
+                    ("size_and_mod_time", same_or_not_older.clone()),
+                    ("size_only", same_or_not_older.clone()),
+                    ("checksum", vec!["skip"]),
+                    ("ignore_times", vec!["skip"]),
+                ],
+                "made by {answer}"
+            );
+        }
+
+        // The same contents are the same size, and may have another time.
+        let read = made("replace_different", "checksum");
+        assert_eq!(
+            used(&read),
+            [
+                ("size_and_mod_time", vec!["skip"]),
+                ("size_only", same.clone()),
+                ("checksum", same.clone()),
+                ("ignore_times", vec!["skip"]),
+            ]
+        );
+
+        // The same size says nothing of the time, or of the contents.
+        let sized = made("error", "size_only");
+        assert_eq!(
+            used(&sized),
+            [
+                ("size_and_mod_time", vec!["skip"]),
+                ("size_only", same.clone()),
+                ("checksum", vec!["skip"]),
+                ("ignore_times", vec!["skip"]),
+            ]
+        );
+
+        // Not older, and maybe not the same: for the same rule, and Skip.
+        let older = made("replace_older", "size_and_mod_time");
+        assert_eq!(
+            used(&older),
+            [
+                ("size_and_mod_time", vec!["skip", "replace_older"]),
+                ("size_only", vec!["skip"]),
+                ("checksum", vec!["skip"]),
+                ("ignore_times", vec!["skip"]),
+            ]
+        );
+
+        // An answer this rule does not know holds for itself alone.
+        let other = made("keep_both", "size_only");
+        assert!(other.usable_by("keep_both", "size_only"));
+        assert!(!other.usable_by("keep_both", "checksum"));
+        assert!(!other.usable_by("error", "size_only"));
         let _ = fs::remove_dir_all(folder);
     }
 

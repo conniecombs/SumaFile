@@ -1401,7 +1401,7 @@ async fn a_copy_that_asks_for_the_saved_scan_does_not_read_finished_folders() {
 
     let before =
         call_skipping_notifications(&mut client, "preflight_transfer", 2, preflight.clone()).await;
-    assert_eq!(before["result"]["savedScan"]["selected"], 0, "{before}");
+    assert_eq!(before["result"]["savedScans"], json!([]), "{before}");
 
     let (id, params) = copy(3, None);
     let first = call_skipping_notifications(&mut client, "copy_with_progress", id, params).await;
@@ -1409,7 +1409,14 @@ async fn a_copy_that_asks_for_the_saved_scan_does_not_read_finished_folders() {
 
     let after =
         call_skipping_notifications(&mut client, "preflight_transfer", 4, preflight.clone()).await;
-    let saved = &after["result"]["savedScan"];
+    // Made under Skip: told to a copy that skips, and to no other.
+    assert_eq!(
+        after["result"]["savedScans"].as_array().map(Vec::len),
+        Some(1),
+        "{after}"
+    );
+    let saved = &after["result"]["savedScans"][0];
+    assert_eq!(saved["answer"], "skip", "{after}");
     assert_eq!(saved["selected"], 1, "{after}");
     assert_eq!(saved["whole"], 1, "{after}");
     assert_eq!(saved["folders"], 3, "{after}");
@@ -1424,7 +1431,7 @@ async fn a_copy_that_asks_for_the_saved_scan_does_not_read_finished_folders() {
         "operation": "move",
     });
     let moved = call_skipping_notifications(&mut client, "preflight_transfer", 5, moving).await;
-    assert_eq!(moved["result"]["savedScan"]["selected"], 0, "{moved}");
+    assert_eq!(moved["result"]["savedScans"], json!([]), "{moved}");
 
     let source = Counter::under(&album);
     let (id, params) = copy(6, Some("use"));

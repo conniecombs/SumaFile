@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 use sumafile_transfer::saved_scan::{self, Header, Ledger, Mark, SavedScan, State, Writer};
 
 /// The passes that were asked to go by an earlier scan, by their ID. A pass
@@ -309,49 +309,110 @@ impl Scans {
     }
 }
 
+/// The answers a copy can begin under, as the file of a scan names them.
+pub(crate) const ANSWERS: [&str; 5] = [
+    "error",
+    "skip",
+    "replace",
+    "replace_different",
+    "replace_older",
+];
+
+/// The check mode, as the file of a scan names it.
+pub(crate) fn check_name(mode: super::tuning::CheckMode) -> &'static str {
+    use super::tuning::CheckMode;
+    match mode {
+        CheckMode::SizeAndModTime => "size_and_mod_time",
+        CheckMode::SizeOnly => "size_only",
+        CheckMode::Checksum => "checksum",
+        CheckMode::IgnoreTimes => "ignore_times",
+    }
+}
+
 /// What the scans earlier passes left say of copying `sources` into
-/// `destination`, for the question before a copy: how many of the selected
-/// folders have one, how many of those are whole, the folders they call
-/// finished, and when the oldest of their marks was made (seconds since
-/// 1970). A scan of a folder that is no longer at the destination is not
-/// counted: a copy does not go by it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+/// `destination` under one answer, for the question before a copy: how many
+/// of the selected folders have a scan such a copy would go by, how many of
+/// those are whole, the folders they call finished, and when the oldest of
+/// their marks was made (seconds since 1970). A scan of a folder that is no
+/// longer at the destination is not counted: a copy does not go by it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedScans {
+    pub answer: String,
     pub selected: u64,
     pub whole: u64,
     pub folders: u64,
     pub since: u64,
 }
 
-pub(crate) fn saved_for(sources: &[String], destination: &str) -> SavedScans {
-    let mut found = SavedScans::default();
+/// What was saved for a copy of `sources` into `destination` by a pass that
+/// tells files apart by `check`: one entry for each answer under which such
+/// a copy would go by at least one scan, in the order of [`ANSWERS`].
+///
+/// Scans are read until `until`. Those there was no time for are not
+/// counted, so that the question may speak of fewer folders than the copy
+/// will skip: the check before a copy has a few seconds for its answer.
+pub(crate) fn saved_for(
+    sources: &[String],
+    destination: &str,
+    check: &str,
+    until: Instant,
+) -> Vec<SavedScans> {
+    let mut found: Vec<SavedScans> = ANSWERS
+        .iter()
+        .map(|answer| SavedScans {
+            answer: (*answer).to_string(),
+            ..SavedScans::default()
+        })
+        .collect();
     let into = Path::new(destination);
     let Some(folder) = directory(into) else {
-        return found;
+        return Vec::new();
     };
     for source in sources {
+        if Instant::now() >= until {
+            break;
+        }
         let Some(name) = Path::new(source).file_name() else {
             continue;
         };
         let there = into.join(name);
-        if !there.is_dir() {
+        let path = saved_scan::path_in(&folder, source, &there.to_string_lossy());
+        // Most selections have no scan: the drive is asked for the folder
+        // only when there is one.
+        if !path.is_file() || !there.is_dir() {
             continue;
         }
         let there = there.to_string_lossy();
-        let path = saved_scan::path_in(&folder, source, &there);
-        if let Some(scan) = SavedScan::read(&path, source, &there, SystemTime::now()) {
-            let summary = scan.summary();
-            found.whole += u64::from(summary.whole);
-            found.folders += summary.folders;
-            found.since = match found.selected {
+        let Some(scan) = SavedScan::read(&path, source, &there, SystemTime::now()) else {
+            continue;
+        };
+        let summary = scan.summary();
+        for told in &mut found {
+            if !scan.usable_by(&told.answer, check) {
+                continue;
+            }
+            told.whole += u64::from(summary.whole);
+            told.folders += summary.folders;
+            told.since = match told.selected {
                 0 => summary.since,
-                _ => found.since.min(summary.since),
+                _ => told.since.min(summary.since),
             };
-            found.selected += 1;
+            told.selected += 1;
         }
     }
+    found.retain(|told| told.selected > 0);
     found
+}
+
+/// [`saved_for`], for a copy that begins now under the stored settings.
+pub(crate) fn saved_for_a_copy(
+    sources: &[String],
+    destination: &str,
+    until: Instant,
+) -> Vec<SavedScans> {
+    let check = check_name(super::tuning::load_policy().check_mode);
+    saved_for(sources, destination, check, until)
 }
 
 #[cfg(test)]
@@ -455,12 +516,31 @@ mod tests {
         fn copy(&self, answer: &str, goes_by_earlier: bool) -> (String, Vec<TuningUpdate>) {
             self.pass("copy", answer, Policy::default(), goes_by_earlier)
         }
+
+        fn sources(&self) -> [String; 1] {
+            [self.source().to_string_lossy().into_owned()]
+        }
+
+        fn out(&self) -> String {
+            self.root.join("out").to_string_lossy().into_owned()
+        }
+
+        /// What the check before a copy under `answer` is told was saved.
+        fn told_for(&self, answer: &str) -> Option<SavedScans> {
+            saved_for(&self.sources(), &self.out(), "size_and_mod_time", later())
+                .into_iter()
+                .find(|saved| saved.answer == answer)
+        }
     }
 
     impl Drop for Album {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    fn later() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(60)
     }
 
     fn state(scan: &SavedScan, relative: &[&str]) -> State {
@@ -623,9 +703,7 @@ mod tests {
         album.copy("skip", false);
         assert_eq!(state(&album.saved().unwrap(), &[]), State::Whole);
         fs::remove_dir_all(album.there()).unwrap();
-        let sources = [album.source().to_string_lossy().into_owned()];
-        let into = album.root.join("out").to_string_lossy().into_owned();
-        assert_eq!(saved_for(&sources, &into).selected, 0);
+        assert_eq!(album.told_for("skip"), None);
 
         album.copy("skip", true);
 
@@ -674,9 +752,7 @@ mod tests {
         let second = album.saved().unwrap().header;
         assert!(second.started > first.started);
         assert_eq!(second.since(), first.since(), "as old as what it carries");
-        let sources = [album.source().to_string_lossy().into_owned()];
-        let into = album.root.join("out").to_string_lossy().into_owned();
-        assert_eq!(saved_for(&sources, &into).since, first.since());
+        assert_eq!(album.told_for("error").unwrap().since, first.since());
 
         // A pass that reads everything starts anew.
         album.copy("error", false);
@@ -726,23 +802,83 @@ mod tests {
         assert!(unflushed.saved().is_none());
     }
 
-    /// Before a copy the app asks what earlier passes saved for it.
+    /// Before a copy the app asks what earlier passes saved for it. The
+    /// answer is given for each answer a copy can begin under: what a copy
+    /// under that answer would go by.
     #[test]
-    fn what_was_saved_for_a_copy_is_told_in_short() {
+    fn what_was_saved_for_a_copy_is_told_for_each_answer() {
         let album = Album::new("told");
-        let sources = [album.source().to_string_lossy().into_owned()];
-        let into = album.root.join("out").to_string_lossy().into_owned();
-        assert_eq!(saved_for(&sources, &into), SavedScans::default());
+        for answer in ANSWERS {
+            assert_eq!(album.told_for(answer), None, "{answer}");
+        }
 
+        // With nothing decided the album's files are the same where they
+        // are finished: that holds under every answer.
         album.copy("error", false);
-        let saved = saved_for(&sources, &into);
-        assert_eq!((saved.selected, saved.whole), (1, 0));
-        // The album itself, `a`, `c` and `deep`.
-        assert_eq!(saved.folders, 4);
-        assert!(saved.since > 0);
+        for answer in ANSWERS {
+            let saved = album.told_for(answer).expect(answer);
+            assert_eq!(saved.answer, answer);
+            assert_eq!((saved.selected, saved.whole), (1, 0), "{answer}");
+            // The album itself, `a`, `c` and `deep`.
+            assert_eq!(saved.folders, 4, "{answer}");
+            assert!(saved.since > 0, "{answer}");
+        }
 
+        // What Skip calls whole holds a file a rule would replace: it is
+        // told to a copy that skips, and to no other.
         album.copy("skip", false);
-        let saved = saved_for(&sources, &into);
+        let saved = album.told_for("skip").unwrap();
         assert_eq!((saved.selected, saved.whole), (1, 1));
+        for answer in ANSWERS.into_iter().filter(|answer| *answer != "skip") {
+            assert_eq!(album.told_for(answer), None, "{answer}");
+        }
+    }
+
+    /// A pass that tells files apart by their contents is not told of a
+    /// scan made by size and time, which it would not go by.
+    #[test]
+    fn what_was_saved_is_told_for_the_check_in_force() {
+        let album = Album::new("told_check");
+        album.copy("error", false);
+        let told = |check: &str| -> Vec<String> {
+            saved_for(&album.sources(), &album.out(), check, later())
+                .into_iter()
+                .map(|saved| saved.answer)
+                .collect()
+        };
+        assert_eq!(told("size_and_mod_time"), ANSWERS);
+        assert_eq!(told("checksum"), ["skip"]);
+    }
+
+    /// The check before a copy has a few seconds for its answer. Scans that
+    /// are not read in the time they are given are not counted: the
+    /// question then speaks of fewer folders than the copy will skip.
+    #[test]
+    fn what_was_saved_is_told_in_the_time_there_is() {
+        let album = Album::new("told_late");
+        album.copy("error", false);
+        let told = saved_for(
+            &album.sources(),
+            &album.out(),
+            "size_and_mod_time",
+            Instant::now(),
+        );
+        assert_eq!(told, []);
+    }
+
+    /// The copy of a selection that was begun with nothing decided is run
+    /// again, and the user now answers that what is there is skipped. What
+    /// the first copy finished is the same at both ends, which Skip leaves:
+    /// the second copy goes by the first one's scan.
+    #[test]
+    fn a_scan_made_with_nothing_decided_is_gone_by_under_skip() {
+        let album = Album::new("error_then_skip");
+        album.copy("error", false);
+
+        let source = Counter::under(&album.source());
+        album.copy("skip", true);
+
+        // The album itself, and `b`, which the first copy did not finish.
+        assert_eq!(source.counts().get(Op::List), 2);
     }
 }
