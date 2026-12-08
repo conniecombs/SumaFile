@@ -6,11 +6,14 @@ use super::parallel::scan_seams;
 use super::scan::Side;
 use super::tuning::{Mode, Policy};
 use super::{transfer_with_policy_blocking, Request, TransferBatchError, TransferResult};
+use simplefile_core::models::ProgressUpdate;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use sumafile_transfer::ops::{Counter, Op};
 
 /// Folders `src/f00`, `src/f01`, … with one file each, selected together and
 /// copied into `out`.
@@ -39,6 +42,16 @@ impl Selection {
     }
 
     fn transfer(&self, policy: Policy) -> Result<Vec<TransferResult>, TransferBatchError> {
+        self.transfer_telling(policy, Arc::new(AtomicBool::new(false)), &|_| {})
+    }
+
+    /// The same, with the flag that cancels the pass and what it reports.
+    fn transfer_telling(
+        &self,
+        policy: Policy,
+        cancel: Arc<AtomicBool>,
+        progress: &(dyn Fn(ProgressUpdate) + Sync),
+    ) -> Result<Vec<TransferResult>, TransferBatchError> {
         transfer_with_policy_blocking(
             "copy",
             Request::Selection {
@@ -55,8 +68,8 @@ impl Selection {
             },
             self.root.join("out").to_string_lossy().into_owned(),
             super::generate_transfer_operation_id(),
-            Arc::new(AtomicBool::new(false)),
-            &|_| {},
+            cancel,
+            progress,
             &|_| {},
             &move || policy.clone(),
         )
@@ -219,4 +232,160 @@ fn the_selected_folders_are_made_ready_side_by_side() {
     for index in 0..16 {
         assert!(files_of(&selection.there(index)).contains_key("a.bin"));
     }
+}
+
+/// Tries again after ten milliseconds, so that a test need not wait.
+fn patient(tries: u32) -> Policy {
+    Policy {
+        low_level_retries: tries,
+        retry_sleep_ms: 10,
+        ..Policy::default()
+    }
+}
+
+/// The folder `s01` of the one selected folder, at the source.
+fn second_folder(selection: &Selection) -> PathBuf {
+    selection.root.join("src").join("f00").join("s01")
+}
+
+/// A source folder that cannot be listed for a moment (the share timed out)
+/// is listed again, by the tries and waits a file's read is tried again by.
+/// It used to fail at the first error, with every file below it.
+#[test]
+fn a_source_listing_that_fails_for_a_moment_is_tried_again() {
+    let selection = one_folder_of("again_source", 3);
+    let folder = second_folder(&selection);
+    let failing = scan_seams::listing_breaks(Side::Source, &folder, 0, 2, ErrorKind::TimedOut);
+
+    selection.transfer(patient(10)).expect("the copy succeeds");
+
+    assert_eq!(failing.left(), 0, "the listing was tried until it answered");
+    for index in 0..3 {
+        let there = selection.there(0).join(format!("s{index:02}"));
+        assert!(files_of(&there).contains_key("a.bin"), "s{index:02}");
+    }
+}
+
+/// A listing that breaks off part-way has handed some of its entries on.
+/// The next try leaves those out: no file is copied or counted twice.
+#[test]
+fn a_listing_that_breaks_off_goes_on_and_hands_no_file_on_twice() {
+    let selection = Selection::new("breaks_off", 1);
+    let folder = selection.root.join("src").join("f00");
+    for index in 1..6u8 {
+        write(&folder.join(format!("{index}.bin")), index, at(0));
+    }
+    let failing = scan_seams::listing_breaks(Side::Source, &folder, 3, 1, ErrorKind::TimedOut);
+    let seen = Mutex::new(Vec::<ProgressUpdate>::new());
+
+    selection
+        .transfer_telling(patient(10), Arc::new(AtomicBool::new(false)), &|update| {
+            seen.lock().unwrap().push(update);
+        })
+        .expect("the copy succeeds");
+
+    assert_eq!(failing.left(), 0);
+    assert_eq!(files_of(&selection.there(0)).len(), 6);
+    let last = seen.into_inner().unwrap().pop().expect("a pass reports");
+    assert_eq!((last.current_files, last.total_files), (6, 6));
+    assert_eq!(last.total, 6 * 4096);
+}
+
+/// The same at the destination: a folder that is there and cannot be listed
+/// for a moment is listed again, and its files are settled from the list.
+/// They used to be asked about one by one after the first error.
+#[test]
+fn a_destination_listing_that_fails_for_a_moment_is_tried_again() {
+    let looks = |name: &str, failures: u32| {
+        let selection = Selection::new(name, 1);
+        fs::create_dir(selection.there(0)).unwrap();
+        for index in 0..6u8 {
+            let file = format!("{index}.bin");
+            write(
+                &selection.root.join("src").join("f00").join(&file),
+                index,
+                at(0),
+            );
+            write(&selection.there(0).join(&file), index, at(0));
+        }
+        let failing = scan_seams::listing_breaks(
+            Side::Destination,
+            &selection.there(0),
+            0,
+            failures,
+            ErrorKind::TimedOut,
+        );
+        let there = Counter::under(&selection.there(0));
+        selection.transfer(patient(10)).expect("the copy succeeds");
+        assert_eq!(failing.left(), 0);
+        there.counts().get(Op::Stat)
+    };
+
+    assert_eq!(looks("again_there", 2), looks("at_once_there", 0));
+}
+
+/// An error that does not pass is not waited for: the folder fails at once,
+/// as it did, and the folders beside it are copied.
+#[test]
+fn a_listing_that_fails_for_good_fails_its_folder_at_once() {
+    let selection = one_folder_of("for_good", 3);
+    let folder = second_folder(&selection);
+    let failing =
+        scan_seams::listing_breaks(Side::Source, &folder, 0, 5, ErrorKind::PermissionDenied);
+
+    let result = selection.transfer(patient(10));
+
+    assert_eq!(failing.left(), 4, "one try");
+    let said = said(&selection, &result);
+    assert!(
+        said.contains(r#""error":"Read directory [ROOT/src/f00/s01]: permission denied""#),
+        "{said}"
+    );
+    assert!(files_of(&selection.there(0).join("s00")).contains_key("a.bin"));
+    assert!(files_of(&selection.there(0).join("s02")).contains_key("a.bin"));
+}
+
+/// A listing that still fails when its tries are used up fails its folder,
+/// and the error says how often it was tried.
+#[test]
+fn a_listing_that_outlasts_its_tries_fails_its_folder() {
+    let selection = one_folder_of("outlasts", 3);
+    let folder = second_folder(&selection);
+    let failing = scan_seams::listing_breaks(Side::Source, &folder, 0, 100, ErrorKind::TimedOut);
+
+    let result = selection.transfer(patient(3));
+
+    assert_eq!(failing.left(), 97, "three tries");
+    let said = said(&selection, &result);
+    assert!(said.contains("after 3 attempts"), "{said}");
+    assert!(files_of(&selection.there(0).join("s02")).contains_key("a.bin"));
+}
+
+/// Cancel ends the wait before the next try.
+#[test]
+fn cancel_ends_the_wait_for_another_try_at_a_listing() {
+    let selection = one_folder_of("cancelled", 3);
+    let folder = second_folder(&selection);
+    let _failing = scan_seams::listing_breaks(Side::Source, &folder, 0, 100, ErrorKind::TimedOut);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let slow = Policy {
+        retry_sleep_ms: 60_000,
+        ..Policy::default()
+    };
+
+    let started = Instant::now();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(150));
+            cancel.store(true, Ordering::SeqCst);
+        });
+        selection.transfer_telling(slow, cancel.clone(), &|_| {})
+    });
+
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the wait was not ended"
+    );
+    let error = result.expect_err("a cancelled pass");
+    assert_eq!(error.outcome.status, "cancelled");
 }

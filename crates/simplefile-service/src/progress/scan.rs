@@ -5,8 +5,13 @@
 //! of the destination. The number of permits of a side can be changed while
 //! the pass runs, which is how the automatic modes tune it.
 
+use super::resources::RateLimit;
+use crate::transfer_reliability::{Failure, FailureKind, Retry};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use sumafile_transfer::task::Task;
 
 /// The two ends of a transfer.
 // Until the tuner reads the sides, only the tests name them.
@@ -15,6 +20,106 @@ use std::time::{Duration, Instant};
 pub(crate) enum Side {
     Source,
     Destination,
+}
+
+/// One side of a pass's scan: how many folders are read there at once, and
+/// what the tuner reads of it.
+pub(crate) struct SideScan {
+    pub(crate) permits: Permits,
+    /// Entries listed so far.
+    pub(crate) entries: AtomicU64,
+    /// Listings tried again so far because the transport failed.
+    pub(crate) retries: AtomicU64,
+}
+
+impl SideScan {
+    fn new(limit: usize) -> Self {
+        Self {
+            permits: Permits::new(limit),
+            entries: AtomicU64::new(0),
+            retries: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Both sides of a pass's scan.
+pub(crate) struct Sides {
+    pub(crate) source: SideScan,
+    pub(crate) destination: SideScan,
+}
+
+impl Sides {
+    /// With the folders read at once at the source and at the destination.
+    pub(crate) fn new((source, destination): (usize, usize)) -> Self {
+        Self {
+            source: SideScan::new(source),
+            destination: SideScan::new(destination),
+        }
+    }
+}
+
+/// Tries a listing again as a file's read is tried again: the same errors,
+/// the same number of tries, the same waits.
+pub(crate) struct Again<'a> {
+    retry: Retry,
+    side: &'a SideScan,
+    task: &'a Task,
+    cancel: &'a AtomicBool,
+    limiter: &'a RateLimit,
+}
+
+impl<'a> Again<'a> {
+    /// `tries` is the number of tries and the first wait, as the policy
+    /// has them for a file.
+    pub(crate) fn new(
+        tries: (u32, Duration),
+        side: &'a SideScan,
+        task: &'a Task,
+        cancel: &'a AtomicBool,
+        limiter: &'a RateLimit,
+    ) -> Self {
+        Self {
+            retry: Retry::with_limits(tries.0, tries.1),
+            side,
+            task,
+            cancel,
+            limiter,
+        }
+    }
+
+    /// Waits before the next try at a listing that failed with `error`, or
+    /// returns the failure that ends the tries: an error that does not
+    /// pass, one that has outlasted its tries, a drive that is gone, or a
+    /// cancel. `source` and `destination` are the folder's two ends. While
+    /// it waits the row says so, as it does for a file.
+    pub(crate) fn wait(
+        &mut self,
+        error: Failure,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<(), Failure> {
+        if error.kind.is_retryable() {
+            // Another try would fail the same way on a drive that left, and
+            // on another drive put in its place it would read the wrong one.
+            match super::drives::look(self.task, source, destination) {
+                super::drives::Drives::Here => {}
+                super::drives::Drives::Lost(_) => return Err(error),
+                super::drives::Drives::Another(root) => {
+                    return Err(Failure::another_drive(&root));
+                }
+            }
+        }
+        let reason = error.to_string();
+        // A folder held open elsewhere says nothing about the transport;
+        // only transient I/O is told to the tuner.
+        let transport = error.kind == FailureKind::Retryable;
+        let delay = self.retry.failed_with(error)?;
+        if transport {
+            self.side.retries.fetch_add(1, Ordering::Relaxed);
+        }
+        self.limiter.retrying(delay, &reason);
+        crate::transfer_reliability::wait(delay, self.cancel).map_err(|_| Failure::cancelled())
+    }
 }
 
 /// How long a taker waits before it asks again whether the pass has ended.

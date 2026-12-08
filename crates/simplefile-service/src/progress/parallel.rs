@@ -10,9 +10,9 @@ use super::adaptive::Session;
 use super::execute::{copy_file_with_progress_versioned, copy_symlink_with_progress, FileOutcome};
 use super::reporting::{CopyContext, ProgressContext, RetryCounts};
 use super::resources::Permit;
-use super::scan::Permits;
 #[cfg(test)]
 use super::scan::Side;
+use super::scan::{Again, Sides};
 use super::tuning::{CheckMode, OrderBy};
 use crate::transfer_reliability::{Failure, FailureKind};
 use crate::transfer_staging::{SourceVersion, TreeCopyManifest};
@@ -88,15 +88,19 @@ fn listed(file_type: fs::FileType, metadata: &fs::Metadata) -> Listed {
 
 /// The entries of a destination folder that was there before the pass, from
 /// one listing of it. `None` when it cannot be listed: its files are then
-/// asked about one by one, as they always were.
-fn destination_table(folder: &Path) -> Option<Table> {
+/// asked about one by one, as they always were. A listing that fails for a
+/// moment is tried again first; `source` is the folder's other end.
+fn destination_table(folder: &Path, source: &Path, again: &mut Again<'_>) -> Option<Table> {
     #[cfg(test)]
     if scan_seams::is(scan_seams::Seam::ListingFails, folder) {
         return None;
     }
-    sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, folder);
     let list = || -> std::io::Result<Table> {
         let mut table = Table::new();
+        #[cfg(test)]
+        if let Some(error) = scan_seams::breaks(Side::Destination, folder, 0) {
+            return Err(error);
+        }
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             table.insert(
@@ -106,17 +110,21 @@ fn destination_table(folder: &Path) -> Option<Table> {
         }
         Ok(table)
     };
-    let listing = list();
-    #[cfg(test)]
-    scan_seams::listed(folder);
-    match listing {
-        Ok(table) => Some(table),
-        Err(error) => {
+    loop {
+        sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, folder);
+        let listing = list();
+        #[cfg(test)]
+        scan_seams::listed(folder);
+        let error = match listing {
+            Ok(table) => return Some(table),
+            Err(error) => Failure::io("Read directory", folder, error),
+        };
+        if let Err(failure) = again.wait(error, source, folder) {
             log::warn!(
-                "Could not list {} to compare it; its files are asked about one by one: {error}",
+                "Could not list {} to compare it; its files are asked about one by one: {failure}",
                 folder.display()
             );
-            None
+            return None;
         }
     }
 }
@@ -220,6 +228,82 @@ pub(crate) mod scan_seams {
         for hook in hooks {
             hook();
         }
+    }
+
+    /// A listing that fails.
+    struct Break {
+        side: Side,
+        folder: PathBuf,
+        /// When this many of its entries have been read.
+        after: usize,
+        /// This many times more.
+        times: u32,
+        kind: std::io::ErrorKind,
+    }
+
+    static BREAKS: Mutex<Vec<Break>> = Mutex::new(Vec::new());
+
+    /// Takes its failures away again when dropped.
+    pub(crate) struct Breaks(Side, PathBuf);
+
+    impl Drop for Breaks {
+        fn drop(&mut self) {
+            BREAKS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retain(|set| !(set.side == self.0 && set.folder == self.1));
+        }
+    }
+
+    impl Breaks {
+        /// How many of the failures have not happened.
+        pub(crate) fn left(&self) -> u32 {
+            BREAKS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .find(|set| set.side == self.0 && set.folder == self.1)
+                .map_or(0, |set| set.times)
+        }
+    }
+
+    /// The next `times` listings of `folder` at `side` fail with `kind`,
+    /// each when `after` of its entries have been read: 0 is a listing that
+    /// cannot be begun.
+    pub(crate) fn listing_breaks(
+        side: Side,
+        folder: &Path,
+        after: usize,
+        times: u32,
+        kind: std::io::ErrorKind,
+    ) -> Breaks {
+        BREAKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(Break {
+                side,
+                folder: folder.to_path_buf(),
+                after,
+                times,
+                kind,
+            });
+        Breaks(side, folder.to_path_buf())
+    }
+
+    /// The failure of the listing of `folder` at `side` that has read `read`
+    /// entries, when one is due.
+    pub(crate) fn breaks(side: Side, folder: &Path, read: usize) -> Option<std::io::Error> {
+        BREAKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter_mut()
+            .find(|set| {
+                set.side == side && set.folder == folder && set.after == read && set.times > 0
+            })
+            .map(|set| {
+                set.times -= 1;
+                std::io::Error::from(set.kind)
+            })
     }
 
     /// Takes its switch away again when dropped.
@@ -723,8 +807,10 @@ pub(crate) fn copy_selection(
     // thread reads one folder at one side at a time, so there are as many
     // threads as both sides may read together.
     let (source_limit, destination_limit) = ctx.policy.scan_limits();
-    let at_source = Permits::new(source_limit);
-    let at_destination = Permits::new(destination_limit);
+    let sides = Sides::new((source_limit, destination_limit));
+    // A listing that fails for a moment is tried again as a file's read is.
+    let tries = (ctx.policy.low_level_retry_limit(), ctx.policy.retry_sleep());
+    let limiter = session.limiter.clone();
     let checker_count = (source_limit + destination_limit).clamp(1, SCANNERS_AT_MOST);
     let channel_cap = ctx.policy.backlog_limit().clamp(64, 8192);
 
@@ -774,7 +860,7 @@ pub(crate) fn copy_selection(
 
     let merged_roots = &merged_roots;
     let root_errors = &root_errors;
-    let (at_source, at_destination) = (&at_source, &at_destination);
+    let (sides, limiter) = (&sides, &*limiter);
     // A receipt for each selected folder; only one that is merged into
     // gets entries, and only its receipt is handed on.
     let mut changes: Vec<_> = roots
@@ -838,7 +924,7 @@ pub(crate) fn copy_selection(
                     // One visit of the destination: the folder is made
                     // ready, and listed when it was there before the pass.
                     let (created_here, there, comparing) = {
-                        let Some(_visit) = at_destination.take(&ended) else {
+                        let Some(_visit) = sides.destination.permits.take(&ended) else {
                             return stopped();
                         };
                         #[cfg(test)]
@@ -886,7 +972,16 @@ pub(crate) fn copy_selection(
                         #[cfg(not(test))]
                         let comparing = true;
                         let there = if comparing && !created {
-                            destination_table(&dst_dir)
+                            let mut again =
+                                Again::new(tries, &sides.destination, shared, cancel, limiter);
+                            let table = destination_table(&dst_dir, &src_dir, &mut again);
+                            if let Some(table) = &table {
+                                sides
+                                    .destination
+                                    .entries
+                                    .fetch_add(table.len() as u64, Ordering::Relaxed);
+                            }
+                            table
                         } else {
                             None
                         };
@@ -895,7 +990,7 @@ pub(crate) fn copy_selection(
 
                     // The source's turn: the folder is listed, and its
                     // entries are handed on as they come.
-                    let Some(_listing) = at_source.take(&ended) else {
+                    let Some(_listing) = sides.source.permits.take(&ended) else {
                         return stopped();
                     };
                     #[cfg(test)]
@@ -915,110 +1010,168 @@ pub(crate) fn copy_selection(
                     }
                     let merged = merged_roots[root_index].load(Ordering::Acquire);
 
-                    sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, &src_dir);
-                    let entries = fs::read_dir(&src_dir)
-                        .map_err(|e| Failure::io("Read directory", &src_dir, e))?;
-
-                    for entry_res in entries {
-                        if march_stop.load(Ordering::Acquire) {
-                            return Ok(());
-                        }
-                        shared.wait_while_paused_until(&ended);
-                        if march_stop.load(Ordering::Acquire) {
-                            return Ok(());
-                        }
-                        if cancel.load(Ordering::Relaxed) {
-                            return Err(Failure::cancelled());
-                        }
-                        let entry =
-                            entry_res.map_err(|e| Failure::io("Read directory", &src_dir, e))?;
-                        let child_src = entry.path();
-                        if !root.left_to_items.is_empty()
-                            && root.left_to_items.contains(
-                                &simplefile_core::path_conflict::path_collision_key(&child_src),
-                            )
-                        {
-                            continue;
-                        }
-                        let child_dst = dst_dir.join(entry.file_name());
-                        let file_type = match entry.file_type() {
-                            Ok(ft) => ft,
-                            Err(_) => fs::symlink_metadata(&child_src)
-                                .map_err(|e| Failure::io("Inspect source", &child_src, e))?
-                                .file_type(),
-                        };
-                        if file_type.is_dir() {
-                            let mut q = dir_queue.0.lock().expect("dir queue lock poisoned");
-                            q.dirs.push_back((
-                                depth + 1,
-                                root_index,
-                                child_src,
-                                child_dst,
-                                conflict,
-                            ));
-                            dir_queue.1.notify_one();
-                        } else {
-                            let symlink = file_type.is_symlink();
-                            let facts = if symlink {
-                                None
-                            } else {
-                                Some(match entry.metadata() {
-                                    Ok(m) => m,
-                                    Err(_) => fs::symlink_metadata(&child_src).map_err(|e| {
-                                        Failure::io("Inspect source", &child_src, e)
-                                    })?,
-                                })
-                            };
-                            let size = facts.as_ref().map_or(0, fs::Metadata::len);
-                            total_bytes.fetch_add(size, Ordering::Relaxed);
-                            total_files.fetch_add(1, Ordering::Relaxed);
-                            let decision = match (&there, &facts) {
-                                (Some(table), Some(facts)) => compare::decide(
-                                    &listed(file_type, facts),
-                                    table.find(&entry.file_name()),
-                                    conflict.answer(),
-                                    check,
-                                    delete_source,
-                                ),
-                                // Nothing can have a name in a folder the
-                                // pass has just created.
-                                (None, Some(_)) if comparing && created_here => Decision::Absent,
-                                _ => Decision::Worker,
-                            };
-                            if decision == Decision::Settled {
-                                // It is there already: done, as the worker
-                                // reports a file it skips, and no worker
-                                // sees it.
-                                settled.fetch_add(size, Ordering::Relaxed);
-                                completed_files.fetch_add(1, Ordering::Relaxed);
-                                continue;
+                    let mut again = Again::new(tries, &sides.source, shared, cancel, limiter);
+                    // The entries this listing has handed on, by name. A
+                    // listing that breaks off is tried again from its start,
+                    // and leaves out what its earlier tries handed on.
+                    let mut handed: Vec<std::ffi::OsString> = Vec::new();
+                    let mut earlier: HashSet<std::ffi::OsString> = HashSet::new();
+                    loop {
+                        let listing = (|| -> Result<(), Failure> {
+                            sumafile_transfer::ops::record(
+                                sumafile_transfer::ops::Op::List,
+                                &src_dir,
+                            );
+                            #[cfg(test)]
+                            if let Some(error) = scan_seams::breaks(Side::Source, &src_dir, 0) {
+                                return Err(Failure::io("Read directory", &src_dir, error));
                             }
-                            let task = FileTask {
-                                source: child_src,
-                                destination: child_dst,
-                                size,
-                                network,
-                                conflict,
-                                symlink,
-                                top_level: false,
-                                merge_root: merged.then_some(root_index),
-                                delete_source,
-                                // Only an item is this task's own earlier
-                                // copy when the destination holds the same
-                                // bytes. A file in a folder the walk meets
-                                // again was not reached, or it would have been
-                                // reported and come back as an item: what the
-                                // destination holds was there before.
-                                retry: false,
-                                in_new_folder: created_here,
-                                absent: decision == Decision::Absent,
-                            };
-                            if task_tx.send(Ok(task)).is_err() {
-                                return Ok(());
+                            let entries = fs::read_dir(&src_dir)
+                                .map_err(|e| Failure::io("Read directory", &src_dir, e))?;
+                            #[cfg(test)]
+                            let mut read = 0usize;
+
+                            for entry_res in entries {
+                                #[cfg(test)]
+                                {
+                                    read += 1;
+                                    if let Some(error) =
+                                        scan_seams::breaks(Side::Source, &src_dir, read)
+                                    {
+                                        return Err(Failure::io("Read directory", &src_dir, error));
+                                    }
+                                }
+                                if march_stop.load(Ordering::Acquire) {
+                                    return Ok(());
+                                }
+                                shared.wait_while_paused_until(&ended);
+                                if march_stop.load(Ordering::Acquire) {
+                                    return Ok(());
+                                }
+                                if cancel.load(Ordering::Relaxed) {
+                                    return Err(Failure::cancelled());
+                                }
+                                let entry = entry_res
+                                    .map_err(|e| Failure::io("Read directory", &src_dir, e))?;
+                                let name = entry.file_name();
+                                if earlier.contains(&name) {
+                                    continue;
+                                }
+                                // An entry is noted once it is handed on, counted
+                                // or left out: an error before that leaves it to
+                                // the next try at this listing.
+                                let goes_on = 'entry: {
+                                    let child_src = entry.path();
+                                    if !root.left_to_items.is_empty()
+                                        && root.left_to_items.contains(
+                                            &simplefile_core::path_conflict::path_collision_key(
+                                                &child_src,
+                                            ),
+                                        )
+                                    {
+                                        break 'entry true;
+                                    }
+                                    let child_dst = dst_dir.join(entry.file_name());
+                                    let file_type = match entry.file_type() {
+                                        Ok(ft) => ft,
+                                        Err(_) => fs::symlink_metadata(&child_src)
+                                            .map_err(|e| {
+                                                Failure::io("Inspect source", &child_src, e)
+                                            })?
+                                            .file_type(),
+                                    };
+                                    if file_type.is_dir() {
+                                        let mut q =
+                                            dir_queue.0.lock().expect("dir queue lock poisoned");
+                                        q.dirs.push_back((
+                                            depth + 1,
+                                            root_index,
+                                            child_src,
+                                            child_dst,
+                                            conflict,
+                                        ));
+                                        dir_queue.1.notify_one();
+                                    } else {
+                                        let symlink = file_type.is_symlink();
+                                        let facts = if symlink {
+                                            None
+                                        } else {
+                                            Some(match entry.metadata() {
+                                                Ok(m) => m,
+                                                Err(_) => fs::symlink_metadata(&child_src)
+                                                    .map_err(|e| {
+                                                        Failure::io("Inspect source", &child_src, e)
+                                                    })?,
+                                            })
+                                        };
+                                        let size = facts.as_ref().map_or(0, fs::Metadata::len);
+                                        total_bytes.fetch_add(size, Ordering::Relaxed);
+                                        total_files.fetch_add(1, Ordering::Relaxed);
+                                        let decision = match (&there, &facts) {
+                                            (Some(table), Some(facts)) => compare::decide(
+                                                &listed(file_type, facts),
+                                                table.find(&entry.file_name()),
+                                                conflict.answer(),
+                                                check,
+                                                delete_source,
+                                            ),
+                                            // Nothing can have a name in a folder the
+                                            // pass has just created.
+                                            (None, Some(_)) if comparing && created_here => {
+                                                Decision::Absent
+                                            }
+                                            _ => Decision::Worker,
+                                        };
+                                        if decision == Decision::Settled {
+                                            // It is there already: done, as the worker
+                                            // reports a file it skips, and no worker
+                                            // sees it.
+                                            settled.fetch_add(size, Ordering::Relaxed);
+                                            completed_files.fetch_add(1, Ordering::Relaxed);
+                                            break 'entry true;
+                                        }
+                                        let task = FileTask {
+                                            source: child_src,
+                                            destination: child_dst,
+                                            size,
+                                            network,
+                                            conflict,
+                                            symlink,
+                                            top_level: false,
+                                            merge_root: merged.then_some(root_index),
+                                            delete_source,
+                                            // Only an item is this task's own earlier
+                                            // copy when the destination holds the same
+                                            // bytes. A file in a folder the walk meets
+                                            // again was not reached, or it would have been
+                                            // reported and come back as an item: what the
+                                            // destination holds was there before.
+                                            retry: false,
+                                            in_new_folder: created_here,
+                                            absent: decision == Decision::Absent,
+                                        };
+                                        if task_tx.send(Ok(task)).is_err() {
+                                            break 'entry false;
+                                        }
+                                    }
+                                    true
+                                };
+                                sides.source.entries.fetch_add(1, Ordering::Relaxed);
+                                handed.push(name);
+                                if !goes_on {
+                                    return Ok(());
+                                }
+                            }
+                            Ok(())
+                        })();
+                        match listing {
+                            Ok(()) => return Ok(()),
+                            Err(error) => {
+                                again.wait(error, &src_dir, &dst_dir)?;
+                                earlier.extend(handed.drain(..));
                             }
                         }
                     }
-                    Ok(())
                 })();
 
                 if let Err(err) = step_res {
