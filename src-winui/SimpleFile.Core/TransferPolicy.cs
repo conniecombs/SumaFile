@@ -13,6 +13,16 @@ public sealed record TransferPolicy
     public int ManualConcurrency { get; init; } = 4;
     [JsonPropertyName("checkers")]
     public int Checkers { get; init; } = 8;
+    /// <summary>
+    /// In Custom, the folders read at once at the source when not 0; 0 is "as Folder scanners".
+    /// </summary>
+    [JsonPropertyName("checkersSource")]
+    public int CheckersSource { get; init; }
+    /// <summary>
+    /// In Custom, the folders read at once at the destination when not 0; 0 is "as Folder scanners".
+    /// </summary>
+    [JsonPropertyName("checkersDestination")]
+    public int CheckersDestination { get; init; }
     [JsonPropertyName("maxBacklog")]
     public int MaxBacklog { get; init; } = 10_000;
     [JsonPropertyName("orderBy")]
@@ -68,6 +78,8 @@ public sealed record TransferPolicy
         MaxConcurrency = Math.Clamp(MaxConcurrency, 1, 32),
         ManualConcurrency = Math.Clamp(ManualConcurrency, 1, 32),
         Checkers = Math.Clamp(Checkers, 1, 64),
+        CheckersSource = Math.Clamp(CheckersSource, 0, 64),
+        CheckersDestination = Math.Clamp(CheckersDestination, 0, 64),
         MaxBacklog = Math.Clamp(MaxBacklog, 128, 100_000),
         OrderBy = OrderBy is "default" or "size_asc" or "size_desc" or "name" ? OrderBy : "default",
         BufferSizeKib = Math.Clamp(BufferSizeKib, 64, 65_536),

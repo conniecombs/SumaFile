@@ -44,6 +44,10 @@ pub struct Policy {
     pub max_concurrency: usize,
     pub manual_concurrency: usize,
     pub checkers: usize,
+    /// In Custom, the folders read at once at the source and at the
+    /// destination when not 0; 0 is "as `checkers`".
+    pub checkers_source: usize,
+    pub checkers_destination: usize,
     pub max_backlog: usize,
     pub order_by: OrderBy,
     pub buffer_size_kib: usize,
@@ -71,6 +75,9 @@ pub struct Policy {
     pub retry_sleep_ms: u64,
 }
 
+/// The most folders read at once at one side of a transfer.
+pub const SCANNERS_AT_MOST: usize = 32;
+
 impl Default for Policy {
     fn default() -> Self {
         Self {
@@ -78,6 +85,8 @@ impl Default for Policy {
             max_concurrency: 16,
             manual_concurrency: 4,
             checkers: 8,
+            checkers_source: 0,
+            checkers_destination: 0,
             max_backlog: 10_000,
             order_by: OrderBy::Default,
             buffer_size_kib: 4096,
@@ -107,6 +116,8 @@ impl Policy {
         self.max_concurrency = self.max_concurrency.clamp(1, 32);
         self.manual_concurrency = self.manual_concurrency.clamp(1, 32);
         self.checkers = self.checkers.clamp(1, 64);
+        self.checkers_source = self.checkers_source.clamp(0, 64);
+        self.checkers_destination = self.checkers_destination.clamp(0, 64);
         self.max_backlog = self.max_backlog.clamp(128, 100_000);
         self.buffer_size_kib = self.buffer_size_kib.clamp(64, 65_536);
         self.memory_budget_mb = self.memory_budget_mb.clamp(16, 512);
@@ -195,6 +206,21 @@ impl Policy {
         self.checkers.clamp(1, 64)
     }
 
+    /// The folders read at once at the source and at the destination when
+    /// nothing tunes them: "Folder scanners" for both, and in Custom a
+    /// side's own number where one is set. No side reads more than 32.
+    pub fn scan_limits(&self) -> (usize, usize) {
+        let both = self.checkers_limit().min(SCANNERS_AT_MOST);
+        if self.mode != Mode::Manual {
+            return (both, both);
+        }
+        let side = |own: usize| match own {
+            0 => both,
+            own => own.min(SCANNERS_AT_MOST),
+        };
+        (side(self.checkers_source), side(self.checkers_destination))
+    }
+
     pub fn backlog_limit(&self) -> usize {
         self.max_backlog.clamp(128, 100_000)
     }
@@ -236,11 +262,70 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
-    use super::Policy;
+    use super::{Mode, Policy};
 
     #[test]
     fn default_policy_is_normalized() {
         assert_eq!(Policy::default().normalized(), Policy::default());
+    }
+
+    /// "Folder scanners" is the number for both sides. In Custom a side may
+    /// have a number of its own; 0, the default, means "as Folder scanners".
+    #[test]
+    fn a_side_has_a_number_of_scanners_of_its_own_only_in_custom() {
+        assert_eq!(Policy::default().scan_limits(), (8, 8));
+        let both = Policy {
+            checkers: 4,
+            ..Policy::default()
+        };
+        assert_eq!(both.scan_limits(), (4, 4));
+        let custom = Policy {
+            mode: Mode::Manual,
+            checkers: 4,
+            checkers_source: 2,
+            checkers_destination: 12,
+            ..Policy::default()
+        };
+        assert_eq!(custom.scan_limits(), (2, 12));
+        let one_side = Policy {
+            checkers_source: 0,
+            ..custom.clone()
+        };
+        assert_eq!(one_side.scan_limits(), (4, 12));
+        // Outside Custom the two fields are not shown, and not used.
+        for mode in [Mode::Automatic, Mode::Conservative, Mode::Maximum] {
+            let tuned = Policy {
+                mode,
+                ..custom.clone()
+            };
+            assert_eq!(tuned.scan_limits(), (4, 4), "{mode:?}");
+        }
+        // No more than 32 scanners at a side, whatever is stored.
+        let many = Policy {
+            mode: Mode::Manual,
+            checkers: 64,
+            checkers_destination: 64,
+            ..Policy::default()
+        };
+        assert_eq!(many.scan_limits(), (32, 32));
+    }
+
+    /// A policy stored before the two fields existed has neither, and both
+    /// sides then go by "Folder scanners".
+    #[test]
+    fn the_scanners_of_a_side_are_stored_by_name_and_bounded() {
+        let stored: Policy = serde_json::from_str(r#"{"checkers":4}"#).unwrap();
+        assert_eq!(
+            (stored.checkers_source, stored.checkers_destination),
+            (0, 0)
+        );
+        let asked: Policy =
+            serde_json::from_str(r#"{"checkersSource":3,"checkersDestination":999}"#).unwrap();
+        let asked = asked.normalized();
+        assert_eq!((asked.checkers_source, asked.checkers_destination), (3, 64));
+        let text = serde_json::to_string(&asked).unwrap();
+        assert!(text.contains(r#""checkersSource":3"#), "{text}");
+        assert!(text.contains(r#""checkersDestination":64"#), "{text}");
     }
 
     /// Large files go past the Windows cache only when the stored policy

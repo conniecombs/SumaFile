@@ -26,6 +26,8 @@ public sealed class TransferPolicyTests
             ("maxconcurrency", policy.MaxConcurrency),
             ("manualconcurrency", policy.ManualConcurrency),
             ("checkers", policy.Checkers),
+            ("checkerssource", policy.CheckersSource),
+            ("checkersdestination", policy.CheckersDestination),
             ("maxbacklog", policy.MaxBacklog),
             ("buffersizekib", policy.BufferSizeKib),
             ("memorybudgetmb", policy.MemoryBudgetMb),
@@ -73,6 +75,8 @@ public sealed class TransferPolicyTests
             "maxConcurrency":100,
             "manualConcurrency":0,
             "checkers":999,
+            "checkersSource":999,
+            "checkersDestination":-1,
             "maxBacklog":10,
             "orderBy":"invalid_order",
             "bufferSizeKib":8,
@@ -96,6 +100,8 @@ public sealed class TransferPolicyTests
         Assert.Equal(32, policy.MaxConcurrency);
         Assert.Equal(1, policy.ManualConcurrency);
         Assert.Equal(64, policy.Checkers);
+        Assert.Equal(64, policy.CheckersSource);
+        Assert.Equal(0, policy.CheckersDestination);
         Assert.Equal(128, policy.MaxBacklog);
         Assert.Equal("default", policy.OrderBy);
         Assert.Equal(64, policy.BufferSizeKib);
@@ -125,6 +131,8 @@ public sealed class TransferPolicyTests
             Mode = "manual",
             ManualConcurrency = 7,
             Checkers = 16,
+            CheckersSource = 2,
+            CheckersDestination = 12,
             MaxBacklog = 4096,
             OrderBy = "size_asc",
             BufferSizeKib = 8192,
@@ -145,6 +153,9 @@ public sealed class TransferPolicyTests
         await TransferPolicyStore.SetOverrideAsync(backend, "job-a", policy with { ManualConcurrency = 2 });
         await TransferPolicyStore.SetOverrideAsync(backend, "job-b", policy with { ManualConcurrency = 3 });
         Assert.Equal(policy, await TransferPolicyStore.LoadAsync(backend));
+        // Under the names the file service reads them by.
+        Assert.Contains("\"checkersSource\":2", ipc.Settings[TransferPolicyStore.DefaultKey]);
+        Assert.Contains("\"checkersDestination\":12", ipc.Settings[TransferPolicyStore.DefaultKey]);
         Assert.Contains("job-a", ipc.Settings["transfer.overrides.v1"]);
         Assert.Contains("job-b", ipc.Settings["transfer.overrides.v1"]);
         await TransferPolicyStore.SetOverrideAsync(backend, "job-a", null);
