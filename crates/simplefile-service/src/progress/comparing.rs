@@ -651,8 +651,11 @@ mod tests {
             fs::create_dir_all(self.root.join(relative)).unwrap();
         }
 
+        /// A path below the root as the comparison names it: with the
+        /// platform's separator throughout, whatever `relative` is written
+        /// with.
         fn path(&self, relative: &str) -> String {
-            self.root.join(relative).to_string_lossy().into_owned()
+            collapse_separators(&self.root.join(relative).to_string_lossy())
         }
 
         fn compare(&self, selected: &[&str]) -> Result<TransferComparison, String> {
