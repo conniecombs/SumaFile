@@ -32,6 +32,9 @@ mod reporting;
 mod rules;
 #[cfg(test)]
 mod safety;
+mod scan;
+#[cfg(test)]
+mod sides;
 mod tuning;
 
 // Moved to the leaf crate `sumafile-transfer`; re-exported under the old names.

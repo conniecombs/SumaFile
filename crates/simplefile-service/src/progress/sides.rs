@@ -1,0 +1,222 @@
+//! The folders a pass reads at once at each side, and the selected folders,
+//! which the scanners make ready as they make ready every other folder.
+
+use super::listed::{at, files_of, told, write};
+use super::parallel::scan_seams;
+use super::scan::Side;
+use super::tuning::{Mode, Policy};
+use super::{transfer_with_policy_blocking, Request, TransferBatchError, TransferResult};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Folders `src/f00`, `src/f01`, … with one file each, selected together and
+/// copied into `out`.
+struct Selection {
+    root: PathBuf,
+    folders: usize,
+}
+
+impl Selection {
+    fn new(name: &str, folders: usize) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile_sides_{name}_{}",
+            super::generate_transfer_operation_id()
+        ));
+        fs::create_dir_all(root.join("out")).unwrap();
+        for index in 0..folders {
+            let folder = root.join("src").join(format!("f{index:02}"));
+            fs::create_dir_all(&folder).unwrap();
+            write(&folder.join("a.bin"), index as u8, at(0));
+        }
+        Self { root, folders }
+    }
+
+    fn there(&self, index: usize) -> PathBuf {
+        self.root.join("out").join(format!("f{index:02}"))
+    }
+
+    fn transfer(&self, policy: Policy) -> Result<Vec<TransferResult>, TransferBatchError> {
+        transfer_with_policy_blocking(
+            "copy",
+            Request::Selection {
+                sources: (0..self.folders)
+                    .map(|index| {
+                        self.root
+                            .join("src")
+                            .join(format!("f{index:02}"))
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect(),
+                conflict_action: "error".into(),
+            },
+            self.root.join("out").to_string_lossy().into_owned(),
+            super::generate_transfer_operation_id(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+            &|_| {},
+            &move || policy.clone(),
+        )
+    }
+}
+
+impl Drop for Selection {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A pass's answer with `/` between the parts of a path, whatever the
+/// system writes there.
+fn said(selection: &Selection, result: &Result<Vec<TransferResult>, TransferBatchError>) -> String {
+    told(&selection.root, result)
+        .replace("\\\\", "/")
+        .replace('\\', "/")
+}
+
+/// A selected folder that cannot be made ready is reported by itself, and
+/// the folders selected with it are copied: one whose name a file has at the
+/// destination, one that cannot be created, one that is new and one that is
+/// there.
+#[test]
+fn a_selected_folder_that_cannot_be_made_ready_is_reported_and_the_others_are_copied() {
+    let selection = Selection::new("not_ready", 4);
+    fs::write(selection.there(1), b"a file").unwrap();
+    let _refused = scan_seams::creating_fails(&selection.there(2));
+    fs::create_dir(selection.there(3)).unwrap();
+
+    let result = selection.transfer(Policy::default());
+
+    assert_eq!(
+        said(&selection, &result),
+        concat!(
+            "err CONFLICT: destination exists with a different type: ROOT/out/f01 ",
+            r#"{"operation_id":"","status":"failed","committed":["#,
+            r#"{"source":"ROOT/src/f00","destination":"ROOT/out/f00"},"#,
+            r#"{"source":"ROOT/src/f03","destination":"ROOT/out/f03","#,
+            r#""changes":{"files":["a.bin"],"created_dirs":[],"removed_source_dirs":[]}}],"#,
+            r#""skipped":[],"failed":["#,
+            r#"{"source":"ROOT/src/f01","destination":"ROOT/out/f01","kind":"conflict","#,
+            r#""error":"CONFLICT: destination exists with a different type: ROOT/out/f01"},"#,
+            r#"{"source":"ROOT/src/f02","destination":"ROOT/out/f02","kind":"error","#,
+            r#""error":"Create destination directory [ROOT/out/f02]: permission denied"}],"#,
+            r#""pending":[]}"#
+        )
+    );
+    assert!(files_of(&selection.there(0)).contains_key("a.bin"));
+    assert!(files_of(&selection.there(3)).contains_key("a.bin"));
+    assert!(selection.there(1).is_file());
+    assert!(!selection.there(2).exists());
+}
+
+/// How many folders were being read at once, at each side and in all.
+#[derive(Default)]
+struct AtOnce {
+    now: [AtomicUsize; 2],
+    most: [AtomicUsize; 2],
+    most_together: AtomicUsize,
+}
+
+impl AtOnce {
+    /// Counts the folders below `root` as they are read, and holds each for
+    /// a moment so that those read at the same time are seen together.
+    fn watching(root: &Path) -> (Arc<Self>, scan_seams::Visits) {
+        let seen = Arc::new(Self::default());
+        let counting = seen.clone();
+        let hook = scan_seams::on_visit(root, move |side, _| {
+            let side = usize::from(side == Side::Destination);
+            let here = counting.now[side].fetch_add(1, Ordering::SeqCst) + 1;
+            counting.most[side].fetch_max(here, Ordering::SeqCst);
+            let together = here + counting.now[1 - side].load(Ordering::SeqCst);
+            counting.most_together.fetch_max(together, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(15));
+            counting.now[side].fetch_sub(1, Ordering::SeqCst);
+        });
+        (seen, hook)
+    }
+
+    fn most(&self, side: Side) -> usize {
+        self.most[usize::from(side == Side::Destination)].load(Ordering::SeqCst)
+    }
+}
+
+/// One selected folder `src/f00` with `folders` folders in it, each with one
+/// file, and all of them at the destination already.
+fn one_folder_of(name: &str, folders: usize) -> Selection {
+    let selection = Selection::new(name, 1);
+    for index in 0..folders {
+        let folder = format!("s{index:02}");
+        let source = selection.root.join("src").join("f00").join(&folder);
+        fs::create_dir_all(&source).unwrap();
+        write(&source.join("a.bin"), index as u8, at(0));
+        fs::create_dir_all(selection.there(0).join(&folder)).unwrap();
+    }
+    selection
+}
+
+fn custom(checkers: usize, source: usize, destination: usize) -> Policy {
+    Policy {
+        mode: Mode::Manual,
+        checkers,
+        checkers_source: source,
+        checkers_destination: destination,
+        ..Policy::default()
+    }
+}
+
+/// In Custom each side has its number: no more folders are listed at the
+/// source at once, and no more are made ready and listed at the destination.
+#[test]
+fn each_side_reads_no_more_folders_at_once_than_its_number() {
+    let selection = one_folder_of("numbers", 24);
+    let (seen, _hook) = AtOnce::watching(&selection.root);
+
+    selection
+        .transfer(custom(8, 2, 3))
+        .expect("the copy succeeds");
+
+    assert_eq!(seen.most(Side::Source), 2, "at the source");
+    assert_eq!(seen.most(Side::Destination), 3, "at the destination");
+}
+
+/// The number is a side's own: with two for each, two folders are listed at
+/// the source while two others are made ready at the destination. One
+/// number used to be for both together.
+#[test]
+fn the_two_sides_are_read_at_the_same_time() {
+    let selection = one_folder_of("together", 24);
+    let (seen, _hook) = AtOnce::watching(&selection.root);
+
+    selection
+        .transfer(custom(2, 0, 0))
+        .expect("the copy succeeds");
+
+    assert_eq!(seen.most(Side::Source), 2, "at the source");
+    assert_eq!(seen.most(Side::Destination), 2, "at the destination");
+    assert_eq!(seen.most_together.load(Ordering::SeqCst), 4);
+}
+
+/// The selected folders are made ready by the scanners, several at a time.
+/// They used to be made ready one after another before the scan began: 300
+/// selected folders on a share were 300 visits in a row.
+#[test]
+fn the_selected_folders_are_made_ready_side_by_side() {
+    let selection = Selection::new("selected", 16);
+    for index in 0..16 {
+        fs::create_dir(selection.there(index)).unwrap();
+    }
+    let (seen, _hook) = AtOnce::watching(&selection.root);
+
+    let copied = selection
+        .transfer(custom(4, 0, 0))
+        .expect("the copy succeeds");
+
+    assert_eq!(copied.len(), 16);
+    assert_eq!(seen.most(Side::Destination), 4, "at the destination");
+    for index in 0..16 {
+        assert!(files_of(&selection.there(index)).contains_key("a.bin"));
+    }
+}

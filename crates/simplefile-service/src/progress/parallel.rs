@@ -10,6 +10,9 @@ use super::adaptive::Session;
 use super::execute::{copy_file_with_progress_versioned, copy_symlink_with_progress, FileOutcome};
 use super::reporting::{CopyContext, ProgressContext, RetryCounts};
 use super::resources::Permit;
+use super::scan::Permits;
+#[cfg(test)]
+use super::scan::Side;
 use super::tuning::{CheckMode, OrderBy};
 use crate::transfer_reliability::{Failure, FailureKind};
 use crate::transfer_staging::{SourceVersion, TreeCopyManifest};
@@ -24,6 +27,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use sumafile_transfer::compare::{self, Answer, Check, Decision, Kind, Listed, Table};
 use sumafile_transfer::journal::KeptFile;
+use sumafile_transfer::policy::SCANNERS_AT_MOST;
 use sumafile_transfer::tuning::{lane_index, LaneReport};
 
 /// Up to this many tasks are gathered before the first dispatch so the adaptive
@@ -121,6 +125,7 @@ fn destination_table(folder: &Path) -> Option<Table> {
 /// tests run side by side, each in a folder of its own.
 #[cfg(test)]
 pub(crate) mod scan_seams {
+    use super::super::scan::Side;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
@@ -131,9 +136,53 @@ pub(crate) mod scan_seams {
         CompareOff,
         /// The destination folder cannot be listed.
         ListingFails,
+        /// The destination folder cannot be created.
+        CreatingFails,
     }
 
     static SEAMS: Mutex<Vec<(Seam, PathBuf)>> = Mutex::new(Vec::new());
+    /// What to do when a folder below a path is about to be read at a side.
+    #[allow(clippy::type_complexity)]
+    static VISITS: Mutex<Vec<(PathBuf, Arc<dyn Fn(Side, &Path) + Send + Sync>)>> =
+        Mutex::new(Vec::new());
+
+    /// Takes its hook away again when dropped.
+    pub(crate) struct Visits(PathBuf);
+
+    impl Drop for Visits {
+        fn drop(&mut self) {
+            VISITS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retain(|(root, _)| *root != self.0);
+        }
+    }
+
+    /// Runs `then` each time a folder below `root` is about to be read at a
+    /// side, by the thread that reads it and for as long as `then` takes.
+    pub(crate) fn on_visit(
+        root: &Path,
+        then: impl Fn(Side, &Path) + Send + Sync + 'static,
+    ) -> Visits {
+        VISITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((root.to_path_buf(), Arc::new(then)));
+        Visits(root.to_path_buf())
+    }
+
+    pub(crate) fn visit(side: Side, folder: &Path) {
+        let hooks: Vec<_> = VISITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|(root, _)| folder.starts_with(root))
+            .map(|(_, hook)| hook.clone())
+            .collect();
+        for hook in hooks {
+            hook(side, folder);
+        }
+    }
     /// What to do when a destination folder has just been listed.
     #[allow(clippy::type_complexity)]
     static LISTED: Mutex<Vec<(PathBuf, Arc<dyn Fn() + Send + Sync>)>> = Mutex::new(Vec::new());
@@ -199,6 +248,10 @@ pub(crate) mod scan_seams {
 
     pub(crate) fn listing_fails(folder: &Path) -> Guard {
         set(Seam::ListingFails, folder)
+    }
+
+    pub(crate) fn creating_fails(folder: &Path) -> Guard {
+        set(Seam::CreatingFails, folder)
     }
 
     pub(crate) fn is(seam: Seam, path: &Path) -> bool {
@@ -612,6 +665,14 @@ fn prepare_directory(path: &Path, allow_merge: bool) -> Result<bool, Failure> {
     if !super::execute::is_real_directory(path) {
         sumafile_transfer::ops::record(sumafile_transfer::ops::Op::CreateDir, path);
         sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, path);
+        #[cfg(test)]
+        if scan_seams::is(scan_seams::Seam::CreatingFails, path) {
+            return Err(Failure::io(
+                "Create destination directory",
+                path,
+                std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            ));
+        }
         match fs::create_dir(path) {
             Ok(()) => return Ok(true),
             Err(error) if simplefile_core::path_conflict::is_already_exists_error(&error) => {
@@ -658,48 +719,39 @@ pub(crate) fn copy_selection(
     let settled = &settled;
     // How two files are told apart from their listings.
     let check = check_of(ctx.policy.check_mode);
-    let checker_count = ctx.policy.checkers_limit().clamp(1, 32);
+    // The folders read at once at the source and at the destination. A
+    // thread reads one folder at one side at a time, so there are as many
+    // threads as both sides may read together.
+    let (source_limit, destination_limit) = ctx.policy.scan_limits();
+    let at_source = Permits::new(source_limit);
+    let at_destination = Permits::new(destination_limit);
+    let checker_count = (source_limit + destination_limit).clamp(1, SCANNERS_AT_MOST);
     let channel_cap = ctx.policy.backlog_limit().clamp(64, 8192);
 
     let march_state = Mutex::new(MarchState::default());
-    let mut initial_dirs = VecDeque::new();
-    let mut merged_roots = vec![false; roots.len()];
-    let mut roots_created = vec![false; roots.len()];
-    let mut root_errors: Vec<Option<Failure>> = Vec::with_capacity(roots.len());
-    for (root_index, root) in roots.iter().enumerate() {
-        let mut root_error = None;
-        let allow_merge = !matches!(
-            root.conflict,
-            ConflictAction::KeepBoth | ConflictAction::CreateOnly
-        );
-        match prepare_directory(&root.destination, allow_merge) {
-            Ok(created) => {
-                roots_created[root_index] = created;
-                merged_roots[root_index] =
-                    !created || (root.retry && root.conflict != ConflictAction::CreateOnly);
-                if created {
-                    march_state
-                        .lock()
-                        .expect("march state lock poisoned")
-                        .created_dirs
-                        .push((0, root_index, root.source.clone(), root.destination.clone()));
-                }
-                initial_dirs.push_back((
-                    0usize,
-                    root_index,
-                    root.source.clone(),
-                    root.destination.clone(),
-                    if root.conflict == ConflictAction::KeepBoth {
-                        ConflictAction::Error
-                    } else {
-                        root.conflict
-                    },
-                ));
-            }
-            Err(error) => root_error = Some(error),
-        }
-        root_errors.push(root_error);
-    }
+    // What making each selected folder ready told. The scanners make them
+    // ready like every other folder, several at a time: one after another
+    // before the scan began, 300 selected folders on a share were 300
+    // visits in a row.
+    let merged_roots: Vec<AtomicBool> = roots.iter().map(|_| AtomicBool::new(false)).collect();
+    let root_errors: Mutex<Vec<Option<Failure>>> = Mutex::new(vec![None; roots.len()]);
+    let initial_dirs: VecDeque<_> = roots
+        .iter()
+        .enumerate()
+        .map(|(root_index, root)| {
+            (
+                0usize,
+                root_index,
+                root.source.clone(),
+                root.destination.clone(),
+                if root.conflict == ConflictAction::KeepBoth {
+                    ConflictAction::Error
+                } else {
+                    root.conflict
+                },
+            )
+        })
+        .collect();
 
     let actual_checkers = if initial_dirs.is_empty() {
         0
@@ -721,10 +773,13 @@ pub(crate) fn copy_selection(
     let mut pending_files: VecDeque<FileTask> = files.into_iter().collect();
 
     let merged_roots = &merged_roots;
-    let roots_created = &roots_created;
-    let mut changes: Vec<_> = merged_roots
+    let root_errors = &root_errors;
+    let (at_source, at_destination) = (&at_source, &at_destination);
+    // A receipt for each selected folder; only one that is merged into
+    // gets entries, and only its receipt is handed on.
+    let mut changes: Vec<_> = roots
         .iter()
-        .map(|merged| merged.then(super::TransferChanges::default))
+        .map(|_| super::TransferChanges::default())
         .collect();
     let copy_res = std::thread::scope(|march_scope| {
         for _ in 0..actual_checkers {
@@ -771,9 +826,50 @@ pub(crate) fn copy_selection(
                             "Directory nesting exceeds the safe transfer limit",
                         ));
                     }
-                    let created_here = if depth > 0 {
-                        let created =
-                            prepare_directory(&dst_dir, conflict != ConflictAction::CreateOnly)?;
+                    // A pass that ended while this folder waited for its
+                    // turn at a side: cancelled, or stopped by the workers.
+                    let stopped = || {
+                        if cancel.load(Ordering::Relaxed) {
+                            Err(Failure::cancelled())
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    // One visit of the destination: the folder is made
+                    // ready, and listed when it was there before the pass.
+                    let (created_here, there, comparing) = {
+                        let Some(_visit) = at_destination.take(&ended) else {
+                            return stopped();
+                        };
+                        #[cfg(test)]
+                        scan_seams::visit(Side::Destination, &dst_dir);
+                        let created = if depth > 0 {
+                            prepare_directory(&dst_dir, conflict != ConflictAction::CreateOnly)?
+                        } else {
+                            // A selected folder that cannot be made ready is
+                            // reported as that selection, not as a folder
+                            // met on the way.
+                            let allow_merge = !matches!(
+                                root.conflict,
+                                ConflictAction::KeepBoth | ConflictAction::CreateOnly
+                            );
+                            match prepare_directory(&dst_dir, allow_merge) {
+                                Ok(created) => {
+                                    merged_roots[root_index].store(
+                                        !created
+                                            || (root.retry
+                                                && root.conflict != ConflictAction::CreateOnly),
+                                        Ordering::Release,
+                                    );
+                                    created
+                                }
+                                Err(error) => {
+                                    root_errors.lock().expect("root errors lock poisoned")
+                                        [root_index] = Some(error);
+                                    return Ok(());
+                                }
+                            }
+                        };
                         if created {
                             march_state
                                 .lock()
@@ -781,10 +877,29 @@ pub(crate) fn copy_selection(
                                 .created_dirs
                                 .push((depth, root_index, src_dir.clone(), dst_dir.clone()));
                         }
-                        created
-                    } else {
-                        roots_created[root_index]
+                        // A folder that was there before the pass is listed
+                        // once, and its files are settled from the two
+                        // lists. One the pass created holds nothing: every
+                        // file is absent.
+                        #[cfg(test)]
+                        let comparing = !scan_seams::is(scan_seams::Seam::CompareOff, &dst_dir);
+                        #[cfg(not(test))]
+                        let comparing = true;
+                        let there = if comparing && !created {
+                            destination_table(&dst_dir)
+                        } else {
+                            None
+                        };
+                        (created, there, comparing)
                     };
+
+                    // The source's turn: the folder is listed, and its
+                    // entries are handed on as they come.
+                    let Some(_listing) = at_source.take(&ended) else {
+                        return stopped();
+                    };
+                    #[cfg(test)]
+                    scan_seams::visit(Side::Source, &src_dir);
                     // Only a move looks at these again, to delete each source
                     // directory it emptied. A copy would pay several requests
                     // per directory, and keep one record per directory for the
@@ -798,19 +913,7 @@ pub(crate) fn copy_selection(
                             .source_dirs
                             .push((depth, root_index, src_dir.clone(), version));
                     }
-
-                    // A folder that was there before the pass is listed once,
-                    // and its files are settled from the two lists. One the
-                    // pass created holds nothing: every file is absent.
-                    #[cfg(test)]
-                    let comparing = !scan_seams::is(scan_seams::Seam::CompareOff, &dst_dir);
-                    #[cfg(not(test))]
-                    let comparing = true;
-                    let there = if comparing && !created_here {
-                        destination_table(&dst_dir)
-                    } else {
-                        None
-                    };
+                    let merged = merged_roots[root_index].load(Ordering::Acquire);
 
                     sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, &src_dir);
                     let entries = fs::read_dir(&src_dir)
@@ -898,7 +1001,7 @@ pub(crate) fn copy_selection(
                                 conflict,
                                 symlink,
                                 top_level: false,
-                                merge_root: merged_roots[root_index].then_some(root_index),
+                                merge_root: merged.then_some(root_index),
                                 delete_source,
                                 // Only an item is this task's own earlier
                                 // copy when the destination holds the same
@@ -977,7 +1080,7 @@ pub(crate) fn copy_selection(
                         .expect("file in merge root")
                         .to_string_lossy()
                         .into_owned();
-                    let receipt = changes[index].as_mut().expect("merge receipt");
+                    let receipt = &mut changes[index];
                     if !reused && !task.conflict.may_replace() {
                         receipt.files.push(relative);
                     } else {
@@ -1016,11 +1119,13 @@ pub(crate) fn copy_selection(
     state.source_dirs.sort_by_key(|item| item.0);
     let dir_failures = std::mem::take(&mut state.dir_failures);
 
+    let root_errors = std::mem::take(&mut *root_errors.lock().expect("root errors lock poisoned"));
     let mut root_outcomes: Vec<RootOutcome> = root_errors
         .into_iter()
         .zip(changes)
-        .map(|(error, changes)| RootOutcome {
-            changes,
+        .zip(merged_roots)
+        .map(|((error, changes), merged)| RootOutcome {
+            changes: merged.load(Ordering::Acquire).then_some(changes),
             manifest: TreeCopyManifest::default(),
             error,
         })
@@ -1062,7 +1167,7 @@ pub(crate) fn copy_selection(
             .map(|root| root.destination.to_string_lossy().to_string())
             .unwrap_or_default(),
     );
-    restore_directory_metadata(&state.created_dirs, checker_count);
+    restore_directory_metadata(&state.created_dirs, destination_limit);
 
     SelectionResult {
         copy: copy_res,
