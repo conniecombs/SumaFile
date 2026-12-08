@@ -43,7 +43,7 @@ rendering performance measurement.
 
 The plugin switches select one of three modes. Every mode runs the common
 scenarios: `large-folder` and `navigate-during-loading` for each folder size,
-`interrupted-transfer`, `transfer-preflight`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
+`interrupted-transfer`, `transfer-preflight`, `compare-to-pane`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
@@ -212,6 +212,18 @@ run folder by hand.
   button and ends the transfer, and "Continue anyway" goes on. A full drive
   and a FAT32 drive themselves are not in the smoke; the file service's
   tests cover what the engine does on them.
+- A comparison is asked of the real file service (the
+  `compare-to-pane` scenario): an album with one file that is the same, one
+  of another size, two that are missing (one in a folder the destination
+  does not have) and a file only the destination has is compared with that
+  destination. The answer must name each class with its count, and nothing
+  below either folder may have changed. The window's own result dialog is
+  then opened: it says what was read, shows every class and the rule the
+  classes go by, and Close is its default button and starts nothing.
+  **Copy missing files** must answer Skip, and the copy started with that
+  answer must bring the two missing files and leave the file of another
+  size as it is; a second comparison then finds nothing missing. The command
+  itself, which needs a second pane, is not pressed.
 - The conflict prompt offers five choices, with Skip selected. The fourth,
   "Replace if the copied file is newer", is chosen and confirmed, and the
   rule is then sent through the real file service for two files: the one

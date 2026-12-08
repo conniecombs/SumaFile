@@ -161,6 +161,72 @@ The engine holds on its own to what the check found, whatever was answered:
   message bar. Before this, every remaining file failed one by one with
   the same error.
 
+## Comparing before copying
+
+**Compare with other pane…** is beside "Copy to other pane" and "Move to
+other pane": in the Send to menu and in the command palette, and enabled
+when they are. It compares the selected items with the other pane's folder,
+through their subfolders, and copies nothing. Use it to see how far an
+earlier copy got, or what a copy would do, before starting one.
+
+The comparison is a task in the Transfers window ("Comparing 3 items with
+photos"), with Cancel and Pause. Its row says how many files have been read
+and their size (how much there is in all is not known in advance), names the
+folder being read, and under Details how many folders are read at once at
+each side. The file service runs the scan of a copy and stops there: the
+same [limits for each side](#the-folders-read-at-once), the same tuning, the
+same listings tried again, and no file is opened. Nothing is created,
+written, renamed or deleted at either side:
+
+* A destination folder that is not there is not created, and not asked for.
+  What the source holds below it counts as missing, and the source is still
+  read to count it.
+* The search for what an interrupted transfer left is not made, because it
+  cleans up what it finds. A file such a transfer left under its partial
+  name counts as missing here, and the copy that follows deals with it.
+* The folder of the other pane is listed once, to see which of the selected
+  items are there at all.
+
+Every entry of the source is put in one class, by size and modification
+time whatever the check mode is, since nothing is read:
+
+| Class | Meaning |
+| --- | --- |
+| Missing at the destination | No entry of the name there |
+| Different size | A file of the name, of another size |
+| Same size, other time | The same size, and times more than two seconds apart, or a time that is not known |
+| The same | The same size, and times within two seconds |
+| In the way | A folder where the source has a file, a file where it has a folder, or a link at either side. A folder that is in the way is counted once and not looked into |
+| Only at the destination | Files the source does not have; folders it does not have are counted and not looked into. What SumaFile leaves in a destination folder itself (partial files, records, backups) is not counted |
+| Could not be read | Folders, at either side, whose listing failed for good, with the first of them and its reason. The files of a source folder whose destination folder could not be read are in no class |
+
+A name that differs from the source's only in case counts as that name: the
+comparison says what a copy to a drive that folds names would meet.
+
+When the comparison has run to its end, a dialog shows what was read, a row
+for each class with its files and size, and under **Show which** up to a
+hundred paths of a class and how many more there are. With more than one
+selected item, each has its own rows in a closed section. The dialog names
+the rule the classes go by. When "Same size, other time" is most of what
+differs, it says so: such files are usually the same, at a destination that
+does not keep a file's time, and "Decide a file is already up to date by"
+set to **Size only** makes a copy leave them.
+
+* **Copy missing files** starts the copy of the same items into the same
+  folder with **Skip** for every file that is there.
+* **Copy missing and different files** starts it with the rule **Replace if
+  the files are different**, which goes by the check mode in force: with
+  Checksum, files that are there are read in full.
+* **Close**, the default, does nothing.
+
+A button is there only when it has something to copy. The copy asks nothing
+at its start, since its answer came with the button, and the
+[check before a transfer](#the-check-before-a-transfer-starts) is left out:
+it counts every selected byte as needed, and the comparison has just shown
+how much of the selection is there. A full destination still stops the
+task. A comparison is not written to the operation journal: it changes
+nothing.
+
 ## How a file is copied
 
 Unless [Write directly to the destination](#write-directly-to-the-destination)

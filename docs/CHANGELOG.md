@@ -489,6 +489,20 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   destination after its folder was listed is still found, by the rename that
   gives the copy its name. See
   [Compared from two listings](TRANSFER_TUNING.md#compared-from-two-listings).
+- **Compare with other pane…** A command beside "Copy to other pane" that
+  compares the selected items with the other pane's folder, through their
+  subfolders, and copies nothing: to see how far an earlier copy got, or
+  what a copy would do. It is a task in the Transfers window with Cancel
+  and Pause, reads folders as a copy does (each end at its own tuned pace,
+  listings tried again) and opens no file. Its result puts every file in a
+  class by size and time (missing, different size, same size and another
+  time, the same, in the way), counts what only the destination has and
+  what could not be read, and shows up to a hundred files of a class on
+  request. **Copy missing files** and **Copy missing and different files**
+  start the copy that would follow, without another question; Close is the
+  default. For 300 folders with two million photos that were copied before,
+  a comparison is some 600 folder listings and no request for any file. See
+  [Comparing before copying](TRANSFER_TUNING.md#comparing-before-copying).
 - **Each end of a transfer reads folders at its own pace.** "Folder
   scanners" was one number of threads that made a destination folder ready
   and then listed its source folder, one after the other. Now the source

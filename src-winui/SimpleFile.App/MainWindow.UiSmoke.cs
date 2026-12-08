@@ -145,6 +145,10 @@ public sealed partial class MainWindow
             await CheckpointAsync("transfer-preflight");
             await SmokeTransferPreflightAsync(workspace, root, results);
 
+            // A comparison copies nothing, and its result can start the copy of what is missing.
+            await CheckpointAsync("compare-to-pane");
+            await SmokeCompareToPaneAsync(workspace, root, results);
+
             await CheckpointAsync("typing-and-columns");
             await SmokeTypingAndColumnsAsync(results, root);
 
