@@ -2,7 +2,7 @@
 //! which the scanners make ready as they make ready every other folder.
 
 use super::listed::{at, files_of, told, write};
-use super::parallel::scan_seams;
+use super::parallel::{scan_seams, TuningUpdate};
 use super::scan::Side;
 use super::tuning::{Mode, Policy};
 use super::{transfer_with_policy_blocking, Request, TransferBatchError, TransferResult};
@@ -52,6 +52,17 @@ impl Selection {
         cancel: Arc<AtomicBool>,
         progress: &(dyn Fn(ProgressUpdate) + Sync),
     ) -> Result<Vec<TransferResult>, TransferBatchError> {
+        self.transfer_saying(policy, cancel, progress, &|_| {})
+    }
+
+    /// The same, with what the pass says of its tuning.
+    fn transfer_saying(
+        &self,
+        policy: Policy,
+        cancel: Arc<AtomicBool>,
+        progress: &(dyn Fn(ProgressUpdate) + Sync),
+        tuning: &(dyn Fn(TuningUpdate) + Sync),
+    ) -> Result<Vec<TransferResult>, TransferBatchError> {
         transfer_with_policy_blocking(
             "copy",
             Request::Selection {
@@ -70,7 +81,7 @@ impl Selection {
             super::generate_transfer_operation_id(),
             cancel,
             progress,
-            &|_| {},
+            tuning,
             &move || policy.clone(),
         )
     }
@@ -388,4 +399,47 @@ fn cancel_ends_the_wait_for_another_try_at_a_listing() {
     );
     let error = result.expect_err("a cancelled pass");
     assert_eq!(error.outcome.status, "cancelled");
+}
+
+/// While a listing waits to be tried again, the row says so and names the
+/// folder, as it does for a file. With no file in flight it said nothing.
+#[test]
+fn the_row_says_that_a_listing_waits_to_be_tried_again() {
+    let selection = one_folder_of("says_so", 3);
+    let folder = second_folder(&selection);
+    let _failing = scan_seams::listing_breaks(Side::Source, &folder, 0, 1, ErrorKind::TimedOut);
+    // The listing fails when the pass has had no file in flight for a
+    // while, and has said so: nothing else would send an update then.
+    let _late = scan_seams::on_visit(&folder, |side, _| {
+        if side == Side::Source {
+            std::thread::sleep(Duration::from_millis(900));
+        }
+    });
+    let said = Mutex::new(Vec::<(String, usize, usize)>::new());
+    let slow = Policy {
+        retry_sleep_ms: 1500,
+        ..Policy::default()
+    };
+
+    selection
+        .transfer_saying(slow, Arc::new(AtomicBool::new(false)), &|_| {}, &|update| {
+            said.lock().unwrap().push((
+                update.explanation,
+                update.scan_source,
+                update.scan_destination,
+            ));
+        })
+        .expect("the copy succeeds");
+
+    let said = said.into_inner().unwrap();
+    let waiting = said
+        .iter()
+        .find(|(explanation, ..)| explanation.starts_with("Retrying failed I/O · Read directory ["))
+        .unwrap_or_else(|| panic!("no update said so: {said:?}"));
+    assert!(waiting.0.contains("s01"), "{}", waiting.0);
+    // Folders are still being read, and at the source half as many at
+    // once as before: its listing had to be tried again.
+    assert_eq!((waiting.1, waiting.2), (4, 8));
+    let last = said.last().unwrap();
+    assert_eq!((last.1, last.2), (0, 0), "the scan is over at the end");
 }

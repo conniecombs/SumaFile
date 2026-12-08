@@ -62,7 +62,12 @@ public sealed class TransferOperationViewModel : ObservableObject
     {
         if (IsTerminal || update.OperationId != OperationId) return;
         var mode = update.Mode switch { "manual" => "Custom", "conservative" => "Conservative", "maximum" => "Maximum throughput", _ => "Automatic" };
-        TuningText = $"{mode} · up to {update.Concurrency} {(update.Concurrency == 1 ? "file" : "files")} · {update.Explanation}";
+        // While the pass reads folders the line also says how many at once at each side: a second run over
+        // folders that are already there reads folders and copies little, and this is what it is doing.
+        var reading = update.ScanSource > 0 || update.ScanDestination > 0
+            ? $" · Reading folders: {update.ScanSource} at the source, {update.ScanDestination} at the destination"
+            : "";
+        TuningText = $"{mode} · up to {update.Concurrency} {(update.Concurrency == 1 ? "file" : "files")} · {update.Explanation}{reading}";
         var paths = update.ActiveFiles.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
         for (var i = ActiveFiles.Count - 1; i >= 0; i--)
             if (!paths.Contains(ActiveFiles[i].Path)) ActiveFiles.RemoveAt(i);

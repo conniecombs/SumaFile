@@ -8,19 +8,14 @@
 use super::resources::RateLimit;
 use crate::transfer_reliability::{Failure, FailureKind, Retry};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use sumafile_transfer::task::Task;
+use sumafile_transfer::tuning::ScanReport;
 
 /// The two ends of a transfer.
-// Until the tuner reads the sides, only the tests name them.
-#[cfg_attr(not(test), expect(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Side {
-    Source,
-    Destination,
-}
+pub(crate) use sumafile_transfer::tuning::ScanSide as Side;
 
 /// One side of a pass's scan: how many folders are read there at once, and
 /// what the tuner reads of it.
@@ -30,6 +25,10 @@ pub(crate) struct SideScan {
     pub(crate) entries: AtomicU64,
     /// Listings tried again so far because the transport failed.
     pub(crate) retries: AtomicU64,
+    /// Listings that wait for the copy to take the files they found. Such
+    /// a listing holds its permit and reads nothing: how fast the side
+    /// lists is not what holds it.
+    pub(crate) held_up: AtomicUsize,
 }
 
 impl SideScan {
@@ -38,7 +37,22 @@ impl SideScan {
             permits: Permits::new(limit),
             entries: AtomicU64::new(0),
             retries: AtomicU64::new(0),
+            held_up: AtomicUsize::new(0),
         }
+    }
+
+    /// What the tuner reads of the side now. `told` is the number of
+    /// retried listings it has heard of, and is brought up to date.
+    pub(crate) fn report(&self, told: &mut u64) -> ScanReport {
+        let retries = self.retries.load(Ordering::Relaxed);
+        let report = ScanReport {
+            entries: self.entries.load(Ordering::Relaxed),
+            full: self.permits.reading(self.held_up.load(Ordering::Relaxed))
+                >= self.permits.limit(),
+            retries: retries.saturating_sub(*told),
+        };
+        *told = retries;
+        report
     }
 }
 
@@ -46,6 +60,17 @@ impl SideScan {
 pub(crate) struct Sides {
     pub(crate) source: SideScan,
     pub(crate) destination: SideScan,
+    /// The threads that read folders now.
+    scanners: AtomicUsize,
+}
+
+/// A thread that reads folders, for as long as it does.
+pub(crate) struct Scanning<'a>(&'a Sides);
+
+impl Drop for Scanning<'_> {
+    fn drop(&mut self) {
+        self.0.scanners.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Sides {
@@ -54,7 +79,19 @@ impl Sides {
         Self {
             source: SideScan::new(source),
             destination: SideScan::new(destination),
+            scanners: AtomicUsize::new(0),
         }
+    }
+
+    /// A thread begins to read folders.
+    pub(crate) fn scanning(&self) -> Scanning<'_> {
+        self.scanners.fetch_add(1, Ordering::Relaxed);
+        Scanning(self)
+    }
+
+    /// Whether folders are still being read.
+    pub(crate) fn running(&self) -> bool {
+        self.scanners.load(Ordering::Relaxed) > 0
     }
 }
 
@@ -134,26 +171,6 @@ pub(crate) struct Permits {
 struct State {
     limit: usize,
     out: usize,
-    /// Since when every permit has been out, while they are.
-    all_out_since: Option<Instant>,
-    /// For how long every permit was out before `all_out_since`, since it
-    /// was last asked.
-    all_out_for: Duration,
-}
-
-impl State {
-    /// Starts or ends the time in which every permit is out.
-    fn note(&mut self, now: Instant) {
-        let all_out = self.out >= self.limit;
-        match (all_out, self.all_out_since) {
-            (true, None) => self.all_out_since = Some(now),
-            (false, Some(since)) => {
-                self.all_out_for += now.saturating_duration_since(since);
-                self.all_out_since = None;
-            }
-            _ => {}
-        }
-    }
 }
 
 impl Permits {
@@ -162,8 +179,6 @@ impl Permits {
             state: Mutex::new(State {
                 limit: limit.max(1),
                 out: 0,
-                all_out_since: None,
-                all_out_for: Duration::ZERO,
             }),
             returned: Condvar::new(),
         }
@@ -182,7 +197,6 @@ impl Permits {
             }
             if state.out < state.limit {
                 state.out += 1;
-                state.note(Instant::now());
                 return Some(Permit(self));
             }
             state = self
@@ -195,30 +209,22 @@ impl Permits {
 
     /// Changes the number of permits. More let those who wait in at once;
     /// fewer hold from the next permit that comes back.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn resize(&self, limit: usize) {
         let mut state = self.state();
-        state.limit = limit.max(1);
-        state.note(Instant::now());
-        self.returned.notify_all();
+        if state.limit != limit.max(1) {
+            state.limit = limit.max(1);
+            self.returned.notify_all();
+        }
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn limit(&self) -> usize {
         self.state().limit
     }
 
-    /// For how long every permit was out since this was last asked.
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn all_out(&self) -> Duration {
-        let now = Instant::now();
-        let mut state = self.state();
-        if let Some(since) = state.all_out_since.replace(now) {
-            state.all_out_for += now.saturating_duration_since(since);
-        } else {
-            state.all_out_since = None;
-        }
-        std::mem::take(&mut state.all_out_for)
+    /// The permits that are out, less `waiting` of them whose holders read
+    /// nothing at the moment.
+    pub(crate) fn reading(&self, waiting: usize) -> usize {
+        self.state().out.saturating_sub(waiting)
     }
 }
 
@@ -229,7 +235,6 @@ impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut state = self.0.state();
         state.out = state.out.saturating_sub(1);
-        state.note(Instant::now());
         self.0.returned.notify_one();
     }
 }
@@ -314,26 +319,49 @@ mod tests {
         });
     }
 
-    /// What the tuner reads: a side whose permits were all out for most of
-    /// a window was kept busy, and only then does its rate say anything.
+    /// What the tuner reads: a side is full while every folder it may read
+    /// at once is being read. A listing that waits for the copy to take its
+    /// files holds a permit and reads nothing.
     #[test]
-    fn the_time_with_every_permit_out_is_told_once() {
-        let permits = Permits::new(2);
-        let first = permits.take(NEVER).unwrap();
-        thread::sleep(Duration::from_millis(40));
-        assert_eq!(permits.all_out(), Duration::ZERO, "one of two is out");
-        let second = permits.take(NEVER).unwrap();
-        thread::sleep(Duration::from_millis(60));
-        let busy = permits.all_out();
-        assert!(busy >= Duration::from_millis(50), "{busy:?}");
-        drop((first, second));
-        thread::sleep(Duration::from_millis(40));
-        let idle = permits.all_out();
-        assert!(idle < Duration::from_millis(30), "{idle:?}");
-        // Fewer permits than are out: every permit is out.
-        let _one = permits.take(NEVER).unwrap();
-        permits.resize(1);
-        thread::sleep(Duration::from_millis(40));
-        assert!(permits.all_out() >= Duration::from_millis(30));
+    fn a_side_is_full_while_all_its_folders_are_read() {
+        let side = SideScan::new(2);
+        let mut told = 0;
+        let first = side.permits.take(NEVER).unwrap();
+        assert!(!side.report(&mut told).full, "one of two");
+        let second = side.permits.take(NEVER).unwrap();
+        assert!(side.report(&mut told).full);
+        side.held_up.store(1, Ordering::Relaxed);
+        assert!(!side.report(&mut told).full, "one of the two waits");
+        side.held_up.store(0, Ordering::Relaxed);
+        drop(first);
+        side.permits.resize(1);
+        assert!(
+            side.report(&mut told).full,
+            "the number fell to what is out"
+        );
+        drop(second);
+    }
+
+    #[test]
+    fn a_report_tells_each_retried_listing_once() {
+        let side = SideScan::new(2);
+        let mut told = 0;
+        side.entries.fetch_add(40, Ordering::Relaxed);
+        side.retries.fetch_add(2, Ordering::Relaxed);
+        let report = side.report(&mut told);
+        assert_eq!((report.entries, report.retries), (40, 2));
+        assert_eq!(side.report(&mut told).retries, 0);
+    }
+
+    #[test]
+    fn folders_are_being_read_while_a_thread_reads_them() {
+        let sides = Sides::new((1, 1));
+        assert!(!sides.running());
+        let first = sides.scanning();
+        let second = sides.scanning();
+        drop(first);
+        assert!(sides.running());
+        drop(second);
+        assert!(!sides.running());
     }
 }

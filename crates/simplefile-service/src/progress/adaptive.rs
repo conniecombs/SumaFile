@@ -1,11 +1,12 @@
 use super::parallel::{ActiveFile, TuningUpdate};
 use super::resources::{MemoryBudget, RateGroup, RateLimit};
+use super::scan::{Side, Sides};
 use super::tuning::{self, Policy};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sumafile_transfer::tuning::{
-    lanes_enabled, DriveKind, Lane, LaneReport, Lanes, LatencyHistogram,
+    lanes_enabled, DriveKind, Lane, LaneReport, Lanes, LatencyHistogram, ScanTuner,
 };
 
 /// How often the stored policy is re-read while a transfer runs.
@@ -34,6 +35,37 @@ pub(crate) struct Session<'a> {
     displayed_at: Instant,
     /// Since when the task has been paused, while it is.
     paused_at: Option<Instant>,
+    /// The two sides of the scan: what the threads that read folders are
+    /// limited by and count into.
+    scan: Arc<Sides>,
+    /// What tunes the folders read at once at the source and at the
+    /// destination, with the key each is remembered by and the retried
+    /// listings it has heard of.
+    scanners: [SideTuning; 2],
+    /// What the last update said, apart from the files in flight.
+    said: Option<(usize, usize, String)>,
+}
+
+/// One side of the scan, as the session tunes and remembers it.
+struct SideTuning {
+    tuner: ScanTuner,
+    key: String,
+    retries_told: u64,
+}
+
+impl SideTuning {
+    fn new(policy: &Policy, side: Side, drive: &str, now: Instant) -> Self {
+        let role = match side {
+            Side::Source => "source",
+            Side::Destination => "destination",
+        };
+        let key = tuning::scan_key(role, drive);
+        Self {
+            tuner: ScanTuner::new(policy.clone(), side, tuning::recall_scan(&key), now),
+            key,
+            retries_told: 0,
+        }
+    }
 }
 
 /// Set by the benchmark, which is built like a test and measures what the
@@ -97,7 +129,17 @@ impl<'a> Session<'a> {
         endpoints.dedup();
         let initial = policy();
         let now = Instant::now();
+        let scanners = [
+            SideTuning::new(&initial, Side::Source, &endpoints.join("|"), now),
+            SideTuning::new(&initial, Side::Destination, &destination, now),
+        ];
         Self {
+            scan: Arc::new(Sides::new((
+                scanners[0].tuner.folders(),
+                scanners[1].tuner.folders(),
+            ))),
+            scanners,
+            said: None,
             memory: MemoryBudget::new(initial.memory_bytes()),
             // Every task's limit shares one budget with the others running.
             limiter: RateLimit::in_group(initial.bandwidth_mib, RateGroup::process()),
@@ -127,6 +169,22 @@ impl<'a> Session<'a> {
     /// The policy new files are dispatched with.
     pub fn policy(&self) -> &Policy {
         self.lanes.policy()
+    }
+
+    /// The two sides of the scan, for the threads that read folders.
+    pub fn scan(&self) -> Arc<Sides> {
+        self.scan.clone()
+    }
+
+    /// The most folders both sides may come to read at once under the
+    /// settings the task started with: a thread reads one folder at one
+    /// side at a time.
+    pub fn scanners_at_most(&self) -> usize {
+        self.scanners
+            .iter()
+            .map(|side| side.tuner.most())
+            .sum::<usize>()
+            .clamp(1, sumafile_transfer::policy::SCANNERS_AT_MOST)
     }
 
     /// A scheduler run starts. Whether small and large files get a lane each
@@ -220,6 +278,9 @@ impl<'a> Session<'a> {
     pub fn resumed(&mut self) {
         if let Some(since) = self.paused_at.take() {
             self.lanes.skip(since.elapsed());
+            for side in &mut self.scanners {
+                side.tuner.skip(since.elapsed());
+            }
         }
     }
 
@@ -230,30 +291,75 @@ impl<'a> Session<'a> {
     pub fn observe_at(&mut self, now: Instant, reports: [LaneReport; 2]) {
         let retried = reports.iter().any(|report| report.retries > 0);
         if retried || now.saturating_duration_since(self.policy_at) >= POLICY_REFRESH {
-            self.lanes.update_policy((self.policy)(), self.buffers);
+            let policy = (self.policy)();
+            for side in &mut self.scanners {
+                side.tuner.update_policy(policy.clone());
+            }
+            self.lanes.update_policy(policy, self.buffers);
             self.limiter.update(self.policy().bandwidth_mib);
             self.memory.update(self.policy().memory_bytes());
             self.policy_at = now;
         }
         self.lanes
             .observe(now, reports, [&self.latency[0], &self.latency[1]]);
+        // Each side by itself: a slow or failing source lowers the number
+        // of folders read at the source only.
+        for (side, scan) in self
+            .scanners
+            .iter_mut()
+            .zip([&self.scan.source, &self.scan.destination])
+        {
+            let report = scan.report(&mut side.retries_told);
+            scan.permits.resize(side.tuner.observe(now, report));
+        }
     }
 
     pub fn display(&mut self, files: Vec<ActiveFile>, force: bool) {
         if !force && self.displayed_at.elapsed() < Duration::from_millis(200) {
             return;
         }
+        let said = self.says();
         (self.emit)(TuningUpdate {
             operation_id: self.operation_id.into(),
             mode: self.policy().mode,
             concurrency: self.lanes.planned(),
-            explanation: self
-                .limiter
+            explanation: said.2.clone(),
+            active_files: files,
+            scan_source: said.0,
+            scan_destination: said.1,
+        });
+        self.said = Some(said);
+        self.displayed_at = Instant::now();
+    }
+
+    /// What an update would say now, apart from the files in flight: the
+    /// folders read at once at the source and at the destination while
+    /// folders are read (0 otherwise), and the explanation.
+    fn says(&self) -> (usize, usize, String) {
+        let folders = |side: &super::scan::SideScan| {
+            if self.scan.running() {
+                side.permits.limit()
+            } else {
+                0
+            }
+        };
+        (
+            folders(&self.scan.source),
+            folders(&self.scan.destination),
+            self.limiter
                 .explanation()
                 .unwrap_or_else(|| self.lanes.explanation()),
-            active_files: files,
-        });
-        self.displayed_at = Instant::now();
+        )
+    }
+
+    /// For the time no file is in flight and none is listed in Details:
+    /// sends an update without files when what it says of the scan has
+    /// changed since the last one. A pass that only reads folders, or waits
+    /// to try a listing again, then says so.
+    pub fn display_scan(&mut self) {
+        if self.said.as_ref() != Some(&self.says()) {
+            self.display(Vec::new(), false);
+        }
     }
 
     fn save_lane(&self, lane: usize) {
@@ -273,6 +379,16 @@ impl<'a> Session<'a> {
     pub fn save(&self) {
         for lane in Lane::ALL {
             self.save_lane(lane.index());
+        }
+        // What each side measured best, for the next task on its drive.
+        // Not from Custom, and not what only errors forced: the tuner
+        // offers neither.
+        for side in &self.scanners {
+            if let Some(folders) = side.tuner.learned() {
+                if let Err(error) = tuning::remember_scan(&side.key, folders) {
+                    log::warn!("Could not save transfer tuning: {error}");
+                }
+            }
         }
     }
 }
@@ -598,6 +714,280 @@ mod tests {
             drive_status: "available".into(),
             status_detail: None,
         }
+    }
+
+    // ----- the folders read at once at each side ----------------------------
+
+    use super::super::scan::{Permit, SideScan, Sides};
+    use std::sync::atomic::Ordering;
+
+    fn unique_source() -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        format!(r"\\sumafile-adaptive-source-{nanos}\share\folder")
+    }
+
+    /// Keeps a side full: every folder it may read at once is being read.
+    fn fill<'a>(side: &'a SideScan, reading: &mut Vec<Permit<'a>>) {
+        reading.truncate(side.permits.limit());
+        while reading.len() < side.permits.limit() {
+            reading.push(side.permits.take(&|| false).unwrap());
+        }
+    }
+
+    /// `seconds` of a scan whose source is kept full and lists more entries
+    /// the more folders it reads at once, up to `knee` of them. The
+    /// destination is not kept busy.
+    fn scan_for(
+        session: &mut Session<'_>,
+        sides: &Sides,
+        from: Instant,
+        seconds: u64,
+        knee: usize,
+    ) -> Instant {
+        let mut reading = Vec::new();
+        let mut now = from;
+        for _ in 0..seconds * 20 {
+            fill(&sides.source, &mut reading);
+            now += Duration::from_millis(50);
+            let listed = 1000 * sides.source.permits.limit().min(knee) as u64 / 20;
+            sides.source.entries.fetch_add(listed, Ordering::Relaxed);
+            session.observe_at(now, [LaneReport::default(); 2]);
+        }
+        now
+    }
+
+    fn folders(sides: &Sides) -> (usize, usize) {
+        (
+            sides.source.permits.limit(),
+            sides.destination.permits.limit(),
+        )
+    }
+
+    /// In the automatic modes each side reads as many folders at once as
+    /// list the most entries, and the number that measured best is where
+    /// the next task on that drive starts.
+    #[test]
+    fn a_side_that_lists_more_with_more_folders_is_given_more_and_remembers_it() {
+        let (source, destination) = (unique_source(), unique_destination());
+        let policy = Policy::default;
+        let mut session = Session::new(
+            "scan-test",
+            "copy",
+            std::slice::from_ref(&source),
+            &destination,
+            &policy,
+            &|_| {},
+        );
+        let sides = session.scan();
+        assert_eq!(folders(&sides), (8, 8));
+        assert_eq!(session.scanners_at_most(), 32);
+
+        scan_for(&mut session, &sides, Instant::now(), 120, 18);
+
+        assert!(sides.source.permits.limit() > 8, "{:?}", folders(&sides));
+        assert_eq!(
+            sides.destination.permits.limit(),
+            8,
+            "it was never kept busy"
+        );
+        session.save();
+
+        let next = Session::new(
+            "scan-test-2",
+            "copy",
+            std::slice::from_ref(&source),
+            &destination,
+            &policy,
+            &|_| {},
+        );
+        assert_eq!(folders(&next.scan()), (18, 8));
+        // The same drive as a destination is another matter: it is
+        // remembered by its role.
+        let other_way = Session::new(
+            "scan-test-3",
+            "copy",
+            &[destination],
+            &source,
+            &policy,
+            &|_| {},
+        );
+        assert_eq!(folders(&other_way.scan()), (8, 8));
+    }
+
+    /// A listing that had to be tried again halves its own side at once,
+    /// and leaves the other where it is.
+    #[test]
+    fn a_listing_tried_again_halves_its_own_side() {
+        let policy = Policy::default;
+        let mut session = Session::new(
+            "scan-retry",
+            "copy",
+            &[unique_source()],
+            &unique_destination(),
+            &policy,
+            &|_| {},
+        );
+        let sides = session.scan();
+        sides.destination.retries.fetch_add(1, Ordering::Relaxed);
+
+        session.observe([LaneReport::default(); 2]);
+
+        assert_eq!(folders(&sides), (8, 4));
+    }
+
+    /// In Custom each side keeps the number set for it, and nothing is
+    /// remembered for its drive.
+    #[test]
+    fn in_custom_the_sides_keep_their_numbers() {
+        let (source, destination) = (unique_source(), unique_destination());
+        let custom = || Policy {
+            mode: tuning::Mode::Manual,
+            checkers_source: 2,
+            checkers_destination: 12,
+            ..Policy::default()
+        };
+        let mut session = Session::new(
+            "scan-custom",
+            "copy",
+            std::slice::from_ref(&source),
+            &destination,
+            &custom,
+            &|_| {},
+        );
+        let sides = session.scan();
+        assert_eq!(folders(&sides), (2, 12));
+        assert_eq!(session.scanners_at_most(), 14);
+
+        scan_for(&mut session, &sides, Instant::now(), 60, 18);
+        session.save();
+
+        assert_eq!(folders(&sides), (2, 12));
+        let automatic = Policy::default;
+        let next = Session::new(
+            "scan-next",
+            "copy",
+            &[source],
+            &destination,
+            &automatic,
+            &|_| {},
+        );
+        assert_eq!(folders(&next.scan()), (8, 8));
+    }
+
+    /// Listings that wait for the copy to take their files say nothing
+    /// about how fast the source lists: the side is not tuned by them.
+    #[test]
+    fn a_source_that_waits_for_the_copy_is_not_tuned() {
+        let (source, destination) = (unique_source(), unique_destination());
+        let policy = Policy::default;
+        let mut session = Session::new(
+            "scan-held-up",
+            "copy",
+            std::slice::from_ref(&source),
+            &destination,
+            &policy,
+            &|_| {},
+        );
+        let sides = session.scan();
+        sides.source.held_up.store(3, Ordering::Relaxed);
+
+        scan_for(&mut session, &sides, Instant::now(), 60, 2);
+        session.save();
+
+        assert_eq!(folders(&sides), (8, 8));
+        let next = Session::new(
+            "scan-next",
+            "copy",
+            &[source],
+            &destination,
+            &policy,
+            &|_| {},
+        );
+        assert_eq!(folders(&next.scan()), (8, 8), "nothing was learned");
+    }
+
+    /// While folders are read, the row is told how many at each side.
+    #[test]
+    fn the_row_is_told_the_folders_read_at_each_side_while_the_scan_runs() {
+        let told = Mutex::new(Vec::new());
+        let emit = |update: TuningUpdate| {
+            told.lock()
+                .unwrap()
+                .push((update.scan_source, update.scan_destination));
+        };
+        let policy = Policy::default;
+        let mut session = Session::new(
+            "scan-told",
+            "copy",
+            &[unique_source()],
+            &unique_destination(),
+            &policy,
+            &emit,
+        );
+        let sides = session.scan();
+
+        session.display(Vec::new(), true);
+        {
+            let _scanning = sides.scanning();
+            session.display(Vec::new(), true);
+        }
+        session.display(Vec::new(), true);
+
+        assert_eq!(*told.lock().unwrap(), [(0, 0), (8, 8), (0, 0)]);
+    }
+
+    /// While no file is in flight, what is said of the scan is sent again
+    /// when it changes: the folders read at a side, or a listing that waits
+    /// to be tried again. It used to be sent with the files in flight only,
+    /// so a pass that was reading folders said nothing.
+    #[test]
+    fn what_is_said_of_the_scan_is_sent_when_it_changes() {
+        let told = Mutex::new(Vec::new());
+        let emit = |update: TuningUpdate| {
+            told.lock().unwrap().push((
+                update.scan_source,
+                update.scan_destination,
+                update.explanation,
+            ));
+        };
+        let policy = Policy::default;
+        let mut session = Session::new(
+            "scan-said",
+            "copy",
+            &[unique_source()],
+            &unique_destination(),
+            &policy,
+            &emit,
+        );
+        let sides = session.scan();
+        let _scanning = sides.scanning();
+        let wait = || std::thread::sleep(Duration::from_millis(220));
+
+        wait();
+        session.display_scan();
+        wait();
+        session.display_scan();
+        assert_eq!(told.lock().unwrap().len(), 1, "nothing changed");
+
+        sides.destination.retries.fetch_add(1, Ordering::Relaxed);
+        session.observe([LaneReport::default(); 2]);
+        session
+            .limiter
+            .retrying(Duration::from_secs(30), "Read directory [x]: timed out");
+        wait();
+        session.display_scan();
+
+        let told = told.lock().unwrap();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!((told[0].0, told[0].1), (8, 8));
+        assert_eq!((told[1].0, told[1].1), (8, 4));
+        assert_eq!(
+            told[1].2,
+            "Retrying failed I/O · Read directory [x]: timed out"
+        );
     }
 
     /// The app's queue starts tasks by the drives they touch: each drive of

@@ -24,7 +24,8 @@
     },
     "TuningUpdate": {
       "source": "crates/simplefile-service/src/progress/parallel.rs",
-      "fields": ["operation_id", "mode", "concurrency", "explanation", "active_files"]
+      "fields": ["operation_id", "mode", "concurrency", "explanation", "active_files", "scan_source", "scan_destination"],
+      "notes": "scan_source and scan_destination are the folders being read at once at the source and at the destination while the pass reads folders, and 0 otherwise."
     },
     "FileEntry": {
       "source": "crates/simplefile-core/src/models.rs",

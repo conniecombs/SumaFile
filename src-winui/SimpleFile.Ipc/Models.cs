@@ -404,6 +404,16 @@ public sealed class TuningUpdate
     public string Explanation { get; set; } = "";
     [JsonPropertyName("active_files")]
     public ActiveFile[] ActiveFiles { get; set; } = [];
+    /// <summary>
+    /// The folders being read at once at the source while the pass reads folders; 0 otherwise.
+    /// </summary>
+    [JsonPropertyName("scan_source")]
+    public int ScanSource { get; set; }
+    /// <summary>
+    /// The folders being read at once at the destination while the pass reads folders; 0 otherwise.
+    /// </summary>
+    [JsonPropertyName("scan_destination")]
+    public int ScanDestination { get; set; }
 }
 
 public sealed class FileChangeEvent

@@ -62,24 +62,30 @@ struct Learned {
 #[derive(Default, Deserialize, Serialize)]
 struct History {
     routes: BTreeMap<String, Learned>,
+    /// The folders read at once at one side of a transfer, by the side's
+    /// role and drive (`scan_key`). A record written before sides were
+    /// tuned has none, and one without any is written as it was then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    scans: BTreeMap<String, Learned>,
 }
 
 impl History {
     fn prune(&mut self, now: u64) {
-        self.routes.retain(|_, v| {
-            v.concurrency > 0
-                && v.concurrency <= 32
-                && v.updated <= now
-                && now - v.updated <= MAX_AGE
-        });
-        while self.routes.len() > MAX_HISTORY {
-            let oldest = self
-                .routes
-                .iter()
-                .min_by_key(|(_, v)| v.updated)
-                .map(|(k, _)| k.clone());
-            if let Some(key) = oldest {
-                self.routes.remove(&key);
+        for records in [&mut self.routes, &mut self.scans] {
+            records.retain(|_, v| {
+                v.concurrency > 0
+                    && v.concurrency <= 32
+                    && v.updated <= now
+                    && now - v.updated <= MAX_AGE
+            });
+            while records.len() > MAX_HISTORY {
+                let oldest = records
+                    .iter()
+                    .min_by_key(|(_, v)| v.updated)
+                    .map(|(k, _)| k.clone());
+                if let Some(key) = oldest {
+                    records.remove(&key);
+                }
             }
         }
     }
@@ -134,6 +140,43 @@ pub(crate) fn remember(key: &str, concurrency: usize) -> Result<(), String> {
         HISTORY_KEY.into(),
         serde_json::to_string(&history).map_err(|e| e.to_string())?,
     )
+}
+
+/// The folders read at once that measured best for the side `key` names.
+pub(crate) fn recall_scan(key: &str) -> Option<usize> {
+    let _guard = HISTORY_LOCK.lock().ok()?;
+    let mut history = read_history();
+    history.prune(now_seconds());
+    history.scans.get(key).map(|v| v.concurrency)
+}
+
+pub(crate) fn remember_scan(key: &str, folders: usize) -> Result<(), String> {
+    let _guard = HISTORY_LOCK.lock().map_err(|e| e.to_string())?;
+    let mut history = read_history();
+    let now = now_seconds();
+    history.scans.insert(
+        key.into(),
+        Learned {
+            concurrency: folders.clamp(1, 32),
+            updated: now,
+        },
+    );
+    history.prune(now);
+    set_db_setting(
+        HISTORY_KEY.into(),
+        serde_json::to_string(&history).map_err(|e| e.to_string())?,
+    )
+}
+
+/// The key a side of a transfer is remembered by: its `role` ("source" or
+/// "destination") and the identity of its drive, as the route record makes
+/// it. A hash, so that no share or volume name is stored.
+pub(crate) fn scan_key(role: &str, drive: &str) -> String {
+    let input = format!("scan-v1\0{role}\0{drive}");
+    let hash = input.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    format!("{hash:016x}")
 }
 
 /// Ordered endpoints preserve direction. The endpoint identity should include
@@ -224,6 +267,64 @@ mod tests {
         assert_eq!(history.routes["00c0ffee00c0ffee"].concurrency, 6);
         assert_eq!(history.routes["00c0ffee00c0ffee"].updated, 1_700_000_000);
         assert_eq!(serde_json::to_string(&history).unwrap(), stored);
+    }
+
+    /// What a side learned is kept beside the routes, bounded and expiring
+    /// as they are.
+    #[test]
+    fn the_folders_a_side_reads_are_kept_as_the_routes_are() {
+        let now = MAX_AGE + 100;
+        let mut h = History::default();
+        let learned = |concurrency, updated| Learned {
+            concurrency,
+            updated,
+        };
+        for i in 0..80 {
+            h.scans.insert(i.to_string(), learned(12, now - i));
+        }
+        h.scans.insert("stale".into(), learned(12, 1));
+        h.scans.insert("future".into(), learned(12, now + 1));
+        h.scans.insert("too many".into(), learned(33, now));
+        h.routes.insert("a route".into(), learned(4, now));
+        h.prune(now);
+        assert_eq!(h.scans.len(), MAX_HISTORY);
+        for gone in ["stale", "future", "too many", "79"] {
+            assert!(!h.scans.contains_key(gone), "{gone}");
+        }
+        assert_eq!(h.routes.len(), 1, "the routes are counted by themselves");
+        let roundtrip: History = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
+        assert_eq!(roundtrip.scans.len(), MAX_HISTORY);
+        assert_eq!(roundtrip.scans["0"].concurrency, 12);
+    }
+
+    /// A side is remembered by its role and its drive: the same share may
+    /// be read faster as a source than it can be made ready as a
+    /// destination.
+    #[test]
+    fn a_side_is_remembered_by_its_role_and_its_drive() {
+        assert_ne!(
+            scan_key("source", "nas\\media"),
+            scan_key("destination", "nas\\media")
+        );
+        assert_ne!(
+            scan_key("source", "nas\\media"),
+            scan_key("source", "nas\\photos")
+        );
+        assert_eq!(
+            scan_key("source", "nas\\media"),
+            scan_key("source", "nas\\media")
+        );
+        assert_eq!(scan_key("source", "nas\\media").len(), 16);
+    }
+
+    #[test]
+    fn what_a_side_learned_is_recalled_and_forgotten_with_the_rest() {
+        let key = scan_key("source", &format!("recall-test-{}", now_seconds()));
+        assert_eq!(recall_scan(&key), None);
+        remember_scan(&key, 20).unwrap();
+        assert_eq!(recall_scan(&key), Some(20));
+        remember_scan(&key, 99).unwrap();
+        assert_eq!(recall_scan(&key), Some(32), "no more than a side reads");
     }
 
     #[test]

@@ -218,6 +218,27 @@ public sealed class TransferPolicyTests
         Assert.Empty(operation.ActiveFiles);
     }
 
+    /// <summary>
+    /// While a pass reads folders, the tuning line says how many at once at each side. Once the folders
+    /// have been read it no longer does.
+    /// </summary>
+    [Fact]
+    public void TheTuningLineSaysHowManyFoldersAreReadAtEachSide()
+    {
+        var operation = new TransferOperationViewModel(false, [@"C:\source"], @"D:\destination", (_, _) => Task.FromResult(TransferOperationStatus.Completed));
+        operation.SetOperationId("scan-job");
+        // As the file service sends it.
+        var reading = JsonSerializer.Deserialize<TuningUpdate>(
+            """{"operation_id":"scan-job","mode":"automatic","concurrency":16,"explanation":"Measuring files per second","active_files":[],"scan_source":4,"scan_destination":12}""")!;
+        operation.ApplyTuning(reading);
+        Assert.Equal(
+            "Automatic · up to 16 files · Measuring files per second · Reading folders: 4 at the source, 12 at the destination",
+            operation.TuningText);
+
+        operation.ApplyTuning(new TuningUpdate { OperationId = "scan-job", Concurrency = 16, Explanation = "Measuring files per second" });
+        Assert.Equal("Automatic · up to 16 files · Measuring files per second", operation.TuningText);
+    }
+
     [Fact]
     public void ActiveFilesDisappearOnCompletionAndLateOrUnrelatedEventsAreIgnored()
     {
