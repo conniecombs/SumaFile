@@ -233,6 +233,146 @@ impl Table {
     pub fn any_spelling(&self, name: &OsStr) -> Option<&Listed> {
         self.entries.get(&Self::key(name)).map(|(_, listed)| listed)
     }
+
+    /// The entries whose key is not among `seen`: what the folder holds
+    /// besides the source's entries, when `seen` holds the keys of those.
+    pub fn besides<'a>(
+        &'a self,
+        seen: &'a std::collections::HashSet<String>,
+    ) -> impl Iterator<Item = (&'a OsStr, &'a Listed)> {
+        self.entries
+            .iter()
+            .filter(|(key, _)| !seen.contains(*key))
+            .map(|(_, (name, listed))| (name.as_os_str(), listed))
+    }
+}
+
+/// The most example paths a class of a [`Report`] keeps.
+pub const EXAMPLES: usize = 100;
+
+/// The files of one class: how many, how large together, and the first of
+/// them by path.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Count {
+    pub files: u64,
+    pub bytes: u64,
+    pub examples: Vec<String>,
+}
+
+impl Count {
+    fn add(&mut self, path: &str, bytes: u64) {
+        self.files += 1;
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.examples.len() < EXAMPLES {
+            self.examples.push(path.to_string());
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.files += other.files;
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        let room = EXAMPLES.saturating_sub(self.examples.len());
+        self.examples
+            .extend(other.examples.iter().take(room).cloned());
+    }
+}
+
+/// The folders that could not be listed, at either side.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Unreadable {
+    pub folders: u64,
+    /// The first of them, with its reason.
+    pub first: Option<String>,
+}
+
+/// What a comparison found: every entry of the source in one class, and
+/// what the destination holds besides.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub missing: Count,
+    pub different_size: Count,
+    pub other_time: Count,
+    pub same: Count,
+    pub in_the_way: Count,
+    /// Files the source does not have.
+    pub only_there: Count,
+    /// Folders the source does not have. They are counted, and not looked
+    /// into.
+    pub folders_only_there: u64,
+    pub unreadable: Unreadable,
+}
+
+impl Report {
+    /// Counts a source entry at `path`, of `bytes`, in its class.
+    pub fn add(&mut self, class: Class, path: &str, bytes: u64) {
+        let count = match class {
+            Class::Missing => &mut self.missing,
+            Class::DifferentSize => &mut self.different_size,
+            Class::OtherTime => &mut self.other_time,
+            Class::Same => &mut self.same,
+            Class::InTheWay => &mut self.in_the_way,
+        };
+        count.add(path, bytes);
+    }
+
+    /// Counts an entry of the destination, `name` at `path`, that the
+    /// source does not have. What SumaFile leaves there itself is not
+    /// counted: a copy deals with it.
+    pub fn only_there(&mut self, name: &OsStr, path: &str, listed: &Listed) {
+        if left_by_sumafile(name) {
+            return;
+        }
+        match listed.kind {
+            Kind::Folder => self.folders_only_there += 1,
+            Kind::File | Kind::Link => self.only_there.add(path, listed.size),
+        }
+    }
+
+    /// Counts a folder that could not be listed.
+    pub fn unreadable(&mut self, folder: &str, reason: &str) {
+        self.unreadable.folders += 1;
+        self.unreadable
+            .first
+            .get_or_insert_with(|| format!("{folder}: {reason}"));
+    }
+
+    /// Adds what `other` found to this report.
+    pub fn merge(&mut self, other: &Self) {
+        self.missing.merge(&other.missing);
+        self.different_size.merge(&other.different_size);
+        self.other_time.merge(&other.other_time);
+        self.same.merge(&other.same);
+        self.in_the_way.merge(&other.in_the_way);
+        self.only_there.merge(&other.only_there);
+        self.folders_only_there += other.folders_only_there;
+        self.unreadable.folders += other.unreadable.folders;
+        if self.unreadable.first.is_none() {
+            self.unreadable.first.clone_from(&other.unreadable.first);
+        }
+    }
+
+    /// Whether a copy would find nothing to do: no entry of the source is
+    /// missing, different or in the way, and every folder could be read.
+    pub fn nothing_differs(&self) -> bool {
+        self.missing.files == 0
+            && self.different_size.files == 0
+            && self.other_time.files == 0
+            && self.in_the_way.files == 0
+            && self.unreadable.folders == 0
+    }
+}
+
+/// Whether `name` is one SumaFile leaves in a destination folder itself: a
+/// partial file, an ownership record, a file moved aside by Replace, or the
+/// file that asks a drive whether its Recycle Bin keeps files.
+pub fn left_by_sumafile(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with('.')
+        && (name.ends_with(".sumafile-partial")
+            || name.ends_with(".sumafile-partial.state")
+            || name.ends_with(".sumafile-replace-backup")
+            || name.starts_with(".sumafile-recycle-check-"))
 }
 
 #[cfg(test)]
@@ -573,5 +713,127 @@ mod tests {
         assert_eq!(classify(&folder(), Some(&folder())), Class::Same);
         assert_eq!(classify(&folder(), Some(&file(1, at(0)))), Class::InTheWay);
         assert_eq!(classify(&folder(), None), Class::Missing);
+    }
+
+    // ----- the report of a comparison ----------------------------------------
+
+    #[test]
+    fn a_report_counts_each_class_and_keeps_a_hundred_examples() {
+        let mut report = Report::default();
+        for index in 0..150 {
+            report.add(Class::Missing, &format!("a/{index}.jpg"), 10);
+        }
+        report.add(Class::DifferentSize, "b.jpg", 5);
+        report.add(Class::OtherTime, "c.jpg", 6);
+        report.add(Class::Same, "d.jpg", 7);
+        report.add(Class::InTheWay, "e", 0);
+
+        assert_eq!((report.missing.files, report.missing.bytes), (150, 1500));
+        assert_eq!(report.missing.examples.len(), EXAMPLES);
+        assert_eq!(report.missing.examples[0], "a/0.jpg");
+        assert_eq!(report.missing.examples[99], "a/99.jpg");
+        assert_eq!(
+            (report.different_size.files, report.different_size.bytes),
+            (1, 5)
+        );
+        assert_eq!(report.other_time.examples, ["c.jpg"]);
+        assert_eq!((report.same.files, report.same.bytes), (1, 7));
+        assert_eq!(report.in_the_way.examples, ["e"]);
+    }
+
+    /// Files the source does not have are counted with their sizes. Folders
+    /// it does not have are counted and not looked into. What SumaFile
+    /// itself leaves in a destination folder is neither.
+    #[test]
+    fn what_is_only_at_the_destination_is_counted_by_kind() {
+        let mut report = Report::default();
+        report.only_there(OsStr::new("old.jpg"), "out/old.jpg", &file(9, at(0)));
+        report.only_there(OsStr::new("link"), "out/link", &link());
+        report.only_there(OsStr::new("2019"), "out/2019", &folder());
+        for left in [
+            ".photo.jpg.0123456789abcdef.sumafile-partial",
+            ".photo.jpg.0123456789abcdef.sumafile-partial.state",
+            ".sumafile-transfer.0123456789abcdef.3.sumafile-partial.state",
+            ".photo.jpg.4242.0.sumafile-replace-backup",
+            ".sumafile-recycle-check-77.tmp",
+        ] {
+            assert!(left_by_sumafile(OsStr::new(left)), "{left}");
+            report.only_there(OsStr::new(left), left, &file(1, at(0)));
+        }
+        for own in ["photo.sumafile-partial", ".hidden", "sumafile.txt"] {
+            assert!(!left_by_sumafile(OsStr::new(own)), "{own}");
+        }
+
+        assert_eq!((report.only_there.files, report.only_there.bytes), (2, 9));
+        assert_eq!(report.only_there.examples, ["out/old.jpg", "out/link"]);
+        assert_eq!(report.folders_only_there, 1);
+    }
+
+    #[test]
+    fn the_first_reason_a_folder_could_not_be_read_is_kept() {
+        let mut report = Report::default();
+        report.unreadable("src/a", "timed out");
+        report.unreadable("out/b", "access denied");
+        assert_eq!(report.unreadable.folders, 2);
+        assert_eq!(report.unreadable.first.as_deref(), Some("src/a: timed out"));
+    }
+
+    /// The total of a comparison is the sum of its items, with a hundred
+    /// examples at most for a class.
+    #[test]
+    fn reports_add_up() {
+        let mut first = Report::default();
+        for index in 0..80 {
+            first.add(Class::Missing, &format!("a/{index}"), 1);
+        }
+        first.unreadable("src/a", "timed out");
+        first.only_there(OsStr::new("x"), "out/x", &folder());
+        let mut second = Report::default();
+        for index in 0..80 {
+            second.add(Class::Missing, &format!("b/{index}"), 2);
+        }
+        second.add(Class::Same, "same", 3);
+        second.unreadable("src/b", "reset");
+        second.only_there(OsStr::new("y"), "out/y", &folder());
+
+        let mut total = Report::default();
+        total.merge(&first);
+        total.merge(&second);
+
+        assert_eq!((total.missing.files, total.missing.bytes), (160, 240));
+        assert_eq!(total.missing.examples.len(), EXAMPLES);
+        assert_eq!(total.missing.examples[80], "b/0");
+        assert_eq!(total.same.files, 1);
+        assert_eq!(total.folders_only_there, 2);
+        assert_eq!(total.unreadable.folders, 2);
+        assert_eq!(total.unreadable.first.as_deref(), Some("src/a: timed out"));
+    }
+
+    /// What differs: a copy would have something to do there.
+    #[test]
+    fn a_report_says_how_much_a_copy_would_have_to_do() {
+        let mut report = Report::default();
+        assert!(report.nothing_differs());
+        report.add(Class::Same, "same", 3);
+        report.only_there(OsStr::new("x"), "out/x", &file(1, at(0)));
+        assert!(report.nothing_differs(), "what is only there is not copied");
+        report.add(Class::OtherTime, "c", 1);
+        assert!(!report.nothing_differs());
+    }
+
+    /// The entries of a table that no source entry matched.
+    #[test]
+    fn a_table_tells_what_no_source_entry_has() {
+        let mut table = Table::new();
+        table.insert("Photo.JPG".into(), file(1, at(0)));
+        table.insert("old.jpg".into(), file(2, at(0)));
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(Table::key(OsStr::new("photo.jpg")));
+        let names: Vec<_> = table
+            .besides(&seen)
+            .map(|(name, listed)| (name.to_string_lossy().into_owned(), listed.size))
+            .collect();
+        // Another spelling of a source's name is that name.
+        assert_eq!(names, [("old.jpg".to_string(), 2)]);
     }
 }
