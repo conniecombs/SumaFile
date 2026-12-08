@@ -17,6 +17,8 @@ mod fidelity;
 #[cfg(test)]
 mod kept;
 #[cfg(test)]
+mod listed;
+#[cfg(test)]
 mod on_server;
 mod parallel;
 #[cfg(test)]
@@ -936,6 +938,7 @@ fn transfer_with_policy_blocking(
                 retry,
                 // The selected destination folder was there before.
                 in_new_folder: false,
+                absent: false,
             });
         }
     }

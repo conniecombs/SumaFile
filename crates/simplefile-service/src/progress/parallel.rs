@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
+use sumafile_transfer::compare::{self, Answer, Check, Decision, Kind, Listed, Table};
 use sumafile_transfer::journal::KeptFile;
 use sumafile_transfer::tuning::{lane_index, LaneReport};
 
@@ -55,7 +56,159 @@ pub(crate) enum ConflictAction {
 /// Two modification times this close are the same time: FAT keeps a file's
 /// time in steps of two seconds, so the copy of a file on a stick can be up
 /// to two seconds older or newer than the file itself.
-const SAME_TIME_WITHIN: Duration = Duration::from_secs(2);
+const SAME_TIME_WITHIN: Duration = sumafile_transfer::compare::SAME_TIME_WITHIN;
+
+/// The check mode as the comparison of two listings knows it.
+fn check_of(mode: CheckMode) -> Check {
+    match mode {
+        CheckMode::SizeAndModTime => Check::SizeAndTime,
+        CheckMode::SizeOnly => Check::SizeOnly,
+        CheckMode::Checksum | CheckMode::IgnoreTimes => Check::Contents,
+    }
+}
+
+/// What a listing says of one entry, for the comparison of two folders.
+fn listed(file_type: fs::FileType, metadata: &fs::Metadata) -> Listed {
+    Listed {
+        kind: if file_type.is_symlink() {
+            Kind::Link
+        } else if file_type.is_dir() {
+            Kind::Folder
+        } else {
+            Kind::File
+        },
+        size: metadata.len(),
+        modified: metadata.modified().ok(),
+    }
+}
+
+/// The entries of a destination folder that was there before the pass, from
+/// one listing of it. `None` when it cannot be listed: its files are then
+/// asked about one by one, as they always were.
+fn destination_table(folder: &Path) -> Option<Table> {
+    #[cfg(test)]
+    if scan_seams::is(scan_seams::Seam::ListingFails, folder) {
+        return None;
+    }
+    sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, folder);
+    let list = || -> std::io::Result<Table> {
+        let mut table = Table::new();
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            table.insert(
+                entry.file_name(),
+                listed(entry.file_type()?, &entry.metadata()?),
+            );
+        }
+        Ok(table)
+    };
+    let listing = list();
+    #[cfg(test)]
+    scan_seams::listed(folder);
+    match listing {
+        Ok(table) => Some(table),
+        Err(error) => {
+            log::warn!(
+                "Could not list {} to compare it; its files are asked about one by one: {error}",
+                folder.display()
+            );
+            None
+        }
+    }
+}
+
+/// Switches for the tests of the scan, each for the folders below one path:
+/// tests run side by side, each in a folder of its own.
+#[cfg(test)]
+pub(crate) mod scan_seams {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Seam {
+        /// The two listings are not compared: every file is asked about by
+        /// its path, as before there was a comparison.
+        CompareOff,
+        /// The destination folder cannot be listed.
+        ListingFails,
+    }
+
+    static SEAMS: Mutex<Vec<(Seam, PathBuf)>> = Mutex::new(Vec::new());
+    /// What to do when a destination folder has just been listed.
+    #[allow(clippy::type_complexity)]
+    static LISTED: Mutex<Vec<(PathBuf, Arc<dyn Fn() + Send + Sync>)>> = Mutex::new(Vec::new());
+
+    /// Takes its hook away again when dropped.
+    pub(crate) struct Hook(PathBuf);
+
+    impl Drop for Hook {
+        fn drop(&mut self) {
+            LISTED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retain(|(folder, _)| *folder != self.0);
+        }
+    }
+
+    /// Runs `then` each time `folder` has been listed at the destination:
+    /// what somebody else does there between the listing and the copy.
+    pub(crate) fn after_listing(folder: &Path, then: impl Fn() + Send + Sync + 'static) -> Hook {
+        LISTED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((folder.to_path_buf(), Arc::new(then)));
+        Hook(folder.to_path_buf())
+    }
+
+    pub(crate) fn listed(folder: &Path) {
+        let hooks: Vec<_> = LISTED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|(of, _)| of == folder)
+            .map(|(_, hook)| hook.clone())
+            .collect();
+        for hook in hooks {
+            hook();
+        }
+    }
+
+    /// Takes its switch away again when dropped.
+    pub(crate) struct Guard(Seam, PathBuf);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SEAMS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retain(|(seam, root)| !(*seam == self.0 && *root == self.1));
+        }
+    }
+
+    fn set(seam: Seam, root: &Path) -> Guard {
+        SEAMS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((seam, root.to_path_buf()));
+        Guard(seam, root.to_path_buf())
+    }
+
+    pub(crate) fn compare_off(root: &Path) -> Guard {
+        set(Seam::CompareOff, root)
+    }
+
+    pub(crate) fn listing_fails(folder: &Path) -> Guard {
+        set(Seam::ListingFails, folder)
+    }
+
+    pub(crate) fn is(seam: Seam, path: &Path) -> bool {
+        SEAMS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|(set, root)| *set == seam && path.starts_with(root))
+    }
+}
 
 impl ConflictAction {
     pub(crate) fn parse(action: &str) -> Self {
@@ -67,6 +220,17 @@ impl ConflictAction {
             "replace-older" | "replace_older" => Self::ReplaceOlder,
             "replace-different" | "replace_different" => Self::ReplaceDifferent,
             _ => Self::Error,
+        }
+    }
+
+    /// The action as the comparison of two listings knows it.
+    fn answer(self) -> Answer {
+        match self {
+            Self::Error => Answer::Ask,
+            Self::Skip => Answer::Skip,
+            Self::ReplaceDifferent => Answer::ReplaceDifferent,
+            Self::ReplaceOlder => Answer::ReplaceOlder,
+            Self::Replace | Self::KeepBoth | Self::CreateOnly => Answer::Other,
         }
     }
 
@@ -219,6 +383,11 @@ pub(crate) struct FileTask {
     /// The destination's folder was created by this transfer, so no other
     /// item can have the destination's name.
     pub in_new_folder: bool,
+    /// Nothing has the destination's name: the pass created its folder, or
+    /// the folder's listing showed no entry of the name. The file is copied
+    /// without a look; should the name be taken after all, it is handled
+    /// once more as a file that is not marked.
+    pub absent: bool,
 }
 
 /// A selected directory: walked by the checkers, published as a whole when its
@@ -482,6 +651,13 @@ pub(crate) fn copy_selection(
     let shared = ctx.progress.task;
     let total_bytes = ctx.progress.total_bytes;
     let total_files = ctx.progress.total_files;
+    let completed_files = ctx.progress.completed_files;
+    // The bytes of the files the scan settles itself: they are at the
+    // destination already, and no worker sees them.
+    let settled = AtomicU64::new(0);
+    let settled = &settled;
+    // How two files are told apart from their listings.
+    let check = check_of(ctx.policy.check_mode);
     let checker_count = ctx.policy.checkers_limit().clamp(1, 32);
     let channel_cap = ctx.policy.backlog_limit().clamp(64, 8192);
 
@@ -623,6 +799,19 @@ pub(crate) fn copy_selection(
                             .push((depth, root_index, src_dir.clone(), version));
                     }
 
+                    // A folder that was there before the pass is listed once,
+                    // and its files are settled from the two lists. One the
+                    // pass created holds nothing: every file is absent.
+                    #[cfg(test)]
+                    let comparing = !scan_seams::is(scan_seams::Seam::CompareOff, &dst_dir);
+                    #[cfg(not(test))]
+                    let comparing = true;
+                    let there = if comparing && !created_here {
+                        destination_table(&dst_dir)
+                    } else {
+                        None
+                    };
+
                     sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, &src_dir);
                     let entries = fs::read_dir(&src_dir)
                         .map_err(|e| Failure::io("Read directory", &src_dir, e))?;
@@ -667,18 +856,40 @@ pub(crate) fn copy_selection(
                             dir_queue.1.notify_one();
                         } else {
                             let symlink = file_type.is_symlink();
-                            let size = if symlink {
-                                0
+                            let facts = if symlink {
+                                None
                             } else {
-                                match entry.metadata() {
-                                    Ok(m) => m.len(),
-                                    Err(_) => fs::symlink_metadata(&child_src)
-                                        .map_err(|e| Failure::io("Inspect source", &child_src, e))?
-                                        .len(),
-                                }
+                                Some(match entry.metadata() {
+                                    Ok(m) => m,
+                                    Err(_) => fs::symlink_metadata(&child_src).map_err(|e| {
+                                        Failure::io("Inspect source", &child_src, e)
+                                    })?,
+                                })
                             };
+                            let size = facts.as_ref().map_or(0, fs::Metadata::len);
                             total_bytes.fetch_add(size, Ordering::Relaxed);
                             total_files.fetch_add(1, Ordering::Relaxed);
+                            let decision = match (&there, &facts) {
+                                (Some(table), Some(facts)) => compare::decide(
+                                    &listed(file_type, facts),
+                                    table.find(&entry.file_name()),
+                                    conflict.answer(),
+                                    check,
+                                    delete_source,
+                                ),
+                                // Nothing can have a name in a folder the
+                                // pass has just created.
+                                (None, Some(_)) if comparing && created_here => Decision::Absent,
+                                _ => Decision::Worker,
+                            };
+                            if decision == Decision::Settled {
+                                // It is there already: done, as the worker
+                                // reports a file it skips, and no worker
+                                // sees it.
+                                settled.fetch_add(size, Ordering::Relaxed);
+                                completed_files.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
                             let task = FileTask {
                                 source: child_src,
                                 destination: child_dst,
@@ -697,6 +908,7 @@ pub(crate) fn copy_selection(
                                 // destination holds was there before.
                                 retry: false,
                                 in_new_folder: created_here,
+                                absent: decision == Decision::Absent,
                             };
                             if task_tx.send(Ok(task)).is_err() {
                                 return Ok(());
@@ -782,6 +994,7 @@ pub(crate) fn copy_selection(
             *completed_bytes,
             &copy_task,
             Some(&mut completed),
+            settled,
         );
 
         march_stop.store(true, Ordering::Release);
@@ -949,15 +1162,42 @@ fn copy_task(
     context: &CopyContext<'_>,
     copied: &mut u64,
 ) -> Result<FileOutcome, Failure> {
-    // A retried file whose destination already holds the same content (by the
-    // selected check mode) was transferred by the attempt that reported the
-    // failure: it is done, apart from a move's source that is still to delete.
-    // Because of that delete, a move compares the bytes whatever the mode.
+    // Nothing has this file's name: the pass created its folder, or the
+    // folder's listing held no entry of the name. It is copied as a file is
+    // in a new folder with nothing decided, without a look: no rule is
+    // settled for it, and its name is not asked for. The rename that gives
+    // it its name refuses one that was taken since. Then the mark was wrong,
+    // and the file is handled once more below as it always was, by the
+    // answer in force. Written directly a file has no such rename: it is
+    // asked about first.
+    if task.absent && !task.symlink && !context.policy.inplace {
+        let before = *copied;
+        match copy_task_as(task, context, copied, ConflictAction::Error, true) {
+            Err(failure) if failure.kind == FailureKind::Conflict => *copied = before,
+            outcome => return outcome,
+        }
+    }
     // A rule is settled for this file first: from here on it is Replace or
     // Skip, by what is at the destination now.
     let conflict =
         task.conflict
             .for_file(&task.source, &task.destination, context.policy.check_mode)?;
+    copy_task_as(task, context, copied, conflict, task.in_new_folder)
+}
+
+/// Copies or moves the file of `task` under `conflict`, the answer settled
+/// for it.
+fn copy_task_as(
+    task: &FileTask,
+    context: &CopyContext<'_>,
+    copied: &mut u64,
+    conflict: ConflictAction,
+    in_new_folder: bool,
+) -> Result<FileOutcome, Failure> {
+    // A retried file whose destination already holds the same content (by the
+    // selected check mode) was transferred by the attempt that reported the
+    // failure: it is done, apart from a move's source that is still to delete.
+    // Because of that delete, a move compares the bytes whatever the mode.
     let already_copied = task.retry
         && task.conflict == ConflictAction::Error
         && !task.symlink
@@ -1004,7 +1244,7 @@ fn copy_task(
             context,
             copied,
             conflict,
-            task.in_new_folder,
+            in_new_folder,
         )?
     };
     if task.delete_source {
@@ -1088,7 +1328,15 @@ pub(crate) fn copy_files_streaming_using(
     offset: u64,
     copy: &CopyVersionedFunction<'_>,
 ) -> CopyResult {
-    copy_files_streaming_with_sink(next_task, ctx, session, offset, copy, None)
+    copy_files_streaming_with_sink(
+        next_task,
+        ctx,
+        session,
+        offset,
+        copy,
+        None,
+        &AtomicU64::new(0),
+    )
 }
 
 type CompletionSink<'a> = dyn FnMut(&FileTask, &SourceVersion, bool) -> Result<(), String> + 'a;
@@ -1140,6 +1388,9 @@ fn copy_files_streaming_with_sink(
     offset: u64,
     copy: &CopyVersionedFunction<'_>,
     mut completed_sink: Option<&mut CompletionSink<'_>>,
+    // The bytes of the files the scan settled without a worker, as it goes:
+    // they are done as a skipped file is done.
+    settled: &AtomicU64,
 ) -> CopyResult {
     session.begin();
     // Small and large files are queued and limited separately ("lanes") when
@@ -1475,6 +1726,7 @@ fn copy_files_streaming_with_sink(
                         let current = offset
                             .saturating_add(result.bytes)
                             .saturating_add(result.skipped_bytes)
+                            .saturating_add(settled.load(Ordering::Relaxed))
                             .saturating_add(result.failed_bytes)
                             .saturating_add(carried.values().sum::<u64>())
                             .saturating_add(active.values().map(|f| f.current).sum::<u64>());
@@ -1827,6 +2079,7 @@ fn copy_files_streaming_with_sink(
             let current = offset
                 .saturating_add(result.bytes)
                 .saturating_add(result.skipped_bytes)
+                .saturating_add(settled.load(Ordering::Relaxed))
                 .saturating_add(result.failed_bytes)
                 .saturating_add(carried.values().sum::<u64>())
                 .saturating_add(active.values().map(|f| f.current).sum::<u64>());
@@ -1958,6 +2211,10 @@ fn copy_files_streaming_with_sink(
         ..LaneReport::default()
     }));
     session.display(Vec::new(), true);
+    // What the scan settled is done as a skipped file is done.
+    result.skipped_bytes = result
+        .skipped_bytes
+        .saturating_add(settled.load(Ordering::Relaxed));
     result
 }
 
@@ -2008,6 +2265,7 @@ mod tests {
             delete_source: false,
             retry: false,
             in_new_folder: false,
+            absent: false,
         }
     }
 
@@ -2163,6 +2421,7 @@ mod tests {
                     delete_source: false,
                     retry: false,
                     in_new_folder: false,
+                    absent: false,
                 }))
             };
             let threads = Mutex::new(std::collections::HashSet::new());
@@ -2178,8 +2437,15 @@ mod tests {
                 })
             };
 
-            let result =
-                copy_files_streaming_with_sink(&mut next, &ctx, &mut session, 0, &copy, None);
+            let result = copy_files_streaming_with_sink(
+                &mut next,
+                &ctx,
+                &mut session,
+                0,
+                &copy,
+                None,
+                &AtomicU64::new(0),
+            );
 
             assert!(result.failed.is_empty(), "{:?}", result.failed);
             assert_eq!(completed.load(Ordering::Relaxed), files as u64);
@@ -2261,6 +2527,7 @@ mod tests {
                 delete_source: false,
                 retry: false,
                 in_new_folder: false,
+                absent: false,
             }))
         };
         let copy = |task: &FileTask, context: &CopyContext<'_>, _: &mut u64| {
@@ -2274,7 +2541,15 @@ mod tests {
             })
         };
 
-        let result = copy_files_streaming_with_sink(&mut next, &ctx, &mut session, 0, &copy, None);
+        let result = copy_files_streaming_with_sink(
+            &mut next,
+            &ctx,
+            &mut session,
+            0,
+            &copy,
+            None,
+            &AtomicU64::new(0),
+        );
 
         assert!(result.failed.is_empty(), "{:?}", result.failed);
         assert_eq!(completed.load(Ordering::Relaxed), files as u64);
@@ -2353,6 +2628,7 @@ mod tests {
                 delete_source: false,
                 retry: false,
                 in_new_folder: false,
+                absent: false,
             }))
         };
         let mut count = 0;
@@ -2385,6 +2661,7 @@ mod tests {
             0,
             &copy,
             Some(&mut sink),
+            &AtomicU64::new(0),
         );
         assert!(result.failed.is_empty(), "{:?}", result.failed);
         assert_eq!(count, 1000);
@@ -2418,6 +2695,7 @@ mod tests {
                 delete_source: false,
                 retry: false,
                 in_new_folder: false,
+                absent: false,
             })
             .collect();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2509,6 +2787,7 @@ mod tests {
                     delete_source: false,
                     retry: false,
                     in_new_folder: false,
+                    absent: false,
                 }
             })
             .collect();
@@ -2628,6 +2907,7 @@ mod tests {
                         delete_source: false,
                         retry: false,
                         in_new_folder: false,
+                        absent: false,
                     }
                 })
                 .collect();
@@ -2763,6 +3043,7 @@ mod tests {
                     delete_source: false,
                     retry: false,
                     in_new_folder: false,
+                    absent: false,
                 }
             })
             .collect();
@@ -2976,6 +3257,7 @@ mod tests {
                     delete_source: false,
                     retry: false,
                     in_new_folder: false,
+                    absent: false,
                 }
             })
             .collect();
@@ -3087,6 +3369,7 @@ mod tests {
                         delete_source: false,
                         retry: false,
                         in_new_folder: false,
+                        absent: false,
                     }
                 })
                 .collect()
@@ -3175,6 +3458,7 @@ mod tests {
                     delete_source: false,
                     retry: false,
                     in_new_folder: false,
+                    absent: false,
                 }
             })
             .collect();
@@ -3293,6 +3577,7 @@ mod tests {
             delete_source: true,
             retry: true,
             in_new_folder: false,
+            absent: false,
         };
 
         // Same size, different bytes: not the copy.
@@ -3453,6 +3738,7 @@ mod tests {
                 delete_source: false,
                 retry: false,
                 in_new_folder: false,
+                absent: false,
             },
             FileTask {
                 source: root.join("copied.bin"),
@@ -3466,6 +3752,7 @@ mod tests {
                 delete_source: false,
                 retry: false,
                 in_new_folder: false,
+                absent: false,
             },
         ];
 

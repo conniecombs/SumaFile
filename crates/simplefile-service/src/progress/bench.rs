@@ -422,6 +422,18 @@ fn cases() -> Vec<Case> {
             checkpoints: false,
         },
         Case {
+            name: "copied-again-300-folders",
+            build: |data, scale| {
+                tree_in_folders(data, 300, (scale.small_files / 300).max(1), 4 * KIB)
+            },
+            operation: "copy",
+            conflict: "error",
+            prepare: holds_a_copy,
+            rebuild: false,
+            past_the_cache: false,
+            checkpoints: false,
+        },
+        Case {
             name: "merge-move-300-folders",
             build: |data, scale| {
                 tree_in_folders(data, 300, (scale.small_files / 300).max(1), 4 * KIB)
@@ -670,7 +682,7 @@ const MEDIUM: usize = 4 * (3 * MIB + 128 * KIB);
 /// The large file is charged three 4 MiB buffers and 128 KiB.
 const LARGE: usize = 3 * 4 * MIB + 128 * KIB;
 
-const BUDGETS: [Budget; 9] = [
+const BUDGETS: [Budget; 10] = [
     // Each file: one read, the record's line and the data, one flush, one
     // rename. The folder: its record deleted, created, listed.
     Budget {
@@ -726,22 +738,35 @@ const BUDGETS: [Budget; 9] = [
         windows: None,
         memory: LARGE,
     },
-    // Nothing is read or written: each folder is listed and each file looked at.
+    // Nothing is read or written, and no file is looked at: each of the 301
+    // folders is listed at the source and at the destination, where it is
+    // also searched for what an interrupted transfer left, and is itself
+    // looked at once. The two listings answer for every file.
     Budget {
         case: "skip-all-300-folders",
-        structural: [0, 0, 0, 0, 0, 0, 603],
-        metadata: 601,
+        structural: [0, 0, 0, 0, 0, 0, 904],
+        metadata: 301,
         windows: None,
-        memory: SMALL,
+        memory: 0,
     },
-    // Each file is renamed into its folder. On Windows each source folder,
-    // emptied, is removed through a handle: two opens, two queries and a
-    // delete for each of the 301 folders.
+    // The same with nothing decided: a file that is there with the same
+    // size and time is done.
+    Budget {
+        case: "copied-again-300-folders",
+        structural: [0, 0, 0, 0, 0, 0, 904],
+        metadata: 301,
+        windows: None,
+        memory: 0,
+    },
+    // Each file is renamed into its folder, which was listed and held
+    // nothing of its name. On Windows each source folder, emptied, is
+    // removed through a handle: two opens, two queries and a delete for
+    // each of the 301 folders.
     Budget {
         case: "merge-move-300-folders",
-        structural: [0, 0, 0, 300, 0, 0, 603],
+        structural: [0, 0, 0, 300, 0, 0, 904],
         metadata: 904,
-        windows: Some(([0, 0, 0, 300, 301, 0, 603], 2108)),
+        windows: Some(([0, 0, 0, 300, 301, 0, 904], 2108)),
         memory: SMALL,
     },
 ];

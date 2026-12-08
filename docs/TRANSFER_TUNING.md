@@ -288,7 +288,8 @@ everything.
 Folders are not staged. A folder that does not exist at the destination is
 created under its final name when the scan reaches it, and its files are then
 copied into it one by one as above. A folder that already exists is merged
-into. When all files are done, each folder the task created gets its source
+into, and is [compared from its listing](#compared-from-two-listings) first.
+When all files are done, each folder the task created gets its source
 folder's created, modified and accessed times and its read-only, hidden,
 system and not-indexed attributes, in one call; folders that existed before
 are left as they were, and a cancelled task skips this step. A folder's
@@ -311,8 +312,59 @@ one by **Decide a file is already up to date by** (by default its size, and
 its time within two seconds). So a folder copied again into the folder it went
 to before asks only about the files that changed. The ones already there are
 left as they are, not read or written, and count as done in the task's
-progress and size from the moment the pass reaches them. A move still asks
+progress and size from the moment the pass reaches them. With "Size and
+modification time" or "Size only" none of them is even asked about: the two
+folders' listings say it, as described [below](#compared-from-two-listings). A move still asks
 about each such file, since it would delete the file's source.
+
+#### Compared from two listings
+
+A destination folder that was there before the pass is listed once, when the
+scan reaches it. Each entry of the source folder is then looked up in that
+list by its name, and what the two lists say settles most files without a
+request for any of them:
+
+| The source's entry | In the destination's list | What happens |
+| --- | --- | --- |
+| Anything | Nothing of its name | Copied without a look at the destination |
+| A file | A file, and the answer is **Skip** | Left, and counted as skipped. No worker sees it |
+| A file | A file that is the same, and nothing is decided or the rule is "Replace if the files are different" | Left, and counted as done. No worker sees it |
+| A file | A file, and the rule is "Replace if the copied file is newer" | Left when the incoming file is not newer by more than two seconds |
+| Anything else | | Looked at by the worker that copies it, as before |
+
+"The same" is read from the two lists alone: with "Size and modification
+time" the same size and times no more than two seconds apart, with "Size
+only" the same size. "Anything else" is a file that differs, a folder where
+a file is or a file where a folder is, a symbolic link, a name the list holds
+in another spelling (`PHOTO.JPG` beside `photo.jpg`), any file that is there
+under Replace or Keep both, and, with Checksum or "Contents, read in full",
+every file that is there unless the answer is Skip or "Replace if the copied
+file is newer": two files cannot be told to hold the same bytes from a list.
+In a move the list only marks the files that are missing. A file that is
+there is asked about by its worker, since a move would delete its source.
+
+A folder the transfer creates is not listed: nothing can have a name in it.
+
+So a folder that was there costs one listing at each side, besides the search
+for [what an interrupted transfer left](#recovery), whatever number of files
+it holds. Before 1.2.0, each file that was there
+cost up to four requests of its own (three at the destination, one at the
+source), and a missing file under a rule up to three. Across a slow link,
+such as a cloud drive mounted as a letter or a NAS, those requests were most
+of the time a second run took.
+
+The list is taken once. A file that somebody puts into the folder after it
+was listed is still found: the rename that gives a copied file its name
+refuses a name that is taken, and the file is then handled by the answer in
+force, as if it had been there from the start. With **Write directly to the
+destination** there is no such rename, and every file is asked about before
+it is written, as before.
+
+A destination folder that cannot be listed (no permission, an error from the
+server) is not compared. Its files are asked about one by one, and
+`service.log` says which folder it was.
+
+#### Conflicts and their answers
 
 SumaFile can ask about top-level conflicts before copying. Conflicts found
 inside a folder or created during a transfer are reported after the pass.
@@ -1338,12 +1390,17 @@ cannot be removed either, the file's failure says both.
   copying in several streams off. The extra reads and the flush cost time,
   most of all on slow or cloud storage.
 
-**What the choice does not decide.** It never makes a first pass skip a file.
-A first pass does not compare the source with what is at the destination: an
-existing file there is always a conflict, answered with Replace, Skip, Keep
-both or a rule. The setting is not a "copy only what changed" switch by
-itself; the rule **Replace if the files are different** is, and it uses this
-setting to tell two files apart.
+**In a first pass.** A copy leaves a file that counts as already copied as it
+is and asks nothing about it, so a folder copied again copies what is new and
+asks about what changed (see
+[When the destination exists](#when-the-destination-exists)). With "Size and
+modification time" and "Size only" that is read from the
+[two folders' listings](#compared-from-two-listings), without a request for
+any file. With Checksum and "Contents, read in full" both files are read in
+full, each time. A file that differs is a conflict, answered with Replace,
+Skip, Keep both or a rule; the rule **Replace if the files are different**
+uses this setting to tell two files apart. A move asks about every file that
+is there, whatever the setting.
 
 ## Progress readout
 
@@ -1634,6 +1691,7 @@ cargo test -p simplefile-service --release -- --ignored --nocapture transfer_ben
 | `one-large-file-no-cache` | the same file with "Bypass the Windows cache for large files" on (the file must be at least 64 MiB) |
 | `one-large-file-checkpoints` | the same file with a checkpoint for every 64 MiB, which is the most [continuing large files](#large-files-are-continued) can cost: the app takes one only when 15 seconds have passed as well. The other cases take none |
 | `skip-all-300-folders` | the 300 folders again into a copy of them, with Skip |
+| `copied-again-300-folders` | the same with nothing decided: every file is there and the same, so nothing is copied and nothing asked |
 | `merge-move-300-folders` | a move of the 300 folders into a destination that already holds them empty, so the move merges file by file |
 
 | Variable | Meaning |

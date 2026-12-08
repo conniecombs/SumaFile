@@ -473,6 +473,22 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Transfers
 
+- **A folder that is already there is compared from its listing.** A copy
+  into a folder that exists used to ask about each file by its path: up to
+  three requests at the destination and one at the source for every file
+  that was there, before anything was decided. The scan now lists the
+  destination folder once and looks each source file up in that list. A file
+  that is there and the same (by "Size and modification time" or "Size
+  only"), or that the answer skips, is settled there and never reaches a
+  worker; a file that is missing is copied without a look. A folder of 7,000
+  photos that were all copied before costs two listings instead of some
+  28,000 requests, which on a cloud drive or a NAS is most of what a second
+  run took. Checksum and "Contents, read in full" still read both files, a
+  move still asks about every file that is there, and what a transfer
+  reports, counts and offers to undo is unchanged. A file that appears at the
+  destination after its folder was listed is still found, by the rename that
+  gives the copy its name. See
+  [Compared from two listings](TRANSFER_TUNING.md#compared-from-two-listings).
 - **Pause and Resume.** Each row of the Transfers window has a **Pause**
   button. A paused copy or move starts no further file, and the files it was
   copying stop where they are, with their partial files kept. The row says

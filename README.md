@@ -250,6 +250,9 @@ uninstalling, or remove those entries in Credential Manager. Settings in
 - Copying or moving a folder into a same-name folder merges their contents automatically,
   including nested folders. A file at the same relative path prompts for Replace, Skip,
   or Keep both. Each answer applies to that conflict unless you select **Do this for all remaining conflicts**.
+- A folder copied again into the folder it went to before is compared from the two folders'
+  listings: files that are already there and unchanged are not asked about one by one, which
+  makes a second run over a slow link (a mounted cloud drive, a NAS) a matter of listings
 - Undo for a folder merge removes the additions made by that transfer and preserves existing
   destination folders and files. Undoing a merged move returns its files to their source paths.
 - Overwrite comparisons show incoming/existing paths, sizes, modification
