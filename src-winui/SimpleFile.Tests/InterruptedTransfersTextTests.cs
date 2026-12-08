@@ -349,7 +349,8 @@ public class InterruptedTransfersTextTests
 
         var run = Slice(transfer, "private async Task<TransferOperationStatus> RunTransferOperationAsync(", "\n    }\n");
         Assert.Contains("TransferItemRequest[]? startItems", run);
-        Assert.Contains("if (startItems is null && !await ConfirmPreflightAsync(", run);
+        // Not checked before it starts: neither is a copy started from a comparison's result.
+        Assert.Contains("if (startItems is null && decidedAction is null && !await ConfirmPreflightAsync(", run);
         Assert.Contains("var action = startItems is not null\n                ? \"error\"", run);
         Assert.Contains("TransferItemRequest[]? retryItems = startItems;", run);
     }
