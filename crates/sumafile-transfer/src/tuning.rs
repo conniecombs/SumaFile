@@ -5,7 +5,7 @@
 //! Nothing here touches a file, a clock or a setting store: the caller supplies
 //! measurements and applies the answers, so every rule is testable anywhere.
 
-use crate::policy::{Mode, OrderBy, Policy};
+use crate::policy::{Mode, OrderBy, Policy, SCANNERS_AT_MOST};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -572,6 +572,16 @@ pub enum Profile {
     /// at either end, no hard disk involved) that wait is spent off the
     /// machine, so more files at once is the first thing to try.
     SmallFiles { latency_bound: bool },
+    /// The folders one side of a transfer reads at once: entries listed per
+    /// second. Its limit is a number of folders, not what memory allows.
+    Scan(ScanSide),
+}
+
+/// One end of a transfer, as its folders are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanSide {
+    Source,
+    Destination,
 }
 
 impl Profile {
@@ -582,7 +592,7 @@ impl Profile {
     }
 
     fn counts_files(self) -> bool {
-        matches!(self, Self::SmallFiles { .. })
+        matches!(self, Self::SmallFiles { .. } | Self::Scan(_))
     }
 
     fn eager(self) -> bool {
@@ -606,6 +616,9 @@ const MEASURED_DROP: f64 = 0.05;
 /// applies), but only in Automatic and Maximum modes and only while the
 /// ceiling is the default: any other value is the user's and is kept.
 fn lane_limit(policy: &Policy, buffer_bytes: usize, profile: Profile) -> usize {
+    if let Profile::Scan(side) = profile {
+        return scan_limit(policy, side);
+    }
     let default_ceiling = policy.max_concurrency == Policy::default().max_concurrency;
     if profile.eager() && matches!(policy.mode, Mode::Automatic | Mode::Maximum) && default_ceiling
     {
@@ -616,6 +629,54 @@ fn lane_limit(policy: &Policy, buffer_bytes: usize, profile: Profile) -> usize {
         .limit(buffer_bytes)
     } else {
         policy.limit(buffer_bytes)
+    }
+}
+
+/// The folders a side reads at once in Custom: the number set for it.
+fn scan_fixed(policy: &Policy, side: ScanSide) -> usize {
+    let (source, destination) = policy.scan_limits();
+    match side {
+        ScanSide::Source => source,
+        ScanSide::Destination => destination,
+    }
+}
+
+/// The most folders a side may read at once. While "Folder scanners" is
+/// still its default, a side may rise to 32; a number the user chose is the
+/// ceiling of both sides. Conservative stays within four. In Custom the
+/// number of the side is all there is.
+fn scan_limit(policy: &Policy, side: ScanSide) -> usize {
+    if policy.mode == Mode::Manual {
+        return scan_fixed(policy, side);
+    }
+    let chosen = policy.checkers_limit().min(SCANNERS_AT_MOST);
+    let ceiling = if policy.checkers == Policy::default().checkers {
+        SCANNERS_AT_MOST
+    } else {
+        chosen
+    };
+    if policy.mode == Mode::Conservative {
+        ceiling.min(4)
+    } else {
+        ceiling
+    }
+}
+
+/// Where a side starts: at the number the engine read folders with before
+/// a side was tuned, "Folder scanners". Conservative starts at two.
+fn scan_start(policy: &Policy) -> usize {
+    if policy.mode == Mode::Conservative {
+        2
+    } else {
+        policy.checkers_limit().min(SCANNERS_AT_MOST)
+    }
+}
+
+/// The number a lane keeps to in Custom.
+fn manual_number(policy: &Policy, profile: Profile) -> usize {
+    match profile {
+        Profile::Scan(side) => scan_fixed(policy, side),
+        _ => policy.manual_concurrency,
     }
 }
 
@@ -647,12 +708,16 @@ enum Origin {
     },
     /// The small-file lane.
     SmallFiles { route: DriveKind },
+    /// The folders a side reads at once.
+    Scan,
 }
 
 impl Origin {
-    /// The files to start with in `mode`, and the reason shown for them.
-    fn start(self, mode: Mode, profile: Profile) -> (usize, &'static str) {
+    /// The files to start with under `policy`, and the reason shown for them.
+    fn start(self, policy: &Policy, profile: Profile) -> (usize, &'static str) {
+        let mode = policy.mode;
         match self {
+            Self::Scan => (scan_start(policy), "Measuring entries listed per second"),
             Self::Workload {
                 route,
                 small_file_burst,
@@ -795,7 +860,7 @@ impl Controller {
             route,
             small_file_burst,
         };
-        let start = origin.start(policy.mode, Profile::General);
+        let start = origin.start(&policy, Profile::General);
         Self::build(
             policy,
             buffer_bytes,
@@ -823,7 +888,7 @@ impl Controller {
         let effective_buffer =
             buffer_bytes.min(usize::try_from(avg_size.max(64 * 1024)).unwrap_or(buffer_bytes));
         let origin = Origin::SmallFiles { route };
-        let start = origin.start(policy.mode, profile);
+        let start = origin.start(&policy, profile);
         Self::build(
             policy,
             buffer_bytes,
@@ -833,6 +898,15 @@ impl Controller {
             profile,
             origin,
         )
+    }
+
+    /// The controller for the folders `side` reads at once. It counts the
+    /// entries the side lists, starts at "Folder scanners" (at `remembered`
+    /// when the drive is known) and is bounded by a number of folders.
+    pub fn new_for_scan(policy: Policy, side: ScanSide, remembered: Option<usize>) -> Self {
+        let profile = Profile::Scan(side);
+        let start = Origin::Scan.start(&policy, profile);
+        Self::build(policy, 1, 1, remembered, start, profile, Origin::Scan)
     }
 
     fn build(
@@ -846,7 +920,7 @@ impl Controller {
     ) -> Self {
         let limit = lane_limit(&policy, effective_buffer, profile);
         let concurrency = if policy.mode == Mode::Manual {
-            policy.manual_concurrency.clamp(1, limit)
+            manual_number(&policy, profile).clamp(1, limit)
         } else if let Some(remembered) = remembered {
             // What worked last time on this route, within the configured ceiling.
             remembered.clamp(1, limit)
@@ -901,14 +975,14 @@ impl Controller {
         let limit = lane_limit(&policy, effective_buffer, self.profile);
         if policy.mode != self.policy.mode
             || limit != self.limit
-            || policy.manual_concurrency != self.policy.manual_concurrency
+            || manual_number(&policy, self.profile) != manual_number(&self.policy, self.profile)
         {
             // A task's own limit taught the lane nothing about its route. Put
             // back on automatic tuning, it starts as a new lane does; between
             // the automatic modes it goes on from where it is.
             let (remembered, start) =
                 if self.policy.mode == Mode::Manual && policy.mode != Mode::Manual {
-                    (None, self.origin.start(policy.mode, self.profile))
+                    (None, self.origin.start(&policy, self.profile))
                 } else {
                     (
                         Some(self.concurrency.min(limit)),
@@ -1010,7 +1084,7 @@ impl Controller {
     ) {
         // Custom settings are authoritative; errors only delay their failing file.
         if self.policy.mode == Mode::Manual {
-            self.concurrency = self.policy.manual_concurrency.clamp(1, self.cap());
+            self.concurrency = manual_number(&self.policy, self.profile).clamp(1, self.cap());
             self.explanation = "Custom limits (memory and provider limits still apply)";
             return;
         }
@@ -1596,6 +1670,82 @@ impl Lanes {
             [false, true] => self.lanes[1].controller.explanation.into(),
             _ => self.lanes[0].controller.explanation.into(),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The folders a side reads at once
+// ---------------------------------------------------------------------------
+
+/// What one side of a scan says of itself, every few tens of milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    /// Entries listed at this side, in all so far.
+    pub entries: u64,
+    /// Whether every folder the side may read at once is being read now.
+    pub full: bool,
+    /// Listings tried again since the last report.
+    pub retries: u64,
+}
+
+/// Tunes how many folders one side of a transfer reads at once, from the
+/// entries it lists: a [`Controller`] with the windows it is fed by.
+pub struct ScanTuner {
+    controller: Controller,
+    sampler: Sampler,
+}
+
+impl ScanTuner {
+    pub fn new(policy: Policy, side: ScanSide, remembered: Option<usize>, now: Instant) -> Self {
+        let controller = Controller::new_for_scan(policy, side, remembered);
+        Self {
+            sampler: Sampler::new(now, 0, controller.window_work()),
+            controller,
+        }
+    }
+
+    /// The folders the side reads at once now.
+    pub fn folders(&self) -> usize {
+        self.controller.concurrency
+    }
+
+    /// The most the side may come to read at once under its settings.
+    pub fn most(&self) -> usize {
+        self.controller.limit()
+    }
+
+    /// Takes a report, and returns the folders to read at once from now on.
+    /// A window counts when the side was full for most of it; a listing
+    /// tried again closes the window at once and halves the side.
+    pub fn observe(&mut self, now: Instant, report: ScanReport) -> usize {
+        if let Some(window) =
+            self.sampler
+                .observe(now, report.entries, report.full, report.retries > 0)
+        {
+            self.controller.sample(
+                window.bytes,
+                window.elapsed,
+                window.saturated,
+                report.retries,
+            );
+        }
+        self.controller.concurrency
+    }
+
+    /// The settings were read again.
+    pub fn update_policy(&mut self, policy: Policy) {
+        self.controller.update_policy(policy, 1);
+    }
+
+    /// Takes `paused` out of the open window: nothing was listed meanwhile.
+    pub fn skip(&mut self, paused: Duration) {
+        self.sampler.skip(paused);
+    }
+
+    /// The number worth remembering for the side's drive, when one was
+    /// measured: not in Custom, and not one that only errors forced.
+    pub fn learned(&self) -> Option<usize> {
+        self.controller.learned_concurrency()
     }
 }
 

@@ -1872,3 +1872,238 @@ fn a_lane_put_back_on_the_defaults_starts_as_a_new_one() {
         );
     }
 }
+
+// ----- the folders a side reads at once ------------------------------------
+
+const SIDES: [ScanSide; 2] = [ScanSide::Source, ScanSide::Destination];
+
+fn scan(policy: Policy, side: ScanSide) -> Controller {
+    Controller::new_for_scan(policy, side, None)
+}
+
+/// Entries a side lists in a second with `folders` read at once, when more
+/// than `knee` at once list no more.
+fn listed(folders: usize, knee: usize) -> u64 {
+    1000 * folders.min(knee) as u64
+}
+
+/// Where the engine began before a side was tuned: "Folder scanners". While
+/// that is still its default of 8, a side may rise to 32.
+#[test]
+fn a_scan_starts_at_folder_scanners_and_may_rise_to_32() {
+    for side in SIDES {
+        for mode in [Mode::Automatic, Mode::Maximum] {
+            let c = scan(
+                Policy {
+                    mode,
+                    ..Policy::default()
+                },
+                side,
+            );
+            assert_eq!((c.concurrency, c.limit()), (8, 32), "{mode:?} {side:?}");
+            assert!(c.counts_files(), "a scan counts entries, not bytes");
+        }
+    }
+}
+
+#[test]
+fn conservative_starts_a_scan_at_two_and_stays_within_four() {
+    let mut c = scan(
+        Policy {
+            mode: Mode::Conservative,
+            ..Policy::default()
+        },
+        ScanSide::Destination,
+    );
+    assert_eq!((c.concurrency, c.limit()), (2, 4));
+    for _ in 0..40 {
+        let rate = listed(c.concurrency, 32);
+        observe(&mut c, rate);
+        assert!(c.concurrency <= 4);
+    }
+    assert_eq!(c.best_concurrency(), 4);
+}
+
+/// A number the user chose for "Folder scanners" is the most either side
+/// reads at once, and where both begin.
+#[test]
+fn a_changed_folder_scanners_is_the_ceiling_of_both_sides() {
+    for (checkers, expected) in [(4, (4, 4)), (12, (12, 12)), (64, (32, 32))] {
+        for side in SIDES {
+            let c = scan(
+                Policy {
+                    checkers,
+                    ..Policy::default()
+                },
+                side,
+            );
+            assert_eq!((c.concurrency, c.limit()), expected, "{checkers} {side:?}");
+        }
+    }
+}
+
+/// 8, 12 and 18 folders at once each list more than the number before; 27
+/// list no more than 18 and are not kept.
+#[test]
+fn a_scan_rises_while_more_folders_at_once_list_more_and_stops_when_they_do_not() {
+    let mut c = scan(Policy::default(), ScanSide::Source);
+    let mut most = 0;
+    for _ in 0..60 {
+        let rate = listed(c.concurrency, 18);
+        observe(&mut c, rate);
+        most = most.max(c.concurrency);
+    }
+    assert_eq!(c.best_concurrency(), 18);
+    assert_eq!(most, 27, "the step past the knee was tried, and no more");
+    assert_eq!(c.learned_concurrency(), Some(18));
+}
+
+/// A listing that had to be tried again halves its side at once. What only
+/// errors forced is not a number to remember for the drive.
+#[test]
+fn a_listing_that_is_tried_again_halves_its_side() {
+    let mut c = scan(Policy::default(), ScanSide::Destination);
+    c.sample(100, SECOND, true, 1);
+    assert_eq!(c.concurrency, 4);
+    // Four folders at once then measure well, and are still not the
+    // drive's number: it was at eight before the error.
+    observe(&mut c, 4000);
+    assert_eq!(c.best_concurrency(), 4);
+    assert_eq!(c.learned_concurrency(), None);
+}
+
+/// In Custom each side reads the number set for it, whatever it measures.
+#[test]
+fn in_custom_a_side_reads_its_own_number_and_measures_nothing() {
+    let policy = Policy {
+        mode: Mode::Manual,
+        checkers: 6,
+        checkers_source: 2,
+        checkers_destination: 12,
+        ..Policy::default()
+    };
+    let mut source = scan(policy.clone(), ScanSide::Source);
+    let mut destination = scan(policy.clone(), ScanSide::Destination);
+    assert_eq!((source.concurrency, destination.concurrency), (2, 12));
+    for _ in 0..20 {
+        source.sample(1_000_000, SECOND, true, 0);
+        destination.sample(10, SECOND, true, 3);
+    }
+    assert_eq!((source.concurrency, destination.concurrency), (2, 12));
+    assert_eq!(source.learned_concurrency(), None);
+    // Neither field set: "Folder scanners" for both.
+    let both = Policy {
+        checkers_source: 0,
+        checkers_destination: 0,
+        ..policy
+    };
+    assert_eq!(scan(both.clone(), ScanSide::Source).concurrency, 6);
+    assert_eq!(scan(both, ScanSide::Destination).concurrency, 6);
+}
+
+#[test]
+fn a_remembered_number_of_folders_is_where_a_scan_starts() {
+    let c = Controller::new_for_scan(Policy::default(), ScanSide::Source, Some(20));
+    assert_eq!(c.concurrency, 20);
+    let chosen = Policy {
+        checkers: 4,
+        ..Policy::default()
+    };
+    let within = Controller::new_for_scan(chosen, ScanSide::Source, Some(20));
+    assert_eq!(within.concurrency, 4, "within the number the user chose");
+}
+
+/// The settings are read again while a task runs: a side follows them.
+#[test]
+fn a_scan_follows_a_change_of_its_settings_while_it_runs() {
+    let custom = |source: usize| Policy {
+        mode: Mode::Manual,
+        checkers_source: source,
+        ..Policy::default()
+    };
+    let mut c = scan(Policy::default(), ScanSide::Source);
+    c.update_policy(custom(3), 1);
+    assert_eq!(c.concurrency, 3);
+    c.update_policy(custom(5), 1);
+    assert_eq!(c.concurrency, 5);
+    // Back on automatic tuning it starts as a new task does.
+    c.update_policy(Policy::default(), 1);
+    assert_eq!((c.concurrency, c.limit()), (8, 32));
+    c.update_policy(
+        Policy {
+            checkers: 4,
+            ..Policy::default()
+        },
+        1,
+    );
+    assert_eq!((c.concurrency, c.limit()), (4, 4));
+}
+
+/// What a side reports every fifty milliseconds: its entries so far, whether
+/// all its folders are being read, and the listings tried again since.
+fn reports(
+    tuner: &mut ScanTuner,
+    from: Instant,
+    seconds: u64,
+    entries: &mut u64,
+    full: bool,
+    knee: usize,
+) -> Instant {
+    let mut now = from;
+    for _ in 0..seconds * 20 {
+        now += Duration::from_millis(50);
+        *entries += listed(tuner.folders(), knee) / 20;
+        tuner.observe(
+            now,
+            ScanReport {
+                entries: *entries,
+                full,
+                retries: 0,
+            },
+        );
+    }
+    now
+}
+
+#[test]
+fn a_side_is_tuned_from_the_entries_it_lists_while_all_its_folders_are_read() {
+    let start = Instant::now();
+    let mut entries = 0;
+    let mut tuner = ScanTuner::new(Policy::default(), ScanSide::Source, None, start);
+    assert_eq!((tuner.folders(), tuner.most()), (8, 32));
+
+    // A side that is not kept busy says nothing about a number.
+    let now = reports(&mut tuner, start, 30, &mut entries, false, 18);
+    assert_eq!(tuner.folders(), 8);
+    assert_eq!(tuner.learned(), None);
+
+    let now = reports(&mut tuner, now, 120, &mut entries, true, 18);
+    assert_eq!(tuner.learned(), Some(18));
+
+    // A listing tried again halves the side at the next report.
+    let before = tuner.folders();
+    tuner.observe(
+        now + Duration::from_millis(50),
+        ScanReport {
+            entries,
+            full: true,
+            retries: 1,
+        },
+    );
+    assert_eq!(tuner.folders(), (before / 2).max(1));
+}
+
+/// A pause is taken out of the window it fell into: it is no slow drive.
+#[test]
+fn a_pause_is_not_read_as_a_slow_side() {
+    let start = Instant::now();
+    let mut entries = 0;
+    let mut tuner = ScanTuner::new(Policy::default(), ScanSide::Destination, None, start);
+    let now = reports(&mut tuner, start, 120, &mut entries, true, 8);
+    let settled = tuner.learned();
+    assert_eq!(settled, Some(8));
+    tuner.skip(Duration::from_secs(600));
+    let later = now + Duration::from_secs(600);
+    reports(&mut tuner, later, 20, &mut entries, true, 8);
+    assert_eq!(tuner.learned(), settled);
+}
