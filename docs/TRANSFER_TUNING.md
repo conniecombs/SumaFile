@@ -503,13 +503,36 @@ there is asked about by its worker, since a move would delete its source.
 
 A folder the transfer creates is not listed: nothing can have a name in it.
 
-So a folder that was there costs one listing at each side, besides the search
-for [what an interrupted transfer left](#recovery), whatever number of files
-it holds. Before 1.2.0, each file that was there
+So a folder that was there costs one listing at each side, whatever number
+of files it holds. Before 1.2.0, each file that was there
 cost up to four requests of its own (three at the destination, one at the
 source), and a missing file under a rule up to three. Across a slow link,
 such as a cloud drive mounted as a letter or a NAS, those requests were most
 of the time a second run took.
+
+The same listing answers two more questions that used to cost a request
+each for every folder:
+
+* **Whether an interrupted transfer left anything.** The search for
+  [what an interrupted transfer left](#recovery) looks for ownership records
+  in the folder. A listing that shows none says that the search would find
+  nothing, and it is not made. A listing that shows one is followed by the
+  search, as always before anything is compared or written, and then by the
+  listing once more, since the search may have put files back.
+* **Which of the folder's own folders are there.** A folder the listing shows
+  is not asked for before it is listed in its turn, and one the listing does
+  not show is created without a look, as is every folder below one the
+  transfer has just created. Only the selected folders themselves, which
+  nothing has listed, are asked for. When the listing was out of date (the
+  folder went, or came, between the two listings), the drive's own answer
+  says so: a folder that cannot be listed is asked for and made again, and a
+  folder that cannot be created because it is there is merged into.
+
+**A move within one volume with nothing decided** does not list the
+destination folder: it renames each file, the rename refuses a name that is
+taken, and nothing is asked about a file before it, so a list would save
+nothing. Under Skip or a rule each missing file would be asked about first,
+and the list answers for all of them at once.
 
 The list is taken once. A file that somebody puts into the folder after it
 was listed is still found: the rename that gives a copied file its name
@@ -992,9 +1015,11 @@ Recovery is the clean-up of what an interrupted transfer left. It runs:
 * **when SumaFile starts**, in the folders of every transfer that did not end
   ([Recovery at start](#recovery-at-start));
 * at the start of every copy or move, in the destination folder, and then in
-  each existing subfolder the transfer is about to write into. A Retry runs it
-  in the folder of each retried item, and an FTP/SFTP download runs it in its
-  local destination folder.
+  each existing subfolder the transfer is about to write into. A subfolder
+  whose [listing](#compared-from-two-listings) shows no record is not
+  searched again: the listing has said that there is nothing to recover. A
+  Retry runs it in the folder of each retried item, and an FTP/SFTP download
+  runs it in its local destination folder.
 
 It does not run when a folder is only opened.
 
@@ -1750,10 +1775,10 @@ speed it measures is the speed of the mount.
 
 Reading folders is work of its own, with a limit of its own at each end of
 the transfer. A listing of a source folder takes one of the source's turns.
-Making a destination folder ready (creating it, or searching it for what an
-interrupted transfer left) and
-[listing it](#compared-from-two-listings) are one visit, and take one of the
-destination's turns. A scanner thread reads one folder at one side at a
+Making a destination folder ready (creating it, or
+[listing it](#compared-from-two-listings) and, when the listing shows a
+record, searching it for what an interrupted transfer left) is one visit,
+and takes one of the destination's turns. A scanner thread reads one folder at one side at a
 time, so a pass has as many scanner threads as both sides may read together,
 32 at most. The selected folders are made ready by the scanners like every
 other folder, several at a time. (Before 1.2.0 one number of threads did

@@ -692,17 +692,19 @@ const BUDGETS: [Budget; 10] = [
         windows: None,
         memory: SMALL,
     },
+    // A folder below one the pass created is created without a look:
+    // nothing can have its name.
     Budget {
         case: "small-300-folders",
         structural: [300, 600, 300, 300, 300, 301, 302],
-        metadata: 4505,
+        metadata: 4205,
         windows: None,
         memory: SMALL,
     },
     Budget {
         case: "one-file-folders",
         structural: [200, 400, 200, 200, 200, 201, 202],
-        metadata: 3005,
+        metadata: 2805,
         windows: None,
         memory: SMALL,
     },
@@ -739,13 +741,15 @@ const BUDGETS: [Budget; 10] = [
         memory: LARGE,
     },
     // Nothing is read or written, and no file is looked at: each of the 301
-    // folders is listed at the source and at the destination, where it is
-    // also searched for what an interrupted transfer left, and is itself
-    // looked at once. The two listings answer for every file.
+    // folders is listed at the source and at the destination, and the two
+    // listings answer for every file. The destination's listing also says
+    // that no interrupted transfer left a record there, and which of the
+    // folder's own folders are there: only the selected folder, which
+    // nothing has listed, is looked at itself.
     Budget {
         case: "skip-all-300-folders",
-        structural: [0, 0, 0, 0, 0, 0, 904],
-        metadata: 301,
+        structural: [0, 0, 0, 0, 0, 0, 603],
+        metadata: 1,
         windows: None,
         memory: 0,
     },
@@ -753,20 +757,22 @@ const BUDGETS: [Budget; 10] = [
     // size and time is done.
     Budget {
         case: "copied-again-300-folders",
-        structural: [0, 0, 0, 0, 0, 0, 904],
-        metadata: 301,
+        structural: [0, 0, 0, 0, 0, 0, 603],
+        metadata: 1,
         windows: None,
         memory: 0,
     },
-    // Each file is renamed into its folder, which was listed and held
-    // nothing of its name. On Windows each source folder, emptied, is
-    // removed through a handle: two opens, two queries and a delete for
-    // each of the 301 folders.
+    // Each file is renamed into its folder, and the rename refuses a name
+    // that is taken: with nothing decided no destination folder is listed.
+    // Each is looked at and searched for what an interrupted transfer left,
+    // as before there was a comparison. On Windows each source folder,
+    // emptied, is removed through a handle: two opens, two queries and a
+    // delete for each of the 301 folders.
     Budget {
         case: "merge-move-300-folders",
-        structural: [0, 0, 0, 300, 0, 0, 904],
+        structural: [0, 0, 0, 300, 0, 0, 603],
         metadata: 904,
-        windows: Some(([0, 0, 0, 300, 301, 0, 904], 2108)),
+        windows: Some(([0, 0, 0, 300, 301, 0, 603], 2108)),
         memory: SMALL,
     },
 ];

@@ -288,13 +288,158 @@ fn files_that_are_there_cost_no_more_than_none() {
     }
 }
 
-/// Each side is listed once. The destination is asked once more for what an
-/// interrupted transfer left, by a search for those names alone, as before.
+/// Each side is listed once. The destination's listing also says whether an
+/// interrupted transfer left a record in the folder: the search for those
+/// names, which every folder that was there used to get, is made only when
+/// the listing shows one.
 #[test]
 fn each_side_is_listed_once() {
     let (source, there) = requests(&Tree::all_there("once", 20), "error", Policy::default());
     assert_eq!(source[1], 1, "listings of the source folder");
-    assert_eq!(there[1], 2, "the search for leftovers and the one listing");
+    assert_eq!(there[1], 1, "the one listing");
+}
+
+/// A folder in which an interrupted transfer left a record is searched for
+/// what that transfer left, as it always was, before anything is compared:
+/// its listing, the search, and its listing once more, as the search left
+/// the folder.
+#[test]
+fn a_folder_with_a_record_is_still_searched_for_what_was_left() {
+    let tree = Tree::all_there("record", 3);
+    // A record that names nothing, of a pass that stopped right after it
+    // had created it two days ago: the search clears it away.
+    let record = tree
+        .there_folder()
+        .join(".9.bin.0123456789abcdef.sumafile-partial.state");
+    fs::write(&record, b"").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&record)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
+        .unwrap();
+    let there = Counter::under(&tree.there_folder());
+
+    let outcome = tree.transfer("copy", "skip", Policy::default());
+
+    assert_eq!(outcome.status, "completed");
+    assert!(!record.exists(), "the search was not made");
+    assert_eq!(there.counts().get(Op::List), 3);
+}
+
+/// A move within one volume with nothing decided renames each file, and the
+/// rename refuses a name that is taken: nothing is asked about a file before
+/// it. The destination's listing would save nothing, and is not made.
+#[test]
+fn a_move_within_a_volume_with_nothing_decided_does_not_list_the_destination() {
+    let tree = Tree::mixed("renamed");
+    let there = Counter::under(&tree.there_folder());
+    tree.transfer("move", "error", Policy::default());
+    assert_eq!(
+        there.counts().get(Op::List),
+        1,
+        "the search for what an interrupted transfer left"
+    );
+
+    // Under an answer a file that is missing is asked about before it is
+    // renamed: the listing answers for all of them at once.
+    let tree = Tree::mixed("renamed_rule");
+    let there = Counter::under(&tree.there_folder());
+    tree.transfer("move", "skip", Policy::default());
+    assert_eq!(there.counts().get(Op::List), 1, "the one listing");
+}
+
+/// A folder with a folder in it, at both ends, and a folder only the source
+/// has: `album/old` beside `out/album/old`, and `album/new`.
+fn nested(name: &str) -> Tree {
+    let tree = Tree::all_there(name, 2);
+    for (folder, there) in [("old", true), ("new", false)] {
+        fs::create_dir_all(tree.source_folder().join(folder)).unwrap();
+        write(&tree.source_folder().join(folder).join("x.bin"), 7, at(0));
+        if there {
+            fs::create_dir_all(tree.there_folder().join(folder)).unwrap();
+            write(&tree.there_folder().join(folder).join("x.bin"), 7, at(0));
+        }
+    }
+    tree
+}
+
+/// The listing of a folder says which of its folders are there. One that is
+/// there is not asked for before it is listed, and one that is not is
+/// created without a look: only the selected folder itself, which nothing
+/// has listed, is asked for.
+#[test]
+fn a_folder_the_listing_above_it_answers_for_is_not_asked_for() {
+    let tree = nested("answered");
+    fs::create_dir_all(tree.source_folder().join("empty")).unwrap();
+    let all = Counter::under(&tree.there_folder());
+    let old = Counter::under(&tree.there_folder().join("old"));
+    let new = Counter::under(&tree.there_folder().join("new"));
+    let empty = Counter::under(&tree.there_folder().join("empty"));
+
+    let outcome = tree.transfer("copy", "error", Policy::default());
+
+    assert_eq!(outcome.status, "completed");
+    for folder in ["old", "new"] {
+        assert_eq!(
+            files_of(&tree.there_folder().join(folder)),
+            files_of(&tree.source_folder().join(folder)),
+            "{folder}"
+        );
+    }
+    assert!(tree.there_folder().join("empty").is_dir());
+    let (all, old, new, empty) = (all.counts(), old.counts(), new.counts(), empty.counts());
+    assert_eq!(
+        (old.get(Op::Stat), old.get(Op::List)),
+        (0, 1),
+        "a folder the listing shows is listed, and not asked for first"
+    );
+    assert_eq!(
+        (
+            empty.get(Op::CreateDir),
+            empty.get(Op::Stat),
+            empty.get(Op::List)
+        ),
+        (1, 0, 0),
+        "a folder the listing does not show is created without a look"
+    );
+    assert_eq!((new.get(Op::CreateDir), new.get(Op::List)), (1, 0));
+    // What is looked at below `new` is the file that is copied into it.
+    assert_eq!(
+        all.get(Op::Stat) - new.get(Op::Stat),
+        1,
+        "the selected folder"
+    );
+}
+
+/// What the listing above said of a folder may be out of date when the
+/// folder's turn comes. One that went since is made again, and one that
+/// came since is merged into, as if the listing had not spoken.
+#[test]
+fn a_folder_that_changed_after_the_listing_above_it_is_asked_for() {
+    for answer in ["error", "skip", "replace_different"] {
+        let tree = nested("changed");
+        let (gone, came) = (
+            tree.there_folder().join("old"),
+            tree.there_folder().join("new"),
+        );
+        let _hook = scan_seams::after_listing(&tree.there_folder(), move || {
+            let _ = fs::remove_dir_all(&gone);
+            fs::create_dir_all(&came).unwrap();
+            write(&came.join("other.bin"), 3, at(0));
+        });
+
+        let outcome = tree.transfer("copy", answer, Policy::default());
+
+        assert_eq!(outcome.status, "completed", "{answer}: {}", outcome.result);
+        assert_eq!(
+            files_of(&tree.there_folder().join("old")),
+            files_of(&tree.source_folder().join("old")),
+            "{answer}: the folder that went is there again"
+        );
+        let merged = files_of(&tree.there_folder().join("new"));
+        assert_eq!(merged.len(), 2, "{answer}: {:?}", merged.keys());
+    }
 }
 
 /// What a pass does and tells is what it was, under every answer.
@@ -414,6 +559,11 @@ fn a_name_taken_after_the_listing_ends_as_it_did() {
         // Not Keep both: it gives the selected folder a name of its own, and
         // nothing is merged into the folder that is there.
         for answer in ANSWERS.into_iter().filter(|answer| *answer != "keep_both") {
+            // A move within one volume with nothing decided lists no
+            // destination: there is no listing to come after.
+            if operation == "move" && answer == "error" {
+                continue;
+            }
             let before = {
                 let tree = Tree::mixed("taken_before");
                 tree.there(9, 77, at(30));
@@ -459,11 +609,7 @@ fn a_list_that_waited_for_the_source_is_read_again() {
     let outcome = tree.transfer("copy", "skip", Policy::default());
 
     assert_eq!(outcome.there, outcome.source);
-    assert_eq!(
-        there.counts().get(Op::List),
-        3,
-        "the search for leftovers, and the folder listed twice"
-    );
+    assert_eq!(there.counts().get(Op::List), 2, "the folder listed twice");
 }
 
 /// A large file that is refused its name is kept, and the next try at it is

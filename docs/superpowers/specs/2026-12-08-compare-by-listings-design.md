@@ -559,9 +559,38 @@ A second reader went through everything that was built. What changed after it:
   asked for; a folder with a name the destination has under another spelling is not saved as
   finished by a comparison.
 
-Left as it is, on purpose: the destination's list is taken before the source's turn and can be
-old when it is used under back-pressure (the copy's own rename still refuses a name that was
-taken); a file of 64 MiB or more whose name was taken after the listing, and that then ends as
-skipped, leaves its complete partial file to the clean-up of kept files; the check before a
-copy offers a scan whatever answer it was made under.
+### After a second round
 
+The three things the review left, and what the build had noted as costs, were taken up on
+2026-12-08:
+
+* **A large file whose name was taken after the listing** no longer leaves its partial file
+  untold. Skipped, the file deletes what its refused copy kept. Failed (nothing is decided), its
+  failure says what is kept, as the refused copy would have: the answer the user gives next
+  finishes it with a rename.
+* **A destination list that waited more than thirty seconds for the source's turn is read
+  again.** The wait is short while folders are read and long while the copy does not keep up.
+  Taking the source's turn first was not done: a scanner would then hold the source while it
+  waits for and lists the destination, which ties the two limits of Part 2 together. A list is
+  still as old as its folder's listing at the source is long; a file removed at the destination
+  meanwhile counts as there, as it would have a moment after any look at it.
+* **A saved scan holds for every pass that would do nothing in its finished folders**, not only
+  under the answer and check mode it was made under: for Skip always; for nothing decided,
+  Replace and Replace different when it was made by one of those or by a comparison, under the
+  same check or size alone; for Replace older when such a scan was made by size and time. The
+  check before a transfer says what is saved for each answer a copy can begin under, by the
+  check mode of the stored settings, and the app asks after the question about names that are
+  taken. Before this, a copy begun with nothing decided and run again with Skip was offered
+  "Skip finished folders" and read everything. The scans are read for a second at most.
+* **The destination's listing answers for the search for leftovers and for the folders below
+  it.** The search is made only when the listing shows an ownership record; a folder the
+  listing shows is not asked for, and one it does not show is created without a look. For 300
+  folders copied again: 603 listings and 1 look, where it was 904 and 301.
+* **A move within one volume with nothing decided lists no destination folder.** Measured: under
+  that answer the list saved no request and cost one for each folder; under Skip or a rule it
+  saves a look for each missing file and is kept.
+
+Not done: listings that ask Windows for larger batches than `fs::read_dir` (to be decided by
+measuring a folder of 100,000 entries on a share, which this work had no share for), and
+listing the destination folder once for the selected folders themselves, which are still asked
+for one by one.

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use sumafile_transfer::compare::{self, Answer, Check, Decision, Kind, Listed, Table};
+use sumafile_transfer::compare::{self, Answer, Check, Decision, Kind, Listed, Table, There};
 use sumafile_transfer::journal::KeptFile;
 use sumafile_transfer::saved_scan::State;
 use sumafile_transfer::tuning::{lane_index, LaneReport};
@@ -95,17 +95,25 @@ pub(super) fn listed(file_type: fs::FileType, metadata: &fs::Metadata) -> Listed
 /// takes the time.
 const LIST_GOOD_FOR: Duration = Duration::from_secs(30);
 
+/// One listing of a destination folder.
+pub(super) struct Listing {
+    pub table: Table,
+    /// Whether the folder holds an ownership record: what an interrupted
+    /// transfer leaves, and what the search for its leftovers looks for.
+    pub records: bool,
+}
+
 /// The entries of a destination folder that was there before the pass, from
 /// one listing of it. `None` when it cannot be listed: its files are then
 /// asked about one by one, as they always were. A listing that fails for a
 /// moment is tried again first; `source` is the folder's other end.
-fn destination_table(folder: &Path, source: &Path, again: &mut Again<'_>) -> Option<Table> {
+fn destination_table(folder: &Path, source: &Path, again: &mut Again<'_>) -> Option<Listing> {
     #[cfg(test)]
     if scan_seams::is(scan_seams::Seam::ListingFails, folder) {
         return None;
     }
     match list_destination(folder, source, again) {
-        Ok(table) => Some(table),
+        Ok(listing) => Some(listing),
         Err(failure) => {
             log::warn!(
                 "Could not list {} to compare it; its files are asked about one by one: {failure}",
@@ -123,21 +131,25 @@ pub(super) fn list_destination(
     folder: &Path,
     source: &Path,
     again: &mut Again<'_>,
-) -> Result<Table, Failure> {
-    let list = || -> std::io::Result<Table> {
-        let mut table = Table::new();
+) -> Result<Listing, Failure> {
+    let list = || -> std::io::Result<Listing> {
+        let mut listing = Listing {
+            table: Table::new(),
+            records: false,
+        };
         #[cfg(test)]
         if let Some(error) = scan_seams::breaks(Side::Destination, folder, 0) {
             return Err(error);
         }
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
-            table.insert(
-                entry.file_name(),
-                listed(entry.file_type()?, &entry.metadata()?),
-            );
+            let name = entry.file_name();
+            listing.records |= crate::transfer_journal::names_a_record(&name);
+            listing
+                .table
+                .insert(name, listed(entry.file_type()?, &entry.metadata()?));
         }
-        Ok(table)
+        Ok(listing)
     };
     loop {
         sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, folder);
@@ -145,7 +157,7 @@ pub(super) fn list_destination(
         #[cfg(test)]
         scan_seams::listed(folder);
         let error = match listing {
-            Ok(table) => return Ok(table),
+            Ok(listing) => return Ok(listing),
             Err(error) => Failure::io("Read directory", folder, error),
         };
         again.wait(error, source, folder)?;
@@ -769,16 +781,29 @@ impl CopyResult {
     }
 }
 
+/// What is known of a destination folder before it is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    /// Nothing: the drive is asked.
+    Unknown,
+    /// The listing of the folder above shows it, as a folder.
+    There,
+    /// The listing of the folder above holds nothing of its name, or the
+    /// pass has just created the folder above.
+    Absent,
+}
+
 /// A folder that waits to be read: its depth, its selected folder, source
 /// and destination, the answer in force, and what the pass's saved scan
-/// knows the folder by, with whether an earlier pass left it finished.
+/// knows the folder by, with whether an earlier pass left it finished and
+/// what the folder above says of it at the destination.
 type QueuedFolder = (
     usize,
     usize,
     PathBuf,
     PathBuf,
     ConflictAction,
-    (Option<usize>, bool),
+    (Option<usize>, bool, Known),
 );
 
 struct DirQueue {
@@ -811,8 +836,19 @@ pub(crate) struct SelectionResult {
 
 /// Open a real directory for merging or create it exclusively. Only the creator
 /// owns it for Undo, including when two transfers reach the same path together.
-fn prepare_directory(path: &Path, allow_merge: bool) -> Result<bool, Failure> {
-    if !super::execute::is_real_directory(path) {
+///
+/// `known` is what the folder above says of it. A folder that is known to be
+/// there is not asked for, and one known to be absent is created without a
+/// look; a folder that came since is found by the refusal to create it.
+/// Returns whether the pass created the folder. One that was there is still
+/// to be searched for what an interrupted transfer left ([`recover`]).
+fn prepare_directory(path: &Path, allow_merge: bool, known: Known) -> Result<bool, Failure> {
+    let there = match known {
+        Known::There => true,
+        Known::Absent => false,
+        Known::Unknown => super::execute::is_real_directory(path),
+    };
+    if !there {
         sumafile_transfer::ops::record(sumafile_transfer::ops::Op::CreateDir, path);
         sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, path);
         #[cfg(test)]
@@ -841,8 +877,15 @@ fn prepare_directory(path: &Path, allow_merge: bool) -> Result<bool, Failure> {
             crate::transfer_staging::conflict_for_existing_destination(path),
         ));
     }
-    crate::transfer_journal::recover_directory(path)?;
     Ok(false)
+}
+
+/// The search of a destination folder that was there for what an
+/// interrupted transfer left in it, which is put right before the pass
+/// writes there.
+fn recover(folder: &Path) -> Result<(), Failure> {
+    crate::transfer_journal::recover_directory(folder)?;
+    Ok(())
 }
 
 /// Walk every selected directory with `rclone fs/march`-style multi-checker
@@ -904,7 +947,7 @@ pub(crate) fn copy_selection(
                     root.conflict
                 },
                 // Known when a scanner takes the selected folder.
-                (None, false),
+                (None, false, Known::Unknown),
             )
         })
         .collect();
@@ -999,16 +1042,21 @@ pub(crate) fn copy_selection(
                         // asked when a scanner takes it. One it left whole
                         // is not touched: it is merged into, and nothing is
                         // added to it.
+                        // What is known of the folder at the destination
+                        // before it is asked for.
+                        let mut known = queued_scan.2;
                         let finished_before = if depth == 0 {
                             let mut before = scans.state(root_index, "");
-                            if before != State::Unknown
-                                && !super::execute::is_real_directory(&dst_dir)
-                            {
-                                // What was saved is of a folder that is
-                                // gone: nothing of it holds, and the
-                                // folder is read and copied as any other.
-                                scans.distrust(root_index);
-                                before = State::Unknown;
+                            if before != State::Unknown {
+                                if super::execute::is_real_directory(&dst_dir) {
+                                    known = Known::There;
+                                } else {
+                                    // What was saved is of a folder that is
+                                    // gone: nothing of it holds, and the
+                                    // folder is read and copied as any other.
+                                    scans.distrust(root_index);
+                                    before = State::Unknown;
+                                }
                             }
                             match before {
                                 State::Whole => {
@@ -1033,14 +1081,14 @@ pub(crate) fn copy_selection(
                         let list = |folder: &Path| {
                             let mut again =
                                 Again::new(tries, &sides.destination, shared, cancel, limiter);
-                            let table = destination_table(folder, &src_dir, &mut again);
-                            if let Some(table) = &table {
+                            let listing = destination_table(folder, &src_dir, &mut again);
+                            if let Some(listing) = &listing {
                                 sides
                                     .destination
                                     .entries
-                                    .fetch_add(table.len() as u64, Ordering::Relaxed);
+                                    .fetch_add(listing.table.len() as u64, Ordering::Relaxed);
                             }
-                            table
+                            listing
                         };
                         let (created_here, mut there, comparing) = if finished_before {
                             sides.not_read.fetch_add(1, Ordering::Relaxed);
@@ -1054,33 +1102,98 @@ pub(crate) fn copy_selection(
                             };
                             #[cfg(test)]
                             scan_seams::visit(Side::Destination, &dst_dir);
-                            let created = if depth > 0 {
-                                prepare_directory(&dst_dir, conflict != ConflictAction::CreateOnly)?
+                            #[cfg(test)]
+                            let comparing = !scan_seams::is(scan_seams::Seam::CompareOff, &dst_dir);
+                            #[cfg(not(test))]
+                            let comparing = true;
+                            // A folder that was there before the pass is listed
+                            // once, and its files are settled from the two
+                            // lists. Not for a move within one volume with
+                            // nothing decided: it renames each file, the rename
+                            // refuses a name that is taken, and nothing is asked
+                            // about a file before it, so that a list would save
+                            // nothing.
+                            let lists = comparing
+                                && !(delete_source
+                                    && conflict == ConflictAction::Error
+                                    && super::plan::same_volume(&src_dir, &dst_dir));
+                            // What the folder above says of this one is
+                            // gone by only when the folder is then listed,
+                            // which tells when it was wrong.
+                            if !lists && known == Known::There {
+                                known = Known::Unknown;
+                            }
+                            let allow_merge = if depth > 0 {
+                                conflict != ConflictAction::CreateOnly
                             } else {
+                                !matches!(
+                                    root.conflict,
+                                    ConflictAction::KeepBoth | ConflictAction::CreateOnly
+                                )
+                            };
+                            // The folder is made ready. One the pass created
+                            // holds nothing: every file is absent. One that was
+                            // there is searched for what an interrupted
+                            // transfer left, which is put right before
+                            // anything is compared or written. Its listing
+                            // says whether there is anything to search for:
+                            // the search is made when the listing shows a
+                            // record, and when there is no listing.
+                            let ready = (|| -> Result<(bool, Option<Table>), Failure> {
+                                if prepare_directory(&dst_dir, allow_merge, known)? {
+                                    return Ok((true, None));
+                                }
+                                if !lists {
+                                    recover(&dst_dir)?;
+                                    return Ok((false, None));
+                                }
+                                match list(&dst_dir) {
+                                    Some(listing) if !listing.records => {
+                                        Ok((false, Some(listing.table)))
+                                    }
+                                    Some(_) => {
+                                        recover(&dst_dir)?;
+                                        Ok((false, list(&dst_dir).map(|listing| listing.table)))
+                                    }
+                                    None => {
+                                        // It cannot be listed. When only the
+                                        // folder above said that it is there,
+                                        // it may have gone since: it is asked
+                                        // for itself, and made if it is gone.
+                                        if known == Known::There
+                                            && prepare_directory(
+                                                &dst_dir,
+                                                allow_merge,
+                                                Known::Unknown,
+                                            )?
+                                        {
+                                            return Ok((true, None));
+                                        }
+                                        recover(&dst_dir)?;
+                                        Ok((false, None))
+                                    }
+                                }
+                            })();
+                            let (created, there) = match ready {
+                                Ok(ready) => ready,
                                 // A selected folder that cannot be made ready is
                                 // reported as that selection, not as a folder
                                 // met on the way.
-                                let allow_merge = !matches!(
-                                    root.conflict,
-                                    ConflictAction::KeepBoth | ConflictAction::CreateOnly
-                                );
-                                match prepare_directory(&dst_dir, allow_merge) {
-                                    Ok(created) => {
-                                        merged_roots[root_index].store(
-                                            !created
-                                                || (root.retry
-                                                    && root.conflict != ConflictAction::CreateOnly),
-                                            Ordering::Release,
-                                        );
-                                        created
-                                    }
-                                    Err(error) => {
-                                        root_errors.lock().expect("root errors lock poisoned")
-                                            [root_index] = Some(error);
-                                        return Ok(());
-                                    }
+                                Err(error) if depth == 0 => {
+                                    root_errors.lock().expect("root errors lock poisoned")
+                                        [root_index] = Some(error);
+                                    return Ok(());
                                 }
+                                Err(error) => return Err(error),
                             };
+                            if depth == 0 {
+                                merged_roots[root_index].store(
+                                    !created
+                                        || (root.retry
+                                            && root.conflict != ConflictAction::CreateOnly),
+                                    Ordering::Release,
+                                );
+                            }
                             if created {
                                 march_state
                                     .lock()
@@ -1088,19 +1201,6 @@ pub(crate) fn copy_selection(
                                     .created_dirs
                                     .push((depth, root_index, src_dir.clone(), dst_dir.clone()));
                             }
-                            // A folder that was there before the pass is listed
-                            // once, and its files are settled from the two
-                            // lists. One the pass created holds nothing: every
-                            // file is absent.
-                            #[cfg(test)]
-                            let comparing = !scan_seams::is(scan_seams::Seam::CompareOff, &dst_dir);
-                            #[cfg(not(test))]
-                            let comparing = true;
-                            let there = if comparing && !created {
-                                list(&dst_dir)
-                            } else {
-                                None
-                            };
                             (created, there, comparing)
                         };
                         let listed_at = Instant::now();
@@ -1120,7 +1220,7 @@ pub(crate) fn copy_selection(
                             let Some(_visit) = sides.destination.permits.take(&ended) else {
                                 return stopped();
                             };
-                            there = list(&dst_dir);
+                            there = list(&dst_dir).map(|listing| listing.table);
                         }
                         #[cfg(test)]
                         scan_seams::visit(Side::Source, &src_dir);
@@ -1252,6 +1352,25 @@ pub(crate) fn copy_selection(
                                             }
                                             let child =
                                                 scans.folder(root_index, scan_folder, &relative);
+                                            // What this folder's list says
+                                            // of the one below it; nothing
+                                            // can have a name in a folder
+                                            // the pass has just created.
+                                            let known = match &there {
+                                                Some(table) => {
+                                                    match table.find(&entry.file_name()) {
+                                                        There::Named(there)
+                                                            if there.kind == Kind::Folder =>
+                                                        {
+                                                            Known::There
+                                                        }
+                                                        There::Nothing => Known::Absent,
+                                                        _ => Known::Unknown,
+                                                    }
+                                                }
+                                                None if comparing && created_here => Known::Absent,
+                                                None => Known::Unknown,
+                                            };
                                             let mut q = dir_queue
                                                 .0
                                                 .lock()
@@ -1262,7 +1381,7 @@ pub(crate) fn copy_selection(
                                                 child_src,
                                                 child_dst,
                                                 conflict,
-                                                (child, before == State::Finished),
+                                                (child, before == State::Finished, known),
                                             ));
                                             dir_queue.1.notify_one();
                                         } else {

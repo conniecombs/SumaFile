@@ -487,7 +487,14 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   move still asks about every file that is there, and what a transfer
   reports, counts and offers to undo is unchanged. A file that appears at the
   destination after its folder was listed is still found, by the rename that
-  gives the copy its name. See
+  gives the copy its name. The same listing says whether an interrupted
+  transfer left a record in the folder, and which of its subfolders are
+  there, so the search for leftovers and the look at each subfolder, one
+  request each for every folder, are made only where the listing calls for
+  them: a folder that was copied before costs one request at the destination
+  instead of three, and a new folder below a new folder is created without a
+  look. A move within one volume with nothing decided lists no destination
+  folder, since its renames refuse a taken name by themselves. See
   [Compared from two listings](TRANSFER_TUNING.md#compared-from-two-listings).
 - **A copy that is run again can skip what the last one finished.** The
   file service now keeps, for each selected folder of a copy, which folders

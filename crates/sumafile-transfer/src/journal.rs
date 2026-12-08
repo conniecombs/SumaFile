@@ -1498,6 +1498,13 @@ fn is_record_name(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().ends_with(RECORD_SUFFIX)
 }
 
+/// Whether `name` is an ownership record's: one of the names
+/// [`recover_directory`] searches a folder for. A full listing of a folder
+/// that holds no such name says that the search would find nothing.
+pub fn names_a_record(name: &std::ffi::OsStr) -> bool {
+    is_record_name(name)
+}
+
 /// The ownership records directly in `directory`.
 ///
 /// On Windows the filesystem is asked for the records by name, so a folder of

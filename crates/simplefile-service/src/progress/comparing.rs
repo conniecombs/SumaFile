@@ -253,7 +253,9 @@ pub(super) fn compare_with_policy_blocking(
     let first = selected.first().map_or(into.as_path(), |(path, _)| path);
     let top = {
         let mut again = Again::new(tries, &sides.destination, &task, &cancel, &limiter);
-        list_destination(&into, first, &mut again).map_err(|failure| failure.message)?
+        list_destination(&into, first, &mut again)
+            .map_err(|failure| failure.message)?
+            .table
     };
     for (item, (source, found)) in selected.iter().enumerate() {
         let name = source.file_name().unwrap_or(source.as_os_str());
@@ -444,7 +446,8 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
             shared.limiter,
         );
         match list_destination(&folder.destination, &folder.source, &mut again) {
-            Ok(table) => {
+            Ok(listing) => {
+                let table = listing.table;
                 shared
                     .sides
                     .destination
