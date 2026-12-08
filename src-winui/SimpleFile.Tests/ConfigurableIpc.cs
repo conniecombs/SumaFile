@@ -277,6 +277,21 @@ internal sealed class ConfigurableIpc : NullIpc
         return MoveItemsWithProgressHandler?.Invoke(items, destination, operationId, ct) ?? throw NotConfigured();
     }
 
+    /// <summary>
+    /// A copy that goes by the saved scan is the same copy to most tests: without a handler of its own it is
+    /// answered by the plain one.
+    /// </summary>
+    public override Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
+        => CopyWithSavedScanHandler?.Invoke(sources, destination, operationId, conflictAction, ct)
+            ?? CopyWithProgressAsync(sources, destination, operationId, conflictAction, ct);
+
+    public override Task<TransferResult[]> CopyItemsWithSavedScanAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default)
+        => CopyItemsWithSavedScanHandler?.Invoke(items, destination, operationId, ct)
+            ?? CopyItemsWithProgressAsync(items, destination, operationId, ct);
+
+    public Func<string[], string, string?, string, CancellationToken, Task<TransferResult[]>>? CopyWithSavedScanHandler { get; set; }
+    public Func<TransferItemRequest[], string, string?, CancellationToken, Task<TransferResult[]>>? CopyItemsWithSavedScanHandler { get; set; }
+
     public override Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default)
         => CompareWithProgressHandler?.Invoke(sources, destination, operationId, ct) ?? throw NotConfigured();
 

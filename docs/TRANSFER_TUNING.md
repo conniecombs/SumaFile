@@ -227,6 +227,64 @@ how much of the selection is there. A full destination still stops the
 task. A comparison is not written to the operation journal: it changes
 nothing.
 
+## Going on with a copy
+
+A copy of many folders that is run again reads every folder again, to find
+that most of them need nothing. So that it need not, the file service keeps
+for each selected folder of a copy a **saved scan**: a small file that says
+which folders below it are **finished**, and which are **whole**.
+
+* A folder is finished when the pass read it to its end and every file
+  directly in it has its outcome and is at the destination now: it was the
+  same, it was skipped by the answer in force, or it was copied and has its
+  name. A folder with a file that failed, that was left as a conflict, or
+  that the pass did not reach is not finished. Neither is a folder that
+  could not be read.
+* A folder is whole when it is finished and every folder below it is whole.
+
+The comparison of [Comparing before copying](#comparing-before-copying)
+saves one too: a folder in which every file was the same is finished.
+
+**When a copy goes by it.** A copy that goes by a saved scan does nothing in
+a whole folder and does not go below it. Of a finished folder it lists the
+source only, to find its subfolders: its files are not compared, and its
+destination folder is not visited. Every other folder is read as always. A
+scan is gone by when it is of the same source folder and destination folder,
+was made under the same answer for existing files and the same check mode
+(a comparison's holds under every answer, with "Size and modification time"
+or "Size only"), and was last written no more than seven days ago.
+
+* **The same job going on** goes by it without a question: Retry after a
+  pass stopped or failed, Continue after SumaFile or the PC went down, and
+  the copy started from a comparison's result.
+* **A copy you start** is asked first, each time: "212 of the 300 selected
+  folders were finished on 7 December. Folders that were finished are not
+  looked at: files added to them at the source since, or removed at the
+  destination, are not noticed." **Read everything**, the default, reads
+  every folder and saves a new scan. **Skip finished folders** goes by the
+  saved one. **Cancel** starts nothing. With nothing saved there is no
+  question.
+
+Folders that are not read are not counted: the task's totals are of what
+this pass looks at. The tuning line under Details says how many folders an
+earlier copy finished and are not read.
+
+**What it never does.** A saved scan only makes a pass not look. It never
+makes one write, replace or delete, and it is no record of what was copied:
+Undo, the operation journal and the receipts know nothing of it. Deleting
+the `scans` folder loses nothing but time.
+
+**Where it is, and when none is kept.** `scans`, beside `transfers` in
+SumaFile's application data folder: one file for a pair of folders, named by
+a hash of the two. Its first line says which two folders, the answer, the
+check mode and when; each further line names a folder that became finished
+or whole, and reaches the disk within a second. A file cut short by a crash
+is read up to its last whole line. A file larger than 64 MiB, or written by
+a later version, is not used, and one older than seven days is deleted when
+it is met. A move keeps none: what it finished is gone from its source. A
+copy with **Flush to disk before finishing each file** off keeps none either: a folder must not
+be called finished before its files are safe on the drive.
+
 ## How a file is copied
 
 Unless [Write directly to the destination](#write-directly-to-the-destination)

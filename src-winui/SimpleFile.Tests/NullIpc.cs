@@ -145,6 +145,8 @@ internal abstract class NullIpc : ISimpleFileIpc
     public virtual Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<TransferResult[]> CopyItemsWithSavedScanAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default) => throw NotConfigured();
     public virtual Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<EncodedImage> RenderImagePreviewAsync(string path, uint maxDimension, CancellationToken ct = default) => throw NotConfigured();

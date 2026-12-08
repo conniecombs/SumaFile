@@ -62,6 +62,9 @@ pub(crate) struct Sides {
     pub(crate) destination: SideScan,
     /// The threads that read folders now.
     scanners: AtomicUsize,
+    /// Folders the pass did not read because an earlier pass finished them
+    /// (its saved scan said so).
+    pub(crate) not_read: AtomicU64,
 }
 
 /// A thread that reads folders, for as long as it does.
@@ -80,6 +83,7 @@ impl Sides {
             source: SideScan::new(source),
             destination: SideScan::new(destination),
             scanners: AtomicUsize::new(0),
+            not_read: AtomicU64::new(0),
         }
     }
 

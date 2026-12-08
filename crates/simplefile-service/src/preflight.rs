@@ -58,6 +58,9 @@ pub struct TransferPreflight {
     /// The largest file that file system holds, when it has such a limit.
     max_file_bytes: Option<u64>,
     findings: Vec<Finding>,
+    /// What earlier copies of these sources into this destination saved of
+    /// the folders they finished: nothing of it for a move.
+    saved_scan: crate::progress::SavedScans,
 }
 
 /// What is known of the destination's volume.
@@ -184,6 +187,7 @@ fn assess(walk: Walk, destination: Destination) -> TransferPreflight {
         file_system: destination.file_system.unwrap_or_default(),
         max_file_bytes: destination.max_file_bytes,
         findings,
+        saved_scan: crate::progress::SavedScans::default(),
     }
 }
 
@@ -224,7 +228,7 @@ pub fn check(sources: &[String], destination: &str, operation: &str) -> Transfer
     let renamed =
         |source: &Path| moving && crate::progress::same_volume_for_move(source, &destination);
     let walk = walk(&sources, max_file_bytes, &renamed, Instant::now() + BUDGET);
-    assess(
+    let mut found = assess(
         walk,
         Destination {
             file_system: facts.file_system,
@@ -232,7 +236,16 @@ pub fn check(sources: &[String], destination: &str, operation: &str) -> Transfer
             max_file_bytes,
             refuses: refusal_to_create_in(&destination),
         },
-    )
+    );
+    if !moving {
+        let sources: Vec<String> = sources
+            .iter()
+            .map(|source| source.to_string_lossy().into_owned())
+            .collect();
+        found.saved_scan =
+            crate::progress::saved_scans_for(&sources, &destination.to_string_lossy());
+    }
+    found
 }
 
 #[cfg(test)]
@@ -291,6 +304,7 @@ mod tests {
                 file_system: "NTFS".into(),
                 max_file_bytes: None,
                 findings: Vec::new(),
+                saved_scan: crate::progress::SavedScans::default(),
             }
         );
         fs::remove_dir_all(root).unwrap();

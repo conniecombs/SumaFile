@@ -9,6 +9,7 @@
 use super::adaptive::Session;
 use super::parallel::{list_destination, listed, TuningUpdate};
 use super::scan::{Again, Sides};
+use super::scans::{Pass, Scans};
 use super::tuning::Policy;
 use crate::transfer_reliability::{Failure, CANCELLED_MESSAGE};
 use serde::Serialize;
@@ -17,12 +18,13 @@ use simplefile_core::path_conflict::collapse_separators;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use sumafile_transfer::compare::{classify, Class, Kind, Report, Table};
 use sumafile_transfer::resources::RateLimit;
+use sumafile_transfer::saved_scan;
 use sumafile_transfer::task::Task;
 use sumafile_transfer::tuning::LaneReport;
 
@@ -83,6 +85,8 @@ struct Folder {
     /// Whether the destination has this folder, as far as its parent's
     /// listing told. One that is not there is not asked for.
     there: bool,
+    /// What the comparison's saved scan knows the folder by.
+    scan: Option<usize>,
 }
 
 struct Queue {
@@ -97,6 +101,8 @@ struct Shared<'a> {
     queue: Mutex<Queue>,
     changed: Condvar,
     reports: Vec<Mutex<Report>>,
+    /// Where each selected item is compared with.
+    roots: Vec<PathBuf>,
     folders: AtomicU64,
     files: AtomicU64,
     bytes: AtomicU64,
@@ -108,6 +114,10 @@ struct Shared<'a> {
     limiter: &'a RateLimit,
     /// The tries and the first wait a listing gets, as a file's read.
     tries: (u32, Duration),
+    /// The scan the comparison saves: a folder in which every file was the
+    /// same is finished, which holds under every answer, since a copy
+    /// would do nothing there.
+    scans: &'a Scans,
 }
 
 impl Shared<'_> {
@@ -115,6 +125,12 @@ impl Shared<'_> {
     /// or stopped with the service.
     fn ended(&self) -> bool {
         self.cancel.load(Ordering::Relaxed) || self.task.stopped()
+    }
+
+    /// The destination of the selected item `item`: what the folders below
+    /// it are named from in its saved scan.
+    fn root_of(&self, item: usize) -> &Path {
+        &self.roots[item]
     }
 
     fn finish(&self) {
@@ -173,7 +189,23 @@ pub(super) fn compare_with_policy_blocking(
         session.policy().low_level_retry_limit(),
         session.policy().retry_sleep(),
     );
+    let scans = Scans::begin(
+        &Pass {
+            operation_id: &operation_id,
+            check: "size_and_mod_time",
+            writes: true,
+        },
+        &selected
+            .iter()
+            .map(|(source, found)| {
+                let name = source.file_name()?;
+                (found.is_dir() && !found.file_type().is_symlink())
+                    .then(|| (source.clone(), into.join(name), saved_scan::COMPARED))
+            })
+            .collect::<Vec<_>>(),
+    );
     let shared = Shared {
+        scans: &scans,
         queue: Mutex::new(Queue {
             folders: VecDeque::new(),
             reading: 0,
@@ -181,6 +213,10 @@ pub(super) fn compare_with_policy_blocking(
         }),
         changed: Condvar::new(),
         reports: selected.iter().map(|_| Mutex::default()).collect(),
+        roots: selected
+            .iter()
+            .map(|(source, _)| into.join(source.file_name().unwrap_or(source.as_os_str())))
+            .collect(),
         folders: AtomicU64::new(0),
         files: AtomicU64::new(0),
         bytes: AtomicU64::new(0),
@@ -237,6 +273,7 @@ pub(super) fn compare_with_policy_blocking(
                         source: source.clone(),
                         destination: into.join(name),
                         there: there.is_some(),
+                        scan: scans.folder(item, None, ""),
                     }),
             }
         } else {
@@ -318,6 +355,7 @@ pub(super) fn compare_with_policy_blocking(
     }
     // What each side measured is where the copy that follows starts.
     session.save();
+    scans.end();
     session.display(Vec::new(), true);
     let mut found = TransferComparison {
         folders: shared.folders.load(Ordering::Relaxed),
@@ -479,12 +517,21 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
                         Some(Kind::File | Kind::Link) => {
                             report.add(Class::InTheWay, &path.to_string_lossy(), 0);
                         }
-                        there => below.push(Folder {
-                            item: folder.item,
-                            destination: folder.destination.join(&name),
-                            source: path,
-                            there: there.is_some() || unknown,
-                        }),
+                        there => {
+                            let destination = folder.destination.join(&name);
+                            let relative = destination
+                                .strip_prefix(shared.root_of(folder.item))
+                                .unwrap_or(&destination)
+                                .to_string_lossy()
+                                .into_owned();
+                            below.push(Folder {
+                                item: folder.item,
+                                scan: shared.scans.folder(folder.item, folder.scan, &relative),
+                                destination,
+                                source: path,
+                                there: there.is_some() || unknown,
+                            });
+                        }
                     }
                 } else {
                     let found = match entry.metadata() {
@@ -524,6 +571,13 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
             let path = folder.destination.join(name);
             report.only_there(name, &path.to_string_lossy(), there);
         }
+    }
+    // Finished, for a copy that comes after: both lists were whole, and
+    // every file directly in the folder was the same.
+    if listed_all && table.is_some() && report.nothing_differs() {
+        shared.scans.listed(folder.item, folder.scan);
+    } else {
+        shared.scans.spoil(folder.item, folder.scan);
     }
     shared.reports[folder.item]
         .lock()
@@ -974,6 +1028,49 @@ mod tests {
         let seen = seen.into_inner().unwrap();
         assert!(seen.iter().any(|status| status == "paused"));
         assert_eq!(seen.last().unwrap(), "completed");
+    }
+
+    /// A comparison saves a scan for the copy that comes after it: a folder
+    /// in which every file was the same is finished, and such a mark holds
+    /// under every answer, since a copy would do nothing there.
+    #[test]
+    fn a_comparison_saves_a_scan_for_the_copy_that_follows() {
+        use sumafile_transfer::saved_scan::{SavedScan, State};
+        let pair = Pair::new("saves_scan");
+        crate::progress::scans::keep_under(&pair.root.join("out"), &pair.root.join("scans"));
+        for side in ["src", "out"] {
+            pair.file(&format!("{side}/album/top.jpg"), 10, at(0));
+            pair.file(&format!("{side}/album/same/a.jpg"), 10, at(0));
+            pair.file(&format!("{side}/album/same/deep/b.jpg"), 10, at(0));
+            pair.file(&format!("{side}/album/part/c.jpg"), 10, at(0));
+        }
+        pair.file("src/album/part/new.jpg", 10, at(0));
+        pair.file("src/album/gone/d.jpg", 10, at(0));
+
+        pair.compare(&["album"]).unwrap();
+
+        let path = saved_scan::path_in(
+            &pair.root.join("scans"),
+            &pair.path("src/album"),
+            &pair.path("out/album"),
+        );
+        let scan = SavedScan::read(&path, SystemTime::now()).expect("a saved scan");
+        assert_eq!(scan.header.answer, saved_scan::COMPARED);
+        assert_eq!(scan.state(""), State::Finished, "its own file is the same");
+        assert_eq!(scan.state("same"), State::Whole);
+        assert_eq!(
+            scan.state("part"),
+            State::Unknown,
+            "a file is missing there"
+        );
+        assert_eq!(
+            scan.state("gone"),
+            State::Unknown,
+            "the folder is not there"
+        );
+        for answer in ["skip", "replace_different", "error"] {
+            assert!(scan.usable_by(answer, "size_and_mod_time"), "{answer}");
+        }
     }
 
     /// What is selected has to be there, and so has the folder it is

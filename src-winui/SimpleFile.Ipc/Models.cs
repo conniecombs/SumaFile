@@ -414,6 +414,11 @@ public sealed class TuningUpdate
     /// </summary>
     [JsonPropertyName("scan_destination")]
     public int ScanDestination { get; set; }
+    /// <summary>
+    /// The folders the pass has not read because an earlier pass finished them (its saved scan said so).
+    /// </summary>
+    [JsonPropertyName("scan_skipped")]
+    public ulong ScanSkipped { get; set; }
 }
 
 public sealed class FileChangeEvent
@@ -1046,6 +1051,33 @@ public sealed class TransferPreflight
     /// <summary>What is in the way; empty when nothing is.</summary>
     [JsonPropertyName("findings")]
     public TransferFinding[] Findings { get; set; } = [];
+
+    /// <summary>
+    /// What earlier copies of these sources into this destination saved of the folders they finished. All zero
+    /// for a move, and when nothing is saved.
+    /// </summary>
+    [JsonPropertyName("savedScan")]
+    public SavedScans SavedScan { get; set; } = new();
+}
+
+/// <summary>What the scans earlier copies saved say of a copy, in short.</summary>
+public sealed class SavedScans
+{
+    /// <summary>How many of the selected folders have a saved scan.</summary>
+    [JsonPropertyName("selected")]
+    public ulong Selected { get; set; }
+
+    /// <summary>How many of those are whole: a copy that goes by the scan reads nothing of them.</summary>
+    [JsonPropertyName("whole")]
+    public ulong Whole { get; set; }
+
+    /// <summary>The folders the scans call finished or whole.</summary>
+    [JsonPropertyName("folders")]
+    public ulong Folders { get; set; }
+
+    /// <summary>When the last of them was written, in seconds since 1970.</summary>
+    [JsonPropertyName("written")]
+    public ulong Written { get; set; }
 }
 
 /// <summary>One thing in the way of a transfer.</summary>

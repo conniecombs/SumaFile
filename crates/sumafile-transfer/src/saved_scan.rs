@@ -369,7 +369,9 @@ impl SavedScan {
     pub fn summary(&self) -> Summary {
         Summary {
             whole: self.whole.contains(""),
-            folders: (self.finished.len() + self.whole.len()) as u64,
+            // A folder that was finished and became whole later has a
+            // line for each.
+            folders: self.finished.union(&self.whole).count() as u64,
             written: self
                 .written
                 .duration_since(UNIX_EPOCH)
@@ -529,6 +531,12 @@ mod tests {
         assert_eq!(scan.state("september"), State::Unknown);
         let summary = scan.summary();
         assert_eq!((summary.whole, summary.folders), (false, 4));
+        // A folder that was finished before it was whole is one folder.
+        writer.mark(&whole("august")).unwrap();
+        writer.flush().unwrap();
+        let later = SavedScan::read(&path, SystemTime::now()).unwrap();
+        assert_eq!(later.summary().folders, 4);
+        assert_eq!(later.state("august/day 2"), State::Whole);
         assert!(summary.written >= header.started);
         let _ = fs::remove_dir_all(folder);
     }

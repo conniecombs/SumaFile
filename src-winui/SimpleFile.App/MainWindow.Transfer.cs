@@ -533,9 +533,25 @@ public sealed partial class MainWindow
             // continued is not checked: much of what it counts is at the destination already, and the check
             // would say that it does not fit. Nor is one started from a comparison, for the same reason: the
             // comparison has just shown how much of the selection is there.
-            if (startItems is null && decidedAction is null && !await ConfirmPreflightAsync(fileOps, sources, destination, move, cancellationToken))
+            TransferPreflight? preflight = null;
+            if (startItems is null && decidedAction is null && !await ConfirmPreflightAsync(fileOps, sources, destination, move, cancellationToken, found => preflight = found))
             {
                 return TransferOperationStatus.Cancelled;
+            }
+
+            // An earlier copy may have saved which of these folders it finished. The same job going on goes by
+            // that without a question: a transfer that is continued, and a copy started from a comparison's
+            // result. A copy the user starts is asked each time, since not looking misses what changed since,
+            // and reading everything is the default. A move saves and uses nothing of the kind.
+            var useSavedScan = !move && (startItems is not null || decidedAction is not null);
+            if (!move && !useSavedScan && SavedScanText.Asks(preflight))
+            {
+                if (await AskAboutSavedScanAsync(preflight!.SavedScan, sources.Length, cancellationToken) is not { } skipFinished)
+                {
+                    return TransferOperationStatus.Cancelled;
+                }
+
+                useSavedScan = skipFinished;
             }
 
             // A continued transfer asks nothing at the top either: its folders are there, half filled. Its pass
@@ -637,12 +653,14 @@ public sealed partial class MainWindow
                                     progress,
                                     OnPassStarted,
                                     cancellationToken, tuning, operation.PolicyOverride)
+                                // A pass of exact items is the same job going on (Retry, Continue): it does
+                                // not read again the folders the passes before it finished.
                                 : await fileOps.CopyItemsAsync(
                                     retryItems,
                                     destination,
                                     progress,
                                     OnPassStarted,
-                                    cancellationToken, tuning, operation.PolicyOverride);
+                                    cancellationToken, tuning, operation.PolicyOverride, useSavedScan: true);
                         }
                         else if (move)
                         {
@@ -662,7 +680,7 @@ public sealed partial class MainWindow
                                 action,
                                 progress,
                                 OnPassStarted,
-                                cancellationToken, tuning, operation.PolicyOverride);
+                                cancellationToken, tuning, operation.PolicyOverride, useSavedScan);
                         }
                     }
                     finally
@@ -1146,7 +1164,8 @@ public sealed partial class MainWindow
         string[] sources,
         string destination,
         bool move,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<TransferPreflight>? answered = null)
     {
         TransferPreflight result;
         try
@@ -1168,8 +1187,45 @@ public sealed partial class MainWindow
             return true;
         }
 
+        answered?.Invoke(result);
         var lines = TransferPreflightText.Lines(result, destination, move);
         return lines.Count == 0 || await AskAboutPreflightAsync(lines, move, cancellationToken);
+    }
+
+    /// <summary>
+    /// The question before a copy whose folders an earlier copy finished: true to skip the finished folders,
+    /// false to read everything, which is the default, and null for Cancel.
+    /// </summary>
+    private async Task<bool?> AskAboutSavedScanAsync(SavedScans saved, int selected, CancellationToken cancellationToken)
+    {
+        await _transferPromptGate.WaitAsync(cancellationToken);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var dialog = new ContentDialog
+            {
+                Title = SavedScanText.Title,
+                Content = new TextBlock { Text = SavedScanText.Question(saved, selected), TextWrapping = TextWrapping.Wrap },
+                PrimaryButtonText = SavedScanText.ReadEverything,
+                SecondaryButtonText = SavedScanText.SkipFinished,
+                CloseButtonText = SavedScanText.Cancel,
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = Content.XamlRoot,
+            };
+            using var cancelDialog = cancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
+            var answer = await DialogHost.ShowAsync(dialog);
+            cancellationToken.ThrowIfCancellationRequested();
+            return answer switch
+            {
+                ContentDialogResult.Primary => false,
+                ContentDialogResult.Secondary => true,
+                _ => null,
+            };
+        }
+        finally
+        {
+            _transferPromptGate.Release();
+        }
     }
 
     /// <summary>

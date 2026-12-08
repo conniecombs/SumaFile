@@ -1068,6 +1068,11 @@ pub(super) fn spawn_copy_move_with_progress(
         let events_for_task = events.clone();
         let op_id_for_task = op_id.clone();
         let items = params.items;
+        if is_copy && params.saved_scan.as_deref() == Some("use") {
+            // The engine learns it by the pass's ID, as it learns a
+            // task's own settings.
+            crate::progress::go_by_saved_scans(&op_id);
+        }
         let sources_for_cache =
             moved_from(&sources, items.iter().flatten().map(|item| &item.source));
         let destination_for_cache = destination.clone();

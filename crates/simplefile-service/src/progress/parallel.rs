@@ -13,6 +13,7 @@ use super::resources::Permit;
 use super::scan::Again;
 #[cfg(test)]
 use super::scan::Side;
+use super::scans::Scans;
 use super::tuning::{CheckMode, OrderBy};
 use crate::transfer_reliability::{Failure, FailureKind};
 use crate::transfer_staging::{SourceVersion, TreeCopyManifest};
@@ -27,6 +28,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use sumafile_transfer::compare::{self, Answer, Check, Decision, Kind, Listed, Table};
 use sumafile_transfer::journal::KeptFile;
+use sumafile_transfer::saved_scan::State;
 use sumafile_transfer::tuning::{lane_index, LaneReport};
 
 /// Up to this many tasks are gathered before the first dispatch so the adaptive
@@ -373,6 +375,19 @@ impl ConflictAction {
         }
     }
 
+    /// The action as a saved scan's file names it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Skip => "skip",
+            Self::Replace => "replace",
+            Self::KeepBoth => "keep_both",
+            Self::CreateOnly => "create_only",
+            Self::ReplaceOlder => "replace_older",
+            Self::ReplaceDifferent => "replace_different",
+        }
+    }
+
     /// The action as the comparison of two listings knows it.
     fn answer(self) -> Answer {
         match self {
@@ -538,6 +553,10 @@ pub(crate) struct FileTask {
     /// without a look; should the name be taken after all, it is handled
     /// once more as a file that is not marked.
     pub absent: bool,
+    /// The folder the file is directly in, as the pass's saved scan knows
+    /// it: the selected folder's index and the folder's own. The scan is
+    /// told the file's outcome.
+    pub scan: Option<(usize, usize)>,
 }
 
 /// A selected directory: walked by the checkers, published as a whole when its
@@ -584,6 +603,9 @@ pub(crate) struct TuningUpdate {
     /// while the pass scans; 0 when no folders are read.
     pub scan_source: usize,
     pub scan_destination: usize,
+    /// Folders the pass has not read because an earlier pass finished them
+    /// (its saved scan said so).
+    pub scan_skipped: u64,
 }
 
 enum Message {
@@ -732,8 +754,20 @@ impl CopyResult {
     }
 }
 
+/// A folder that waits to be read: its depth, its selected folder, source
+/// and destination, the answer in force, and what the pass's saved scan
+/// knows the folder by, with whether an earlier pass left it finished.
+type QueuedFolder = (
+    usize,
+    usize,
+    PathBuf,
+    PathBuf,
+    ConflictAction,
+    (Option<usize>, bool),
+);
+
 struct DirQueue {
-    dirs: VecDeque<(usize, usize, PathBuf, PathBuf, ConflictAction)>,
+    dirs: VecDeque<QueuedFolder>,
     active_checkers: usize,
     done: bool,
 }
@@ -807,6 +841,7 @@ pub(crate) fn copy_selection(
     ctx: &CopyContext<'_>,
     completed_bytes: &mut u64,
     session: &mut Session<'_>,
+    scans: &Scans,
 ) -> SelectionResult {
     let cancel = ctx.progress.cancel;
     // What the task's threads share: whether it is paused.
@@ -853,6 +888,8 @@ pub(crate) fn copy_selection(
                 } else {
                     root.conflict
                 },
+                // Known when a scanner takes the selected folder.
+                (None, false),
             )
         })
         .collect();
@@ -894,7 +931,7 @@ pub(crate) fn copy_selection(
             march_scope.spawn(move || {
                 let _scanning = sides.scanning();
                 loop {
-                    let (depth, root_index, src_dir, dst_dir, conflict) = {
+                    let (depth, root_index, src_dir, dst_dir, conflict, queued_scan) = {
                         let mut q = dir_queue.0.lock().expect("dir queue lock poisoned");
                         loop {
                             if q.done || march_stop.load(Ordering::Acquire) {
@@ -917,6 +954,8 @@ pub(crate) fn copy_selection(
                     let root = &roots_ref[root_index];
                     let network = root.network;
                     let delete_source = root.delete_source;
+                    // What the pass's saved scan knows this folder by.
+                    let scan_folder = std::cell::Cell::new(queued_scan.0);
 
                     let step_res = (|| -> Result<(), Failure> {
                         // A paused task reads no further folder. A pass that
@@ -941,9 +980,38 @@ pub(crate) fn copy_selection(
                                 Ok(())
                             }
                         };
+                        // What an earlier pass saved of a selected folder is
+                        // asked when a scanner takes it. One it left whole
+                        // is not touched: it is merged into, and nothing is
+                        // added to it.
+                        let finished_before = if depth == 0 {
+                            match scans.state(root_index, "") {
+                                State::Whole => {
+                                    scans.whole(root_index, None, "");
+                                    sides.not_read.fetch_add(1, Ordering::Relaxed);
+                                    merged_roots[root_index].store(true, Ordering::Release);
+                                    return Ok(());
+                                }
+                                state => {
+                                    scan_folder.set(scans.folder(root_index, None, ""));
+                                    state == State::Finished
+                                }
+                            }
+                        } else {
+                            queued_scan.1
+                        };
+                        let scan_folder = scan_folder.get();
                         // One visit of the destination: the folder is made
                         // ready, and listed when it was there before the pass.
-                        let (created_here, there, comparing) = {
+                        // A folder an earlier pass left finished is not
+                        // visited: every file directly in it was there.
+                        let (created_here, there, comparing) = if finished_before {
+                            sides.not_read.fetch_add(1, Ordering::Relaxed);
+                            if depth == 0 {
+                                merged_roots[root_index].store(true, Ordering::Release);
+                            }
+                            (false, None, false)
+                        } else {
                             let Some(_visit) = sides.destination.permits.take(&ended) else {
                                 return stopped();
                             };
@@ -1037,7 +1105,8 @@ pub(crate) fn copy_selection(
                         let mut handed: Vec<std::ffi::OsString> = Vec::new();
                         let mut earlier: HashSet<std::ffi::OsString> = HashSet::new();
                         loop {
-                            let listing = (|| -> Result<(), Failure> {
+                            // `true` when the folder was read to its end.
+                            let listing = (|| -> Result<bool, Failure> {
                                 sumafile_transfer::ops::record(
                                     sumafile_transfer::ops::Op::List,
                                     &src_dir,
@@ -1066,11 +1135,11 @@ pub(crate) fn copy_selection(
                                         }
                                     }
                                     if march_stop.load(Ordering::Acquire) {
-                                        return Ok(());
+                                        return Ok(false);
                                     }
                                     shared.wait_while_paused_until(&ended);
                                     if march_stop.load(Ordering::Acquire) {
-                                        return Ok(());
+                                        return Ok(false);
                                     }
                                     if cancel.load(Ordering::Relaxed) {
                                         return Err(Failure::cancelled());
@@ -1093,6 +1162,10 @@ pub(crate) fn copy_selection(
                                                 ),
                                             )
                                         {
+                                            // Its outcome comes with an item
+                                            // of its own, which the scan of
+                                            // this folder does not hear of.
+                                            scans.spoil(root_index, scan_folder);
                                             break 'entry true;
                                         }
                                         let child_dst = dst_dir.join(entry.file_name());
@@ -1105,6 +1178,22 @@ pub(crate) fn copy_selection(
                                                 .file_type(),
                                         };
                                         if file_type.is_dir() {
+                                            // A folder an earlier pass left
+                                            // whole is not read, nor is
+                                            // anything below it.
+                                            let relative = child_dst
+                                                .strip_prefix(&root.destination)
+                                                .unwrap_or(&child_dst)
+                                                .to_string_lossy()
+                                                .into_owned();
+                                            let before = scans.state(root_index, &relative);
+                                            if before == State::Whole {
+                                                scans.whole(root_index, scan_folder, &relative);
+                                                sides.not_read.fetch_add(1, Ordering::Relaxed);
+                                                break 'entry true;
+                                            }
+                                            let child =
+                                                scans.folder(root_index, scan_folder, &relative);
                                             let mut q = dir_queue
                                                 .0
                                                 .lock()
@@ -1115,9 +1204,17 @@ pub(crate) fn copy_selection(
                                                 child_src,
                                                 child_dst,
                                                 conflict,
+                                                (child, before == State::Finished),
                                             ));
                                             dir_queue.1.notify_one();
                                         } else {
+                                            if finished_before {
+                                                // Every file directly in this
+                                                // folder was there when an
+                                                // earlier pass ended: none is
+                                                // looked at, or counted.
+                                                break 'entry true;
+                                            }
                                             let symlink = file_type.is_symlink();
                                             let facts = if symlink {
                                                 None
@@ -1179,7 +1276,10 @@ pub(crate) fn copy_selection(
                                                 retry: false,
                                                 in_new_folder: created_here,
                                                 absent: decision == Decision::Absent,
+                                                scan: scan_folder
+                                                    .map(|folder| (root_index, folder)),
                                             };
+                                            scans.file_sent(root_index, scan_folder);
                                             // A listing that waits for the copy
                                             // to take its files is not what the
                                             // source is measured by.
@@ -1207,13 +1307,18 @@ pub(crate) fn copy_selection(
                                     sides.source.entries.fetch_add(1, Ordering::Relaxed);
                                     handed.push(name);
                                     if !goes_on {
-                                        return Ok(());
+                                        return Ok(false);
                                     }
                                 }
-                                Ok(())
+                                Ok(true)
                             })();
                             match listing {
-                                Ok(()) => return Ok(()),
+                                Ok(read_to_its_end) => {
+                                    if read_to_its_end {
+                                        scans.listed(root_index, scan_folder);
+                                    }
+                                    return Ok(());
+                                }
                                 Err(error) => {
                                     again.wait(error, &src_dir, &dst_dir)?;
                                     earlier.extend(handed.drain(..));
@@ -1235,6 +1340,7 @@ pub(crate) fn copy_selection(
                         }
                         // One unreadable or conflicting directory does not stop the
                         // rest of the selection; it is reported with its subtree.
+                        scans.spoil(root_index, scan_folder.get());
                         march_state
                             .lock()
                             .expect("march state lock poisoned")
@@ -1299,7 +1405,10 @@ pub(crate) fn copy_selection(
             *completed_bytes,
             &copy_task,
             Some(&mut completed),
-            settled,
+            Scanned {
+                settled,
+                scans: Some(scans),
+            },
         );
 
         march_stop.store(true, Ordering::Release);
@@ -1315,6 +1424,7 @@ pub(crate) fn copy_selection(
     *completed_bytes = completed_bytes
         .saturating_add(copy_res.bytes)
         .saturating_add(copy_res.skipped_bytes);
+    scans.end();
 
     let mut state = march_state.into_inner().expect("march state lock poisoned");
     state.created_dirs.sort_by_key(|item| item.0);
@@ -1450,7 +1560,14 @@ pub(crate) fn copy_tree(
         retry: false,
         left_to_items: HashSet::new(),
     };
-    let mut result = copy_selection(&[root], Vec::new(), ctx, completed_bytes, session);
+    let mut result = copy_selection(
+        &[root],
+        Vec::new(),
+        ctx,
+        completed_bytes,
+        session,
+        &Scans::none(1),
+    );
     if let Some(error) = result.copy.first_error() {
         return Err(error);
     }
@@ -1642,7 +1759,7 @@ pub(crate) fn copy_files_streaming_using(
         offset,
         copy,
         None,
-        &AtomicU64::new(0),
+        Scanned::nothing(),
     )
 }
 
@@ -1688,6 +1805,28 @@ fn open_lanes(
     }
 }
 
+/// What the scan of a pass shares with the loop that hands out its files.
+#[derive(Clone, Copy)]
+struct Scanned<'a> {
+    /// The bytes of the files the scan settled without a worker, as it
+    /// goes: they are done as a skipped file is done.
+    settled: &'a AtomicU64,
+    /// The pass's saved scans, which are told each file's outcome.
+    scans: Option<&'a Scans>,
+}
+
+impl Scanned<'_> {
+    /// For a run without a scan: nothing is settled, and nothing saved.
+    #[cfg(test)]
+    fn nothing() -> Scanned<'static> {
+        static NONE: AtomicU64 = AtomicU64::new(0);
+        Scanned {
+            settled: &NONE,
+            scans: None,
+        }
+    }
+}
+
 fn copy_files_streaming_with_sink(
     next_task: &mut (dyn FnMut() -> Result<Option<FileTask>, String> + Send),
     ctx: &ProgressContext<'_>,
@@ -1695,10 +1834,9 @@ fn copy_files_streaming_with_sink(
     offset: u64,
     copy: &CopyVersionedFunction<'_>,
     mut completed_sink: Option<&mut CompletionSink<'_>>,
-    // The bytes of the files the scan settled without a worker, as it goes:
-    // they are done as a skipped file is done.
-    settled: &AtomicU64,
+    scanned: Scanned<'_>,
 ) -> CopyResult {
+    let Scanned { settled, scans } = scanned;
     session.begin();
     // Small and large files are queued and limited separately ("lanes") when
     // the policy leaves the order to the scheduler; otherwise everything is
@@ -2074,6 +2212,9 @@ fn copy_files_streaming_with_sink(
                             let Some(task) = tasks.remove(&index) else {
                                 return;
                             };
+                            if let (Some(scans), Some((root, folder))) = (scans, task.scan) {
+                                scans.file_ended(root, folder, true);
+                            }
                             if let Some(sink) = completed_sink.as_deref_mut() {
                                 if let Err(error) = sink(&task, &version, reused) {
                                     result.failed.push((
@@ -2101,6 +2242,10 @@ fn copy_files_streaming_with_sink(
                         }
                         Ok(FileOutcome::Skipped) => {
                             if let Some(task) = tasks.remove(&index) {
+                                // Left where it is: it is there.
+                                if let (Some(scans), Some((root, folder))) = (scans, task.scan) {
+                                    scans.file_ended(root, folder, true);
+                                }
                                 result.skipped_bytes =
                                     result.skipped_bytes.saturating_add(task.size);
                                 result.skipped.push((index, task));
@@ -2132,6 +2277,9 @@ fn copy_files_streaming_with_sink(
                                 *finishing = false;
                             } else if let Some(task) = tasks.remove(&index) {
                                 file_hl_attempts.remove(&index);
+                                if let (Some(scans), Some((root, folder))) = (scans, task.scan) {
+                                    scans.file_ended(root, folder, false);
+                                }
                                 result.failed_bytes = result.failed_bytes.saturating_add(written);
                                 result.failed.push((
                                     index,
@@ -2578,6 +2726,7 @@ mod tests {
             retry: false,
             in_new_folder: false,
             absent: false,
+            scan: None,
         }
     }
 
@@ -2734,6 +2883,7 @@ mod tests {
                     retry: false,
                     in_new_folder: false,
                     absent: false,
+                    scan: None,
                 }))
             };
             let threads = Mutex::new(std::collections::HashSet::new());
@@ -2756,7 +2906,7 @@ mod tests {
                 0,
                 &copy,
                 None,
-                &AtomicU64::new(0),
+                Scanned::nothing(),
             );
 
             assert!(result.failed.is_empty(), "{:?}", result.failed);
@@ -2840,6 +2990,7 @@ mod tests {
                 retry: false,
                 in_new_folder: false,
                 absent: false,
+                scan: None,
             }))
         };
         let copy = |task: &FileTask, context: &CopyContext<'_>, _: &mut u64| {
@@ -2860,7 +3011,7 @@ mod tests {
             0,
             &copy,
             None,
-            &AtomicU64::new(0),
+            Scanned::nothing(),
         );
 
         assert!(result.failed.is_empty(), "{:?}", result.failed);
@@ -2941,6 +3092,7 @@ mod tests {
                 retry: false,
                 in_new_folder: false,
                 absent: false,
+                scan: None,
             }))
         };
         let mut count = 0;
@@ -2973,7 +3125,7 @@ mod tests {
             0,
             &copy,
             Some(&mut sink),
-            &AtomicU64::new(0),
+            Scanned::nothing(),
         );
         assert!(result.failed.is_empty(), "{:?}", result.failed);
         assert_eq!(count, 1000);
@@ -3008,6 +3160,7 @@ mod tests {
                 retry: false,
                 in_new_folder: false,
                 absent: false,
+                scan: None,
             })
             .collect();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -3100,6 +3253,7 @@ mod tests {
                     retry: false,
                     in_new_folder: false,
                     absent: false,
+                    scan: None,
                 }
             })
             .collect();
@@ -3220,6 +3374,7 @@ mod tests {
                         retry: false,
                         in_new_folder: false,
                         absent: false,
+                        scan: None,
                     }
                 })
                 .collect();
@@ -3356,6 +3511,7 @@ mod tests {
                     retry: false,
                     in_new_folder: false,
                     absent: false,
+                    scan: None,
                 }
             })
             .collect();
@@ -3570,6 +3726,7 @@ mod tests {
                     retry: false,
                     in_new_folder: false,
                     absent: false,
+                    scan: None,
                 }
             })
             .collect();
@@ -3682,6 +3839,7 @@ mod tests {
                         retry: false,
                         in_new_folder: false,
                         absent: false,
+                        scan: None,
                     }
                 })
                 .collect()
@@ -3771,6 +3929,7 @@ mod tests {
                     retry: false,
                     in_new_folder: false,
                     absent: false,
+                    scan: None,
                 }
             })
             .collect();
@@ -3890,6 +4049,7 @@ mod tests {
             retry: true,
             in_new_folder: false,
             absent: false,
+            scan: None,
         };
 
         // Same size, different bytes: not the copy.
@@ -4051,6 +4211,7 @@ mod tests {
                 retry: false,
                 in_new_folder: false,
                 absent: false,
+                scan: None,
             },
             FileTask {
                 source: root.join("copied.bin"),
@@ -4065,6 +4226,7 @@ mod tests {
                 retry: false,
                 in_new_folder: false,
                 absent: false,
+                scan: None,
             },
         ];
 

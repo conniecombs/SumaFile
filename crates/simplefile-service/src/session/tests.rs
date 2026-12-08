@@ -1363,6 +1363,84 @@ async fn compare_with_progress_answers_with_the_classes_of_each_item() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A copy saves which folders it finished. The check before the next copy
+/// says so, and a copy that asks for it (`savedScan: "use"`) does not read
+/// those folders again; one that does not ask reads everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_asks_for_the_saved_scan_does_not_read_finished_folders() {
+    use sumafile_transfer::ops::{Counter, Op};
+    let (mut client, _server) = serve_test_session().await;
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_saved_scan_ipc_{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    let album = root.join("src").join("album");
+    let out = root.join("out");
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(album.join(folder)).unwrap();
+        std::fs::write(album.join(folder).join("x.bin"), vec![1u8; 20]).unwrap();
+    }
+    std::fs::create_dir_all(&out).unwrap();
+    crate::progress::keep_saved_scans_under(&out, &root.join("scans"));
+    let copy = |id: u64, saved: Option<&str>| {
+        let mut params = json!({
+            "sources": [album.to_string_lossy()],
+            "destination": out.to_string_lossy(),
+            "conflictAction": "skip",
+        });
+        if let Some(saved) = saved {
+            params["savedScan"] = json!(saved);
+        }
+        (id, params)
+    };
+    let preflight = json!({
+        "sources": [album.to_string_lossy()],
+        "destination": out.to_string_lossy(),
+        "operation": "copy",
+    });
+
+    let before =
+        call_skipping_notifications(&mut client, "preflight_transfer", 2, preflight.clone()).await;
+    assert_eq!(before["result"]["savedScan"]["selected"], 0, "{before}");
+
+    let (id, params) = copy(3, None);
+    let first = call_skipping_notifications(&mut client, "copy_with_progress", id, params).await;
+    assert!(first["result"].is_array(), "{first}");
+
+    let after =
+        call_skipping_notifications(&mut client, "preflight_transfer", 4, preflight.clone()).await;
+    let saved = &after["result"]["savedScan"];
+    assert_eq!(saved["selected"], 1, "{after}");
+    assert_eq!(saved["whole"], 1, "{after}");
+    assert_eq!(saved["folders"], 3, "{after}");
+    assert!(
+        saved["written"].as_u64().is_some_and(|written| written > 0),
+        "{after}"
+    );
+    // A move is told of none: it uses none.
+    let moving = json!({
+        "sources": [album.to_string_lossy()],
+        "destination": out.to_string_lossy(),
+        "operation": "move",
+    });
+    let moved = call_skipping_notifications(&mut client, "preflight_transfer", 5, moving).await;
+    assert_eq!(moved["result"]["savedScan"]["selected"], 0, "{moved}");
+
+    let source = Counter::under(&album);
+    let (id, params) = copy(6, Some("use"));
+    let again = call_skipping_notifications(&mut client, "copy_with_progress", id, params).await;
+    assert!(again["result"].is_array(), "{again}");
+    assert_eq!(source.counts().get(Op::List), 0, "the album is whole");
+    drop(source);
+
+    let source = Counter::under(&album);
+    let (id, params) = copy(7, Some("ignore"));
+    let all = call_skipping_notifications(&mut client, "copy_with_progress", id, params).await;
+    assert!(all["result"].is_array(), "{all}");
+    assert_eq!(source.counts().get(Op::List), 3, "album, a and b");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Pause and Resume travel the pipe like any request: they find a running
 /// transfer by its ID and answer whether there was one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

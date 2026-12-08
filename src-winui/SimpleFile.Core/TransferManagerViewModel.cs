@@ -76,7 +76,14 @@ public sealed class TransferOperationViewModel : ObservableObject
             return;
         }
 
-        TuningText = $"{mode} · up to {update.Concurrency} {(update.Concurrency == 1 ? "file" : "files")} · {update.Explanation}{reading}";
+        // And how many folders it leaves alone because an earlier copy finished them.
+        var skipped = update.ScanSkipped switch
+        {
+            0 => "",
+            1 => " · 1 folder finished earlier is not read",
+            var folders => $" · {folders:N0} folders finished earlier are not read",
+        };
+        TuningText = $"{mode} · up to {update.Concurrency} {(update.Concurrency == 1 ? "file" : "files")} · {update.Explanation}{reading}{skipped}";
         var paths = update.ActiveFiles.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
         for (var i = ActiveFiles.Count - 1; i >= 0; i--)
             if (!paths.Contains(ActiveFiles[i].Path)) ActiveFiles.RemoveAt(i);

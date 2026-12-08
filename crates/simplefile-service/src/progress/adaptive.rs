@@ -43,7 +43,7 @@ pub(crate) struct Session<'a> {
     /// listings it has heard of.
     scanners: [SideTuning; 2],
     /// What the last update said, apart from the files in flight.
-    said: Option<(usize, usize, String)>,
+    said: Option<(usize, usize, String, u64)>,
 }
 
 /// One side of the scan, as the session tunes and remembers it.
@@ -327,6 +327,7 @@ impl<'a> Session<'a> {
             active_files: files,
             scan_source: said.0,
             scan_destination: said.1,
+            scan_skipped: said.3,
         });
         self.said = Some(said);
         self.displayed_at = Instant::now();
@@ -334,8 +335,9 @@ impl<'a> Session<'a> {
 
     /// What an update would say now, apart from the files in flight: the
     /// folders read at once at the source and at the destination while
-    /// folders are read (0 otherwise), and the explanation.
-    fn says(&self) -> (usize, usize, String) {
+    /// folders are read (0 otherwise), the explanation, and the folders
+    /// not read because an earlier pass finished them.
+    fn says(&self) -> (usize, usize, String, u64) {
         let folders = |side: &super::scan::SideScan| {
             if self.scan.running() {
                 side.permits.limit()
@@ -349,6 +351,9 @@ impl<'a> Session<'a> {
             self.limiter
                 .explanation()
                 .unwrap_or_else(|| self.lanes.explanation()),
+            self.scan
+                .not_read
+                .load(std::sync::atomic::Ordering::Relaxed),
         )
     }
 

@@ -235,6 +235,11 @@ pub(crate) struct ProgressCopyMoveParams {
     /// When present, `sources` and `conflictAction` are not used for planning.
     #[serde(default)]
     pub items: Option<Vec<ProgressTransferItem>>,
+    /// `"use"`: a copy goes by the scans earlier copies saved, and does
+    /// not read the folders they finished. Anything else, and for a move:
+    /// everything is read.
+    #[serde(rename = "savedScan", default)]
+    pub saved_scan: Option<String>,
 }
 
 fn default_conflict_action() -> String {

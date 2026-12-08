@@ -34,6 +34,7 @@ mod rules;
 #[cfg(test)]
 mod safety;
 mod scan;
+mod scans;
 #[cfg(test)]
 mod sides;
 mod tuning;
@@ -48,6 +49,10 @@ pub(crate) use parallel::ConflictAction;
 #[cfg(test)]
 pub(crate) use parallel::TuningUpdate;
 pub use registry::OperationRegistry;
+#[cfg(test)]
+pub(crate) use scans::keep_under as keep_saved_scans_under;
+pub use scans::SavedScans;
+pub(crate) use scans::{saved_for as saved_scans_for, use_earlier_for as go_by_saved_scans};
 pub(crate) use tuning::policy_for_operation;
 #[cfg(test)]
 pub(crate) use tuning::Policy;
@@ -944,6 +949,7 @@ fn transfer_with_policy_blocking(
                 // The selected destination folder was there before.
                 in_new_folder: false,
                 absent: false,
+                scan: None,
             });
         }
     }
@@ -965,8 +971,46 @@ fn transfer_with_policy_blocking(
             network: plans.iter().any(|plan| plan.network),
             policy: session.policy().clone(),
         };
-        let result =
-            parallel::copy_selection(&roots, files, &ctx, &mut completed_bytes, &mut session);
+        // A copy keeps, for each selected folder, which folders below it
+        // it finished, and goes by what an earlier pass kept when it was
+        // asked to. A move keeps none: what it finished is gone from its
+        // source. Nor does a copy whose files are not flushed: a folder
+        // must not be called finished before its files are on the disk.
+        let scans = if operation_type == "copy" {
+            let check = match ctx.policy.check_mode {
+                tuning::CheckMode::SizeAndModTime => "size_and_mod_time",
+                tuning::CheckMode::SizeOnly => "size_only",
+                tuning::CheckMode::Checksum => "checksum",
+                tuning::CheckMode::IgnoreTimes => "ignore_times",
+            };
+            scans::Scans::begin(
+                &scans::Pass {
+                    operation_id: &operation_id,
+                    check,
+                    writes: ctx.policy.flush_on_close,
+                },
+                &roots
+                    .iter()
+                    .map(|root| {
+                        Some((
+                            root.source.clone(),
+                            root.destination.clone(),
+                            root.conflict.name(),
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            scans::Scans::none(roots.len())
+        };
+        let result = parallel::copy_selection(
+            &roots,
+            files,
+            &ctx,
+            &mut completed_bytes,
+            &mut session,
+            &scans,
+        );
         kept_files = result
             .copy
             .kept_files

@@ -137,10 +137,12 @@
         "destination": "string",
         "operationId": "string?",
         "conflictAction": "ConflictAction",
-      "items": "TransferItemRequest[]?"
+      "items": "TransferItemRequest[]?",
+        "savedScan": "string?"
       },
       "result": "TransferResult[]",
-      "progressEvent": "operation-progress"
+      "progressEvent": "operation-progress",
+      "notes": "`savedScan` is `use` or `ignore`; absent means `ignore`. A copy keeps, for each selected folder, a saved scan in the service's data folder (`scans`): which folders below it are finished (every file directly in the folder had its outcome and was at the destination) and which are whole (finished, with everything below). With `use`, a later copy of the same folder into the same folder goes by the scan when it was made under the same answer and check mode, or by a comparison, and is no older than seven days: a whole folder is not read at either side, and of a finished one only the source is listed, for its subfolders. Files added to such a folder at the source since, or removed from it at the destination, are not noticed. With `ignore` everything is read and a new scan is saved. `preflight_transfer` says what is saved for a copy. A move saves and uses none."
     },
     "move_with_progress": {
       "params": {

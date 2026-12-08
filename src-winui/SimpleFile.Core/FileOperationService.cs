@@ -159,6 +159,8 @@ public sealed class FileOperationService : ISettingsBackend
     // Copy items to a destination with conflict resolution.
     // conflictAction: "error", "skip", "replace", "rename", "keep-both"
     // Returns transfer results.
+    // useSavedScan: the copy goes by the scans earlier copies saved, and does not read the folders they
+    // finished. Without it everything is read.
     public Task<TransferResult[]> CopyAsync(
         string[] sources,
         string destination,
@@ -167,14 +169,16 @@ public sealed class FileOperationService : ISettingsBackend
         Action<string>? operationStarted = null,
         CancellationToken ct = default,
         IProgress<TuningUpdate>? tuning = null,
-        TransferPolicy? policy = null)
+        TransferPolicy? policy = null,
+        bool useSavedScan = false)
     {
         return RunTransferAsync(
             "copy",
             sources,
             destination,
-            (ipc, operationId, token) => ipc.CopyWithProgressAsync(
-                sources, destination, operationId, conflictAction, token),
+            (ipc, operationId, token) => useSavedScan
+                ? ipc.CopyWithSavedScanAsync(sources, destination, operationId, conflictAction, token)
+                : ipc.CopyWithProgressAsync(sources, destination, operationId, conflictAction, token),
             progress,
             operationStarted,
             ct, tuning, policy);
@@ -211,14 +215,16 @@ public sealed class FileOperationService : ISettingsBackend
         Action<string>? operationStarted = null,
         CancellationToken ct = default,
         IProgress<TuningUpdate>? tuning = null,
-        TransferPolicy? policy = null)
+        TransferPolicy? policy = null,
+        bool useSavedScan = false)
     {
         return RunTransferAsync(
             "copy",
             items.Select(item => item.Source).ToArray(),
             destination,
-            (ipc, operationId, token) => ipc.CopyItemsWithProgressAsync(
-                items, destination, operationId, token),
+            (ipc, operationId, token) => useSavedScan
+                ? ipc.CopyItemsWithSavedScanAsync(items, destination, operationId, token)
+                : ipc.CopyItemsWithProgressAsync(items, destination, operationId, token),
             progress,
             operationStarted,
             ct, tuning, policy);

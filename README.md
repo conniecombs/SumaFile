@@ -256,6 +256,8 @@ uninstalling, or remove those entries in Credential Manager. Settings in
 - **Compare with other pane…** says what a copy would do before it is started, or how far an
   earlier one got: every file as missing, different, the same or in the way, from the folders'
   listings alone, with nothing copied. Its result can start the copy of what is missing
+- A copy that is run again can skip the folders the last one finished: Retry and Continue do, and
+  a copy you start yourself asks first, with reading everything as the default
 - Undo for a folder merge removes the additions made by that transfer and preserves existing
   destination folders and files. Undoing a merged move returns its files to their source paths.
 - Overwrite comparisons show incoming/existing paths, sizes, modification

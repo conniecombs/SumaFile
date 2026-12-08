@@ -24,8 +24,8 @@
     },
     "TuningUpdate": {
       "source": "crates/simplefile-service/src/progress/parallel.rs",
-      "fields": ["operation_id", "mode", "concurrency", "explanation", "active_files", "scan_source", "scan_destination"],
-      "notes": "scan_source and scan_destination are the folders being read at once at the source and at the destination while the pass reads folders, and 0 otherwise."
+      "fields": ["operation_id", "mode", "concurrency", "explanation", "active_files", "scan_source", "scan_destination", "scan_skipped"],
+      "notes": "scan_source and scan_destination are the folders being read at once at the source and at the destination while the pass reads folders, and 0 otherwise. scan_skipped counts the folders the pass has not read because an earlier pass finished them (its saved scan said so)."
     },
     "FileEntry": {
       "source": "crates/simplefile-core/src/models.rs",
@@ -163,8 +163,14 @@
     },
     "TransferPreflight": {
       "source": "crates/simplefile-service/src/preflight.rs",
-      "fields": ["files", "bytes", "complete", "neededBytes", "freeBytes", "fileSystem", "maxFileBytes", "findings"],
-      "optional": ["freeBytes", "maxFileBytes"]
+      "fields": ["files", "bytes", "complete", "neededBytes", "freeBytes", "fileSystem", "maxFileBytes", "findings", "savedScan"],
+      "optional": ["freeBytes", "maxFileBytes"],
+      "notes": "savedScan is SavedScans: what earlier copies of these sources into this destination saved, all zero for a move and when nothing is saved."
+    },
+    "SavedScans": {
+      "source": "crates/simplefile-service/src/progress/scans.rs",
+      "fields": ["selected", "whole", "folders", "written"],
+      "notes": "selected: how many of the selected folders have a saved scan. whole: how many of those are whole (a copy that uses the scan reads nothing of them). folders: the folders the scans call finished or whole. written: when the last of them was written, in seconds since 1970."
     },
     "TransferComparison": {
       "source": "crates/simplefile-service/src/progress/comparing.rs",

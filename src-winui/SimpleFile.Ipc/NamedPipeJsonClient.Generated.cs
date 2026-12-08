@@ -200,6 +200,12 @@ public sealed partial class NamedPipeJsonClient
     public Task<TransferResult[]> MoveWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
         => InvokeAsync<TransferResult[]>(Protocol.MoveWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct);
 
+    public Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
+        => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction, savedScan = "use" }, ct);
+
+    public Task<TransferResult[]> CopyItemsWithSavedScanAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default)
+        => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { items, destination, operationId, savedScan = "use" }, ct);
+
     public Task<TransferResult[]> CopyItemsWithProgressAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default)
         => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { items, destination, operationId }, ct);
 

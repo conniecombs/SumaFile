@@ -1,8 +1,10 @@
 # Comparing by listings: a faster scan for copies into folders that exist
 
 Date: 2026-12-08. Branch: `WorkingBranch`. Status: approved by the owner on 2026-12-08
-("Implement the changes, but include option 3 as well"). The plan is
-`docs/superpowers/plans/2026-12-08-compare-by-listings.md`.
+("Implement the changes, but include option 3 as well") and built on `WorkingBranch` in four
+stages the same day. The plan is `docs/superpowers/plans/2026-12-08-compare-by-listings.md`;
+what the build decided differently from this text is in
+[What the build decided](#what-the-build-decided) at the end.
 
 Four parts were chosen from six options: comparing from two listings (1), scan limits of their
 own for each side, tuned by the automatic modes (2), a comparison that copies nothing (6), and,
@@ -505,3 +507,37 @@ before the plan is written.
 * The layout of the result dialog and the exact wording of its rows, in the manner of the
   dialogs the app has.
 * The number of example paths, if 100 for each class proves too many or too few on screen.
+
+## What the build decided
+
+Calls made while building, where this text was silent or the code said otherwise:
+
+* **Names of one source folder that differ only by case** are not tracked by the scanner. A pair
+  such as `A.txt` and `a.txt` ends as before: the listing leaves another spelling to the worker,
+  and the rename that gives a copy its name refuses a name that was taken.
+* **A listing that breaks off part-way** is tried again from its start and leaves out, by name,
+  what it had handed on. The scanner keeps the names of the folder it is reading for that.
+* **Only the two listings are tried again**, not the creation of a destination folder or the
+  search for an interrupted transfer's leftovers.
+* **"All permits in use for 85% of a window"** is sampled every fifty milliseconds, as the
+  files' lanes are, and a source listing that waits for the copy to take its files is not
+  counted as reading.
+* **The two Custom fields apply in Custom only.** In the automatic modes they are not shown and
+  not used.
+* **The comparison has its own folder reader** (`progress/comparing.rs`) on the same permits,
+  tuning and retried listings, instead of a mode of the copy's. It lists the destination folder
+  itself once, to see which selected items are there at all. A folder that is in the way is
+  counted once and not looked into; the files of a source folder whose destination folder could
+  not be read are in no class.
+* **A copy started from the comparison's result** skips the check before a transfer, as a
+  continued transfer does.
+* **A saved scan is asked for with the request** (`savedScan: "use"` on `copy_with_progress`),
+  and the check before a transfer says what is saved (`savedScan` in its answer). The question
+  comes before the one about conflicts, so a scan made under another answer than the one then
+  chosen is simply not gone by.
+* **No saved scan is written with "Flush to disk before finishing each file" off**, so that a folder is not called
+  finished before its files are on the drive.
+* **A selected folder that is whole** is told as merged into with nothing added, so that Undo
+  has nothing of it to take away.
+* **A folder with an entry the user answered for separately** (an item of a Retry) is not
+  marked finished by that pass.
