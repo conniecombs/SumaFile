@@ -87,6 +87,14 @@ pub(super) fn listed(file_type: fs::FileType, metadata: &fs::Metadata) -> Listed
     }
 }
 
+/// For how long a destination folder's list is taken for the folder as it
+/// is while the folder waits for its turn at the source. The wait is short
+/// while folders are being read. It is long while the copy does not keep up:
+/// then no listing of the source ends, and none begins. A list that waited
+/// longer is read again, which costs one request where the files are what
+/// takes the time.
+const LIST_GOOD_FOR: Duration = Duration::from_secs(30);
+
 /// The entries of a destination folder that was there before the pass, from
 /// one listing of it. `None` when it cannot be listed: its files are then
 /// asked about one by one, as they always were. A listing that fails for a
@@ -161,6 +169,9 @@ pub(crate) mod scan_seams {
         ListingFails,
         /// The destination folder cannot be created.
         CreatingFails,
+        /// A folder waits for its turn at the source for longer than its
+        /// destination's list is taken for the folder as it is.
+        Waited,
     }
 
     static SEAMS: Mutex<Vec<(Seam, PathBuf)>> = Mutex::new(Vec::new());
@@ -339,6 +350,10 @@ pub(crate) mod scan_seams {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push((seam, root.to_path_buf()));
         Guard(seam, root.to_path_buf())
+    }
+
+    pub(crate) fn waited(root: &Path) -> Guard {
+        set(Seam::Waited, root)
     }
 
     pub(crate) fn compare_off(root: &Path) -> Guard {
@@ -1015,7 +1030,19 @@ pub(crate) fn copy_selection(
                         // ready, and listed when it was there before the pass.
                         // A folder an earlier pass left finished is not
                         // visited: every file directly in it was there.
-                        let (created_here, there, comparing) = if finished_before {
+                        let list = |folder: &Path| {
+                            let mut again =
+                                Again::new(tries, &sides.destination, shared, cancel, limiter);
+                            let table = destination_table(folder, &src_dir, &mut again);
+                            if let Some(table) = &table {
+                                sides
+                                    .destination
+                                    .entries
+                                    .fetch_add(table.len() as u64, Ordering::Relaxed);
+                            }
+                            table
+                        };
+                        let (created_here, mut there, comparing) = if finished_before {
                             sides.not_read.fetch_add(1, Ordering::Relaxed);
                             if depth == 0 {
                                 merged_roots[root_index].store(true, Ordering::Release);
@@ -1070,27 +1097,31 @@ pub(crate) fn copy_selection(
                             #[cfg(not(test))]
                             let comparing = true;
                             let there = if comparing && !created {
-                                let mut again =
-                                    Again::new(tries, &sides.destination, shared, cancel, limiter);
-                                let table = destination_table(&dst_dir, &src_dir, &mut again);
-                                if let Some(table) = &table {
-                                    sides
-                                        .destination
-                                        .entries
-                                        .fetch_add(table.len() as u64, Ordering::Relaxed);
-                                }
-                                table
+                                list(&dst_dir)
                             } else {
                                 None
                             };
                             (created, there, comparing)
                         };
+                        let listed_at = Instant::now();
 
                         // The source's turn: the folder is listed, and its
                         // entries are handed on as they come.
                         let Some(_listing) = sides.source.permits.take(&ended) else {
                             return stopped();
                         };
+                        // The destination's list was taken before the wait
+                        // for this turn. After a long one it is taken again:
+                        // what it says is there may have gone meanwhile.
+                        let waited = listed_at.elapsed() > LIST_GOOD_FOR;
+                        #[cfg(test)]
+                        let waited = waited || scan_seams::is(scan_seams::Seam::Waited, &dst_dir);
+                        if waited && there.is_some() {
+                            let Some(_visit) = sides.destination.permits.take(&ended) else {
+                                return stopped();
+                            };
+                            there = list(&dst_dir);
+                        }
                         #[cfg(test)]
                         scan_seams::visit(Side::Source, &src_dir);
                         // Only a move looks at these again, to delete each source

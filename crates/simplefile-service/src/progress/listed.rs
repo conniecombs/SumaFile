@@ -441,6 +441,31 @@ fn a_name_taken_after_the_listing_ends_as_it_did() {
     }
 }
 
+/// A folder's list is taken when its turn at the destination comes, and its
+/// turn at the source can come much later: while the copy does not keep up,
+/// no listing of the source ends, and none begins. A list that waited is
+/// read again, so that a file somebody took away meanwhile is copied, and
+/// not counted as one that is there.
+#[test]
+fn a_list_that_waited_for_the_source_is_read_again() {
+    let tree = Tree::all_there("waited", 3);
+    let gone = tree.there_folder().join("1.bin");
+    let _hook = scan_seams::after_listing(&tree.there_folder(), move || {
+        let _ = fs::remove_file(&gone);
+    });
+    let _waited = scan_seams::waited(&tree.root);
+    let there = Counter::under(&tree.there_folder());
+
+    let outcome = tree.transfer("copy", "skip", Policy::default());
+
+    assert_eq!(outcome.there, outcome.source);
+    assert_eq!(
+        there.counts().get(Op::List),
+        3,
+        "the search for leftovers, and the folder listed twice"
+    );
+}
+
 /// A large file that is refused its name is kept, and the next try at it is
 /// a rename. One whose name was taken since its folder was listed is tried
 /// again at once, by the answer in force. An answer that leaves the file that
@@ -464,13 +489,11 @@ fn a_large_file_whose_name_was_taken_is_not_left_untold() {
 
             let told = tree.told_kept(operation, answer);
 
-            let kept: Vec<_> = sumafile_transfer::journal::kept_files(
-                &tree.there_folder(),
-                SystemTime::now(),
-            )
-            .into_iter()
-            .map(|kept| kept.destination)
-            .collect();
+            let kept: Vec<_> =
+                sumafile_transfer::journal::kept_files(&tree.there_folder(), SystemTime::now())
+                    .into_iter()
+                    .map(|kept| kept.destination)
+                    .collect();
             let hidden = fs::read_dir(tree.there_folder())
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
