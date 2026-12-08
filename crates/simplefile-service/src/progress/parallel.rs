@@ -1623,19 +1623,45 @@ fn copy_task(
     // and the file is handled once more below as it always was, by the
     // answer in force. Written directly a file has no such rename: it is
     // asked about first.
+    // What the refused copy kept of a large file, to be finished by a rename.
+    let mut kept = None;
     if task.absent && !task.symlink && !context.policy.inplace {
         let before = *copied;
         match copy_task_as(task, context, copied, ConflictAction::Error, true) {
-            Err(failure) if failure.kind == FailureKind::Conflict => *copied = before,
+            Err(failure) if failure.kind == FailureKind::Conflict => {
+                *copied = before;
+                kept = failure.kept;
+            }
             outcome => return outcome,
         }
     }
     // A rule is settled for this file first: from here on it is Replace or
     // Skip, by what is at the destination now.
-    let conflict =
-        task.conflict
-            .for_file(&task.source, &task.destination, context.policy.check_mode)?;
-    copy_task_as(task, context, copied, conflict, task.in_new_folder)
+    let outcome = task
+        .conflict
+        .for_file(&task.source, &task.destination, context.policy.check_mode)
+        .and_then(|conflict| copy_task_as(task, context, copied, conflict, task.in_new_folder));
+    let Some(kept) = kept else {
+        return outcome;
+    };
+    match outcome {
+        // The answer leaves the file that took the name: nothing will
+        // finish the copy, and nothing of it stays.
+        Ok(FileOutcome::Skipped) => {
+            if let Err(error) = sumafile_transfer::journal::discard_kept(&task.destination) {
+                log::warn!(
+                    "A file that was kept could not be deleted [{}]: {error}",
+                    kept.staged.display()
+                );
+            }
+            Ok(FileOutcome::Skipped)
+        }
+        // The file failed before it came to what was kept, which is still
+        // there for the next try: the failure says so, as the refused copy
+        // would have, had it been the last word.
+        Err(failure) if failure.kept.is_none() => Err(failure.keeping(*kept)),
+        outcome => outcome,
+    }
 }
 
 /// Copies or moves the file of `task` under `conflict`, the answer settled

@@ -123,6 +123,33 @@ impl Tree {
     fn told(&self, result: &Result<Vec<TransferResult>, TransferBatchError>) -> String {
         told(&self.root, result)
     }
+
+    /// Runs the pass, and answers the destinations of the files it says it
+    /// kept to be continued.
+    fn told_kept(&self, operation: &'static str, answer: &str) -> Vec<String> {
+        let result = transfer_with_policy_blocking(
+            operation,
+            Request::Selection {
+                sources: vec![self.source_folder().to_string_lossy().into_owned()],
+                conflict_action: answer.into(),
+            },
+            self.root.join("out").to_string_lossy().into_owned(),
+            super::generate_transfer_operation_id(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+            &|_| {},
+            &Policy::default,
+        );
+        match result {
+            Ok(_) => Vec::new(),
+            Err(error) => error
+                .outcome
+                .kept_files
+                .iter()
+                .map(|kept| kept.destination.clone())
+                .collect(),
+        }
+    }
 }
 
 /// A pass's answer as text, with `root` and the pass's own ID taken out, so
@@ -410,6 +437,64 @@ fn a_name_taken_after_the_listing_ends_as_it_did() {
             );
             now.readout.0 = before.readout.0;
             assert_eq!(now, before, "{operation} with {answer}");
+        }
+    }
+}
+
+/// A large file that is refused its name is kept, and the next try at it is
+/// a rename. One whose name was taken since its folder was listed is tried
+/// again at once, by the answer in force. An answer that leaves the file that
+/// took the name finishes nothing: what was kept of the copy goes with it,
+/// and does not wait a week for the clean-up. With no answer the file fails,
+/// and the pass tells of what is kept, as it does of every kept file: the
+/// answer the user then gives finishes it.
+#[test]
+fn a_large_file_whose_name_was_taken_is_not_left_untold() {
+    for operation in ["copy", "move"] {
+        for answer in ANSWERS.into_iter().filter(|answer| *answer != "keep_both") {
+            let tree = Tree::mixed("taken_large");
+            // Every file of this tree is large: it is kept from its first
+            // kilobyte.
+            super::execute::test_faults::resumable_under(&tree.root.join("out"), 1024, 1024);
+            let late = tree.there_folder().join("9.bin");
+            let planted = late.clone();
+            let _hook = scan_seams::after_listing(&tree.there_folder(), move || {
+                write(&planted, 77, at(30));
+            });
+
+            let told = tree.told_kept(operation, answer);
+
+            let kept: Vec<_> = sumafile_transfer::journal::kept_files(
+                &tree.there_folder(),
+                SystemTime::now(),
+            )
+            .into_iter()
+            .map(|kept| kept.destination)
+            .collect();
+            let hidden = fs::read_dir(tree.there_folder())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| !name.ends_with(".bin"))
+                .count();
+            if answer == "error" {
+                // A move within one volume is a rename: it writes no copy
+                // that could be kept.
+                let copied = if operation == "copy" {
+                    vec![late.clone()]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(kept, copied, "{operation} with {answer}");
+                let kept: Vec<_> = kept
+                    .iter()
+                    .map(|kept| kept.to_string_lossy().into_owned())
+                    .collect();
+                assert_eq!(told, kept, "{operation} with {answer}");
+            } else {
+                assert!(kept.is_empty(), "{operation} with {answer}: {kept:?}");
+                assert!(told.is_empty(), "{operation} with {answer}: {told:?}");
+                assert_eq!(hidden, 0, "{operation} with {answer}");
+            }
         }
     }
 }
