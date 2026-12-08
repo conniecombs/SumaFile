@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use sumafile_transfer::compare::{classify, Class, Kind, Report, Table};
+use sumafile_transfer::compare::{classify, Class, Kind, Report, Table, There};
 use sumafile_transfer::resources::RateLimit;
 use sumafile_transfer::saved_scan;
 use sumafile_transfer::task::Task;
@@ -194,6 +194,8 @@ pub(super) fn compare_with_policy_blocking(
             operation_id: &operation_id,
             check: "size_and_mod_time",
             writes: true,
+            // A comparison gives no file a name: nothing to wait for.
+            holds: false,
         },
         &selected
             .iter()
@@ -355,7 +357,7 @@ pub(super) fn compare_with_policy_blocking(
     }
     // What each side measured is where the copy that follows starts.
     session.save();
-    scans.end();
+    scans.end(true);
     session.display(Vec::new(), true);
     let mut found = TransferComparison {
         folders: shared.folders.load(Ordering::Relaxed),
@@ -483,6 +485,10 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
         shared.limiter,
     );
     let mut below = Vec::new();
+    // An entry the destination has under another spelling counts as there
+    // in the comparison. On a drive that tells the two spellings apart a
+    // copy would add it, so the folder is not called finished.
+    let mut spelled_otherwise = false;
     let mut seen: HashSet<String> = HashSet::new();
     let mut counted: HashSet<OsString> = HashSet::new();
     let listed_all = loop {
@@ -512,6 +518,12 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
                         .file_type(),
                 };
                 let there = table.as_ref().and_then(|table| table.any_spelling(&name));
+                if table
+                    .as_ref()
+                    .is_some_and(|table| table.find(&name) == There::OtherSpelling)
+                {
+                    spelled_otherwise = true;
+                }
                 if file_type.is_dir() {
                     match there.map(|there| there.kind) {
                         Some(Kind::File | Kind::Link) => {
@@ -574,7 +586,7 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
     }
     // Finished, for a copy that comes after: both lists were whole, and
     // every file directly in the folder was the same.
-    if listed_all && table.is_some() && report.nothing_differs() {
+    if listed_all && table.is_some() && report.nothing_differs() && !spelled_otherwise {
         shared.scans.listed(folder.item, folder.scan);
     } else {
         shared.scans.spoil(folder.item, folder.scan);
@@ -1054,7 +1066,13 @@ mod tests {
             &pair.path("src/album"),
             &pair.path("out/album"),
         );
-        let scan = SavedScan::read(&path, SystemTime::now()).expect("a saved scan");
+        let scan = SavedScan::read(
+            &path,
+            &pair.path("src/album"),
+            &pair.path("out/album"),
+            SystemTime::now(),
+        )
+        .expect("a saved scan");
         assert_eq!(scan.header.answer, saved_scan::COMPARED);
         assert_eq!(scan.state(""), State::Finished, "its own file is the same");
         assert_eq!(scan.state("same"), State::Whole);
@@ -1071,6 +1089,36 @@ mod tests {
         for answer in ["skip", "replace_different", "error"] {
             assert!(scan.usable_by(answer, "size_and_mod_time"), "{answer}");
         }
+    }
+
+    /// A file the destination has under another spelling counts as there
+    /// in the comparison: that is what a copy to a drive that folds names
+    /// would meet. Its folder is not saved as finished, though: on a drive
+    /// that tells the spellings apart a copy would add the file.
+    #[test]
+    fn a_folder_with_a_name_in_another_spelling_is_not_saved_as_finished() {
+        use sumafile_transfer::saved_scan::{SavedScan, State};
+        let pair = Pair::new("spelling");
+        crate::progress::scans::keep_under(&pair.root.join("out"), &pair.root.join("scans"));
+        pair.file("src/album/photo.jpg", 10, at(0));
+        pair.file("out/album/PHOTO.JPG", 10, at(0));
+
+        let found = pair.compare(&["album"]).unwrap();
+
+        assert_eq!(found.total.same.files, 1);
+        let path = saved_scan::path_in(
+            &pair.root.join("scans"),
+            &pair.path("src/album"),
+            &pair.path("out/album"),
+        );
+        let scan = SavedScan::read(
+            &path,
+            &pair.path("src/album"),
+            &pair.path("out/album"),
+            SystemTime::now(),
+        )
+        .expect("a saved scan");
+        assert_eq!(scan.state(""), State::Unknown);
     }
 
     /// What is selected has to be there, and so has the folder it is

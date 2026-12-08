@@ -26,6 +26,18 @@ pub(crate) fn use_earlier_for(operation_id: &str) {
         .insert(operation_id.to_string());
 }
 
+/// The pass with this ID has ended: whether it was asked is forgotten, also
+/// when it ended before it began a scan.
+pub(crate) fn forget(operation_id: &str) {
+    asked(operation_id);
+}
+
+/// The files of the scans that passes are writing now. Two passes over the
+/// same two folders at once (a copy and a comparison) would write one file
+/// through two handles, and their lines would mix under one first line: the
+/// second saves none.
+static WRITING: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
 /// Whether the pass with this ID was asked to; asked once, it is forgotten.
 fn asked(operation_id: &str) -> bool {
     ASKED
@@ -69,6 +81,22 @@ struct Root {
     writer: Option<Writer>,
     /// What an earlier pass saved, when this pass goes by it.
     earlier: Option<SavedScan>,
+    /// The file this pass writes, for as long as it does.
+    writing: Option<PathBuf>,
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        if let Some(path) = &self.writing {
+            if let Some(writing) = WRITING
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                writing.remove(path);
+            }
+        }
+    }
 }
 
 impl Root {
@@ -97,6 +125,10 @@ pub(crate) struct Pass<'a> {
     pub operation_id: &'a str,
     /// The check mode, as the file of a scan names it.
     pub check: &'a str,
+    /// Whether marks are held back before they are written
+    /// (`saved_scan::HOLD`): for a pass that gives files their names. A
+    /// comparison names nothing.
+    pub holds: bool,
     /// Whether the pass writes scans: a copy whose files are flushed.
     pub writes: bool,
 }
@@ -125,21 +157,38 @@ impl Scans {
                     (source.to_string_lossy(), destination.to_string_lossy());
                 let path = saved_scan::path_in(&folder, &source, &destination);
                 let earlier = uses_earlier
-                    .then(|| SavedScan::read(&path, SystemTime::now()))
+                    .then(|| SavedScan::read(&path, &source, &destination, SystemTime::now()))
                     .flatten()
                     .filter(|scan| scan.usable_by(answer, pass.check));
-                let writer = pass.writes.then(|| {
-                    Writer::create(
-                        &path,
-                        &Header::new(&source, &destination, answer, pass.check),
-                    )
-                    .map_err(|error| log::warn!("Could not begin a saved scan: {error}"))
-                    .ok()
+                // One pass writes a scan's file at a time.
+                let free = pass.writes
+                    && WRITING
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert_with(HashSet::new)
+                        .insert(path.clone());
+                let writer = free.then(|| {
+                    // A scan that carries the marks of an earlier one is
+                    // as old as they are.
+                    let mut header = Header::new(&source, &destination, answer, pass.check);
+                    if let Some(earlier) = &earlier {
+                        header = header.carrying(&earlier.header);
+                    }
+                    let hold = if pass.holds {
+                        saved_scan::HOLD
+                    } else {
+                        std::time::Duration::ZERO
+                    };
+                    Writer::create(&path, &header)
+                        .map(|writer| writer.holding(hold))
+                        .map_err(|error| log::warn!("Could not begin a saved scan: {error}"))
+                        .ok()
                 });
                 Some(Root {
                     ledger: Ledger::new(),
                     writer: writer.flatten(),
                     earlier,
+                    writing: free.then_some(path),
                 })
             })
             .map(Mutex::new)
@@ -165,6 +214,12 @@ impl Scans {
                 .map_or(State::Unknown, |earlier| earlier.state(relative))
         })
         .unwrap_or(State::Unknown)
+    }
+
+    /// What an earlier pass saved of the selected folder `root` is not gone
+    /// by after all: the folder it speaks of is not there.
+    pub(crate) fn distrust(&self, root: usize) {
+        self.with(root, |scan| scan.earlier = None);
     }
 
     /// A folder the pass will read. Returns what the scan knows it by.
@@ -218,12 +273,34 @@ impl Scans {
         }
     }
 
-    /// The pass has ended: what waits is written.
-    pub(crate) fn end(&self) {
+    /// Called now and then while the pass runs: marks that were held long
+    /// enough are written. `drive_lost` says that a drive of the pass has
+    /// dropped out: what is still held is then forgotten, since the names
+    /// it speaks of may not have reached the drive.
+    pub(crate) fn tick(&self, drive_lost: bool) {
         for root in 0..self.roots.len() {
             self.with(root, |scan| {
                 if let Some(writer) = &mut scan.writer {
-                    if let Err(error) = writer.flush() {
+                    if drive_lost {
+                        writer.forget_held();
+                    }
+                    if let Err(error) = writer.tick() {
+                        log::warn!("Could not write a saved scan, and stopped writing it: {error}");
+                        scan.writer = None;
+                    }
+                }
+            });
+        }
+    }
+
+    /// The pass has ended. `clean` says that it ended as it should: not
+    /// cancelled, stopped or cut short. Only then are the marks written
+    /// that were still held back.
+    pub(crate) fn end(&self, clean: bool) {
+        for root in 0..self.roots.len() {
+            self.with(root, |scan| {
+                if let Some(writer) = &mut scan.writer {
+                    if let Err(error) = writer.end(clean) {
                         log::warn!("Could not write a saved scan: {error}");
                     }
                 }
@@ -235,14 +312,16 @@ impl Scans {
 /// What the scans earlier passes left say of copying `sources` into
 /// `destination`, for the question before a copy: how many of the selected
 /// folders have one, how many of those are whole, the folders they call
-/// finished, and when the last of them was written (seconds since 1970).
+/// finished, and when the oldest of their marks was made (seconds since
+/// 1970). A scan of a folder that is no longer at the destination is not
+/// counted: a copy does not go by it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedScans {
     pub selected: u64,
     pub whole: u64,
     pub folders: u64,
-    pub written: u64,
+    pub since: u64,
 }
 
 pub(crate) fn saved_for(sources: &[String], destination: &str) -> SavedScans {
@@ -256,13 +335,20 @@ pub(crate) fn saved_for(sources: &[String], destination: &str) -> SavedScans {
             continue;
         };
         let there = into.join(name);
-        let path = saved_scan::path_in(&folder, source, &there.to_string_lossy());
-        if let Some(scan) = SavedScan::read(&path, SystemTime::now()) {
+        if !there.is_dir() {
+            continue;
+        }
+        let there = there.to_string_lossy();
+        let path = saved_scan::path_in(&folder, source, &there);
+        if let Some(scan) = SavedScan::read(&path, source, &there, SystemTime::now()) {
             let summary = scan.summary();
-            found.selected += 1;
             found.whole += u64::from(summary.whole);
             found.folders += summary.folders;
-            found.written = found.written.max(summary.written);
+            found.since = match found.selected {
+                0 => summary.since,
+                _ => found.since.min(summary.since),
+            };
+            found.selected += 1;
         }
     }
     found
@@ -330,7 +416,12 @@ mod tests {
                 &self.source().to_string_lossy(),
                 &self.there().to_string_lossy(),
             );
-            SavedScan::read(&path, SystemTime::now())
+            SavedScan::read(
+                &path,
+                &self.source().to_string_lossy(),
+                &self.there().to_string_lossy(),
+                SystemTime::now(),
+            )
         }
 
         fn pass(
@@ -503,9 +594,16 @@ mod tests {
         ];
         let (again, said) = album.copy("skip", true);
 
-        for counter in &counters {
-            assert_eq!(counter.counts().describe(), "");
-        }
+        // Nothing at the source, and at the destination one look: that
+        // the folder the scan speaks of is still there.
+        assert_eq!(counters[0].counts().describe(), "");
+        let there = counters[1].counts();
+        assert_eq!(
+            (there.get(Op::Stat), there.get(Op::List)),
+            (1, 0),
+            "{}",
+            there.describe()
+        );
         assert!(
             again.contains(r#""changes":{"files":[],"created_dirs":[],"removed_source_dirs":[]}"#),
             "{again}"
@@ -513,6 +611,101 @@ mod tests {
         assert_eq!(said.last().unwrap().scan_skipped, 1);
         // Still whole for the pass after it.
         assert_eq!(state(&album.saved().unwrap(), &[]), State::Whole);
+    }
+
+    /// What an earlier pass saved is of the folder that was there then. A
+    /// selected folder that is gone from the destination is read and
+    /// copied, whatever a scan says of it, and the check before a copy does
+    /// not offer the scan.
+    #[test]
+    fn a_scan_of_a_folder_that_is_gone_is_not_gone_by() {
+        let album = Album::new("gone");
+        album.copy("skip", false);
+        assert_eq!(state(&album.saved().unwrap(), &[]), State::Whole);
+        fs::remove_dir_all(album.there()).unwrap();
+        let sources = [album.source().to_string_lossy().into_owned()];
+        let into = album.root.join("out").to_string_lossy().into_owned();
+        assert_eq!(saved_for(&sources, &into).selected, 0);
+
+        album.copy("skip", true);
+
+        for file in ["a/1.bin", "a/2.bin", "b/x.bin", "c/deep/y.bin"] {
+            assert!(album.there().join(file).is_file(), "{file} was not copied");
+        }
+    }
+
+    /// What a scan says of a folder is of the folder that was there then.
+    /// When the listing of the folder above shows that it is gone, it is
+    /// read and copied again, whatever the scan calls it.
+    #[test]
+    fn a_folder_the_listing_above_it_does_not_show_is_read() {
+        let album = Album::new("child_gone");
+        // A conflict in `c` keeps it open, with `deep` below it whole.
+        write(&album.source().join("c").join("z.bin"), 5, at(0));
+        fs::create_dir_all(album.there().join("c")).unwrap();
+        write(&album.there().join("c").join("z.bin"), 8, at(60));
+        album.copy("error", false);
+        let scan = album.saved().unwrap();
+        assert_eq!(state(&scan, &["c"]), State::Unknown);
+        assert_eq!(state(&scan, &["c", "deep"]), State::Whole);
+        fs::remove_dir_all(album.there().join("c").join("deep")).unwrap();
+
+        album.copy("error", true);
+
+        assert!(
+            album.there().join("c").join("deep").join("y.bin").is_file(),
+            "a folder that was gone was taken for whole"
+        );
+    }
+
+    /// The seven days are counted from when a folder was last looked at,
+    /// not from when its mark was last copied into a newer scan: a pass
+    /// that goes by an earlier scan keeps that scan's age.
+    #[test]
+    fn marks_carried_into_a_newer_scan_keep_their_age() {
+        let album = Album::new("age");
+        album.copy("error", false);
+        let first = album.saved().unwrap().header;
+        assert_eq!(first.since(), first.started);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+
+        album.copy("error", true);
+
+        let second = album.saved().unwrap().header;
+        assert!(second.started > first.started);
+        assert_eq!(second.since(), first.since(), "as old as what it carries");
+        let sources = [album.source().to_string_lossy().into_owned()];
+        let into = album.root.join("out").to_string_lossy().into_owned();
+        assert_eq!(saved_for(&sources, &into).since, first.since());
+
+        // A pass that reads everything starts anew.
+        album.copy("error", false);
+        let third = album.saved().unwrap().header;
+        assert_eq!(third.since(), third.started);
+    }
+
+    /// Two passes over the same two folders at once (a copy and a
+    /// comparison) do not write one file: the second saves none.
+    #[test]
+    fn a_scan_is_written_by_one_pass_at_a_time() {
+        let album = Album::new("one_writer");
+        let roots = |answer: &'static str| vec![Some((album.source(), album.there(), answer))];
+        let pass = |id: &'static str| Pass {
+            operation_id: id,
+            check: "size_and_mod_time",
+            writes: true,
+            holds: false,
+        };
+        let first = Scans::begin(&pass("first"), &roots("skip"));
+        let second = Scans::begin(&pass("second"), &roots(saved_scan::COMPARED));
+        second.end(true);
+        assert_eq!(album.saved().unwrap().header.answer, "skip");
+        first.end(true);
+        drop((first, second));
+        // Once both have ended, the next pass writes again.
+        let third = Scans::begin(&pass("third"), &roots(saved_scan::COMPARED));
+        third.end(true);
+        assert_eq!(album.saved().unwrap().header.answer, saved_scan::COMPARED);
     }
 
     /// A move saves no scan: what it finished is gone from its source. Nor
@@ -546,7 +739,7 @@ mod tests {
         assert_eq!((saved.selected, saved.whole), (1, 0));
         // The album itself, `a`, `c` and `deep`.
         assert_eq!(saved.folders, 4);
-        assert!(saved.written > 0);
+        assert!(saved.since > 0);
 
         album.copy("skip", false);
         let saved = saved_for(&sources, &into);

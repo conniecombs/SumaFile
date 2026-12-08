@@ -52,7 +52,10 @@ pub use registry::OperationRegistry;
 #[cfg(test)]
 pub(crate) use scans::keep_under as keep_saved_scans_under;
 pub use scans::SavedScans;
-pub(crate) use scans::{saved_for as saved_scans_for, use_earlier_for as go_by_saved_scans};
+pub(crate) use scans::{
+    forget as forget_saved_scan_request, saved_for as saved_scans_for,
+    use_earlier_for as go_by_saved_scans,
+};
 pub(crate) use tuning::policy_for_operation;
 #[cfg(test)]
 pub(crate) use tuning::Policy;
@@ -988,6 +991,7 @@ fn transfer_with_policy_blocking(
                     operation_id: &operation_id,
                     check,
                     writes: ctx.policy.flush_on_close,
+                    holds: true,
                 },
                 &roots
                     .iter()

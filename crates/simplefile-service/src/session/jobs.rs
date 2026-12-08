@@ -1113,6 +1113,9 @@ pub(super) fn spawn_copy_move_with_progress(
             })
             .await;
 
+        // A pass that ended before it began its scans was still asked.
+        crate::progress::forget_saved_scan_request(&op_id);
+
         // Invalidating the destination and (for moves) the source roots
         // already drops every cached subtree and ancestor metric. Walking
         // each transferred item again was O(items x cache) on the runtime.

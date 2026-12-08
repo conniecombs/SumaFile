@@ -443,3 +443,57 @@ fn the_row_says_that_a_listing_waits_to_be_tried_again() {
     let last = said.last().unwrap();
     assert_eq!((last.1, last.2), (0, 0), "the scan is over at the end");
 }
+
+/// A folder copied again may hand no file to a worker: the scan settles
+/// every one. Such a pass still says how far it is while it reads, and how
+/// many folders it reads at each side. It used to say nothing from its
+/// first folder to its last, and its sides were not tuned.
+#[test]
+fn a_pass_in_which_no_file_is_copied_says_how_far_it_is() {
+    let selection = Selection::new("all_there", 1);
+    // The selected folder's own file is there too: nothing is left to copy.
+    fs::create_dir_all(selection.there(0)).unwrap();
+    write(&selection.there(0).join("a.bin"), 0, at(0));
+    for index in 0..8 {
+        let folder = format!("s{index:02}");
+        for side in [selection.root.join("src").join("f00"), selection.there(0)] {
+            fs::create_dir_all(side.join(&folder)).unwrap();
+            write(&side.join(&folder).join("a.bin"), index as u8, at(0));
+        }
+    }
+    // A slow share: each folder takes a moment to list.
+    let _slow = scan_seams::on_visit(&selection.root, |side, _| {
+        if side == Side::Source {
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    });
+    let progress = Mutex::new(Vec::<(String, u64)>::new());
+    let tuning = Mutex::new(Vec::<usize>::new());
+
+    selection
+        .transfer_saying(
+            custom(1, 0, 0),
+            Arc::new(AtomicBool::new(false)),
+            &|update| {
+                progress
+                    .lock()
+                    .unwrap()
+                    .push((update.status, update.current_files));
+            },
+            &|update| tuning.lock().unwrap().push(update.scan_source),
+        )
+        .expect("the copy succeeds");
+
+    let progress = progress.into_inner().unwrap();
+    assert!(
+        progress
+            .iter()
+            .any(|(status, files)| status == "running" && (1..9).contains(files)),
+        "no update between the first folder and the last: {progress:?}"
+    );
+    let tuning = tuning.into_inner().unwrap();
+    assert!(
+        tuning.contains(&1),
+        "the row was not told of the scan: {tuning:?}"
+    );
+}

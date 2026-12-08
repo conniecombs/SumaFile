@@ -169,8 +169,8 @@
     },
     "SavedScans": {
       "source": "crates/simplefile-service/src/progress/scans.rs",
-      "fields": ["selected", "whole", "folders", "written"],
-      "notes": "selected: how many of the selected folders have a saved scan. whole: how many of those are whole (a copy that uses the scan reads nothing of them). folders: the folders the scans call finished or whole. written: when the last of them was written, in seconds since 1970."
+      "fields": ["selected", "whole", "folders", "since"],
+      "notes": "selected: how many of the selected folders have a saved scan and are still at the destination. whole: how many of those are whole (a copy that uses the scan reads nothing of them). folders: the folders the scans call finished or whole. since: when the oldest of their marks was made, in seconds since 1970; a copy that goes by an earlier scan carries its marks, and their age, into its own."
     },
     "TransferComparison": {
       "source": "crates/simplefile-service/src/progress/comparing.rs",

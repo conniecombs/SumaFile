@@ -252,7 +252,18 @@ destination folder is not visited. Every other folder is read as always. A
 scan is gone by when it is of the same source folder and destination folder,
 was made under the same answer for existing files and the same check mode
 (a comparison's holds under every answer, with "Size and modification time"
-or "Size only"), and was last written no more than seven days ago.
+or "Size only"), and none of its marks is older than seven days. A copy that
+goes by an earlier scan carries that scan's marks into its own without
+looking at their folders, and with them their age: the seven days are counted
+from when a folder was last looked at, however often the copy is run in
+between.
+
+What a scan says is of the folders that were there. A selected folder that
+is no longer at the destination is read and copied as any other, whatever a
+scan says of it, and so is a folder that the listing of the folder above it
+does not show. Below a folder that is not listed (a finished one, a whole
+one), a folder that was removed at the destination is not noticed: that is
+what the question before a copy warns of.
 
 * **The same job going on** goes by it without a question: Retry after a
   pass stopped or failed, Continue after SumaFile or the PC went down, and
@@ -278,7 +289,13 @@ the `scans` folder loses nothing but time.
 SumaFile's application data folder: one file for a pair of folders, named by
 a hash of the two. Its first line says which two folders, the answer, the
 check mode and when; each further line names a folder that became finished
-or whole, and reaches the disk within a second. A file cut short by a crash
+or whole. A copy holds such a line back for a minute before it writes it: a
+file's name given a moment ago may not be on the drive yet, and a power loss
+or a drive pulled out could take it back. A copy that is cancelled, stopped
+or cut short does not write what it still held, and what is held when a
+drive drops out is forgotten. A comparison names no file and writes its
+lines at once. Two tasks over the same two folders at the same time (a copy
+and a comparison) do not write one file: the second keeps none. A file cut short by a crash
 is read up to its last whole line. A file larger than 64 MiB, or written by
 a later version, is not used, and one older than seven days is deleted when
 it is met. A move keeps none: what it finished is gone from its source. A

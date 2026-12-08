@@ -25,8 +25,9 @@ public static class SavedScanText
     /// </summary>
     public static string Question(SavedScans saved, int selected, TimeZoneInfo? zone = null)
     {
+        // The day the oldest of the marks was made: every folder was looked at on that day or later.
         var written = TimeZoneInfo.ConvertTime(
-            DateTimeOffset.FromUnixTimeSeconds((long)Math.Min(saved.Written, (ulong)long.MaxValue / 1000)),
+            DateTimeOffset.FromUnixTimeSeconds((long)Math.Min(saved.Since, (ulong)long.MaxValue / 1000)),
             zone ?? TimeZoneInfo.Local);
         var day = written.ToString("d MMMM", CultureInfo.InvariantCulture);
         var finished = (saved.Whole, selected) switch

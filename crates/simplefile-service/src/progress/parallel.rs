@@ -985,7 +985,17 @@ pub(crate) fn copy_selection(
                         // is not touched: it is merged into, and nothing is
                         // added to it.
                         let finished_before = if depth == 0 {
-                            match scans.state(root_index, "") {
+                            let mut before = scans.state(root_index, "");
+                            if before != State::Unknown
+                                && !super::execute::is_real_directory(&dst_dir)
+                            {
+                                // What was saved is of a folder that is
+                                // gone: nothing of it holds, and the
+                                // folder is read and copied as any other.
+                                scans.distrust(root_index);
+                                before = State::Unknown;
+                            }
+                            match before {
                                 State::Whole => {
                                     scans.whole(root_index, None, "");
                                     sides.not_read.fetch_add(1, Ordering::Relaxed);
@@ -1186,7 +1196,24 @@ pub(crate) fn copy_selection(
                                                 .unwrap_or(&child_dst)
                                                 .to_string_lossy()
                                                 .into_owned();
-                                            let before = scans.state(root_index, &relative);
+                                            // What was saved of it holds only
+                                            // while it is there: as its
+                                            // parent's listing shows it, or,
+                                            // below a folder that is not
+                                            // listed, as the scan had it.
+                                            let shown = finished_before
+                                                || there.as_ref().is_some_and(|table| {
+                                                    table
+                                                        .any_spelling(&entry.file_name())
+                                                        .is_some_and(|there| {
+                                                            there.kind == Kind::Folder
+                                                        })
+                                                });
+                                            let before = if shown {
+                                                scans.state(root_index, &relative)
+                                            } else {
+                                                State::Unknown
+                                            };
                                             if before == State::Whole {
                                                 scans.whole(root_index, scan_folder, &relative);
                                                 sides.not_read.fetch_add(1, Ordering::Relaxed);
@@ -1424,7 +1451,9 @@ pub(crate) fn copy_selection(
     *completed_bytes = completed_bytes
         .saturating_add(copy_res.bytes)
         .saturating_add(copy_res.skipped_bytes);
-    scans.end();
+    // The marks still held back are written only by a pass that ended as
+    // it should.
+    scans.end(!copy_res.cancelled && copy_res.stopped.is_none() && copy_res.scan_error.is_none());
 
     let mut state = march_state.into_inner().expect("march state lock poisoned");
     state.created_dirs.sort_by_key(|item| item.0);
@@ -1935,6 +1964,19 @@ fn copy_files_streaming_with_sink(
                         break;
                     }
                     if tasks.is_empty() {
+                        // No file has reached this loop yet, and in a
+                        // folder copied again none may: the scan settles
+                        // what is there. The row is still told how far the
+                        // pass is, and the sides of the scan are tuned.
+                        if !shared.is_paused() {
+                            let done = offset.saturating_add(settled.load(Ordering::Relaxed));
+                            ctx.emit(done, String::new(), "running", None);
+                            session.observe([LaneReport::default(); 2]);
+                        }
+                        session.display_scan();
+                        if let Some(scans) = scans {
+                            scans.tick(shared.waiting_for().is_some());
+                        }
                         continue;
                     }
                     break;
@@ -2580,6 +2622,12 @@ fn copy_files_streaming_with_sink(
                     said_while_held = current;
                 }
                 was_held = status;
+                // A drive that dropped out: the names given a moment ago
+                // may not have reached it, and what the saved scan still
+                // holds back of them is forgotten.
+                if let Some(scans) = scans {
+                    scans.tick(shared.waiting_for().is_some());
+                }
                 if !active.is_empty() {
                     session.display(active.values().cloned().collect(), false);
                 }
@@ -2619,6 +2667,12 @@ fn copy_files_streaming_with_sink(
                     session.display_scan();
                 }
                 last_display = Instant::now();
+                // The saved scan's marks that were held long enough are
+                // written. What is still held when a drive drops out is
+                // forgotten.
+                if let Some(scans) = scans {
+                    scans.tick(shared.waiting_for().is_some());
+                }
             }
         }
         // A scan that failed, or workers that stopped, end the pass. The files

@@ -1414,7 +1414,7 @@ async fn a_copy_that_asks_for_the_saved_scan_does_not_read_finished_folders() {
     assert_eq!(saved["whole"], 1, "{after}");
     assert_eq!(saved["folders"], 3, "{after}");
     assert!(
-        saved["written"].as_u64().is_some_and(|written| written > 0),
+        saved["since"].as_u64().is_some_and(|since| since > 0),
         "{after}"
     );
     // A move is told of none: it uses none.

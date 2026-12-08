@@ -887,10 +887,6 @@ public sealed class FileOperationService : ISettingsBackend
     }
 
     /// <summary>
-    /// Asks the file service what is in the way of a transfer before it starts. Nothing is when the answer has
-    /// no findings.
-    /// </summary>
-    /// <summary>
     /// Compares <paramref name="sources"/> with what the folder <paramref name="destination"/> holds under
     /// their names, through their subfolders. Nothing is copied or changed at either side. The comparison has an
     /// ID like a transfer, told to <paramref name="operationStarted"/> before it starts: Pause and Cancel find it
@@ -934,6 +930,10 @@ public sealed class FileOperationService : ISettingsBackend
         }
     }
 
+    /// <summary>
+    /// Asks the file service what is in the way of a transfer before it starts. Nothing is when the answer has
+    /// no findings.
+    /// </summary>
     public Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, bool move, CancellationToken ct = default)
     {
         return _ipc.PreflightTransferAsync(sources, destination, move ? "move" : "copy", ct);

@@ -1075,9 +1075,12 @@ public sealed class SavedScans
     [JsonPropertyName("folders")]
     public ulong Folders { get; set; }
 
-    /// <summary>When the last of them was written, in seconds since 1970.</summary>
-    [JsonPropertyName("written")]
-    public ulong Written { get; set; }
+    /// <summary>
+    /// When the oldest of their marks was made, in seconds since 1970. A copy that goes by an earlier scan
+    /// carries its marks, and their age, into its own.
+    /// </summary>
+    [JsonPropertyName("since")]
+    public ulong Since { get; set; }
 }
 
 /// <summary>One thing in the way of a transfer.</summary>

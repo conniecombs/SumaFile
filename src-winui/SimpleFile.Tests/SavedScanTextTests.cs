@@ -15,7 +15,7 @@ public class SavedScanTextTests
     private const ulong Written = 1_796_644_800;
 
     private static SavedScans Saved(ulong selected, ulong whole, ulong folders) =>
-        new() { Selected = selected, Whole = whole, Folders = folders, Written = Written };
+        new() { Selected = selected, Whole = whole, Folders = folders, Since = Written };
 
     /// <summary>The app asks only when an earlier copy saved something for this one.</summary>
     [Fact]
@@ -154,10 +154,10 @@ public class SavedScanTextTests
             {
                 files = 1, bytes = 1, complete = true, neededBytes = 1, freeBytes = (ulong?)null, fileSystem = "",
                 maxFileBytes = (ulong?)null, findings = Array.Empty<object>(),
-                savedScan = new { selected = 300, whole = 212, folders = 9000, written = Written },
+                savedScan = new { selected = 300, whole = 212, folders = 9000, since = Written },
             });
         var saved = (await check).SavedScan;
-        Assert.Equal((300UL, 212UL, 9000UL, Written), (saved.Selected, saved.Whole, saved.Folders, saved.Written));
+        Assert.Equal((300UL, 212UL, 9000UL, Written), (saved.Selected, saved.Whole, saved.Folders, saved.Since));
     }
 
     /// <summary>The row's tuning line says how many folders are not read because an earlier copy finished them.</summary>

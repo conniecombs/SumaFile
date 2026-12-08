@@ -12,7 +12,7 @@
 //! replace or delete, and deleting the file loses nothing but time.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +33,12 @@ pub const EXTENSION: &str = "scan";
 pub const COMPARED: &str = "compare";
 /// Marks are written to the disk at most this often.
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
+/// How long a copy's mark is held back before it is written. A folder is
+/// finished when its last file has its name, and a name given a moment ago
+/// may not be on the drive yet: a power loss, or a drive pulled out, can
+/// take it back. A mark that was written by then would call a folder
+/// finished whose files recovery has since removed.
+pub const HOLD: Duration = Duration::from_secs(60);
 
 /// What a folder is to a saved scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +184,13 @@ pub struct Header {
     pub check: String,
     /// Seconds since 1970 at which the pass began.
     pub started: u64,
+    /// Seconds since 1970 at which the oldest of its marks was made. A
+    /// pass that goes by an earlier scan carries that scan's marks into
+    /// its own without looking at their folders, and so carries their age:
+    /// the days a scan is used for are counted from here. 0 in a file
+    /// that has no such marks: the same as `started`.
+    #[serde(default)]
+    pub since: u64,
 }
 
 impl Header {
@@ -192,7 +205,23 @@ impl Header {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
+            since: 0,
         }
+    }
+
+    /// When the oldest of the scan's marks was made.
+    pub fn since(&self) -> u64 {
+        match self.since {
+            0 => self.started,
+            since => since.min(self.started),
+        }
+    }
+
+    /// The header of a scan that carries the marks of `earlier`: as old as
+    /// they are.
+    pub fn carrying(mut self, earlier: &Header) -> Self {
+        self.since = earlier.since().min(self.started);
+        self
     }
 }
 
@@ -219,6 +248,11 @@ pub fn file_name(source: &str, destination: &str) -> String {
 pub struct Writer {
     file: BufWriter<File>,
     flushed: Instant,
+    /// Marks that are held back, with when each was made.
+    held: VecDeque<(Instant, Mark)>,
+    hold: Duration,
+    /// Lines were written that are not on the disk yet.
+    unflushed: bool,
 }
 
 impl Writer {
@@ -240,12 +274,64 @@ impl Writer {
         Ok(Self {
             file,
             flushed: Instant::now(),
+            held: VecDeque::new(),
+            hold: Duration::ZERO,
+            unflushed: false,
         })
     }
 
-    /// Adds a mark. It reaches the disk with the next mark that comes a
-    /// second or more after the last flush, or with [`Self::flush`].
+    /// Holds every mark back for `hold` before it is written: for a pass
+    /// that gives files their names (see [`HOLD`]).
+    pub fn holding(mut self, hold: Duration) -> Self {
+        self.hold = hold;
+        self
+    }
+
+    /// Adds a mark. It is written once it has been held for as long as
+    /// this writer holds marks back, with the next mark or the next
+    /// [`Self::tick`], and reaches the disk within a second of that.
     pub fn mark(&mut self, mark: &Mark) -> std::io::Result<()> {
+        self.held.push_back((Instant::now(), mark.clone()));
+        self.tick()
+    }
+
+    /// Writes the marks that have been held long enough.
+    pub fn tick(&mut self) -> std::io::Result<()> {
+        while self
+            .held
+            .front()
+            .is_some_and(|(made, _)| made.elapsed() >= self.hold)
+        {
+            let (_, mark) = self.held.pop_front().expect("a mark at the front");
+            self.write(&mark)?;
+        }
+        if self.unflushed && self.flushed.elapsed() >= FLUSH_EVERY {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the marks that are still held back: what they speak of may
+    /// not have reached the drive (it dropped out).
+    pub fn forget_held(&mut self) {
+        self.held.clear();
+    }
+
+    /// The pass has ended. Marks that were held long enough are written;
+    /// the others only when the pass ended as it should (`clean`), not
+    /// when it was cancelled, stopped or cut short.
+    pub fn end(&mut self, clean: bool) -> std::io::Result<()> {
+        self.tick()?;
+        if clean {
+            while let Some((_, mark)) = self.held.pop_front() {
+                self.write(&mark)?;
+            }
+        }
+        self.held.clear();
+        self.flush()
+    }
+
+    fn write(&mut self, mark: &Mark) -> std::io::Result<()> {
         let line = match mark {
             Mark::Finished(relative) => Line {
                 f: Some(relative.clone()),
@@ -261,14 +347,13 @@ impl Writer {
         self.file.write_all(line.as_bytes())?;
         // crash-point: as in `create`.
         self.file.write_all(b"\n")?;
-        if self.flushed.elapsed() >= FLUSH_EVERY {
-            self.flush()?;
-        }
+        self.unflushed = true;
         Ok(())
     }
 
     pub fn flush(&mut self) -> std::io::Result<()> {
         self.flushed = Instant::now();
+        self.unflushed = false;
         self.file.flush()
     }
 }
@@ -282,8 +367,8 @@ pub struct Summary {
     /// The folders it calls finished or whole, apart from those below a
     /// whole one, which are not named.
     pub folders: u64,
-    /// Seconds since 1970 at which it was last written.
-    pub written: u64,
+    /// Seconds since 1970 at which the oldest of its marks was made.
+    pub since: u64,
 }
 
 /// A saved scan, read back.
@@ -292,20 +377,25 @@ pub struct SavedScan {
     pub header: Header,
     finished: HashSet<String>,
     whole: HashSet<String>,
-    written: SystemTime,
 }
 
 impl SavedScan {
-    /// Reads the scan at `path`. `None` when there is none to use: no file,
-    /// one of another version, one too large, or one last written more than
-    /// [`KEPT_FOR`] before `now`, which is then deleted. A last line that
-    /// was cut short is left out.
-    pub fn read(path: &Path, now: SystemTime) -> Option<Self> {
+    /// Reads the scan at `path` of copying `source` into `destination`.
+    /// `None` when there is none to use: no file, one of another version
+    /// or of other folders, one too large, or one that is too old, which is
+    /// then deleted: last written, or with a mark made, more than
+    /// [`KEPT_FOR`] before `now`. A last line that was cut short is left
+    /// out.
+    pub fn read(path: &Path, source: &str, destination: &str, now: SystemTime) -> Option<Self> {
         let about = fs::metadata(path).ok()?;
         let written = about.modified().ok()?;
-        if now.duration_since(written).unwrap_or_default() > KEPT_FOR {
+        let too_old = |since: SystemTime| now.duration_since(since).unwrap_or_default() > KEPT_FOR;
+        let discard = || {
             // crash-point: an old saved scan is SumaFile's own file, and nothing reads it again.
             let _ = fs::remove_file(path);
+        };
+        if too_old(written) {
+            discard();
             return None;
         }
         if about.len() > MOST_BYTES {
@@ -314,6 +404,20 @@ impl SavedScan {
         let mut lines = BufReader::new(File::open(path).ok()?).lines();
         let header: Header = serde_json::from_str(&lines.next()?.ok()?).ok()?;
         if header.v != VERSION {
+            return None;
+        }
+        // The file is named by a hash of its two folders: the folders
+        // themselves say whether it is theirs.
+        let same = |one: &str, other: &str| {
+            crate::path_conflict::path_collision_key(Path::new(one))
+                == crate::path_conflict::path_collision_key(Path::new(other))
+        };
+        if !same(&header.source, source) || !same(&header.destination, destination) {
+            return None;
+        }
+        if too_old(UNIX_EPOCH + Duration::from_secs(header.since())) {
+            drop(lines);
+            discard();
             return None;
         }
         let (mut finished, mut whole) = (HashSet::new(), HashSet::new());
@@ -334,7 +438,6 @@ impl SavedScan {
             header,
             finished,
             whole,
-            written,
         })
     }
 
@@ -372,11 +475,7 @@ impl SavedScan {
             // A folder that was finished and became whole later has a
             // line for each.
             folders: self.finished.union(&self.whole).count() as u64,
-            written: self
-                .written
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            since: self.header.since(),
         }
     }
 }
@@ -515,7 +614,13 @@ mod tests {
         }
         writer.flush().unwrap();
 
-        let scan = SavedScan::read(&path, SystemTime::now()).expect("a scan to use");
+        let scan = SavedScan::read(
+            &path,
+            r"D:\Photos\2019",
+            r"\\nas\photos\2019",
+            SystemTime::now(),
+        )
+        .expect("a scan to use");
 
         assert_eq!(scan.header, header);
         assert_eq!(scan.state(""), State::Finished);
@@ -534,10 +639,16 @@ mod tests {
         // A folder that was finished before it was whole is one folder.
         writer.mark(&whole("august")).unwrap();
         writer.flush().unwrap();
-        let later = SavedScan::read(&path, SystemTime::now()).unwrap();
+        let later = SavedScan::read(
+            &path,
+            r"D:\Photos\2019",
+            r"\\nas\photos\2019",
+            SystemTime::now(),
+        )
+        .unwrap();
         assert_eq!(later.summary().folders, 4);
         assert_eq!(later.state("august/day 2"), State::Whole);
-        assert!(summary.written >= header.started);
+        assert_eq!(summary.since, header.started);
         let _ = fs::remove_dir_all(folder);
     }
 
@@ -556,7 +667,7 @@ mod tests {
         text.push_str("{\"w\":\"tw");
         fs::write(&path, text).unwrap();
 
-        let scan = SavedScan::read(&path, SystemTime::now()).expect("a scan to use");
+        let scan = SavedScan::read(&path, "a", "b", SystemTime::now()).expect("a scan to use");
 
         assert_eq!(scan.state("one"), State::Whole);
         assert_eq!(scan.state("tw"), State::Unknown);
@@ -575,8 +686,10 @@ mod tests {
         let old = folder.join("old.scan");
         Writer::create(&old, &header).unwrap();
         let a_week_on = now + KEPT_FOR + Duration::from_secs(60);
-        assert!(SavedScan::read(&old, now + KEPT_FOR - Duration::from_secs(60)).is_some());
-        assert!(SavedScan::read(&old, a_week_on).is_none());
+        assert!(
+            SavedScan::read(&old, "a", "b", now + KEPT_FOR - Duration::from_secs(60)).is_some()
+        );
+        assert!(SavedScan::read(&old, "a", "b", a_week_on).is_none());
         assert!(!old.exists(), "an old scan is deleted when it is met");
 
         let later = folder.join("later.scan");
@@ -588,13 +701,13 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(SavedScan::read(&later, now).is_none());
+        assert!(SavedScan::read(&later, "a", "b", now).is_none());
         assert!(later.exists(), "it is for the SumaFile that wrote it");
 
         let strange = folder.join("strange.scan");
         fs::write(&strange, "not a scan\n").unwrap();
-        assert!(SavedScan::read(&strange, now).is_none());
-        assert!(SavedScan::read(&folder.join("none.scan"), now).is_none());
+        assert!(SavedScan::read(&strange, "a", "b", now).is_none());
+        assert!(SavedScan::read(&folder.join("none.scan"), "a", "b", now).is_none());
         let _ = fs::remove_dir_all(folder);
     }
 
@@ -607,7 +720,7 @@ mod tests {
         let made = |answer: &str, check: &str| {
             let path = folder.join(format!("{answer}-{check}.scan"));
             Writer::create(&path, &Header::new("a", "b", answer, check)).unwrap();
-            SavedScan::read(&path, SystemTime::now()).unwrap()
+            SavedScan::read(&path, "a", "b", SystemTime::now()).unwrap()
         };
 
         let skip = made("skip", "size_and_mod_time");
@@ -633,5 +746,112 @@ mod tests {
         assert_ne!(name, file_name(r"\\nas\photos", r"D:\Photos"));
         assert_ne!(name, file_name(r"D:\Photos", r"\\nas\other"));
         assert!(name.ends_with(".scan") && name.len() == 16 + 5, "{name}");
+    }
+
+    /// The file is named by a hash of its two folders. Should two pairs
+    /// ever share a name, the folders in the file say whose it is.
+    #[test]
+    fn a_scan_of_other_folders_is_not_used() {
+        let folder = scans();
+        let path = folder.join("pair.scan");
+        Writer::create(
+            &path,
+            &Header::new(r"D:\Photos", r"E:\Backup", "skip", "size_only"),
+        )
+        .unwrap();
+        let now = SystemTime::now();
+        assert!(SavedScan::read(&path, r"d:\photos", r"E:\BACKUP", now).is_some());
+        assert!(SavedScan::read(&path, r"D:\Other", r"E:\Backup", now).is_none());
+        assert!(SavedScan::read(&path, r"D:\Photos", r"E:\Other", now).is_none());
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A pass that goes by an earlier scan carries its marks unseen, and
+    /// with them their age. The seven days are counted from the oldest
+    /// mark, however lately the file was written.
+    #[test]
+    fn a_scan_is_as_old_as_the_oldest_mark_it_carries() {
+        let folder = scans();
+        let path = folder.join("carried.scan");
+        let now = SystemTime::now();
+        let seconds = |time: SystemTime| time.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let six_days = Duration::from_secs(6 * 24 * 60 * 60);
+        let earlier = Header {
+            started: seconds(now - six_days),
+            ..Header::new("a", "b", "skip", "size_only")
+        };
+        let carrying = Header::new("a", "b", "skip", "size_only").carrying(&earlier);
+        assert_eq!(carrying.since(), earlier.started);
+        // Carried again, it stays as old.
+        let again = Header::new("a", "b", "skip", "size_only").carrying(&carrying);
+        assert_eq!(again.since(), earlier.started);
+
+        Writer::create(&path, &again).unwrap();
+        let read = SavedScan::read(&path, "a", "b", now).expect("six days old");
+        assert_eq!(read.summary().since, earlier.started);
+        // Two days on its oldest mark is eight days old, though the file
+        // was written two days ago.
+        let two_days_on = now + Duration::from_secs(2 * 24 * 60 * 60);
+        assert!(SavedScan::read(&path, "a", "b", two_days_on).is_none());
+        assert!(!path.exists(), "it is deleted when it is met");
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A copy's marks are held back before they are written: a name given
+    /// a moment ago may not be on the drive yet. A pass that did not end as
+    /// it should writes only what it had held long enough.
+    #[test]
+    fn a_copys_marks_are_held_back_before_they_are_written() {
+        let folder = scans();
+        let header = Header::new("a", "b", "skip", "size_only");
+        let read = |path: &Path| SavedScan::read(path, "a", "b", SystemTime::now()).unwrap();
+        let hold = Duration::from_millis(80);
+
+        let path = folder.join("held.scan");
+        let mut writer = Writer::create(&path, &header).unwrap().holding(hold);
+        writer.mark(&whole("early")).unwrap();
+        writer.flush().unwrap();
+        assert_eq!(read(&path).state("early"), State::Unknown, "not yet");
+        std::thread::sleep(hold + Duration::from_millis(20));
+        writer.mark(&whole("late")).unwrap();
+        // Cut short: what was held long enough is written, the rest is not.
+        writer.end(false).unwrap();
+        assert_eq!(read(&path).state("early"), State::Whole);
+        assert_eq!(read(&path).state("late"), State::Unknown);
+
+        // A pass that ended as it should writes everything.
+        let path = folder.join("clean.scan");
+        let mut writer = Writer::create(&path, &header).unwrap().holding(hold);
+        writer.mark(&whole("late")).unwrap();
+        writer.end(true).unwrap();
+        assert_eq!(read(&path).state("late"), State::Whole);
+
+        // A drive that dropped out: what is still held is forgotten.
+        let path = folder.join("lost.scan");
+        let mut writer = Writer::create(&path, &header).unwrap().holding(hold);
+        writer.mark(&whole("unsure")).unwrap();
+        writer.forget_held();
+        writer.end(true).unwrap();
+        assert_eq!(read(&path).state("unsure"), State::Unknown);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A mark that was written a moment after the file was last put on the
+    /// disk is put there by a later tick, not only by the next mark: a
+    /// pass that is killed keeps what it had marked a second before.
+    #[test]
+    fn a_written_mark_reaches_the_disk_with_a_later_tick() {
+        let folder = scans();
+        let path = folder.join("ticked.scan");
+        let header = Header::new("a", "b", "skip", "size_only");
+        let mut writer = Writer::create(&path, &header).unwrap();
+        writer.mark(&whole("one")).unwrap();
+        std::thread::sleep(FLUSH_EVERY + Duration::from_millis(100));
+        writer.tick().unwrap();
+
+        let scan = SavedScan::read(&path, "a", "b", SystemTime::now()).unwrap();
+        assert_eq!(scan.state("one"), State::Whole);
+        drop(writer);
+        let _ = fs::remove_dir_all(folder);
     }
 }

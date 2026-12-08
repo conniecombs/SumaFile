@@ -541,3 +541,27 @@ Calls made while building, where this text was silent or the code said otherwise
   has nothing of it to take away.
 * **A folder with an entry the user answered for separately** (an item of a Retry) is not
   marked finished by that pass.
+
+### After the review of the whole change
+
+A second reader went through everything that was built. What changed after it:
+
+* **A saved scan is of the folders that were there.** A selected folder that is gone from the
+  destination is read and copied whatever a scan says, and so is a folder that the listing above
+  it does not show; the check before a copy does not offer the scan of a folder that is gone.
+* **The seven days are counted from the oldest mark**, which a copy that goes by an earlier scan
+  carries into its own (`since` in the first line), and the question names that day.
+* **A copy holds a mark back for a minute** before it writes it, writes what it still holds only
+  when it ended as it should, and forgets it when a drive drops out: a name given a moment ago
+  may not be on the drive yet.
+* **A pass in which no file reaches a worker** still says how far it is and tunes its sides.
+* One pass writes a scan's file at a time; a scan's first line is compared with the two folders
+  asked for; a folder with a name the destination has under another spelling is not saved as
+  finished by a comparison.
+
+Left as it is, on purpose: the destination's list is taken before the source's turn and can be
+old when it is used under back-pressure (the copy's own rename still refuses a name that was
+taken); a file of 64 MiB or more whose name was taken after the listing, and that then ends as
+skipped, leaves its complete partial file to the clean-up of kept files; the check before a
+copy offers a scan whatever answer it was made under.
+
