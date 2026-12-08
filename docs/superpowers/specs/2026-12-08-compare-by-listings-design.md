@@ -1,11 +1,13 @@
 # Comparing by listings: a faster scan for copies into folders that exist
 
-Date: 2026-12-08. Branch: `WorkingBranch`. Status: written for the owner's approval; nothing is
-built.
+Date: 2026-12-08. Branch: `WorkingBranch`. Status: approved by the owner on 2026-12-08
+("Implement the changes, but include option 3 as well"). The plan is
+`docs/superpowers/plans/2026-12-08-compare-by-listings.md`.
 
-Three parts were chosen from six options on 2026-12-08: comparing from two listings (1), scan
-limits of their own for each side, tuned by the automatic modes (2), and a comparison that
-copies nothing (6). The other three are under [Not in this design](#not-in-this-design).
+Four parts were chosen from six options: comparing from two listings (1), scan limits of their
+own for each side, tuned by the automatic modes (2), a comparison that copies nothing (6), and,
+added with the approval, a saved scan (3, Part 4 below). The other two are under
+[Not in this design](#not-in-this-design).
 
 A second reader went through this document as the one who would have to build it. The answers
 to their questions are worked in, and what the author decided alone is listed under
@@ -76,16 +78,21 @@ them at the source.
 5. A listing that fails for a passing reason is tried again instead of failing its folder.
 6. A comparison that copies nothing says, per selected item and in total, what a copy would
    find: missing, different, the same, and what only the destination has.
-7. What a pass does to files and what it reports is the same as today in every case the present
-   tests cover. The one intended difference is goal 5: a folder that failed on a passing error
-   can now succeed.
+7. A copy that is stopped and goes on, or is started again, does not read the folders an
+   earlier run finished: at once when the same job goes on, and after a question when the user
+   starts it again.
+8. What a pass does to files and what it reports is the same as today in every case the present
+   tests cover. The intended differences are goal 5 (a folder that failed on a passing error can
+   now succeed) and goal 7 (folders that are not read are not counted).
 
 ## Not in this design
 
 * **Reading WebDAV directly** (option 5). Decided on 2026-12-08: not now. It would live in the
   FTP/SFTP plugin, which has its own transfer code, and is to be decided with the numbers the
   comparison of this design gives.
-* **A saved scan** (option 3) and **folder fingerprints** (option 4). Not chosen.
+* **Folder fingerprints** (option 4): recognising an unchanged source folder by its listing and
+  skipping its destination unseen. Not chosen. The saved scan of Part 4 does not look at a
+  finished folder at all, and says so.
 * **Comparing contents.** A comparison reads no file. The check modes Checksum and "Contents,
   read in full" keep deciding in the worker, as today.
 * **Making the destination equal to the source**: nothing is deleted at the destination, and
@@ -333,8 +340,63 @@ only, in Transfer defaults.
 
 Three buttons: **Copy missing files** starts the copy with Skip for every file that is there;
 **Copy missing and different files** starts it with the rule "Replace if the files are
-different"; **Close**, the default, does nothing. The copy that follows scans again: nothing of
-the comparison is kept.
+different"; **Close**, the default, does nothing. The comparison leaves a saved scan (Part 4):
+the copy started from this dialog does not read again the folders in which everything was the
+same.
+
+## Part 4: a saved scan
+
+### What is saved
+
+For each selected folder of a copy, the file service keeps a small file in its data folder
+(`scans`, beside the lists of running transfers): which folders below it are **finished**. A
+folder is finished when the pass has an outcome for every file directly in it and each of them
+is there now: it was the same, it was skipped by the answer in force, or it was copied and has
+its name. A folder with a file that failed, that was left as a conflict, or that the pass did
+not reach is not finished. A folder that is finished and whose subfolders are all whole is
+**whole**; a selected folder that is whole needs nothing more.
+
+The file's first line says what it belongs to: the source folder, the destination folder, the
+answer for existing files and the check mode the marks were made under, and when. A line is
+added as a folder becomes finished or whole, and written to the disk at most once a second. A
+torn last line is ignored when the file is read. Moves keep no saved scan: what a move finished
+is gone from its source.
+
+The comparison of Part 3 writes one too: a folder in which every file was the same is finished.
+Such marks hold under every answer, since a copy would do nothing there.
+
+### When it is used
+
+A saved scan is used by a later pass over the same source folder and destination folder when it
+was made under the same answer and check mode (or by a comparison, with a check mode of size and
+time or size only), was last written no more than seven days ago, and the pass asks for it:
+
+* **The same job going on** asks for it without a question: Retry after a pass stopped or
+  failed, Continue after SumaFile or the PC went down, and the copy started from the
+  comparison's dialog.
+* **A copy the user starts** is asked about first (decided by the owner on 2026-12-08: ask each
+  time). The check before a transfer says how much an earlier run finished, and the app asks:
+  "212 of the 300 selected folders were finished on 7 December. Folders that were finished are
+  not looked at: files added to them at the source since, or removed at the destination, are not
+  noticed." **Read everything**, the default, starts the pass without the saved scan and makes
+  a new one. **Skip finished folders** starts it with the saved scan. **Cancel** starts
+  nothing.
+
+### What a pass does with it
+
+A scanner that takes a folder the saved scan calls whole does nothing there and does not go
+below it. One it calls finished, but not whole, is listed at the source for its subfolders
+only: its files are not compared, and its destination folder is not listed. Every other folder
+is scanned as in Part 1.
+
+Folders that are not read are not counted: the task's totals are of what this pass looks at.
+The row's Details say how many folders an earlier run finished and are not read.
+
+### What it never does
+
+A saved scan only makes a pass not look. It never makes one write, replace or delete, and
+deleting the `scans` folder loses nothing but time. A file larger than 64 MiB, of a later
+version, or older than seven days is not used; the last is deleted when it is met.
 
 ## Tests
 
@@ -368,6 +430,13 @@ the comparison is kept.
 * **The comparison that copies nothing.** Each class counted on a made tree; nothing created or
   changed at either side (the operation counter sees listings only); Cancel and Pause; SumaFile's
   own leftovers left out.
+* **The saved scan**, as pure logic and on made trees: a folder becomes finished only when
+  every file in it has ended well, and whole only when everything below has; a pass that is
+  cancelled half-way leaves a scan with which the next pass lists no finished folder at the
+  destination and no whole folder at all; a failed file keeps its folder unfinished; another
+  answer or check mode, an older file and a torn last line are handled as described; a
+  comparison's scan is used by the copy that follows; nothing is saved for a move. The check
+  before a transfer reports what a saved scan holds, and the pass uses it only when asked.
 * **The app.** The policy's two new fields round-trip and show in Custom only; the command is
   there, in the parity gate; the result's texts; a UI smoke scenario that compares two small
   trees and reads the totals.
@@ -395,6 +464,9 @@ transfer features get their lines.
 * **Very large single folders.** A destination folder of a million entries makes a table of
   about 100 MB for the time it is compared. Measured in this work; a limit is added only if the
   measurement asks for one.
+* **A saved scan that is believed too long.** A finished folder is not looked at, so what
+  changed in it since is not seen. That is why a copy the user starts asks first, why the
+  question says it in so many words, and why a scan is not used after seven days.
 * **A scan that outruns the copy.** With the files that are there out of the queue, scanners
   reach the end of a tree long before the copy does. The queue's limit still stops them when
   about that many files wait to be copied.
@@ -419,6 +491,10 @@ before the plan is written.
    another is 300 visits of the NAS before anything else starts.
 6. **The comparison reports by size and time whatever the check mode is**, and never reads a
    file.
+7. **A saved scan is kept for seven days**, as files kept to be continued are, and marks are
+   used only under the answer and check mode they were made under.
+8. **"Read everything" is the default button** of the question about a saved scan: nothing is
+   skipped by pressing Enter.
 
 ## What is left to the builder
 
