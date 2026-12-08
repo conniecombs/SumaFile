@@ -489,6 +489,30 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   destination after its folder was listed is still found, by the rename that
   gives the copy its name. See
   [Compared from two listings](TRANSFER_TUNING.md#compared-from-two-listings).
+- **Each end of a transfer reads folders at its own pace.** "Folder
+  scanners" was one number of threads that made a destination folder ready
+  and then listed its source folder, one after the other. Now the source
+  has a number of folders it lists at once, and the destination a number it
+  makes ready and lists at once. In the automatic modes each is tuned from
+  the entries it lists in a second: it starts at Folder scanners (8), rises
+  to as many as 32 while each step lists more, is halved by a listing that
+  had to be tried again, and is remembered for its drive, by role, for the
+  next task. A slow source no longer holds back a fast destination, or the
+  other way round. Custom has two new fields in Engine tuning, **Folder
+  scanners at the source** and **at the destination** (0 = as Folder
+  scanners). While folders are read, the tuning line of the row says
+  "Reading folders: 4 at the source, 12 at the destination", also when no
+  file is being copied. The selected folders are made ready by the scanners,
+  several at a time: 300 selected folders on a share used to be 300 visits
+  one after another before the first folder was read. See
+  [The folders read at once](TRANSFER_TUNING.md#the-folders-read-at-once).
+- **A folder listing that fails for a moment is tried again.** A source
+  folder whose listing failed with a timeout or a dropped connection failed
+  at once, with every file below it, and the task ended with a failure to
+  retry by hand. A listing is now tried again by the tries and waits a
+  file's read is tried again by, at both ends, and the row says so while it
+  waits. A listing that breaks off part-way is listed again without handing
+  any file on twice.
 - **Pause and Resume.** Each row of the Transfers window has a **Pause**
   button. A paused copy or move starts no further file, and the files it was
   copying stop where they are, with their partial files kept. The row says

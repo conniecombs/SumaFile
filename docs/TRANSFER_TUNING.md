@@ -48,8 +48,8 @@ its own when a transfer is still running after three seconds.
 ## Settings
 
 The first five rows are the controls shown at once; the rest are under
-Advanced. Of those, Folder scanners, Maximum queued items, Stream buffer
-size, Copy buffer budget, Multi-thread cutoff, Streams per large file, Retry
+Advanced. Of those, Folder scanners and its two fields for Custom, Maximum
+queued items, Stream buffer size, Copy buffer budget, Multi-thread cutoff, Streams per large file, Retry
 rounds for the whole task, Wait before retrying and "Let a file server copy
 between its own folders" are in its Engine tuning section. Defaults are the
 file service's.
@@ -62,7 +62,9 @@ file service's.
 | Verify copies with a checksum (slower) | Off | | The same setting as **Checksum** under "Decide a file is already up to date by"; changing one changes the other. See [Check modes](#check-modes). |
 | Send files that are replaced to the Recycle Bin | On | | A file that Replace replaces goes to the Recycle Bin instead of being deleted, where its drive has one. See [When the destination exists](#when-the-destination-exists). |
 | Most files at once in automatic modes | 16 | 1–32 | Ceiling for Automatic and Maximum throughput. Conservative never exceeds 4. It also caps Custom. |
-| Folder scanners | 8 | 1–64; the engine uses at most 32 | Threads that read source folders and create destination folders while files are copied. |
+| Folder scanners | 8 | 1–64; a side reads at most 32 folders at once | How many folders are read at once at the source, and how many are made ready and listed at once at the destination, while files are copied. In the automatic modes it is where each side starts: while it is 8, a side may rise to 32, and any other value is the most either side reads. In Custom it is the number for both sides. See [The folders read at once](#the-folders-read-at-once). |
+| Folder scanners at the source (0 = as Folder scanners) | 0 | 0–64; at most 32 are used | Shown only in Custom mode: the folders listed at once at the source, when it should differ from Folder scanners. |
+| Folder scanners at the destination (0 = as Folder scanners) | 0 | 0–64; at most 32 are used | Shown only in Custom mode: the folders made ready and listed at once at the destination. |
 | Maximum queued items | 10,000 | 128–100,000 | How many discovered files may be queued, in progress or waiting for another round before folder scanning pauses. |
 | Transfer order | As found | As found, Smallest first, Largest first, Alphabetical | Order in which queued files start. Any choice other than As found puts all files in one queue instead of two lanes. Sorting covers the files found so far, not the whole tree in advance. |
 | Stream buffer size (KiB) | 4096 | 64–65,536 | Size of one copy buffer. While it is 4096, a file with a network or cloud drive at either end uses 512 KiB. A buffer is never more than a third of the copy buffer budget. |
@@ -100,8 +102,10 @@ two file limits, the bandwidth limit and the buffer budget then apply to the
 running task. The check mode, write-directly, pre-allocation, flushing, the
 Recycle Bin setting, buffer size, the stream settings, and the tries and wait
 are taken by each file when it starts; a file already being copied finishes with the settings it started
-with. Folder scanners, Maximum queued items, Transfer order and the number of
-rounds are fixed when a pass starts copying. A task with settings of its own
+with. Folder scanners and its two Custom fields apply to the running task as
+well, up to the number of scanner threads the pass started with (both
+sides' ceilings together, 32 at most). Maximum queued items, Transfer order
+and the number of rounds are fixed when a pass starts copying. A task with settings of its own
 ignores the defaults; its settings are honored for 24 hours after they were
 last saved, and after that the task follows the defaults.
 
@@ -110,9 +114,9 @@ last saved, and after that the task follows the defaults.
 | Mode | Behavior |
 | --- | --- |
 | Automatic | Starts from the kind of drives involved (see [How the scheduler decides](#how-the-scheduler-decides)), or from a remembered setting that it measures again, then compares sustained throughput at different numbers of files. On drives it cannot identify it starts with four files, or twelve for a batch of small files. |
-| Conservative | Starts with two files (one when a hard disk, removable drive or optical disc is involved) and never exceeds four, or your ceiling if that is lower. |
+| Conservative | Starts with two files (one when a hard disk, removable drive or optical disc is involved) and never exceeds four, or your ceiling if that is lower. Reads two folders at once at each side to begin with, and never more than four. |
 | Maximum throughput | Starts higher (eight files, or sixteen for a batch of small files, on drives it cannot identify) and explores up to your ceiling. |
-| Custom | Uses "Files at once" as one fixed limit and measures nothing. An I/O retry delays only the file that failed. |
+| Custom | Uses "Files at once" as one fixed limit and measures nothing. An I/O retry delays only the file that failed. Each side reads "Folder scanners" folders at once, or the number set for that side. |
 
 Zero bandwidth means unlimited in every mode; no mode adds a rate limit of its
 own. A slow drive, a slow cloud read or a long flush is not an error and never
@@ -1577,6 +1581,63 @@ is done for SumaFile when the mount has accepted it. The cloud client's cache
 and its uploads are its own; SumaFile neither sees nor controls them, and the
 speed it measures is the speed of the mount.
 
+### The folders read at once
+
+Reading folders is work of its own, with a limit of its own at each end of
+the transfer. A listing of a source folder takes one of the source's turns.
+Making a destination folder ready (creating it, or searching it for what an
+interrupted transfer left) and
+[listing it](#compared-from-two-listings) are one visit, and take one of the
+destination's turns. A scanner thread reads one folder at one side at a
+time, so a pass has as many scanner threads as both sides may read together,
+32 at most. The selected folders are made ready by the scanners like every
+other folder, several at a time. (Before 1.2.0 one number of threads did
+both ends in turn, and the selected folders were made ready one after
+another before the scan began: 300 selected folders on a share were 300
+visits in a row.)
+
+In Custom, both sides read **Folder scanners** folders at once, or the
+number set under **Folder scanners at the source** and **at the
+destination**. Nothing is measured.
+
+In the automatic modes each side is tuned by itself, by the rules the small
+files are tuned by:
+
+* **What is measured.** The entries a side lists in a second, in the same
+  windows as the files. A window counts when every folder the side may read
+  at once was being read for 85% of it. A source listing that waits for the
+  copy to take the files it found reads nothing, and is not counted as
+  reading: the source is then not what holds the transfer.
+* **Where a side starts.** At **Folder scanners** (8), Conservative at 2. A
+  number remembered for the side's drive wins, and is measured again.
+* **How far it goes.** While Folder scanners is 8, a side steps up (8, 12,
+  18, 27, 32) for as long as each step lists more, and keeps the last that
+  did. A value you chose is the most either side reads. Conservative stays
+  within four.
+* **When it steps back.** A listing that had to be tried again halves its
+  side at once, with the same pause before the next step up as files have.
+* **Each side by itself.** A slow or failing source lowers the number at the
+  source only.
+
+While a pass reads folders, the tuning line in the row's Details ends with
+how many are read at once at each side: "Reading folders: 4 at the source,
+12 at the destination". With no file being copied the line is still kept
+up to date, so a second run over folders that are already there shows what
+it is doing.
+
+**A listing that fails for a moment is tried again.** A source folder's
+listing and a destination folder's listing that fail with a transient or
+busy error ([Which errors are retried](#which-errors-are-retried)) are tried
+again by the tries and waits a file's read is tried again by, in every mode,
+and the row says "Retrying failed I/O" with the folder while it waits. Other
+errors, and one that outlasts its tries, fail the source folder with what is
+below it, as before; a destination folder that cannot be listed has its
+files asked about one by one. A drive that dropped out is not waited for by
+a listing. Cancel ends the wait. A source listing that breaks off part-way
+is listed again from its start and leaves out, by name, what it had already
+handed to the copy; to do that it keeps the names of the folder it is
+reading, about 80 bytes for each entry, until the folder is done.
+
 ## Learned settings
 
 When a task ends without a cancel, each lane saves the number of files that
@@ -1598,8 +1659,17 @@ own, apart from values learned from bytes per second.
 * The record holds the hash, the number and a time. It holds no paths, names,
   credentials or file contents.
 
-**Forget learned settings** in Transfer defaults empties the record. A task
-that is running keeps what it has measured and can save again when it ends.
+The folders read at once are remembered as well, for each side by itself:
+when a task ends without a cancel, a side saves the number that measured
+best under a hash of its role (source or destination) and the identity of
+its drive, made as above. The same share is so remembered once as a source
+and once as a destination. It is kept for 30 days and for at most 64 sides,
+is not saved from a Custom task, and is not saved when it is below the number
+the side had before a listing was first tried again.
+
+**Forget learned settings** in Transfer defaults empties the record, routes
+and sides. A task that is running keeps what it has measured and can save
+again when it ends.
 
 ## Measuring a transfer
 
@@ -1812,12 +1882,13 @@ installation; [Architecture](ARCHITECTURE.md) has the full rule).
 | --- | --- | --- |
 | `transfer.policy` | The defaults, as one JSON object | By Apply in Transfer defaults |
 | `transfer.overrides.v1` | The settings of single tasks, by pass ID, each with the time it was saved; at most 32 | When a task with its own settings starts a pass and by Apply in Task transfer options; an entry is removed when its pass ends, by Use defaults, and 24 hours after it was saved |
-| `transfer.learning.v1` | Learned numbers of files per route | By the service when a task ends without a cancel; emptied by Forget learned settings |
+| `transfer.learning.v1` | Learned numbers of files per route (`routes`), and of folders read at once per side and drive (`scans`) | By the service when a task ends without a cancel; emptied by Forget learned settings |
 
 The fields of `transfer.policy`, in the order of the settings table: `mode`
 (`automatic`, `conservative`, `maximum`, or `manual` for Custom),
 `manualConcurrency`, `bandwidthMib`, `checkMode`, `recycleReplaced`,
-`maxConcurrency`, `checkers`, `maxBacklog`, `orderBy` (`default`, `size_asc`, `size_desc`,
+`maxConcurrency`, `checkers`, `checkersSource`, `checkersDestination`,
+`maxBacklog`, `orderBy` (`default`, `size_asc`, `size_desc`,
 `name`), `bufferSizeKib`, `memoryBudgetMb`, `multiThreadCutoffMib`,
 `multiThreadStreams`, `inplace`, `preallocate`, `flushOnClose`, `directIo`,
 `serverSideCopy`, `lowLevelRetries`, `highLevelRetries` and `retrySleepMs`

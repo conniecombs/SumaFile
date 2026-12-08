@@ -152,6 +152,38 @@ public class DialogsAndTransfersUxTests
     }
 
     /// <summary>
+    /// In Custom each side of a transfer can have its own number of folder scanners. The two boxes sit below
+    /// "Folder scanners" in the closed section, show only in Custom like "Files at once" (the automatic modes
+    /// tune each side themselves), say that 0 means "as Folder scanners", and are saved.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_OfferFolderScannersForEachSideInCustomOnly()
+    {
+        var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
+        Assert.Contains("Number(\"Folder scanners at the source (0 = as Folder scanners)\", policy.CheckersSource, 0, 64)", options);
+        Assert.Contains("Number(\"Folder scanners at the destination (0 = as Folder scanners)\", policy.CheckersDestination, 0, 64)", options);
+
+        var section = Slice(options, "var tuning = new StackPanel", "var content = new StackPanel");
+        Assert.True(
+            section.IndexOf("tuning.Children.Add(checkers);", StringComparison.Ordinal)
+            < section.IndexOf("tuning.Children.Add(checkersSource);", StringComparison.Ordinal)
+            && section.IndexOf("tuning.Children.Add(checkersSource);", StringComparison.Ordinal)
+            < section.IndexOf("tuning.Children.Add(checkersDestination);", StringComparison.Ordinal)
+            && section.IndexOf("tuning.Children.Add(checkersDestination);", StringComparison.Ordinal)
+            < section.IndexOf("tuning.Children.Add(maxBacklog);", StringComparison.Ordinal),
+            "the two boxes follow Folder scanners");
+
+        var visibility = Slice(options, "void UpdateCustomVisibility()", "mode.SelectionChanged +=");
+        foreach (var box in new[] { "filesAtOnce", "checkersSource", "checkersDestination" })
+        {
+            Assert.Contains($"{box}.Visibility = custom;", visibility);
+        }
+
+        Assert.Contains("if (Changed(checkersSource, policy.CheckersSource, out var atSource)) next = next with { CheckersSource = atSource };", options);
+        Assert.Contains("if (Changed(checkersDestination, policy.CheckersDestination, out var atDestination)) next = next with { CheckersDestination = atDestination };", options);
+    }
+
+    /// <summary>
     /// "Bypass the Windows cache for large files" is a switch in Advanced that is off unless the user turns it
     /// on, with a line that says when it is worth turning on: whether it helps depends on the drives.
     /// </summary>

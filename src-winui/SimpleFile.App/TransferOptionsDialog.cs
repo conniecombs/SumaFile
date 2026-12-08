@@ -78,10 +78,21 @@ internal static class TransferOptionsDialog
                 Text = "A file that a transfer replaces can then be restored. A drive without a Recycle Bin (a network share, a memory stick, a drive whose bin is turned off) and a file too large for the bin are replaced as before: the old file is deleted.",
             };
 
-            void UpdateCustomVisibility() =>
-                filesAtOnce.Visibility = modes[Math.Clamp(mode.SelectedIndex, 0, modes.Length - 1)] == "manual"
+            // In Custom each side can have its own number of folder scanners. The automatic modes tune each
+            // side themselves, so the two boxes show in Custom only, like "Files at once".
+            var checkersSource = Number("Folder scanners at the source (0 = as Folder scanners)", policy.CheckersSource, 0, 64);
+            var checkersDestination = Number("Folder scanners at the destination (0 = as Folder scanners)", policy.CheckersDestination, 0, 64);
+
+            void UpdateCustomVisibility()
+            {
+                var custom = modes[Math.Clamp(mode.SelectedIndex, 0, modes.Length - 1)] == "manual"
                     ? Visibility.Visible
                     : Visibility.Collapsed;
+                filesAtOnce.Visibility = custom;
+                checkersSource.Visibility = custom;
+                checkersDestination.Visibility = custom;
+            }
+
             mode.SelectionChanged += (_, _) => UpdateCustomVisibility();
             UpdateCustomVisibility();
 
@@ -228,6 +239,8 @@ internal static class TransferOptionsDialog
                 Text = "These rarely need changing. The automatic modes work within them.",
             });
             tuning.Children.Add(checkers);
+            tuning.Children.Add(checkersSource);
+            tuning.Children.Add(checkersDestination);
             tuning.Children.Add(maxBacklog);
             tuning.Children.Add(bufferSize);
             tuning.Children.Add(memory);
@@ -324,6 +337,8 @@ internal static class TransferOptionsDialog
                 if (Changed(bandwidth, policy.BandwidthMib, out var limit)) next = next with { BandwidthMib = limit };
                 if (Changed(maxConcurrency, policy.MaxConcurrency, out var most)) next = next with { MaxConcurrency = most };
                 if (Changed(checkers, policy.Checkers, out var scanners)) next = next with { Checkers = scanners };
+                if (Changed(checkersSource, policy.CheckersSource, out var atSource)) next = next with { CheckersSource = atSource };
+                if (Changed(checkersDestination, policy.CheckersDestination, out var atDestination)) next = next with { CheckersDestination = atDestination };
                 if (Changed(maxBacklog, policy.MaxBacklog, out var queued)) next = next with { MaxBacklog = queued };
                 var nextOrder = orders[Math.Clamp(orderBy.SelectedIndex, 0, orders.Length - 1)];
                 if (nextOrder != policy.OrderBy) next = next with { OrderBy = nextOrder };
