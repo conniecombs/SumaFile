@@ -1,0 +1,999 @@
+//! A comparison that copies nothing.
+//!
+//! The folders of a selection are read at both sides as a copy reads them
+//! (the same permits, the same tuning, the same listings tried again), and
+//! every entry of the source is put in a class from the two listings. No
+//! worker starts, nothing is created at the destination, and nothing is
+//! written at either side.
+
+use super::adaptive::Session;
+use super::parallel::{list_destination, listed, TuningUpdate};
+use super::scan::{Again, Sides};
+use super::tuning::Policy;
+use crate::transfer_reliability::{Failure, CANCELLED_MESSAGE};
+use serde::Serialize;
+use simplefile_core::models::ProgressUpdate;
+use simplefile_core::path_conflict::collapse_separators;
+use std::collections::{HashSet, VecDeque};
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use sumafile_transfer::compare::{classify, Class, Kind, Report, Table};
+use sumafile_transfer::resources::RateLimit;
+use sumafile_transfer::task::Task;
+use sumafile_transfer::tuning::LaneReport;
+
+#[cfg(test)]
+use super::parallel::scan_seams;
+#[cfg(test)]
+use super::scan::Side;
+
+/// What comparing one selected item with what the destination holds under
+/// its name found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ComparedItem {
+    pub source: String,
+    pub destination: String,
+    pub counts: Report,
+}
+
+/// What a comparison of a selection with a folder found.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TransferComparison {
+    /// One for each selected item, in the order they were given.
+    pub items: Vec<ComparedItem>,
+    /// All of them together.
+    pub total: Report,
+    /// The folders and the files read at the source.
+    pub folders: u64,
+    pub files: u64,
+}
+
+/// Compares `sources` with what `destination` holds under their names,
+/// through their subfolders, with the stored transfer settings.
+pub(crate) fn compare_with_tuning_blocking(
+    sources: Vec<String>,
+    destination: String,
+    operation_id: String,
+    cancel: Arc<AtomicBool>,
+    emit: &dyn Fn(ProgressUpdate),
+    emit_tuning: &dyn Fn(TuningUpdate),
+) -> Result<TransferComparison, String> {
+    let policy_id = operation_id.clone();
+    compare_with_policy_blocking(
+        sources,
+        destination,
+        operation_id,
+        cancel,
+        emit,
+        emit_tuning,
+        &|| super::policy_for_operation(&policy_id),
+    )
+}
+
+/// A source folder to read, with the folder it is compared with.
+struct Folder {
+    /// The selected item it is below, or is.
+    item: usize,
+    source: PathBuf,
+    destination: PathBuf,
+    /// Whether the destination has this folder, as far as its parent's
+    /// listing told. One that is not there is not asked for.
+    there: bool,
+}
+
+struct Queue {
+    folders: VecDeque<Folder>,
+    /// The scanners that have a folder in their hands.
+    reading: usize,
+    done: bool,
+}
+
+/// What the scanners of one comparison share.
+struct Shared<'a> {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    reports: Vec<Mutex<Report>>,
+    folders: AtomicU64,
+    files: AtomicU64,
+    bytes: AtomicU64,
+    /// The folder read last, for the row.
+    last: Mutex<String>,
+    sides: &'a Sides,
+    task: &'a Task,
+    cancel: &'a AtomicBool,
+    limiter: &'a RateLimit,
+    /// The tries and the first wait a listing gets, as a file's read.
+    tries: (u32, Duration),
+}
+
+impl Shared<'_> {
+    /// Whether the comparison has ended before its last folder: cancelled,
+    /// or stopped with the service.
+    fn ended(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed) || self.task.stopped()
+    }
+
+    fn finish(&self) {
+        self.queue.lock().expect("queue lock poisoned").done = true;
+        self.changed.notify_all();
+    }
+}
+
+/// The same under `policy`.
+pub(super) fn compare_with_policy_blocking(
+    sources: Vec<String>,
+    destination: String,
+    operation_id: String,
+    cancel: Arc<AtomicBool>,
+    emit: &dyn Fn(ProgressUpdate),
+    emit_tuning: &dyn Fn(TuningUpdate),
+    policy: &dyn Fn() -> Policy,
+) -> Result<TransferComparison, String> {
+    let sources: Vec<String> = sources
+        .iter()
+        .map(|source| collapse_separators(source))
+        .collect();
+    let destination = collapse_separators(&destination);
+    if sources.is_empty() {
+        return Err("Nothing is selected to compare".into());
+    }
+    let unreachable = |path: &str, error: std::io::Error| {
+        format!("Path does not exist or is not accessible: {path} ({error})")
+    };
+    let into = PathBuf::from(&destination);
+    match fs::metadata(&into) {
+        Ok(found) if found.is_dir() => {}
+        Ok(_) => return Err(format!("Not a folder: {destination}")),
+        Err(error) => return Err(unreachable(&destination, error)),
+    }
+    // What is selected, with what a listing would say of each.
+    let mut selected = Vec::with_capacity(sources.len());
+    for source in &sources {
+        let found = fs::symlink_metadata(source).map_err(|error| unreachable(source, error))?;
+        selected.push((PathBuf::from(source), found));
+    }
+
+    // Registered under its ID for as long as it runs: Pause finds it there.
+    let task = sumafile_transfer::task::begin(&operation_id);
+    let mut session = Session::new(
+        &operation_id,
+        "compare",
+        &sources,
+        &destination,
+        policy,
+        emit_tuning,
+    );
+    let sides = session.scan();
+    let limiter = session.limiter.clone();
+    let tries = (
+        session.policy().low_level_retry_limit(),
+        session.policy().retry_sleep(),
+    );
+    let shared = Shared {
+        queue: Mutex::new(Queue {
+            folders: VecDeque::new(),
+            reading: 0,
+            done: false,
+        }),
+        changed: Condvar::new(),
+        reports: selected.iter().map(|_| Mutex::default()).collect(),
+        folders: AtomicU64::new(0),
+        files: AtomicU64::new(0),
+        bytes: AtomicU64::new(0),
+        last: Mutex::new(destination.clone()),
+        sides: &sides,
+        task: &task,
+        cancel: &cancel,
+        limiter: &limiter,
+        tries,
+    };
+    let say = |status: &str| {
+        let bytes = shared.bytes.load(Ordering::Relaxed);
+        let files = shared.files.load(Ordering::Relaxed);
+        emit(ProgressUpdate {
+            operation_id: operation_id.clone(),
+            operation_type: "compare".into(),
+            // How much there is in all is not known before it is read.
+            current: bytes,
+            total: bytes,
+            current_files: files,
+            total_files: files,
+            current_item: shared.last.lock().expect("last lock poisoned").clone(),
+            status: status.into(),
+            error: None,
+            transferred: 0,
+        });
+    };
+    say("running");
+
+    // The folder the selection is compared with says which of the selected
+    // items are there at all: one listing, and no look at any of them.
+    let first = selected.first().map_or(into.as_path(), |(path, _)| path);
+    let top = {
+        let mut again = Again::new(tries, &sides.destination, &task, &cancel, &limiter);
+        list_destination(&into, first, &mut again).map_err(|failure| failure.message)?
+    };
+    for (item, (source, found)) in selected.iter().enumerate() {
+        let name = source.file_name().unwrap_or(source.as_os_str());
+        let there = top.any_spelling(name);
+        let entry = listed(found.file_type(), found);
+        if entry.kind == Kind::Folder {
+            match there.map(|there| there.kind) {
+                Some(Kind::File | Kind::Link) => shared.reports[item]
+                    .lock()
+                    .expect("report lock poisoned")
+                    .add(Class::InTheWay, &source.to_string_lossy(), 0),
+                there => shared
+                    .queue
+                    .lock()
+                    .expect("queue lock poisoned")
+                    .folders
+                    .push_back(Folder {
+                        item,
+                        source: source.clone(),
+                        destination: into.join(name),
+                        there: there.is_some(),
+                    }),
+            }
+        } else {
+            shared.reports[item]
+                .lock()
+                .expect("report lock poisoned")
+                .add(
+                    classify(&entry, there),
+                    &source.to_string_lossy(),
+                    entry.size,
+                );
+            shared.files.fetch_add(1, Ordering::Relaxed);
+            shared.bytes.fetch_add(entry.size, Ordering::Relaxed);
+        }
+    }
+    {
+        let mut queue = shared.queue.lock().expect("queue lock poisoned");
+        queue.done = queue.folders.is_empty();
+    }
+
+    std::thread::scope(|scope| {
+        for _ in 0..session.scanners_at_most() {
+            scope.spawn(|| read_folders(&shared));
+        }
+        // This thread keeps the tuning and the row up to date while the
+        // scanners read.
+        let mut paused = false;
+        let mut said = Instant::now();
+        let mut looked = Instant::now();
+        loop {
+            {
+                let queue = shared.queue.lock().expect("queue lock poisoned");
+                if queue.done {
+                    break;
+                }
+                let _ = shared
+                    .changed
+                    .wait_timeout(queue, Duration::from_millis(50))
+                    .expect("queue lock poisoned");
+            }
+            if shared.ended() {
+                shared.finish();
+                break;
+            }
+            // The scanners wake this thread with every folder they finish;
+            // it looks every fifty milliseconds, as a copy's does.
+            if looked.elapsed() < Duration::from_millis(50) {
+                continue;
+            }
+            looked = Instant::now();
+            let now_paused = task.is_paused();
+            if now_paused != paused {
+                paused = now_paused;
+                if paused {
+                    session.paused();
+                } else {
+                    session.resumed();
+                }
+                say(if paused { "paused" } else { "running" });
+                said = Instant::now();
+            }
+            if !paused {
+                // Nothing is read while the task is paused, and that is no
+                // reading of the drives.
+                session.observe([LaneReport::default(); 2]);
+            }
+            session.display_scan();
+            if said.elapsed() >= Duration::from_millis(200) {
+                say(if paused { "paused" } else { "running" });
+                said = Instant::now();
+            }
+        }
+    });
+
+    if shared.ended() {
+        session.display(Vec::new(), true);
+        say("cancelled");
+        return Err(CANCELLED_MESSAGE.into());
+    }
+    // What each side measured is where the copy that follows starts.
+    session.save();
+    session.display(Vec::new(), true);
+    let mut found = TransferComparison {
+        folders: shared.folders.load(Ordering::Relaxed),
+        files: shared.files.load(Ordering::Relaxed),
+        ..TransferComparison::default()
+    };
+    for ((source, _), report) in selected.iter().zip(&shared.reports) {
+        let counts = report.lock().expect("report lock poisoned").clone();
+        found.total.merge(&counts);
+        let name = source.file_name().unwrap_or(source.as_os_str());
+        found.items.push(ComparedItem {
+            source: source.to_string_lossy().into_owned(),
+            destination: into.join(name).to_string_lossy().into_owned(),
+            counts,
+        });
+    }
+    say("completed");
+    Ok(found)
+}
+
+/// One scanner: takes folders from the queue and reads them until none is
+/// left and no other scanner can add one.
+fn read_folders(shared: &Shared<'_>) {
+    let _scanning = shared.sides.scanning();
+    loop {
+        let folder = {
+            let mut queue = shared.queue.lock().expect("queue lock poisoned");
+            loop {
+                if queue.done {
+                    return;
+                }
+                if let Some(folder) = queue.folders.pop_front() {
+                    queue.reading += 1;
+                    break folder;
+                }
+                if queue.reading == 0 {
+                    queue.done = true;
+                    shared.changed.notify_all();
+                    return;
+                }
+                queue = shared.changed.wait(queue).expect("queue lock poisoned");
+            }
+        };
+        let below = read_folder(&folder, shared);
+        let mut queue = shared.queue.lock().expect("queue lock poisoned");
+        queue.reading -= 1;
+        match below {
+            Some(below) => queue.folders.extend(below),
+            // Cancelled, or stopped: no folder is read after this one.
+            None => queue.done = true,
+        }
+        if queue.reading == 0 && queue.folders.is_empty() {
+            queue.done = true;
+        }
+        shared.changed.notify_all();
+    }
+}
+
+/// Reads one folder at both sides, puts its entries in their classes, and
+/// returns the folders below it. `None` when the comparison ended first.
+fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
+    let ended = || shared.ended();
+    // A paused comparison reads no further folder.
+    shared.task.wait_while_paused_until(&ended);
+    if ended() {
+        return None;
+    }
+    let mut report = Report::default();
+    let at_source = folder.source.to_string_lossy();
+    let at_destination = folder.destination.to_string_lossy();
+
+    // The destination's turn: one listing, when its parent's said that the
+    // folder is there. A folder that is not there is not asked for.
+    let mut unknown = false;
+    let table = if folder.there {
+        let _visit = shared.sides.destination.permits.take(&ended)?;
+        #[cfg(test)]
+        scan_seams::visit(Side::Destination, &folder.destination);
+        let mut again = Again::new(
+            shared.tries,
+            &shared.sides.destination,
+            shared.task,
+            shared.cancel,
+            shared.limiter,
+        );
+        match list_destination(&folder.destination, &folder.source, &mut again) {
+            Ok(table) => {
+                shared
+                    .sides
+                    .destination
+                    .entries
+                    .fetch_add(table.len() as u64, Ordering::Relaxed);
+                Some(table)
+            }
+            Err(failure) if failure.is_cancelled() => return None,
+            // Gone since its parent was listed: everything below is missing.
+            Err(_) if !folder.destination.exists() => None,
+            Err(failure) => {
+                // Nothing is known of what it holds: its files are put in
+                // no class, and its folders are asked for themselves.
+                report.unreadable(&at_destination, &failure.message);
+                unknown = true;
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // The source's turn. A listing that breaks off is tried again from its
+    // start and leaves out what its earlier tries counted.
+    let _listing = shared.sides.source.permits.take(&ended)?;
+    #[cfg(test)]
+    scan_seams::visit(Side::Source, &folder.source);
+    shared
+        .last
+        .lock()
+        .expect("last lock poisoned")
+        .clone_from(&at_source.clone().into_owned());
+    let mut again = Again::new(
+        shared.tries,
+        &shared.sides.source,
+        shared.task,
+        shared.cancel,
+        shared.limiter,
+    );
+    let mut below = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut counted: HashSet<OsString> = HashSet::new();
+    let listed_all = loop {
+        let listing = (|| -> Result<(), Failure> {
+            sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, &folder.source);
+            #[cfg(test)]
+            if let Some(error) = scan_seams::breaks(Side::Source, &folder.source, 0) {
+                return Err(Failure::io("Read directory", &folder.source, error));
+            }
+            let entries = fs::read_dir(&folder.source)
+                .map_err(|error| Failure::io("Read directory", &folder.source, error))?;
+            for entry in entries {
+                if ended() {
+                    return Err(Failure::cancelled());
+                }
+                let entry =
+                    entry.map_err(|error| Failure::io("Read directory", &folder.source, error))?;
+                let name = entry.file_name();
+                if counted.contains(&name) {
+                    continue;
+                }
+                let path = entry.path();
+                let file_type = match entry.file_type() {
+                    Ok(file_type) => file_type,
+                    Err(_) => fs::symlink_metadata(&path)
+                        .map_err(|error| Failure::io("Inspect source", &path, error))?
+                        .file_type(),
+                };
+                let there = table.as_ref().and_then(|table| table.any_spelling(&name));
+                if file_type.is_dir() {
+                    match there.map(|there| there.kind) {
+                        Some(Kind::File | Kind::Link) => {
+                            report.add(Class::InTheWay, &path.to_string_lossy(), 0);
+                        }
+                        there => below.push(Folder {
+                            item: folder.item,
+                            destination: folder.destination.join(&name),
+                            source: path,
+                            there: there.is_some() || unknown,
+                        }),
+                    }
+                } else {
+                    let found = match entry.metadata() {
+                        Ok(found) => found,
+                        Err(_) => fs::symlink_metadata(&path)
+                            .map_err(|error| Failure::io("Inspect source", &path, error))?,
+                    };
+                    let entry = listed(file_type, &found);
+                    if !unknown {
+                        report.add(classify(&entry, there), &path.to_string_lossy(), entry.size);
+                    }
+                    shared.files.fetch_add(1, Ordering::Relaxed);
+                    shared.bytes.fetch_add(entry.size, Ordering::Relaxed);
+                }
+                shared.sides.source.entries.fetch_add(1, Ordering::Relaxed);
+                seen.insert(Table::key(&name));
+                counted.insert(name);
+            }
+            Ok(())
+        })();
+        match listing {
+            Ok(()) => break true,
+            Err(failure) => match again.wait(failure, &folder.source, &folder.destination) {
+                Ok(()) => {}
+                Err(failure) if failure.is_cancelled() => return None,
+                Err(failure) => {
+                    report.unreadable(&at_source, &failure.message);
+                    break false;
+                }
+            },
+        }
+    };
+
+    // What the destination holds besides, when both lists are whole.
+    if let Some(table) = table.as_ref().filter(|_| listed_all) {
+        for (name, there) in table.besides(&seen) {
+            let path = folder.destination.join(name);
+            report.only_there(name, &path.to_string_lossy(), there);
+        }
+    }
+    shared.reports[folder.item]
+        .lock()
+        .expect("report lock poisoned")
+        .merge(&report);
+    shared.folders.fetch_add(1, Ordering::Relaxed);
+    Some(below)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::listed::at;
+    use crate::progress::parallel::scan_seams;
+    use crate::progress::scan::Side;
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::io::ErrorKind;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+    use std::time::{Duration, SystemTime};
+    use sumafile_transfer::ops::{Counter, Op};
+
+    /// `src` beside `out`: what is selected, and the folder it is compared
+    /// with.
+    struct Pair {
+        root: PathBuf,
+    }
+
+    impl Pair {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "sumafile_comparing_{name}_{}",
+                crate::progress::generate_transfer_operation_id()
+            ));
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::create_dir_all(root.join("out")).unwrap();
+            Self { root }
+        }
+
+        /// A file of `length` bytes, changed at `modified`.
+        fn file(&self, relative: &str, length: usize, modified: SystemTime) {
+            let path = self.root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, vec![7u8; length]).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+
+        fn folder(&self, relative: &str) {
+            fs::create_dir_all(self.root.join(relative)).unwrap();
+        }
+
+        fn path(&self, relative: &str) -> String {
+            self.root.join(relative).to_string_lossy().into_owned()
+        }
+
+        fn compare(&self, selected: &[&str]) -> Result<TransferComparison, String> {
+            self.compare_telling(selected, Arc::new(AtomicBool::new(false)), &|_| {}, quick())
+        }
+
+        fn compare_telling(
+            &self,
+            selected: &[&str],
+            cancel: Arc<AtomicBool>,
+            emit: &(dyn Fn(ProgressUpdate) + Sync),
+            policy: Policy,
+        ) -> Result<TransferComparison, String> {
+            compare_with_policy_blocking(
+                selected
+                    .iter()
+                    .map(|name| self.path(&format!("src/{name}")))
+                    .collect(),
+                self.path("out"),
+                crate::progress::generate_transfer_operation_id(),
+                cancel,
+                emit,
+                &|_| {},
+                &move || policy.clone(),
+            )
+        }
+
+        /// Every path below the root, with the length of each file.
+        fn everything(&self) -> BTreeSet<(PathBuf, u64)> {
+            let mut found = BTreeSet::new();
+            let mut pending = vec![self.root.clone()];
+            while let Some(folder) = pending.pop() {
+                for entry in fs::read_dir(&folder).unwrap() {
+                    let entry = entry.unwrap();
+                    let meta = entry.metadata().unwrap();
+                    if meta.is_dir() {
+                        pending.push(entry.path());
+                    }
+                    found.insert((entry.path(), if meta.is_dir() { 0 } else { meta.len() }));
+                }
+            }
+            found
+        }
+    }
+
+    impl Drop for Pair {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Tries a listing again after ten milliseconds.
+    fn quick() -> Policy {
+        Policy {
+            retry_sleep_ms: 10,
+            ..Policy::default()
+        }
+    }
+
+    /// An album with one entry of every class.
+    fn one_of_each(name: &str) -> Pair {
+        let pair = Pair::new(name);
+        for side in ["src", "out"] {
+            pair.file(&format!("{side}/album/same.jpg"), 100, at(0));
+        }
+        pair.file("src/album/bigger.jpg", 200, at(0));
+        pair.file("out/album/bigger.jpg", 100, at(0));
+        pair.file("src/album/later.jpg", 100, at(60));
+        pair.file("out/album/later.jpg", 100, at(0));
+        pair.file("src/album/new.jpg", 30, at(0));
+        // A folder the destination does not have.
+        pair.file("src/album/sub/inner.jpg", 40, at(0));
+        // A file where the destination has a folder, and the other way.
+        pair.file("src/album/clash", 5, at(0));
+        pair.folder("out/album/clash");
+        pair.file("src/album/held/x.jpg", 6, at(0));
+        pair.file("out/album/held", 1, at(0));
+        // What only the destination has.
+        pair.file("out/album/only.jpg", 70, at(0));
+        pair.file("out/album/old/a.jpg", 8, at(0));
+        pair.file("out/album/old/b.jpg", 8, at(0));
+        // What SumaFile left there itself.
+        pair.file(
+            "out/album/.new.jpg.0123456789abcdef.sumafile-partial",
+            9,
+            at(0),
+        );
+        pair
+    }
+
+    #[test]
+    fn every_entry_is_put_in_its_class() {
+        let pair = one_of_each("classes");
+
+        let found = pair.compare(&["album"]).unwrap();
+
+        assert_eq!(found.items.len(), 1);
+        let item = &found.items[0];
+        assert_eq!(item.source, pair.path("src/album"));
+        assert_eq!(item.destination, pair.path("out/album"));
+        let counts = &item.counts;
+        assert_eq!((counts.same.files, counts.same.bytes), (1, 100));
+        assert_eq!(
+            (counts.different_size.files, counts.different_size.bytes),
+            (1, 200)
+        );
+        assert_eq!(
+            counts.different_size.examples,
+            [pair.path("src/album/bigger.jpg")]
+        );
+        assert_eq!((counts.other_time.files, counts.other_time.bytes), (1, 100));
+        // The new file, and the file in the folder that is not there.
+        assert_eq!((counts.missing.files, counts.missing.bytes), (2, 70));
+        let missing: BTreeSet<_> = counts.missing.examples.iter().cloned().collect();
+        assert_eq!(
+            missing,
+            BTreeSet::from([
+                pair.path("src/album/new.jpg"),
+                pair.path("src/album/sub/inner.jpg")
+            ])
+        );
+        // The file a folder has the name of, and the folder a file has
+        // the name of: one each, and the folder is not looked into.
+        assert_eq!(counts.in_the_way.files, 2);
+        assert_eq!((counts.only_there.files, counts.only_there.bytes), (1, 70));
+        assert_eq!(
+            counts.only_there.examples,
+            [pair.path("out/album/only.jpg")]
+        );
+        assert_eq!(counts.folders_only_there, 1, "counted, and not looked into");
+        assert_eq!(counts.unreadable.folders, 0);
+        assert_eq!(found.total, item.counts);
+        // The album and its folder `sub`: `held` is in the way.
+        assert_eq!(found.folders, 2);
+        assert_eq!(found.files, 6);
+    }
+
+    /// A comparison only reads: no folder is made, nothing is written,
+    /// renamed or deleted, and both sides are as they were.
+    #[test]
+    fn nothing_is_created_or_written_at_either_side() {
+        let pair = one_of_each("reads_only");
+        let before = pair.everything();
+        let counter = Counter::under(&pair.root);
+
+        pair.compare(&["album"]).unwrap();
+
+        let counts = counter.counts();
+        for op in [
+            Op::CreateDir,
+            Op::Write,
+            Op::Rename,
+            Op::Delete,
+            Op::Set,
+            Op::Flush,
+        ] {
+            assert_eq!(counts.get(op), 0, "{op:?}: {}", counts.describe());
+        }
+        assert_eq!(pair.everything(), before);
+    }
+
+    /// One listing of each folder at each side, and no look at any file.
+    /// The folder the selection is compared with is listed once as well:
+    /// it says which of the selected items are there at all.
+    #[test]
+    fn a_folder_costs_one_listing_at_each_side_and_its_files_nothing() {
+        let pair = Pair::new("requests");
+        for folder in ["album", "album/a", "album/b"] {
+            for index in 0..20 {
+                for side in ["src", "out"] {
+                    pair.file(&format!("{side}/{folder}/{index}.jpg"), 10, at(0));
+                }
+            }
+        }
+        let source = Counter::under(&pair.root.join("src"));
+        let there = Counter::under(&pair.root.join("out"));
+
+        let found = pair.compare(&["album"]).unwrap();
+
+        assert_eq!(found.total.same.files, 60);
+        let (source, there) = (source.counts(), there.counts());
+        assert_eq!((source.get(Op::List), source.get(Op::Stat)), (3, 0));
+        assert_eq!((there.get(Op::List), there.get(Op::Stat)), (4, 0));
+    }
+
+    /// A folder the destination does not have is not asked for: what the
+    /// source holds below it is missing, and the source is still read to
+    /// count it.
+    #[test]
+    fn a_folder_that_is_not_there_is_not_asked_for() {
+        let pair = Pair::new("not_there");
+        for folder in ["album", "album/a", "album/a/deep"] {
+            pair.file(&format!("src/{folder}/x.jpg"), 10, at(0));
+        }
+        let source = Counter::under(&pair.root.join("src"));
+        let there = Counter::under(&pair.root.join("out"));
+
+        let found = pair.compare(&["album"]).unwrap();
+
+        assert_eq!(
+            (found.total.missing.files, found.total.missing.bytes),
+            (3, 30)
+        );
+        assert_eq!(found.folders, 3);
+        assert_eq!(source.counts().get(Op::List), 3);
+        let there = there.counts();
+        assert_eq!((there.get(Op::List), there.get(Op::Stat)), (1, 0));
+        assert!(!pair.root.join("out").join("album").exists());
+    }
+
+    /// Selected files are compared like the files of a folder, each an item
+    /// of its own.
+    #[test]
+    fn selected_files_are_items_of_their_own() {
+        let pair = Pair::new("files");
+        pair.file("src/a.jpg", 10, at(0));
+        pair.file("out/a.jpg", 10, at(1));
+        pair.file("src/b.jpg", 20, at(0));
+        pair.file("src/album/c.jpg", 30, at(0));
+
+        let found = pair.compare(&["a.jpg", "b.jpg", "album"]).unwrap();
+
+        assert_eq!(found.items.len(), 3);
+        assert_eq!(found.items[0].counts.same.files, 1);
+        assert_eq!(found.items[1].counts.missing.bytes, 20);
+        assert_eq!(found.items[2].counts.missing.bytes, 30);
+        assert_eq!((found.total.missing.files, found.total.same.files), (2, 1));
+        assert_eq!(found.files, 3);
+    }
+
+    /// A folder whose listing fails for good is counted, with the reason of
+    /// the first. The folders beside it are compared.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_counted_with_its_reason() {
+        let pair = Pair::new("unreadable");
+        for folder in ["album/a", "album/b", "album/c"] {
+            for side in ["src", "out"] {
+                pair.file(&format!("{side}/{folder}/x.jpg"), 10, at(0));
+            }
+        }
+        let _source = scan_seams::listing_breaks(
+            Side::Source,
+            &pair.root.join("src/album/a"),
+            0,
+            100,
+            ErrorKind::PermissionDenied,
+        );
+        let _there = scan_seams::listing_breaks(
+            Side::Destination,
+            &pair.root.join("out/album/b"),
+            0,
+            100,
+            ErrorKind::PermissionDenied,
+        );
+
+        let found = pair.compare(&["album"]).unwrap();
+
+        assert_eq!(found.total.unreadable.folders, 2);
+        let first = found.total.unreadable.first.as_deref().unwrap();
+        assert!(first.contains("permission denied"), "{first}");
+        assert_eq!(found.total.same.files, 1, "the folder c");
+        // The file whose destination folder could not be read is in no
+        // class: nothing is known of it.
+        assert_eq!(found.total.missing.files, 0);
+    }
+
+    /// A listing that fails for a moment is tried again, at both sides, as
+    /// in a copy.
+    #[test]
+    fn a_listing_that_fails_for_a_moment_is_tried_again() {
+        let pair = Pair::new("again");
+        for side in ["src", "out"] {
+            pair.file(&format!("{side}/album/x.jpg"), 10, at(0));
+        }
+        let source = scan_seams::listing_breaks(
+            Side::Source,
+            &pair.root.join("src/album"),
+            0,
+            2,
+            ErrorKind::TimedOut,
+        );
+        let there = scan_seams::listing_breaks(
+            Side::Destination,
+            &pair.root.join("out/album"),
+            0,
+            2,
+            ErrorKind::TimedOut,
+        );
+
+        let found = pair.compare(&["album"]).unwrap();
+
+        assert_eq!((source.left(), there.left()), (0, 0));
+        assert_eq!(found.total.unreadable.folders, 0);
+        assert_eq!(found.total.same.files, 1);
+    }
+
+    #[test]
+    fn cancel_ends_a_comparison() {
+        let pair = Pair::new("cancelled");
+        for index in 0..40 {
+            pair.file(&format!("src/album/f{index}/x.jpg"), 10, at(0));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        // Cancelled when the first folder below the album is read.
+        let _hook = scan_seams::on_visit(&pair.root.join("src/album"), move |_, folder| {
+            if folder.file_name().is_some_and(|name| name != "album") {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let result = pair.compare_telling(&["album"], cancel, &|_| {}, quick());
+
+        assert_eq!(result.unwrap_err(), "Operation cancelled");
+    }
+
+    /// While it runs a comparison says how far it is: the files and bytes
+    /// read so far, as both the done and the total (the total is not known
+    /// in advance), and at the end that it is completed.
+    #[test]
+    fn a_comparison_reports_what_it_has_read() {
+        let pair = Pair::new("reports");
+        for index in 0..5 {
+            pair.file(&format!("src/album/{index}.jpg"), 10, at(0));
+        }
+        let seen = Mutex::new(Vec::<ProgressUpdate>::new());
+
+        pair.compare_telling(
+            &["album"],
+            Arc::new(AtomicBool::new(false)),
+            &|update| seen.lock().unwrap().push(update),
+            quick(),
+        )
+        .unwrap();
+
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.iter().all(|update| update.operation_type == "compare"));
+        assert_eq!(seen.first().unwrap().status, "running");
+        let last = seen.last().unwrap();
+        assert_eq!(last.status, "completed");
+        assert_eq!((last.current_files, last.total_files), (5, 5));
+        assert_eq!((last.current, last.total), (50, 50));
+    }
+
+    /// A paused comparison reads no further folder, says that it is paused,
+    /// and goes on when it is resumed.
+    #[test]
+    fn a_paused_comparison_waits_and_goes_on() {
+        let pair = Pair::new("paused");
+        for index in 0..6 {
+            pair.file(&format!("src/album/f{index}/x.jpg"), 10, at(0));
+        }
+        let operation = crate::progress::generate_transfer_operation_id();
+        let seen = Mutex::new(Vec::<String>::new());
+        let id = operation.clone();
+        // Paused when the album has been listed, before its folders are.
+        let _hook = scan_seams::on_visit(&pair.root.join("src/album"), move |side, folder| {
+            if side == Side::Source && folder.ends_with("album") {
+                assert!(sumafile_transfer::task::pause(&id));
+            }
+        });
+        let resume = operation.clone();
+
+        let found = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Resumed once the comparison has said that it is paused.
+                let started = std::time::Instant::now();
+                while !seen.lock().unwrap().iter().any(|status| status == "paused") {
+                    assert!(started.elapsed() < Duration::from_secs(20), "never paused");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(sumafile_transfer::task::resume(&resume));
+            });
+            compare_with_policy_blocking(
+                vec![pair.path("src/album")],
+                pair.path("out"),
+                operation.clone(),
+                Arc::new(AtomicBool::new(false)),
+                &|update| seen.lock().unwrap().push(update.status),
+                &|_| {},
+                &quick,
+            )
+        })
+        .unwrap();
+
+        // Every folder was read after all, and the row was told both.
+        assert_eq!(found.total.missing.files, 6);
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.iter().any(|status| status == "paused"));
+        assert_eq!(seen.last().unwrap(), "completed");
+    }
+
+    /// What is selected has to be there, and so has the folder it is
+    /// compared with.
+    #[test]
+    fn what_is_compared_has_to_be_there() {
+        let pair = Pair::new("has_to_be");
+        pair.file("src/a.jpg", 1, at(0));
+        assert!(pair.compare(&[]).is_err(), "nothing selected");
+        assert!(pair.compare(&["gone.jpg"]).is_err());
+        let nowhere = compare_with_policy_blocking(
+            vec![pair.path("src/a.jpg")],
+            pair.path("no-such-folder"),
+            crate::progress::generate_transfer_operation_id(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+            &|_| {},
+            &quick,
+        );
+        assert!(nowhere.is_err());
+        let _ = Path::new("");
+    }
+}

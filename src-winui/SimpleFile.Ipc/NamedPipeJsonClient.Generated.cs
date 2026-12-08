@@ -191,6 +191,9 @@ public sealed partial class NamedPipeJsonClient
     public Task<ulong> CountFolderItemsAsync(string path, CancellationToken ct = default)
         => InvokeAsync<ulong>(Protocol.CountFolderItemsMethod, new { path }, ct);
 
+    public Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default)
+        => InvokeAsync<TransferComparison>(Protocol.CompareWithProgressMethod, new { sources, destination, operationId }, ct);
+
     public Task<TransferResult[]> CopyWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
         => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct);
 

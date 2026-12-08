@@ -97,11 +97,11 @@ const schemaMethods = new Set(
   Object.keys(commands.methods || {}).filter((name) => !name.startsWith('ipc.')),
 );
 
-if (handlers.size !== 92) {
-  fail(`expected 92 domain handlers, found ${handlers.size}`);
+if (handlers.size !== 93) {
+  fail(`expected 93 domain handlers, found ${handlers.size}`);
 }
-if (commands.domainMethodCount !== 92) {
-  fail(`commands.json domainMethodCount must be 92, found ${commands.domainMethodCount}`);
+if (commands.domainMethodCount !== 93) {
+  fail(`commands.json domainMethodCount must be 93, found ${commands.domainMethodCount}`);
 }
 if (protocol.protocolVersion !== 1 || commands.protocolVersion !== 1) {
   fail('schema protocolVersion must be 1');
@@ -241,6 +241,8 @@ const rustCheckedTypes = [
   'AppAboutInfo',
   'UpdateInfo',
   'PathOutcome',
+  'TransferComparison',
+  'ComparedItem',
 ];
 for (const typeName of rustCheckedTypes) {
   const schemaFields = types.types?.[typeName]?.fields;

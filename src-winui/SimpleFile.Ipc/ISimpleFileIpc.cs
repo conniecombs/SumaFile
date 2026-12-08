@@ -149,6 +149,7 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task PutEntryFactsAsync(EntryFact[] facts, CancellationToken ct = default);
     Task<ulong> CalculateFolderSizeAsync(string path, CancellationToken ct = default);
     Task<ulong> CountFolderItemsAsync(string path, CancellationToken ct = default);
+    Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default);
     Task<TransferResult[]> CopyWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default);
     Task<TransferResult[]> MoveWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default);
     Task<TransferResult[]> CopyItemsWithProgressAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default);

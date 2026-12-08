@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 92,
+  "domainMethodCount": 93,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -210,6 +210,12 @@
       "params": null,
       "result": "MediaStatus",
       "notes": "The video thumbnails decoded since the service started, by who decoded them. Answered from the service's own counts, without asking the video process. A thumbnail that came from the disk cache was not decoded and is not counted."
+    },
+    "compare_with_progress": {
+      "params": { "sources": "string[]", "destination": "string", "operationId": "string?" },
+      "result": "TransferComparison",
+      "progressEvent": "operation-progress",
+      "notes": "Compares the selected `sources` with what the folder `destination` holds under their names, through their subfolders, from the listings of the folders at both sides: the scan of a copy, with its limits, tuning and retried listings, and no worker. Nothing is created, written, renamed or deleted at either side. Every entry of a source is in one class by size and modification time, whatever the check mode: `missing`, `differentSize`, `otherTime` (the same size, times more than two seconds apart), `same`, `inTheWay` (a folder where the source has a file, or the reverse, or a link); `onlyThere` are files the source does not have, `foldersOnlyThere` counts folders it does not have (they are not looked into), and `unreadable` counts folders whose listing failed, with the first of them and its reason. A class keeps at most 100 example paths. `items` has one entry for each selected source, in order; `total` is their sum; `folders` and `files` are what was read at the source. Progress events have the operation type `compare`, with the bytes and files read so far as both the done and the total; `cancel_operation`, `pause_operation` and `resume_operation` work on it as on a transfer, and a cancelled comparison fails with `Operation cancelled`."
     },
     "preflight_transfer": {
       "params": { "sources": "string[]", "destination": "string", "operation": "string" },

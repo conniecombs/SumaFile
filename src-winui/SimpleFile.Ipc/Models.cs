@@ -913,6 +913,103 @@ public sealed class KeptFilesDiscarded
 }
 
 /// <summary>
+/// What <c>compare_with_progress</c> answers: every selected item compared with what the destination holds
+/// under its name, through its subfolders, from the listings of both sides. Nothing was copied or changed.
+/// </summary>
+public sealed class TransferComparison
+{
+    /// <summary>One for each selected item, in the order they were given.</summary>
+    [JsonPropertyName("items")]
+    public ComparedItem[] Items { get; set; } = [];
+
+    /// <summary>All of them together.</summary>
+    [JsonPropertyName("total")]
+    public ComparisonCounts Total { get; set; } = new();
+
+    /// <summary>The folders read at the source.</summary>
+    [JsonPropertyName("folders")]
+    public ulong Folders { get; set; }
+
+    /// <summary>The files read at the source.</summary>
+    [JsonPropertyName("files")]
+    public ulong Files { get; set; }
+}
+
+/// <summary>One selected item of a comparison, with the path it was compared with.</summary>
+public sealed class ComparedItem
+{
+    [JsonPropertyName("source")]
+    public string Source { get; set; } = "";
+
+    [JsonPropertyName("destination")]
+    public string Destination { get; set; } = "";
+
+    [JsonPropertyName("counts")]
+    public ComparisonCounts Counts { get; set; } = new();
+}
+
+/// <summary>
+/// The entries of a source by class, by size and modification time, and what the destination holds besides.
+/// </summary>
+public sealed class ComparisonCounts
+{
+    /// <summary>No entry of the name at the destination.</summary>
+    [JsonPropertyName("missing")]
+    public ComparisonClass Missing { get; set; } = new();
+
+    /// <summary>A file of the name, of another size.</summary>
+    [JsonPropertyName("differentSize")]
+    public ComparisonClass DifferentSize { get; set; } = new();
+
+    /// <summary>The same size, and times more than two seconds apart.</summary>
+    [JsonPropertyName("otherTime")]
+    public ComparisonClass OtherTime { get; set; } = new();
+
+    /// <summary>The same size, and times within two seconds.</summary>
+    [JsonPropertyName("same")]
+    public ComparisonClass Same { get; set; } = new();
+
+    /// <summary>A folder where the source has a file, a file where it has a folder, or a link at either side.</summary>
+    [JsonPropertyName("inTheWay")]
+    public ComparisonClass InTheWay { get; set; } = new();
+
+    /// <summary>Files the source does not have.</summary>
+    [JsonPropertyName("onlyThere")]
+    public ComparisonClass OnlyThere { get; set; } = new();
+
+    /// <summary>Folders the source does not have. They are counted, and not looked into.</summary>
+    [JsonPropertyName("foldersOnlyThere")]
+    public ulong FoldersOnlyThere { get; set; }
+
+    /// <summary>The folders, at either side, whose listing failed.</summary>
+    [JsonPropertyName("unreadable")]
+    public ComparisonUnreadable Unreadable { get; set; } = new();
+}
+
+/// <summary>The files of one class of a comparison: how many, how large together, and up to 100 of their paths.</summary>
+public sealed class ComparisonClass
+{
+    [JsonPropertyName("files")]
+    public ulong Files { get; set; }
+
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
+
+    [JsonPropertyName("examples")]
+    public string[] Examples { get; set; } = [];
+}
+
+/// <summary>The folders a comparison could not list, and the first of them with its reason.</summary>
+public sealed class ComparisonUnreadable
+{
+    [JsonPropertyName("folders")]
+    public ulong Folders { get; set; }
+
+    [JsonPropertyName("first")]
+    public string? First { get; set; }
+}
+
+/// <summary>
 /// What <c>preflight_transfer</c> answers: the sources counted, the destination's volume described, and what
 /// is in the way of the transfer.
 /// </summary>

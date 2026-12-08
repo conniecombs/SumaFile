@@ -622,6 +622,7 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         METHOD_CANCEL_ENTRY_FACTS => async_ops::cancel_entry_facts(state, request),
         METHOD_PUT_ENTRY_FACTS => async_ops::put_entry_facts(request),
         METHOD_COPY_WITH_PROGRESS => async_ops::copy_with_progress(request),
+        METHOD_COMPARE_WITH_PROGRESS => async_ops::compare_with_progress(request),
         METHOD_MOVE_WITH_PROGRESS => async_ops::move_with_progress(request),
         METHOD_CANCEL_OPERATION => async_ops::cancel_operation(request),
         // Beside the transfers, not behind them: the task that asks is not

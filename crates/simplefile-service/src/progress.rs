@@ -4,6 +4,7 @@ mod adaptive;
 #[cfg(test)]
 mod bench;
 mod checkpoint;
+mod comparing;
 #[cfg(test)]
 mod control;
 #[cfg(test)]
@@ -41,6 +42,7 @@ mod tuning;
 use sumafile_transfer::resources;
 
 pub use adaptive::{transfer_drives, TransferDrive};
+pub(crate) use comparing::compare_with_tuning_blocking;
 pub(crate) use drives::root_of as drive_root_of;
 pub(crate) use parallel::ConflictAction;
 #[cfg(test)]

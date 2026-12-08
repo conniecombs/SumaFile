@@ -212,6 +212,16 @@ pub(crate) struct TransferDrivesParams {
     pub destination: String,
 }
 
+/// A selection to compare with what a folder holds under its names.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CompareSelectionParams {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub destination: String,
+    #[serde(rename = "operationId")]
+    pub operation_id: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProgressCopyMoveParams {
     #[serde(default)]

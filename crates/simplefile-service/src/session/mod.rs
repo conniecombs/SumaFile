@@ -17,11 +17,11 @@ use io::{read_frame_with_limit, spawn_writer, write_json};
 /// client cannot make the service allocate the full 80 MiB frame limit.
 const PRE_HANDSHAKE_FRAME_LIMIT: u32 = 64 * 1024;
 use jobs::{
-    spawn_copy_move_with_progress, spawn_disk_cleanup, spawn_duplicate_check,
-    spawn_folder_item_count, spawn_folder_metrics, spawn_folder_size, spawn_generate_thumbnail,
-    spawn_generate_thumbnails, spawn_install_update, spawn_list_directory,
-    spawn_render_image_preview, spawn_search_files, CopyMoveJob, DiskCleanupJob, DuplicateCheckJob,
-    EventSink, SearchJob, ThumbnailRequest,
+    spawn_compare_with_progress, spawn_copy_move_with_progress, spawn_disk_cleanup,
+    spawn_duplicate_check, spawn_folder_item_count, spawn_folder_metrics, spawn_folder_size,
+    spawn_generate_thumbnail, spawn_generate_thumbnails, spawn_install_update,
+    spawn_list_directory, spawn_render_image_preview, spawn_search_files, CompareJob, CopyMoveJob,
+    DiskCleanupJob, DuplicateCheckJob, EventSink, SearchJob, ThumbnailRequest,
 };
 use serde_json::{json, Value};
 use simplefile_ipc::frame::FrameError;
@@ -145,6 +145,25 @@ where
                             op_id,
                             cancel,
                             is_copy: true,
+                        },
+                    );
+                }
+                Dispatch::CompareWithProgress { id, params } => {
+                    let op_id = params
+                        .operation_id
+                        .clone()
+                        .unwrap_or_else(crate::progress::generate_transfer_operation_id);
+                    let cancel = operations.register(&op_id).await;
+                    spawn_compare_with_progress(
+                        writer.clone(),
+                        operations.clone(),
+                        scheduler.clone(),
+                        events.clone(),
+                        CompareJob {
+                            id,
+                            params,
+                            op_id,
+                            cancel,
                         },
                     );
                 }

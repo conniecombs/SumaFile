@@ -71,7 +71,7 @@ fn check_of(mode: CheckMode) -> Check {
 }
 
 /// What a listing says of one entry, for the comparison of two folders.
-fn listed(file_type: fs::FileType, metadata: &fs::Metadata) -> Listed {
+pub(super) fn listed(file_type: fs::FileType, metadata: &fs::Metadata) -> Listed {
     Listed {
         kind: if file_type.is_symlink() {
             Kind::Link
@@ -94,6 +94,26 @@ fn destination_table(folder: &Path, source: &Path, again: &mut Again<'_>) -> Opt
     if scan_seams::is(scan_seams::Seam::ListingFails, folder) {
         return None;
     }
+    match list_destination(folder, source, again) {
+        Ok(table) => Some(table),
+        Err(failure) => {
+            log::warn!(
+                "Could not list {} to compare it; its files are asked about one by one: {failure}",
+                folder.display()
+            );
+            None
+        }
+    }
+}
+
+/// The entries of the destination folder `folder`, from one listing of it,
+/// tried again as a file's read is while it fails for a moment. `source` is
+/// the folder's other end.
+pub(super) fn list_destination(
+    folder: &Path,
+    source: &Path,
+    again: &mut Again<'_>,
+) -> Result<Table, Failure> {
     let list = || -> std::io::Result<Table> {
         let mut table = Table::new();
         #[cfg(test)]
@@ -115,16 +135,10 @@ fn destination_table(folder: &Path, source: &Path, again: &mut Again<'_>) -> Opt
         #[cfg(test)]
         scan_seams::listed(folder);
         let error = match listing {
-            Ok(table) => return Some(table),
+            Ok(table) => return Ok(table),
             Err(error) => Failure::io("Read directory", folder, error),
         };
-        if let Err(failure) = again.wait(error, source, folder) {
-            log::warn!(
-                "Could not list {} to compare it; its files are asked about one by one: {failure}",
-                folder.display()
-            );
-            return None;
-        }
+        again.wait(error, source, folder)?;
     }
 }
 

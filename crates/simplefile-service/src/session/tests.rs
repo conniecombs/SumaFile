@@ -1264,6 +1264,105 @@ async fn preflight_transfer_counts_the_sources_and_describes_the_destination() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A comparison travels the pipe as a copy does, with its own method: it
+/// answers with every selected item's classes and their total, tells how
+/// far it is as progress of the type `compare`, and writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compare_with_progress_answers_with_the_classes_of_each_item() {
+    let (mut client, _server) = serve_test_session().await;
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_compare_ipc_{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    let album = root.join("src").join("album");
+    let there = root.join("out").join("album");
+    std::fs::create_dir_all(&album).unwrap();
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(album.join("new.bin"), vec![0u8; 30]).unwrap();
+    std::fs::write(album.join("grown.bin"), vec![0u8; 20]).unwrap();
+    std::fs::write(there.join("grown.bin"), vec![0u8; 10]).unwrap();
+    std::fs::write(there.join("only.bin"), vec![0u8; 7]).unwrap();
+    let id = format!(
+        "session-compare-{}",
+        crate::progress::generate_transfer_operation_id()
+    );
+
+    send_request(
+        &mut client,
+        "compare_with_progress",
+        2,
+        json!({
+            "sources": [album.to_string_lossy()],
+            "destination": root.join("out").to_string_lossy(),
+            "operationId": id,
+        }),
+    )
+    .await;
+    let told = std::sync::Mutex::new(Vec::new());
+    let reply = read_message_where(&mut client, std::time::Duration::from_secs(20), |message| {
+        if message["method"] == "operation-progress" {
+            told.lock().unwrap().push(message["params"].clone());
+        }
+        message["id"] == 2
+    })
+    .await
+    .expect("compare_with_progress never replied");
+    let progress = told.into_inner().unwrap();
+
+    let result = &reply["result"];
+    assert_eq!(result["files"], 2, "{reply}");
+    assert_eq!(result["folders"], 1, "{reply}");
+    let item = &result["items"][0];
+    assert_eq!(item["source"], json!(album.to_string_lossy()), "{reply}");
+    assert_eq!(
+        item["destination"],
+        json!(there.to_string_lossy()),
+        "{reply}"
+    );
+    let counts = &item["counts"];
+    assert_eq!(counts["missing"]["files"], 1, "{reply}");
+    assert_eq!(counts["missing"]["bytes"], 30, "{reply}");
+    assert_eq!(
+        counts["missing"]["examples"],
+        json!([album.join("new.bin").to_string_lossy()]),
+        "{reply}"
+    );
+    assert_eq!(counts["differentSize"]["files"], 1, "{reply}");
+    assert_eq!(counts["otherTime"]["files"], 0, "{reply}");
+    assert_eq!(counts["same"]["files"], 0, "{reply}");
+    assert_eq!(counts["inTheWay"]["files"], 0, "{reply}");
+    assert_eq!(counts["onlyThere"]["bytes"], 7, "{reply}");
+    assert_eq!(counts["foldersOnlyThere"], 0, "{reply}");
+    assert_eq!(counts["unreadable"]["folders"], 0, "{reply}");
+    assert!(counts["unreadable"]["first"].is_null(), "{reply}");
+    assert_eq!(result["total"], *counts, "{reply}");
+    assert!(!progress.is_empty(), "no progress was told");
+    assert!(
+        progress
+            .iter()
+            .all(|update| update["operation_type"] == "compare"
+                && update["operation_id"] == json!(id)),
+        "{progress:?}"
+    );
+    assert_eq!(progress.last().unwrap()["status"], "completed");
+    // Nothing was written: the file the destination lacks is still missing.
+    assert!(!there.join("new.bin").exists());
+
+    // Sources are required, and so is the folder they are compared with.
+    let refused =
+        call_skipping_notifications(&mut client, "compare_with_progress", 3, json!({})).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    let nothing = call_skipping_notifications(
+        &mut client,
+        "compare_with_progress",
+        4,
+        json!({ "sources": [], "destination": root.join("out").to_string_lossy() }),
+    )
+    .await;
+    assert!(nothing["error"].is_object(), "{nothing}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Pause and Resume travel the pipe like any request: they find a running
 /// transfer by its ID and answer whether there was one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

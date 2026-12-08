@@ -66,6 +66,13 @@ pub(super) struct CopyMoveJob {
     pub(super) is_copy: bool,
 }
 
+pub(super) struct CompareJob {
+    pub(super) id: Option<Value>,
+    pub(super) params: crate::dispatch::CompareSelectionParams,
+    pub(super) op_id: String,
+    pub(super) cancel: Arc<AtomicBool>,
+}
+
 pub(super) struct ArchiveOperationJob {
     pub(super) id: Option<Value>,
     pub(super) operation_id: String,
@@ -1134,6 +1141,49 @@ pub(super) fn spawn_copy_move_with_progress(
         }
         let response = transfer_result_response(id, result);
 
+        let _ = write_json(&writer, &response).await;
+        registry.remove_token(&op_id, &cancel).await;
+    });
+}
+
+/// A comparison runs where a transfer runs: it reads the same drives, and
+/// is found by Cancel and Pause under its ID in the same way.
+pub(super) fn spawn_compare_with_progress(
+    writer: OutboundSink,
+    registry: std::sync::Arc<OperationRegistry>,
+    scheduler: BlockingScheduler,
+    events: EventSink,
+    job: CompareJob,
+) {
+    tokio::spawn(async move {
+        let CompareJob {
+            id,
+            params,
+            op_id,
+            cancel,
+        } = job;
+        let op_id_for_task = op_id.clone();
+        let cancel_for_task = cancel.clone();
+        let result = scheduler
+            .run_transfer(move || {
+                let emit = |update| events.emit_progress(&update);
+                let tuning = |update| events.emit("transfer-tuning", &update);
+                crate::progress::compare_with_tuning_blocking(
+                    params.sources,
+                    params.destination,
+                    op_id_for_task,
+                    cancel_for_task,
+                    &emit,
+                    &tuning,
+                )
+            })
+            .await;
+        let response = scheduled_result_response(
+            id,
+            result,
+            "comparison task",
+            "failed to serialize comparison result",
+        );
         let _ = write_json(&writer, &response).await;
         registry.remove_token(&op_id, &cancel).await;
     });

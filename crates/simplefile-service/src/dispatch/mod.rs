@@ -15,7 +15,7 @@ use std::sync::Arc;
 const APP_VERSION: &str = simplefile_core::APP_DISPLAY_VERSION;
 
 pub(crate) use handlers::carry_labels;
-pub(crate) use params::{OpenListingViewParams, ProgressCopyMoveParams};
+pub(crate) use params::{CompareSelectionParams, OpenListingViewParams, ProgressCopyMoveParams};
 
 pub struct SessionState {
     pub handshake_done: bool,
@@ -161,6 +161,12 @@ pub(crate) enum Dispatch {
     MoveWithProgress {
         id: Option<Value>,
         params: ProgressCopyMoveParams,
+    },
+    /// A comparison that copies nothing: tracked, cancelled and paused as a
+    /// transfer is.
+    CompareWithProgress {
+        id: Option<Value>,
+        params: CompareSelectionParams,
     },
     CancelOperation {
         id: Option<Value>,

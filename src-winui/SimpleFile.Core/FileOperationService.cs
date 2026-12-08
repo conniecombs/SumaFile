@@ -884,6 +884,50 @@ public sealed class FileOperationService : ISettingsBackend
     /// Asks the file service what is in the way of a transfer before it starts. Nothing is when the answer has
     /// no findings.
     /// </summary>
+    /// <summary>
+    /// Compares <paramref name="sources"/> with what the folder <paramref name="destination"/> holds under
+    /// their names, through their subfolders. Nothing is copied or changed at either side. The comparison has an
+    /// ID like a transfer, told to <paramref name="operationStarted"/> before it starts: Pause and Cancel find it
+    /// by that.
+    /// </summary>
+    public async Task<TransferComparison> CompareAsync(
+        string[] sources,
+        string destination,
+        IProgress<ProgressUpdate>? progress = null,
+        Action<string>? operationStarted = null,
+        CancellationToken ct = default,
+        IProgress<TuningUpdate>? tuning = null)
+    {
+        var ipc = _ipc;
+        var operationId = GenerateOperationId();
+        operationStarted?.Invoke(operationId);
+        using var progressSubscription = progress is null ? null : ipc.On<ProgressUpdate>(Protocol.OperationProgressEvent, update =>
+        {
+            if (update.OperationId == operationId) progress.Report(update);
+        });
+        using var tuningSubscription = tuning is null ? null : ipc.On<TuningUpdate>(Protocol.TransferTuningEvent, update =>
+        {
+            if (update.OperationId == operationId) tuning.Report(update);
+        });
+        ct.ThrowIfCancellationRequested();
+        // The answer is awaited after a cancel as well, so that the service has stopped reading before the row
+        // says Cancelled. The cancel is registered after the request is sent: it cannot come before it.
+        var comparison = ipc.CompareWithProgressAsync(sources, destination, operationId, CancellationToken.None);
+        using var cancel = ct.CanBeCanceled
+            ? ct.Register(() => _ = CancelOperationBestEffortAsync(ipc, operationId))
+            : default;
+        try
+        {
+            var result = await comparison.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (IpcException) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
+    }
+
     public Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, bool move, CancellationToken ct = default)
     {
         return _ipc.PreflightTransferAsync(sources, destination, move ? "move" : "copy", ct);

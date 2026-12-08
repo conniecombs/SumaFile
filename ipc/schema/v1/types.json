@@ -166,6 +166,32 @@
       "fields": ["files", "bytes", "complete", "neededBytes", "freeBytes", "fileSystem", "maxFileBytes", "findings"],
       "optional": ["freeBytes", "maxFileBytes"]
     },
+    "TransferComparison": {
+      "source": "crates/simplefile-service/src/progress/comparing.rs",
+      "fields": ["items", "total", "folders", "files"],
+      "notes": "items is ComparedItem[], total is ComparisonCounts."
+    },
+    "ComparedItem": {
+      "source": "crates/simplefile-service/src/progress/comparing.rs",
+      "fields": ["source", "destination", "counts"],
+      "notes": "counts is ComparisonCounts."
+    },
+    "ComparisonCounts": {
+      "source": "crates/sumafile-transfer/src/compare.rs",
+      "fields": ["missing", "differentSize", "otherTime", "same", "inTheWay", "onlyThere", "foldersOnlyThere", "unreadable"],
+      "notes": "The Rust struct is Report, written in camelCase. The classes are ComparisonClass; foldersOnlyThere is a number; unreadable is ComparisonUnreadable."
+    },
+    "ComparisonClass": {
+      "source": "crates/sumafile-transfer/src/compare.rs",
+      "fields": ["files", "bytes", "examples"],
+      "notes": "The Rust struct is Count. examples holds at most 100 paths."
+    },
+    "ComparisonUnreadable": {
+      "source": "crates/sumafile-transfer/src/compare.rs",
+      "fields": ["folders", "first"],
+      "optional": ["first"],
+      "notes": "The Rust struct is Unreadable. first is the first folder that could not be listed, with its reason."
+    },
     "TransferFinding": {
       "source": "crates/simplefile-service/src/preflight.rs",
       "fields": ["kind", "count", "bytes", "examples", "detail"]

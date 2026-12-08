@@ -736,6 +736,7 @@ fn leftover_domain_methods_are_wired() {
         (123, "get_media_status"),
         (124, "recover_interrupted_transfers"),
         (125, "preflight_transfer"),
+        (127, "compare_with_progress"),
         (126, "discard_kept_files"),
         (24, "get_app_version"),
         (25, "get_app_about_info"),

@@ -38,6 +38,7 @@ internal sealed class ConfigurableIpc : NullIpc
     public Func<string, CancellationToken, Task<bool>>? ResumeOperationHandler { get; set; }
     public Func<string[], string, CancellationToken, Task<TransferDrive[]>>? TransferDrivesHandler { get; set; }
     public Func<string[], string, string, CancellationToken, Task<TransferPreflight>>? PreflightTransferHandler { get; set; }
+    public Func<string[], string, string?, CancellationToken, Task<TransferComparison>>? CompareWithProgressHandler { get; set; }
     public Func<SearchOptions, Action<SearchResult[]>?, Action<int>?, CancellationToken, Task<SearchResult[]>>? SearchFilesHandler { get; set; }
     public Func<string, CancellationToken, Task>? CancelSearchHandler { get; set; }
     public Func<string, CancellationToken, Task>? WatchDirectoryHandler { get; set; }
@@ -275,6 +276,9 @@ internal sealed class ConfigurableIpc : NullIpc
         ItemRetries.Add(items);
         return MoveItemsWithProgressHandler?.Invoke(items, destination, operationId, ct) ?? throw NotConfigured();
     }
+
+    public override Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default)
+        => CompareWithProgressHandler?.Invoke(sources, destination, operationId, ct) ?? throw NotConfigured();
 
     /// <summary>Nothing in the way, unless a test says otherwise: most tests transfer without a check in mind.</summary>
     public override Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default)
