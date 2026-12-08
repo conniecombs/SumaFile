@@ -451,6 +451,9 @@ public static class ContextMenuBuilder
         var moveLabel = hasOtherPane
             ? CrossPaneTransferFormatter.CommandLabel("Move", targetPane, request.OtherPanePath)
             : "Move to other pane";
+        var compareLabel = hasOtherPane
+            ? CrossPaneTransferFormatter.CompareLabel(targetPane, request.OtherPanePath)
+            : "Compare with other pane…";
 
         return new ContextMenuEntry
         {
@@ -461,6 +464,7 @@ public static class ContextMenuBuilder
             [
                 Item("ctx-copy-to-pane", copyLabel, request.SelectionCount == 0 || !hasOtherPane, "Ctrl+Alt+C", showIcon: false),
                 Item("ctx-move-to-pane", moveLabel, request.SelectionCount == 0 || !hasOtherPane, "Ctrl+Alt+M", showIcon: false),
+                Item("ctx-compare-to-pane", compareLabel, request.SelectionCount == 0 || !hasOtherPane, showIcon: false),
             ],
         };
     }

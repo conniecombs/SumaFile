@@ -31,6 +31,7 @@ public class AppCommandCatalogTests
         Assert.Contains(AppCommandCatalog.All, command => command.Id == "switch-pane");
         Assert.Contains(AppCommandCatalog.All, command => command.Id == "copy-to-pane");
         Assert.Contains(AppCommandCatalog.All, command => command.Id == "move-to-pane");
+        Assert.Equal("Compare with other pane…", AppCommandCatalog.Find("compare-to-pane")?.Label);
         Assert.Contains(AppCommandCatalog.All, command => command.Id == "reopen-closed-tab");
         Assert.Contains(AppCommandCatalog.All, command => command.Id == "command-palette");
         Assert.Contains(AppCommandCatalog.All, command => command.Id == "copy-path");

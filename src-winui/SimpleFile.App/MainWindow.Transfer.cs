@@ -423,12 +423,17 @@ public sealed partial class MainWindow
     /// The large files an earlier task kept for this one to continue (a row's Retry, or Continue at start). The
     /// row has them from its first moment: cancelling it, also while it waits in the queue, deletes them.
     /// </param>
+    /// <param name="decidedAction">
+    /// The answer for files that are already there, when it was given before the transfer was started (a button
+    /// of the comparison's result). The transfer then asks nothing at its start.
+    /// </param>
     private async Task<TransferRunStatus> TransferWithConflictAsync(
         string[] sources,
         string destination,
         bool move,
         TransferItemRequest[]? startItems = null,
-        IReadOnlyList<TransferKept>? kept = null)
+        IReadOnlyList<TransferKept>? kept = null,
+        string? decidedAction = null)
     {
         var workspace = _workspace;
         var fileOps = workspace?.FileOps;
@@ -454,7 +459,8 @@ public sealed partial class MainWindow
                 destination,
                 move,
                 token,
-                startItems));
+                startItems,
+                decidedAction));
         if (kept is { Count: > 0 })
         {
             operation.NoteKept(kept);
@@ -512,7 +518,8 @@ public sealed partial class MainWindow
         string destination,
         bool move,
         CancellationToken cancellationToken,
-        TransferItemRequest[]? startItems = null)
+        TransferItemRequest[]? startItems = null,
+        string? decidedAction = null)
     {
         var conflictSession = new TransferConflictSession();
         // Per-name choices made up front when several top-level names conflict; the engine
@@ -524,17 +531,19 @@ public sealed partial class MainWindow
         {
             // What cannot work is said before the first question and the first byte. A transfer that is
             // continued is not checked: much of what it counts is at the destination already, and the check
-            // would say that it does not fit.
-            if (startItems is null && !await ConfirmPreflightAsync(fileOps, sources, destination, move, cancellationToken))
+            // would say that it does not fit. Nor is one started from a comparison, for the same reason: the
+            // comparison has just shown how much of the selection is there.
+            if (startItems is null && decidedAction is null && !await ConfirmPreflightAsync(fileOps, sources, destination, move, cancellationToken))
             {
                 return TransferOperationStatus.Cancelled;
             }
 
             // A continued transfer asks nothing at the top either: its folders are there, half filled. Its pass
-            // of exact items recognizes what was transferred and reports what differs as a conflict.
+            // of exact items recognizes what was transferred and reports what differs as a conflict. A transfer
+            // whose answer was given with its start (a comparison's button) does not ask for it again.
             var action = startItems is not null
                 ? "error"
-                : await ChooseConflictActionAsync(
+                : decidedAction ?? await ChooseConflictActionAsync(
                 sources,
                 destination,
                 move,

@@ -70,6 +70,7 @@ public static class AppCommandCatalog
         new("close-left-pane", "Close left pane", "View"),
         new("copy-to-pane", "Copy to other pane", "View", "Ctrl+Alt+C"),
         new("move-to-pane", "Move to other pane", "View", "Ctrl+Alt+M"),
+        new("compare-to-pane", "Compare with other pane…", "View"),
         new("profile-manage", "Manage workspace profiles", "Profiles"),
         new("profile-save", "Save current workspace profile", "Profiles"),
         new("profile-standard", "Profile: Standard", "Profiles"),

@@ -118,7 +118,9 @@ public class ContextMenuBuilderTests
         Assert.Equal("Bookmark folder", menu[shortcutIndex + 2].Label);
 
         var sendTo = Assert.Single(menu, entry => entry.Id == "ctx-send-to-menu");
-        Assert.Equal(new[] { "ctx-copy-to-pane", "ctx-move-to-pane" }, sendTo.Children.Select(child => child.Id).ToArray());
+        Assert.Equal(
+            new[] { "ctx-copy-to-pane", "ctx-move-to-pane", "ctx-compare-to-pane" },
+            sendTo.Children.Select(child => child.Id).ToArray());
     }
 
     [Fact]
@@ -193,6 +195,10 @@ public class ContextMenuBuilderTests
         var primarySendTo = Assert.Single(fromPrimary, entry => entry.Id == "ctx-send-to-menu");
         Assert.Contains(primarySendTo.Children, entry => entry.Id == "ctx-copy-to-pane" && entry.Label == @"Copy to right pane: D:\Sorted");
         Assert.Contains(primarySendTo.Children, entry => entry.Id == "ctx-move-to-pane" && entry.Label == @"Move to right pane: D:\Sorted");
+        // The comparison that copies nothing sits with them: it asks the same question first.
+        var compare = Assert.Single(primarySendTo.Children, entry => entry.Id == "ctx-compare-to-pane");
+        Assert.Equal(@"Compare with right pane: D:\Sorted…", compare.Label);
+        Assert.False(compare.Disabled);
 
         var fromSecondary = ContextMenuBuilder.Build(new ContextMenuRequest
         {
@@ -205,6 +211,13 @@ public class ContextMenuBuilderTests
         var secondarySendTo = Assert.Single(fromSecondary, entry => entry.Id == "ctx-send-to-menu");
         Assert.Contains(secondarySendTo.Children, entry => entry.Id == "ctx-copy-to-pane" && entry.Label == @"Copy to left pane: R:\Inbox");
         Assert.Contains(secondarySendTo.Children, entry => entry.Id == "ctx-move-to-pane" && entry.Label == @"Move to left pane: R:\Inbox");
+        Assert.Contains(secondarySendTo.Children, entry => entry.Id == "ctx-compare-to-pane" && entry.Label == @"Compare with left pane: R:\Inbox…");
+
+        // With one pane, or nothing selected, it is there and cannot be chosen, like the other two.
+        var single = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1 });
+        var alone = Assert.Single(Assert.Single(single, entry => entry.Id == "ctx-send-to-menu").Children, entry => entry.Id == "ctx-compare-to-pane");
+        Assert.Equal("Compare with other pane…", alone.Label);
+        Assert.True(alone.Disabled);
     }
 
     [Fact]

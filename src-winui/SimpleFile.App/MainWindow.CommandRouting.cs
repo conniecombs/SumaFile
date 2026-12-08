@@ -82,6 +82,7 @@ public sealed partial class MainWindow
             ["close-right-pane"] = () => CloseFilePaneFromUiAsync(PaneId.Secondary),
             ["copy-to-pane"] = () => CopyOrMoveToOtherPaneAsync(move: false),
             ["move-to-pane"] = () => CopyOrMoveToOtherPaneAsync(move: true),
+            ["compare-to-pane"] = CompareWithOtherPaneAsync,
             ["open-selected-tab"] = OpenSelectedInNewTabAsync,
             ["open-other-pane"] = OpenSelectedInOtherPaneAsync,
             ["reopen-closed-tab"] = () => _workspace!.ReopenClosedTabAsync(),

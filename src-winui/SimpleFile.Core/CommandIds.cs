@@ -50,6 +50,7 @@ public static class CommandIds
     public const string CloseLeftPane = "close-left-pane";
     public const string CopyToPane = "copy-to-pane";
     public const string MoveToPane = "move-to-pane";
+    public const string CompareToPane = "compare-to-pane";
     public const string ProfileManage = "profile-manage";
     public const string ProfileSave = "profile-save";
     public const string ProfileStandard = "profile-standard";

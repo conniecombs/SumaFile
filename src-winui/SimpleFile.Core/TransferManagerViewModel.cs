@@ -67,6 +67,15 @@ public sealed class TransferOperationViewModel : ObservableObject
         var reading = update.ScanSource > 0 || update.ScanDestination > 0
             ? $" · Reading folders: {update.ScanSource} at the source, {update.ScanDestination} at the destination"
             : "";
+        if (IsComparison)
+        {
+            // A comparison copies no file: its line says what it reads, and that a listing waits to be tried
+            // again, and nothing of files at once.
+            var waiting = update.Explanation.StartsWith("Retrying", StringComparison.Ordinal) ? update.Explanation : "";
+            TuningText = waiting.Length > 0 && reading.Length > 0 ? waiting + reading : waiting + reading.TrimStart(' ', '·');
+            return;
+        }
+
         TuningText = $"{mode} · up to {update.Concurrency} {(update.Concurrency == 1 ? "file" : "files")} · {update.Explanation}{reading}";
         var paths = update.ActiveFiles.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
         for (var i = ActiveFiles.Count - 1; i >= 0; i--)
@@ -405,7 +414,13 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// The row's Pause button, which reads Resume while the task is paused. Only a transfer of the file service
     /// can be paused, and only once its pass has reported: before that the service has no task to pause.
     /// </summary>
-    public bool CanPause => Status == TransferOperationStatus.Running && !IsExternal && _passReported;
+    public bool CanPause => Status == TransferOperationStatus.Running && (!IsExternal || IsComparison) && _passReported;
+
+    /// <summary>
+    /// The row of a comparison: the file service runs it as a task of its own, so it can be paused, which the
+    /// row of a plugin's work cannot.
+    /// </summary>
+    public bool IsComparison { get; internal set; }
 
     public string PauseLabel => IsPaused ? "Resume" : "Pause";
 
@@ -697,6 +712,22 @@ public sealed class TransferOperationViewModel : ObservableObject
             SetPassReported(true);
             SetPaused(update.Status == "paused");
             IsWaitingForDrive = update.Status == "waiting" && Status == TransferOperationStatus.Running;
+        }
+
+        if (IsComparison)
+        {
+            // A comparison does not know how much there is in all: the row says what has been read, with a
+            // bar that shows work and no share, and names the folder being read.
+            IsIndeterminate = true;
+            ProgressPercent = 0;
+            PercentText = "";
+            SummaryText = TransferComparisonText.Reading(update);
+            SetCurrentItem(
+                string.IsNullOrWhiteSpace(update.CurrentItem) ? Title : PathRules.Basename(update.CurrentItem),
+                isFile: false);
+            SpeedText = "";
+            EtaText = "";
+            return;
         }
 
         var display = _rateTracker.Format(Context, update);
@@ -1244,6 +1275,26 @@ public sealed class TransferManagerViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(runner);
 
         var operation = new TransferOperationViewModel(title, detail, runner, _now);
+        Operations.Insert(0, operation);
+        _running.Add(operation);
+        operation.MarkRunning();
+        _ = RunOperationAsync(operation);
+        RefreshCounts();
+        return operation;
+    }
+
+    /// <summary>
+    /// Adds a comparison as a row with its own title. Like a plugin's work it starts at once and takes none of
+    /// the places transfers queue for: it writes nothing. Unlike it, the file service runs it as a task of its
+    /// own, so its row can be paused.
+    /// </summary>
+    public TransferOperationViewModel EnqueueComparison(string title, string detail, TransferOperationRunner runner)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        ArgumentNullException.ThrowIfNull(detail);
+        ArgumentNullException.ThrowIfNull(runner);
+
+        var operation = new TransferOperationViewModel(title, detail, runner, _now) { IsComparison = true };
         Operations.Insert(0, operation);
         _running.Add(operation);
         operation.MarkRunning();

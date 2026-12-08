@@ -1,0 +1,249 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using SimpleFile.Core;
+using SimpleFile.Ipc;
+
+namespace SimpleFile.App;
+
+public sealed partial class MainWindow
+{
+    /// <summary>
+    /// "Compare with other pane…": compares the selected items with the other pane's folder, through their
+    /// subfolders, without copying anything. The comparison is a task in the Transfers window with Cancel and
+    /// Pause. When it has run to its end, a dialog shows what it found and offers the copy that would follow.
+    /// </summary>
+    private async Task CompareWithOtherPaneAsync()
+    {
+        var workspace = _workspace;
+        var fileOps = workspace?.FileOps;
+        var paths = SelectedPaths;
+        if (workspace is null || fileOps is null || _transfer is null || paths is null || paths.Length == 0)
+        {
+            return;
+        }
+
+        var destination = workspace.OtherPanePath();
+        if (destination is null)
+        {
+            // The command is disabled in single-pane mode; a stray one just says why.
+            SetStatusText("Turn on dual pane to compare with the other pane.");
+            return;
+        }
+
+        if (PathRules.AllLieDirectlyIn(paths, destination))
+        {
+            // Both panes show the folder the selection is in: every item would be compared with itself.
+            SetStatusText("The other pane shows the same folder. Open another folder there first.");
+            return;
+        }
+
+        // The pane is named now: after the comparison the active pane can be a different one.
+        var destinationPane = workspace.OtherPane().Id;
+        TransferComparison? found = null;
+        var operation = _transfer.EnqueueComparison(
+            TransferComparisonText.RowTitle(paths.Length, destination),
+            destination,
+            async (row, token) =>
+            {
+                // EnqueueComparison starts the runner synchronously on this (UI) thread, so the progress posts
+                // every update back to the UI thread.
+                var progress = new Progress<ProgressUpdate>(row.ApplyProgress);
+                var tuning = new Progress<TuningUpdate>(row.ApplyTuning);
+                found = await fileOps.CompareAsync(
+                    paths,
+                    destination,
+                    progress,
+                    operationId => RunOnUiThread(() => row.SetOperationId(operationId)),
+                    token,
+                    tuning);
+                return TransferOperationStatus.Completed;
+            });
+        ShowTransferProgressWindow(activate: false);
+        ScheduleTransferWindowReveal(operation);
+
+        var status = await operation.CompletionTask;
+        if (status != TransferOperationStatus.Completed || found is null || !ReferenceEquals(_workspace, workspace))
+        {
+            // Cancelled or failed (the row says which), or the window moved on meanwhile.
+            return;
+        }
+
+        var answer = await ShowComparisonAsync(found, destination, CancellationToken.None);
+        if (answer is null)
+        {
+            return;
+        }
+
+        await TransferWithConflictAsync(paths, destination, move: false, decidedAction: answer);
+        if (!ReferenceEquals(_workspace, workspace)
+            || !PathRules.PathsEqual(workspace.Pane(destinationPane).Path, destination))
+        {
+            // The window moved on, or that pane was taken elsewhere meanwhile: leave it where the user put it.
+            return;
+        }
+
+        await workspace.NavigatePaneAsync(destinationPane, destination, HistoryMode.None, activate: false);
+    }
+
+    /// <summary>
+    /// The result of a comparison: what was read, a row for each class, the rule the classes go by, and what a
+    /// copy would do. Returns the answer for files that are there when a copy button was chosen (Skip for the
+    /// missing files, the rule for the missing and different ones), and null for Close, which is the default.
+    /// </summary>
+    private async Task<string?> ShowComparisonAsync(TransferComparison found, string destination, CancellationToken cancellationToken)
+    {
+        await _transferPromptGate.WaitAsync(cancellationToken);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var content = new StackPanel { Spacing = 12, MinWidth = 440, MaxWidth = 640 };
+            content.Children.Add(new TextBlock { Text = TransferComparisonText.Read(found), TextWrapping = TextWrapping.Wrap });
+            content.Children.Add(ComparisonTable(TransferComparisonText.Rows(found.Total)));
+            if (found.Items.Length > 1)
+            {
+                // Each selected item by itself, closed: the total above is what most people came for.
+                foreach (var item in found.Items)
+                {
+                    content.Children.Add(new Expander
+                    {
+                        Header = PathRules.Basename(item.Source),
+                        IsExpanded = false,
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        Content = ComparisonTable(TransferComparisonText.Rows(item.Counts)),
+                    });
+                }
+            }
+
+            content.Children.Add(Note(TransferComparisonText.Rule));
+            if (TransferComparisonText.TimesNote(found.Total) is { } times)
+            {
+                content.Children.Add(Note(times));
+            }
+
+            if (TransferComparisonText.NothingToCopy(found.Total) is { } nothing)
+            {
+                content.Children.Add(new TextBlock { Text = nothing, TextWrapping = TextWrapping.Wrap });
+            }
+
+            var dialog = new ContentDialog
+            {
+                Title = TransferComparisonText.DialogTitle(destination),
+                Content = new ScrollViewer
+                {
+                    Content = content,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                },
+                CloseButtonText = TransferComparisonText.Close,
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot,
+            };
+            // A copy button is there only when it has something to copy.
+            if (TransferComparisonText.CanCopyMissing(found.Total))
+            {
+                dialog.PrimaryButtonText = TransferComparisonText.CopyMissing;
+            }
+
+            if (TransferComparisonText.CanCopyDifferent(found.Total))
+            {
+                dialog.SecondaryButtonText = TransferComparisonText.CopyMissingAndDifferent;
+            }
+
+            using var cancelDialog = cancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
+            var answer = await DialogHost.ShowAsync(dialog);
+            cancellationToken.ThrowIfCancellationRequested();
+            return answer switch
+            {
+                ContentDialogResult.Primary => TransferComparisonText.ActionForMissing,
+                ContentDialogResult.Secondary => TransferComparisonText.ActionForMissingAndDifferent,
+                _ => null,
+            };
+        }
+        finally
+        {
+            _transferPromptGate.Release();
+        }
+
+        TextBlock Note(string text) => new()
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Foreground = Brush("SfTextMutedBrush"),
+        };
+    }
+
+    /// <summary>
+    /// The classes as a table: a label, how many, how large. A class that has examples shows them on request,
+    /// in a closed section below its row, with a line that counts those it does not name.
+    /// </summary>
+    private Grid ComparisonTable(IReadOnlyList<TransferComparisonText.Row> rows)
+    {
+        var table = new Grid { ColumnSpacing = 16, RowSpacing = 6 };
+        table.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        table.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        table.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        void Place(FrameworkElement element, int column, int span = 1)
+        {
+            Grid.SetRow(element, table.RowDefinitions.Count - 1);
+            Grid.SetColumn(element, column);
+            Grid.SetColumnSpan(element, span);
+            table.Children.Add(element);
+        }
+
+        foreach (var row in rows)
+        {
+            table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Place(new TextBlock { Text = row.Label, TextWrapping = TextWrapping.Wrap }, 0);
+            Place(new TextBlock { Text = row.Count, HorizontalAlignment = HorizontalAlignment.Right }, 1);
+            Place(
+                new TextBlock
+                {
+                    Text = row.Size,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Foreground = Brush("SfTextMutedBrush"),
+                },
+                2);
+            if (row.Examples.Count == 0)
+            {
+                continue;
+            }
+
+            var examples = new StackPanel { Spacing = 2 };
+            foreach (var example in row.Examples)
+            {
+                examples.Children.Add(new TextBlock
+                {
+                    Text = example,
+                    FontSize = 12,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    IsTextSelectionEnabled = true,
+                });
+            }
+
+            if (row.More is { } more)
+            {
+                // The service keeps a hundred paths of a class: the list is not all of them.
+                examples.Children.Add(new TextBlock { Text = more, FontSize = 12, Foreground = Brush("SfTextMutedBrush") });
+            }
+
+            table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Place(
+                new Expander
+                {
+                    Header = "Show which",
+                    IsExpanded = false,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Content = examples,
+                    Tag = row.Label,
+                },
+                0,
+                span: 3);
+        }
+
+        return table;
+    }
+}

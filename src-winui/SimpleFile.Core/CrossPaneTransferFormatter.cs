@@ -13,6 +13,18 @@ public static class CrossPaneTransferFormatter
             : $"{label}: {destination}";
     }
 
+    /// <summary>
+    /// The label of the comparison that copies nothing: "Compare with right pane: D:\Sorted…". It ends with an
+    /// ellipsis because it shows a result to act on, and changes nothing by itself.
+    /// </summary>
+    public static string CompareLabel(PaneId targetPane, string? destination = null)
+    {
+        var label = $"Compare with {TargetPaneName(targetPane)}";
+        return string.IsNullOrWhiteSpace(destination)
+            ? label + "…"
+            : $"{label}: {destination}…";
+    }
+
     public static string TargetPaneName(PaneId pane) =>
         pane == PaneId.Primary ? "left pane" : "right pane";
 }

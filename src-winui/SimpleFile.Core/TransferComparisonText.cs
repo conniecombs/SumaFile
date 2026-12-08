@@ -22,8 +22,11 @@ public static class TransferComparisonText
     public const string Rule =
         "Files count as the same by size and time: the same size, and modification times no more than two seconds apart.";
 
-    /// <summary>One row of the dialog's table.</summary>
-    public sealed record Row(string Label, string Count, string Size, IReadOnlyList<string> Examples);
+    /// <summary>
+    /// One row of the dialog's table. <paramref name="More"/> counts what <paramref name="Examples"/> leaves
+    /// out, when it does not name every one.
+    /// </summary>
+    public sealed record Row(string Label, string Count, string Size, IReadOnlyList<string> Examples, string? More = null);
 
     public static string RowTitle(int items, string destination) =>
         $"Comparing {items} {(items == 1 ? "item" : "items")} with {PathRules.Basename(destination)}";
@@ -54,7 +57,8 @@ public static class TransferComparisonText
             label,
             found.Files == 0 ? "None" : Counted(found.Files, noun),
             found.Files == 0 || found.Bytes == 0 ? "" : TransferProgressFormatter.FormatBytes(found.Bytes),
-            found.Examples);
+            found.Examples,
+            More(found));
 
         var only = (counts.OnlyThere.Files, counts.FoldersOnlyThere) switch
         {
@@ -75,12 +79,14 @@ public static class TransferComparisonText
                 "Only at the destination",
                 only,
                 counts.OnlyThere.Bytes == 0 ? "" : TransferProgressFormatter.FormatBytes(counts.OnlyThere.Bytes),
-                counts.OnlyThere.Examples),
+                counts.OnlyThere.Examples,
+                More(counts.OnlyThere)),
             new(
                 "Could not be read",
                 counts.Unreadable.Folders == 0 ? "None" : Folders(counts.Unreadable.Folders),
                 "",
-                counts.Unreadable.First is { Length: > 0 } first ? [first] : []),
+                counts.Unreadable.First is { Length: > 0 } first ? [first] : [],
+                counts.Unreadable is { Folders: > 1, First.Length: > 0 } ? $"and {counts.Unreadable.Folders - 1:N0} more" : null),
         ];
     }
 

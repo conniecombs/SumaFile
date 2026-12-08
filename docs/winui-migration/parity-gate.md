@@ -369,6 +369,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `switch-pane` | Switch active pane | Catalog + shortcut handler | Catalog test | Tab in dual pane | `PASS` |
 | `close-left-pane` | Close left pane | Palette + handler | `DualPaneAndTabsTests` (`CloseLeftPane_PromotesRightPane`) | Dual pane | `PASS` |
 | `copy-to-pane` `move-to-pane` | Copy or move the selection to the other pane | Catalog + handler (`CopyOrMoveToOtherPaneAsync`) | Catalog test | Ctrl+Alt+C / Ctrl+Alt+M in dual pane | `PASS` |
+| `compare-to-pane` | Compare the selection with the other pane's folder, through their subfolders, without copying (added after the migration) | Catalog + handler (`CompareWithOtherPaneAsync`) | Catalog test, `TransferComparisonShapeTests` | Compare with other pane… in dual pane: a Transfers row, then the result dialog | `MANUAL` |
 | `profile-manage` | Manage workspace profiles | Profiles dialog | Profile workspace tests | Open manager | `PASS` |
 | `profile-save` | Save current workspace profile | Save dialog | Profile workspace tests | Save profile | `PASS` |
 | `profile-standard` `profile-developer` `profile-photos` `profile-transfer` `profile-minimal` | Apply built-in profiles | Profile command handlers | Profile workspace tests | Apply each built-in | `PASS` |
@@ -415,6 +416,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `ctx-copy-path` | Copy full path | Builder + handler | `ContextMenuBuilderTests` | Paste path in Notepad | `PASS` |
 | `ctx-bookmark` | Bookmark selected folder | Builder + handler | `ContextMenuBuilderTests` | Right-click folder | `PASS` |
 | `ctx-copy-to-pane` `ctx-move-to-pane` | Other pane | Builder | `ContextMenuBuilderTests` | Dual pane | `PASS` |
+| `ctx-compare-to-pane` | Other pane: compare without copying (added after the migration) | Builder | `ContextMenuBuilderTests` | Dual pane | `MANUAL` |
 | `ctx-plugin-menu` | Plugin context menu groups (`ctx-plugin-menu:<pluginId>`) | Builder | `ContextMenuBuilderTests` | Right-click with the Hello fixture enabled | `PASS` |
 | `ctx-close-dual-pane` | Close right pane | Builder + handler | `ContextMenuBuilderTests` | F6 or pane menu | `PASS` |
 | `ctx-close-left-pane` | Close left pane | Builder + handler | `ContextMenuBuilderTests` | Dual pane | `PASS` |

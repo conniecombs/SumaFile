@@ -31,6 +31,7 @@ public static class CommandAliasCatalog
         ["ctx-bookmark"] = "bookmark-selected-folder",
         ["ctx-copy-to-pane"] = "copy-to-pane",
         ["ctx-move-to-pane"] = "move-to-pane",
+        ["ctx-compare-to-pane"] = "compare-to-pane",
         ["ctx-close-left-pane"] = "close-left-pane",
         ["ctx-close-dual-pane"] = "close-right-pane",
         ["ctx-compress"] = "create-archive",

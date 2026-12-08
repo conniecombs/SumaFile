@@ -107,6 +107,19 @@ public class TransferComparisonTextTests
         Assert.Equal("and 6,900 more", TransferComparisonText.More(Class(7000, 0, Enumerable.Repeat("x", 100).ToArray())));
         Assert.Equal("and 1 more", TransferComparisonText.More(Class(3, 0, "a", "b")));
         Assert.Null(TransferComparisonText.More(Class(2, 0, "a", "b")));
+
+        // A row carries the line for its own class. Of the folders that could not be read, the first is named.
+        var rows = TransferComparisonText.Rows(new ComparisonCounts
+        {
+            Missing = Class(3, 0, "a", "b"),
+            Same = Class(2, 0, "c", "d"),
+            OnlyThere = Class(5, 0, "e"),
+            Unreadable = new() { Folders = 4, First = "x: denied" },
+        });
+        Assert.Equal("and 1 more", rows[0].More);
+        Assert.Null(rows[3].More);
+        Assert.Equal("and 4 more", rows[5].More);
+        Assert.Equal("and 3 more", rows[6].More);
     }
 
     /// <summary>
@@ -171,5 +184,60 @@ public class TransferComparisonTextTests
     {
         Assert.Equal(TransferConflictActions.Skip, TransferComparisonText.ActionForMissing);
         Assert.Equal(TransferConflictActions.ReplaceDifferent, TransferComparisonText.ActionForMissingAndDifferent);
+    }
+
+    /// <summary>
+    /// A comparison's row in the Transfers window: it says what has been read, with a bar that shows work and
+    /// no share (how much there is in all is not known), names the folder being read, and has no speed. It can
+    /// be paused like a transfer, which a plugin's row cannot: the file service runs it as a task of its own.
+    /// </summary>
+    [Fact]
+    public void AComparisonsRowShowsWhatWasReadAndCanBePaused()
+    {
+        var manager = new TransferManagerViewModel();
+        var hold = new TaskCompletionSource<TransferOperationStatus>();
+        var row = manager.EnqueueComparison(TransferComparisonText.RowTitle(2, @"\\nas\photos"), @"\\nas\photos", (_, _) => hold.Task);
+        row.SetOperationId("compare-1");
+        Assert.True(row.IsExternal, "it takes none of the places transfers queue for");
+        Assert.Equal("Comparing 2 items with photos", row.Title);
+        Assert.False(row.CanPause, "nothing has been reported yet");
+
+        // Its tuning line says how many folders are read at each side, and that a listing waits to be tried
+        // again. It copies no file, so it names no number of files.
+        row.ApplyTuning(new TuningUpdate { OperationId = "compare-1", Concurrency = 4, Explanation = "Measuring transfer speed", ScanSource = 8, ScanDestination = 12 });
+        Assert.Equal("Reading folders: 8 at the source, 12 at the destination", row.TuningText);
+        row.ApplyTuning(new TuningUpdate { OperationId = "compare-1", Concurrency = 4, Explanation = "Retrying failed I/O · Read directory [D:\\a]: timed out", ScanSource = 4, ScanDestination = 12 });
+        Assert.Equal("Retrying failed I/O · Read directory [D:\\a]: timed out · Reading folders: 4 at the source, 12 at the destination", row.TuningText);
+        row.ApplyTuning(new TuningUpdate { OperationId = "compare-1", Concurrency = 4, Explanation = "Measuring transfer speed" });
+        Assert.Equal("", row.TuningText);
+
+        row.ApplyProgress(new ProgressUpdate
+        {
+            OperationId = "compare-1", OperationType = "compare", Status = "running",
+            Current = 5_000_000, Total = 5_000_000, CurrentFiles = 1234, TotalFiles = 1234,
+            CurrentItem = @"D:\Photos\2019\July",
+        });
+
+        Assert.True(row.IsIndeterminate);
+        Assert.Equal("", row.PercentText);
+        Assert.Equal($"1,234 files read · {Size(5_000_000)}", row.SummaryText);
+        Assert.Equal("July", row.CurrentItemText);
+        Assert.Equal("", row.SpeedText);
+        Assert.Equal("", row.EtaText);
+        Assert.True(row.CanPause);
+        Assert.False(row.CanChangeOptions, "a comparison has no options of its own");
+        Assert.False(row.CanRetry);
+
+        row.ApplyProgress(new ProgressUpdate { OperationId = "compare-1", OperationType = "compare", Status = "paused", CurrentFiles = 1234, Current = 5_000_000 });
+        Assert.True(row.IsPaused);
+        row.ApplyProgress(new ProgressUpdate { OperationId = "compare-1", OperationType = "compare", Status = "running", CurrentFiles = 1300, Current = 5_100_000 });
+        Assert.False(row.IsPaused);
+
+        // A plugin's row is as it was: it cannot be paused.
+        var plugin = manager.EnqueueExternal("Uploading 1 item", "", (_, _) => hold.Task);
+        plugin.SetOperationId("upload-1");
+        plugin.ApplyProgress(new ProgressUpdate { OperationId = "upload-1", OperationType = "copy", Status = "running", Current = 1, Total = 2 });
+        Assert.False(plugin.CanPause);
+        hold.SetResult(TransferOperationStatus.Cancelled);
     }
 }
