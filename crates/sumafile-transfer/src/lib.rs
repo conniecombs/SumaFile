@@ -5,6 +5,7 @@
 //! This is a leaf crate. It must never depend on `simplefile-core` or
 //! `simplefile-service` (spec §12), so plugin backends can reuse it.
 
+pub mod compare;
 pub mod direct_io;
 pub mod ids;
 pub mod interrupted;
