@@ -121,28 +121,41 @@ impl Tree {
     /// The pass's answer as text, with this tree's own folder and the pass's
     /// own ID taken out, so that two trees can be compared.
     fn told(&self, result: &Result<Vec<TransferResult>, TransferBatchError>) -> String {
-        let text = match result {
-            Ok(results) => format!("ok {}", serde_json::to_string(results).unwrap()),
-            Err(error) => {
-                let mut outcome = (*error.outcome).clone();
-                outcome.operation_id.clear();
-                outcome
-                    .failed
-                    .sort_by(|a, b| a.destination.cmp(&b.destination));
-                // A pass names the failure that came in first, and which of
-                // two files that is, is the workers' timing.
-                let named = outcome
-                    .failed
-                    .iter()
-                    .find(|failure| failure.error == error.message)
-                    .and(outcome.failed.first())
-                    .map_or(&error.message, |failure| &failure.error);
-                format!("err {} {}", named, serde_json::to_string(&outcome).unwrap())
-            }
-        };
-        let root = serde_json::to_string(&self.root.to_string_lossy()).unwrap();
-        text.replace(root.trim_matches('"'), "ROOT")
+        told(&self.root, result)
     }
+}
+
+/// A pass's answer as text, with `root` and the pass's own ID taken out, so
+/// that the answers of two folders can be compared.
+pub(super) fn told(
+    root: &Path,
+    result: &Result<Vec<TransferResult>, TransferBatchError>,
+) -> String {
+    let text = match result {
+        Ok(results) => format!("ok {}", serde_json::to_string(results).unwrap()),
+        Err(error) => {
+            let mut outcome = (*error.outcome).clone();
+            outcome.operation_id.clear();
+            outcome
+                .failed
+                .sort_by(|a, b| a.destination.cmp(&b.destination));
+            // A pass names the failure that came in first, and which of
+            // two files that is, is the workers' timing.
+            let named = outcome
+                .failed
+                .iter()
+                .find(|failure| failure.error == error.message)
+                .and(outcome.failed.first())
+                .map_or(&error.message, |failure| &failure.error);
+            format!("err {} {}", named, serde_json::to_string(&outcome).unwrap())
+        }
+    };
+    // The folder is named twice: as JSON writes it, with each `\` of a
+    // Windows path doubled, and as an error's text names it.
+    let plain = root.to_string_lossy();
+    let written = serde_json::to_string(&plain).unwrap();
+    text.replace(written.trim_matches('"'), "ROOT")
+        .replace(&*plain, "ROOT")
 }
 
 impl Drop for Tree {
@@ -162,11 +175,11 @@ struct Outcome {
     there: BTreeMap<String, Vec<u8>>,
 }
 
-fn at(seconds: u64) -> SystemTime {
+pub(super) fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_750_000_000 + seconds)
 }
 
-fn write(path: &Path, byte: u8, modified: SystemTime) {
+pub(super) fn write(path: &Path, byte: u8, modified: SystemTime) {
     fs::write(path, vec![byte; SIZE]).unwrap();
     fs::File::options()
         .write(true)
@@ -177,7 +190,7 @@ fn write(path: &Path, byte: u8, modified: SystemTime) {
 }
 
 /// The files of a folder by name, without what SumaFile keeps for itself.
-fn files_of(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn files_of(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     let Ok(entries) = fs::read_dir(folder) else {
         return BTreeMap::new();
     };
