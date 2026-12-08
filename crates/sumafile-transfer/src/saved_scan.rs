@@ -1,0 +1,629 @@
+//! A saved scan: which folders below a selected folder a pass finished.
+//!
+//! A copy of many folders that is run again reads every folder again to find
+//! that most of them need nothing. While a pass runs, a [`Ledger`] tells when
+//! a folder is finished (every file directly in it has its outcome and is at
+//! the destination now) and when it is whole (finished, and so is everything
+//! below it). The pass writes those marks to a small file beside the lists
+//! of running transfers; a later pass over the same two folders, when it is
+//! asked to, does not read the folders the file calls finished.
+//!
+//! A saved scan only makes a pass not look. It never makes one write,
+//! replace or delete, and deleting the file loses nothing but time.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The version of the files this SumaFile writes. One of another version is
+/// not used.
+pub const VERSION: u32 = 1;
+/// A file larger than this is not used.
+pub const MOST_BYTES: u64 = 64 * 1024 * 1024;
+/// A file last written longer ago than this is not used, and is deleted
+/// when it is met.
+pub const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// What a saved scan's file is called after its two folders.
+pub const EXTENSION: &str = "scan";
+/// The answer a comparison's scan is saved under. A folder it calls
+/// finished held only files that were the same, which no answer touches.
+pub const COMPARED: &str = "compare";
+/// Marks are written to the disk at most this often.
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
+
+/// What a folder is to a saved scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Nothing is known of it: it is read.
+    Unknown,
+    /// Every file directly in it was at the destination when the scan was
+    /// saved. Its subfolders are not all whole.
+    Finished,
+    /// Finished, and so is every folder below it.
+    Whole,
+}
+
+/// What a [`Ledger`] tells of a folder, by its path below the selected
+/// folder (empty for the selected folder itself).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Finished(String),
+    Whole(String),
+}
+
+#[derive(Debug)]
+struct Entry {
+    parent: Option<usize>,
+    relative: String,
+    /// Files handed to a worker whose outcome is not known yet.
+    pending: u64,
+    /// Every entry of the folder has been read.
+    listed: bool,
+    /// A file in it failed or was left, or it could not be read: it does
+    /// not become finished in this pass.
+    spoiled: bool,
+    /// Subfolders that are not whole.
+    open: usize,
+    finished: bool,
+    whole: bool,
+}
+
+/// Tells, while a pass runs, when a folder becomes finished and whole.
+#[derive(Debug, Default)]
+pub struct Ledger {
+    folders: Vec<Entry>,
+}
+
+impl Ledger {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A folder the pass will read: below `parent`, or the selected folder
+    /// itself. `relative` is its path below the selected folder. Its parent
+    /// must not have been [`listed`](Self::listed) yet.
+    pub fn folder(&mut self, parent: Option<usize>, relative: &str) -> usize {
+        if let Some(parent) = parent {
+            self.folders[parent].open += 1;
+        }
+        self.folders.push(Entry {
+            parent,
+            relative: relative.to_string(),
+            pending: 0,
+            listed: false,
+            spoiled: false,
+            open: 0,
+            finished: false,
+            whole: false,
+        });
+        self.folders.len() - 1
+    }
+
+    /// A folder an earlier scan called whole, which the pass does not read.
+    pub fn whole(&mut self, parent: Option<usize>, relative: &str) -> Vec<Mark> {
+        let folder = self.folder(parent, relative);
+        self.listed(folder)
+    }
+
+    /// A file directly in `folder` was handed to a worker.
+    pub fn file_sent(&mut self, folder: usize) {
+        self.folders[folder].pending += 1;
+    }
+
+    /// A file directly in `folder` has its outcome. `there` says that it is
+    /// at the destination now: it was copied, or it was there and was left.
+    pub fn file_ended(&mut self, folder: usize, there: bool) -> Vec<Mark> {
+        let entry = &mut self.folders[folder];
+        entry.pending = entry.pending.saturating_sub(1);
+        if !there {
+            entry.spoiled = true;
+        }
+        self.settle(folder)
+    }
+
+    /// Every entry of `folder` has been read: its files were sent or were
+    /// settled, and its subfolders were added.
+    pub fn listed(&mut self, folder: usize) -> Vec<Mark> {
+        self.folders[folder].listed = true;
+        self.settle(folder)
+    }
+
+    /// `folder` does not become finished in this pass.
+    pub fn spoil(&mut self, folder: usize) {
+        self.folders[folder].spoiled = true;
+    }
+
+    /// The marks `folder` and the folders above it have earned by now. A
+    /// folder that becomes finished and whole at once is told as whole.
+    fn settle(&mut self, folder: usize) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        let mut at = Some(folder);
+        while let Some(index) = at {
+            let entry = &mut self.folders[index];
+            let finished = entry.listed && entry.pending == 0 && !entry.spoiled;
+            if !finished || entry.whole {
+                break;
+            }
+            let newly_finished = !std::mem::replace(&mut entry.finished, true);
+            if entry.open > 0 {
+                if newly_finished {
+                    marks.push(Mark::Finished(entry.relative.clone()));
+                }
+                break;
+            }
+            entry.whole = true;
+            marks.push(Mark::Whole(entry.relative.clone()));
+            at = entry.parent;
+            if let Some(parent) = at {
+                self.folders[parent].open -= 1;
+            }
+        }
+        marks
+    }
+}
+
+/// What a saved scan belongs to: the first line of its file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Header {
+    pub v: u32,
+    /// The selected folder, and the folder it was copied into.
+    pub source: String,
+    pub destination: String,
+    /// The answer for files that are there, and the check mode, the marks
+    /// were made under.
+    pub answer: String,
+    pub check: String,
+    /// Seconds since 1970 at which the pass began.
+    pub started: u64,
+}
+
+impl Header {
+    pub fn new(source: &str, destination: &str, answer: &str, check: &str) -> Self {
+        Self {
+            v: VERSION,
+            source: source.to_string(),
+            destination: destination.to_string(),
+            answer: answer.to_string(),
+            check: check.to_string(),
+            started: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Line {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    f: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    w: Option<String>,
+}
+
+/// The name of the file a scan of `source` into `destination` is saved in:
+/// a hash of the two, so that no path is a file's name.
+pub fn file_name(source: &str, destination: &str) -> String {
+    let fold = |text: &str| crate::path_conflict::path_collision_key(Path::new(text));
+    let input = format!("scan-file-v1\0{}\0{}", fold(source), fold(destination));
+    let hash = input.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}.{EXTENSION}")
+}
+
+/// Writes a saved scan as a pass goes.
+pub struct Writer {
+    file: BufWriter<File>,
+    flushed: Instant,
+}
+
+impl Writer {
+    /// Begins the file at `path`, in place of one that is there, with its
+    /// first line on the disk.
+    pub fn create(path: &Path, header: &Header) -> std::io::Result<Self> {
+        if let Some(folder) = path.parent() {
+            // crash-point: the folder for saved scans is SumaFile's own, beside its lists.
+            fs::create_dir_all(folder)?;
+        }
+        // crash-point: a saved scan is no part of a transfer's destination; a file cut short is read up to its last whole line.
+        let mut file = BufWriter::new(File::create(path)?);
+        let line = serde_json::to_string(header).map_err(std::io::Error::other)?;
+        // crash-point: as above.
+        file.write_all(line.as_bytes())?;
+        // crash-point: as above.
+        file.write_all(b"\n")?;
+        file.flush()?;
+        Ok(Self {
+            file,
+            flushed: Instant::now(),
+        })
+    }
+
+    /// Adds a mark. It reaches the disk with the next mark that comes a
+    /// second or more after the last flush, or with [`Self::flush`].
+    pub fn mark(&mut self, mark: &Mark) -> std::io::Result<()> {
+        let line = match mark {
+            Mark::Finished(relative) => Line {
+                f: Some(relative.clone()),
+                w: None,
+            },
+            Mark::Whole(relative) => Line {
+                f: None,
+                w: Some(relative.clone()),
+            },
+        };
+        let line = serde_json::to_string(&line).map_err(std::io::Error::other)?;
+        // crash-point: as in `create`.
+        self.file.write_all(line.as_bytes())?;
+        // crash-point: as in `create`.
+        self.file.write_all(b"\n")?;
+        if self.flushed.elapsed() >= FLUSH_EVERY {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        self.flushed = Instant::now();
+        self.file.flush()
+    }
+}
+
+/// What a saved scan says in short, for the question before a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Summary {
+    /// The selected folder is whole: a pass that uses the scan reads
+    /// nothing of it.
+    pub whole: bool,
+    /// The folders it calls finished or whole, apart from those below a
+    /// whole one, which are not named.
+    pub folders: u64,
+    /// Seconds since 1970 at which it was last written.
+    pub written: u64,
+}
+
+/// A saved scan, read back.
+#[derive(Debug)]
+pub struct SavedScan {
+    pub header: Header,
+    finished: HashSet<String>,
+    whole: HashSet<String>,
+    written: SystemTime,
+}
+
+impl SavedScan {
+    /// Reads the scan at `path`. `None` when there is none to use: no file,
+    /// one of another version, one too large, or one last written more than
+    /// [`KEPT_FOR`] before `now`, which is then deleted. A last line that
+    /// was cut short is left out.
+    pub fn read(path: &Path, now: SystemTime) -> Option<Self> {
+        let about = fs::metadata(path).ok()?;
+        let written = about.modified().ok()?;
+        if now.duration_since(written).unwrap_or_default() > KEPT_FOR {
+            // crash-point: an old saved scan is SumaFile's own file, and nothing reads it again.
+            let _ = fs::remove_file(path);
+            return None;
+        }
+        if about.len() > MOST_BYTES {
+            return None;
+        }
+        let mut lines = BufReader::new(File::open(path).ok()?).lines();
+        let header: Header = serde_json::from_str(&lines.next()?.ok()?).ok()?;
+        if header.v != VERSION {
+            return None;
+        }
+        let (mut finished, mut whole) = (HashSet::new(), HashSet::new());
+        for line in lines {
+            // A line that is no mark ends the file: the pass was cut short
+            // while it wrote it.
+            let Some(Line { f, w }) = line.ok().and_then(|line| serde_json::from_str(&line).ok())
+            else {
+                break;
+            };
+            if let Some(relative) = w {
+                whole.insert(relative);
+            } else if let Some(relative) = f {
+                finished.insert(relative);
+            }
+        }
+        Some(Self {
+            header,
+            finished,
+            whole,
+            written,
+        })
+    }
+
+    /// What the folder at `relative`, below the selected folder, is to
+    /// this scan. A folder below a whole one is whole.
+    pub fn state(&self, relative: &str) -> State {
+        let below_whole = Path::new(relative)
+            .ancestors()
+            .any(|above| self.whole.contains(above.to_string_lossy().as_ref()));
+        if below_whole {
+            State::Whole
+        } else if self.finished.contains(relative) {
+            State::Finished
+        } else {
+            State::Unknown
+        }
+    }
+
+    /// Whether a pass with this answer and check mode may go by the scan:
+    /// when its marks were made under the same two, or by a comparison,
+    /// whose marks say "the same by size and time" and hold under every
+    /// answer for a pass that tells files apart by size and time or by
+    /// size.
+    pub fn usable_by(&self, answer: &str, check: &str) -> bool {
+        if self.header.answer == COMPARED {
+            matches!(check, "size_and_mod_time" | "size_only")
+        } else {
+            self.header.answer == answer && self.header.check == check
+        }
+    }
+
+    pub fn summary(&self) -> Summary {
+        Summary {
+            whole: self.whole.contains(""),
+            folders: (self.finished.len() + self.whole.len()) as u64,
+            written: self
+                .written
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        }
+    }
+}
+
+/// The file a scan of `source` into `destination` is saved in, in `folder`.
+pub fn path_in(folder: &Path, source: &str, destination: &str) -> PathBuf {
+    folder.join(file_name(source, destination))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finished(relative: &str) -> Mark {
+        Mark::Finished(relative.to_string())
+    }
+
+    fn whole(relative: &str) -> Mark {
+        Mark::Whole(relative.to_string())
+    }
+
+    /// A folder without subfolders is whole when it has been read and its
+    /// last file has its outcome, whichever comes last.
+    #[test]
+    fn a_folder_is_whole_when_it_is_read_and_its_files_are_there() {
+        let mut ledger = Ledger::new();
+        let root = ledger.folder(None, "");
+        ledger.file_sent(root);
+        ledger.file_sent(root);
+        assert_eq!(ledger.file_ended(root, true), []);
+        assert_eq!(ledger.listed(root), [], "one file is still being copied");
+        assert_eq!(ledger.file_ended(root, true), [whole("")]);
+
+        // Read last: its files were done before the listing ended.
+        let mut ledger = Ledger::new();
+        let root = ledger.folder(None, "");
+        ledger.file_sent(root);
+        assert_eq!(ledger.file_ended(root, true), []);
+        assert_eq!(ledger.listed(root), [whole("")]);
+
+        // No file went to a worker: every one was settled by the scan.
+        let mut ledger = Ledger::new();
+        let root = ledger.folder(None, "");
+        assert_eq!(ledger.listed(root), [whole("")]);
+    }
+
+    /// A file that failed, or was left as a conflict, keeps its folder from
+    /// being finished, and with it every folder above from being whole.
+    #[test]
+    fn a_file_that_is_not_there_keeps_its_folder_open() {
+        let mut ledger = Ledger::new();
+        let root = ledger.folder(None, "");
+        let a = ledger.folder(Some(root), "a");
+        let b = ledger.folder(Some(root), "b");
+        assert_eq!(ledger.listed(root), [finished("")]);
+        ledger.file_sent(a);
+        assert_eq!(ledger.listed(a), []);
+        assert_eq!(ledger.file_ended(a, false), []);
+        assert_eq!(ledger.listed(b), [whole("b")]);
+        // Nothing more comes: the selected folder is finished, not whole.
+    }
+
+    /// A folder that could not be read is not finished.
+    #[test]
+    fn a_folder_that_could_not_be_read_is_not_finished() {
+        let mut ledger = Ledger::new();
+        let root = ledger.folder(None, "");
+        let a = ledger.folder(Some(root), "a");
+        ledger.spoil(a);
+        assert_eq!(ledger.listed(a), []);
+        assert_eq!(ledger.listed(root), [finished("")]);
+    }
+
+    /// Whole goes upward: a folder is whole when it is finished and the
+    /// last of its subfolders has become whole.
+    #[test]
+    fn a_folder_is_whole_when_everything_below_it_is() {
+        let mut ledger = Ledger::new();
+        let root = ledger.folder(None, "");
+        let a = ledger.folder(Some(root), "a");
+        let deep = ledger.folder(Some(a), "a/deep");
+        let b = ledger.folder(Some(root), "b");
+        assert_eq!(ledger.listed(root), [finished("")]);
+        assert_eq!(ledger.listed(a), [finished("a")]);
+        assert_eq!(ledger.listed(b), [whole("b")]);
+        ledger.file_sent(deep);
+        assert_eq!(ledger.listed(deep), []);
+        assert_eq!(
+            ledger.file_ended(deep, true),
+            [whole("a/deep"), whole("a"), whole("")]
+        );
+    }
+
+    /// A folder an earlier scan called whole is not read, and counts as
+    /// whole for the folder above it.
+    #[test]
+    fn a_folder_that_was_whole_before_counts_without_being_read() {
+        let mut ledger = Ledger::new();
+        let root = ledger.folder(None, "");
+        assert_eq!(ledger.whole(Some(root), "a"), [whole("a")]);
+        assert_eq!(ledger.whole(Some(root), "b"), [whole("b")]);
+        assert_eq!(ledger.listed(root), [whole("")]);
+    }
+
+    fn scans() -> PathBuf {
+        let folder = crate::test_folder().join(format!(
+            "sumafile_saved_scan_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_saved_scan_is_read_back_as_it_was_written() {
+        let folder = scans();
+        let path = path_in(&folder, r"D:\Photos\2019", r"\\nas\photos\2019");
+        let header = Header::new(
+            r"D:\Photos\2019",
+            r"\\nas\photos\2019",
+            "skip",
+            "size_and_mod_time",
+        );
+        let mut writer = Writer::create(&path, &header).unwrap();
+        for mark in [
+            finished(""),
+            whole("july"),
+            finished("august"),
+            whole("august/day 1"),
+        ] {
+            writer.mark(&mark).unwrap();
+        }
+        writer.flush().unwrap();
+
+        let scan = SavedScan::read(&path, SystemTime::now()).expect("a scan to use");
+
+        assert_eq!(scan.header, header);
+        assert_eq!(scan.state(""), State::Finished);
+        assert_eq!(scan.state("july"), State::Whole);
+        assert_eq!(
+            scan.state("july/deep/deeper"),
+            State::Whole,
+            "below a whole folder"
+        );
+        assert_eq!(scan.state("august"), State::Finished);
+        assert_eq!(scan.state("august/day 1"), State::Whole);
+        assert_eq!(scan.state("august/day 2"), State::Unknown);
+        assert_eq!(scan.state("september"), State::Unknown);
+        let summary = scan.summary();
+        assert_eq!((summary.whole, summary.folders), (false, 4));
+        assert!(summary.written >= header.started);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A pass that was cut short while it wrote a line leaves half of one:
+    /// what came before it is used.
+    #[test]
+    fn a_last_line_that_was_cut_short_is_left_out() {
+        let folder = scans();
+        let path = folder.join("torn.scan");
+        let header = Header::new("a", "b", "skip", "size_only");
+        let mut writer = Writer::create(&path, &header).unwrap();
+        writer.mark(&whole("one")).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        let mut text = fs::read_to_string(&path).unwrap();
+        text.push_str("{\"w\":\"tw");
+        fs::write(&path, text).unwrap();
+
+        let scan = SavedScan::read(&path, SystemTime::now()).expect("a scan to use");
+
+        assert_eq!(scan.state("one"), State::Whole);
+        assert_eq!(scan.state("tw"), State::Unknown);
+        assert_eq!(scan.summary().folders, 1);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// Too old, of another version, too large, or not a scan: not used. An
+    /// old one is deleted when it is met.
+    #[test]
+    fn a_scan_that_is_old_or_strange_is_not_used() {
+        let folder = scans();
+        let now = SystemTime::now();
+        let header = Header::new("a", "b", "skip", "size_only");
+
+        let old = folder.join("old.scan");
+        Writer::create(&old, &header).unwrap();
+        let a_week_on = now + KEPT_FOR + Duration::from_secs(60);
+        assert!(SavedScan::read(&old, now + KEPT_FOR - Duration::from_secs(60)).is_some());
+        assert!(SavedScan::read(&old, a_week_on).is_none());
+        assert!(!old.exists(), "an old scan is deleted when it is met");
+
+        let later = folder.join("later.scan");
+        Writer::create(
+            &later,
+            &Header {
+                v: VERSION + 1,
+                ..header.clone()
+            },
+        )
+        .unwrap();
+        assert!(SavedScan::read(&later, now).is_none());
+        assert!(later.exists(), "it is for the SumaFile that wrote it");
+
+        let strange = folder.join("strange.scan");
+        fs::write(&strange, "not a scan\n").unwrap();
+        assert!(SavedScan::read(&strange, now).is_none());
+        assert!(SavedScan::read(&folder.join("none.scan"), now).is_none());
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A scan is used under the answer and check mode it was made under. A
+    /// comparison's marks say "the same by size and time", which holds
+    /// under every answer for a pass that goes by size and time, or size.
+    #[test]
+    fn a_scan_is_used_under_the_answer_it_was_made_under() {
+        let folder = scans();
+        let made = |answer: &str, check: &str| {
+            let path = folder.join(format!("{answer}-{check}.scan"));
+            Writer::create(&path, &Header::new("a", "b", answer, check)).unwrap();
+            SavedScan::read(&path, SystemTime::now()).unwrap()
+        };
+
+        let skip = made("skip", "size_and_mod_time");
+        assert!(skip.usable_by("skip", "size_and_mod_time"));
+        assert!(!skip.usable_by("replace_different", "size_and_mod_time"));
+        assert!(!skip.usable_by("skip", "checksum"));
+
+        let compared = made(COMPARED, "size_and_mod_time");
+        for answer in ["error", "skip", "replace_different", "replace"] {
+            assert!(compared.usable_by(answer, "size_and_mod_time"), "{answer}");
+            assert!(compared.usable_by(answer, "size_only"), "{answer}");
+            assert!(!compared.usable_by(answer, "checksum"), "{answer}");
+        }
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// One file for a pair of folders, whatever the case they are written
+    /// in, and another for the same folders the other way round.
+    #[test]
+    fn a_scan_is_filed_by_its_two_folders() {
+        let name = file_name(r"D:\Photos", r"\\nas\photos");
+        assert_eq!(name, file_name(r"d:\photos", r"\\NAS\Photos"));
+        assert_ne!(name, file_name(r"\\nas\photos", r"D:\Photos"));
+        assert_ne!(name, file_name(r"D:\Photos", r"\\nas\other"));
+        assert!(name.ends_with(".scan") && name.len() == 16 + 5, "{name}");
+    }
+}

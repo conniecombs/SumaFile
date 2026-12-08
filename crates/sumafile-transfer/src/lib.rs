@@ -18,6 +18,7 @@ pub mod policy;
 pub mod reliability;
 pub mod resources;
 pub mod resume;
+pub mod saved_scan;
 pub mod server_copy;
 pub mod staging;
 pub mod task;
