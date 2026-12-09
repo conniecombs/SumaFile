@@ -26,20 +26,6 @@ fn is_cancelled(flag: &Arc<AtomicBool>) -> bool {
     flag.load(Ordering::Relaxed)
 }
 
-fn ascii_contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if needle.len() > haystack.len() {
-        return false;
-    }
-    let first = needle[0];
-    let rest = &needle[1..];
-    haystack.windows(needle.len()).any(|window| {
-        window[0].eq_ignore_ascii_case(&first) && window[1..].eq_ignore_ascii_case(rest)
-    })
-}
-
 fn name_matches(
     name: &str,
     query: &str,
@@ -54,8 +40,10 @@ fn name_matches(
         if case_sensitive {
             return name.contains(query);
         }
+        // One search without regard to case for names and for contents:
+        // the core's, which takes ASCII many bytes at a time.
         if name.is_ascii() && query.is_ascii() {
-            return ascii_contains_ignore_case(name.as_bytes(), query.as_bytes());
+            return simplefile_core::native_accel::contains_case_insensitive(name, query);
         }
     }
 
@@ -166,8 +154,6 @@ fn passes_filters(candidate: &FilterCandidate<'_>, options: &SearchOptions) -> b
 fn content_matches_text(content: &str, needle: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         content.contains(needle)
-    } else if content.is_ascii() && needle.is_ascii() {
-        ascii_contains_ignore_case(content.as_bytes(), needle.as_bytes())
     } else {
         simplefile_core::native_accel::contains_case_insensitive(content, needle)
     }

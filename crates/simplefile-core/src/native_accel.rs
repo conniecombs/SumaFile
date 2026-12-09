@@ -342,6 +342,73 @@ mod tests {
         contains_zero_byte, dirs_first_name_key, find_first_of_two,
     };
 
+    /// The search one byte at a time, which the file service's search used
+    /// to have for itself: the answer the fast search has to give.
+    fn plain_ascii_contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+        if needle.is_empty() {
+            return true;
+        }
+        if needle.len() > haystack.len() {
+            return false;
+        }
+        haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+    }
+
+    /// Names and file contents are searched without regard to case through
+    /// one function. For text in ASCII it looks at many bytes at a time, and
+    /// finds what a search of one byte at a time finds: a needle at the
+    /// start, at the end, across the 16 and 32 bytes it takes at once, in
+    /// the other case, almost there, and not there at all.
+    #[test]
+    fn the_fast_search_finds_what_a_search_of_every_byte_finds() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        // Few letters, in both cases, so that a needle is often nearly there.
+        let letters = b"abAB.-_ 1";
+        for case in 0..crate::made_up::cases(4000) {
+            let length =
+                [0usize, 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 200][next() as usize % 13];
+            let haystack: Vec<u8> = (0..length)
+                .map(|_| letters[next() as usize % letters.len()])
+                .collect();
+            let needle: Vec<u8> = if length > 0 && next() % 3 != 0 {
+                // A piece of the haystack, some of it in the other case.
+                let from = next() as usize % length;
+                let to = (from + 1 + next() as usize % 9).min(length);
+                haystack[from..to]
+                    .iter()
+                    .map(|byte| {
+                        if next() % 2 == 0 {
+                            byte.to_ascii_uppercase()
+                        } else {
+                            byte.to_ascii_lowercase()
+                        }
+                    })
+                    .collect()
+            } else {
+                (0..next() as usize % 6)
+                    .map(|_| letters[next() as usize % letters.len()])
+                    .collect()
+            };
+            let (hay, need) = (
+                std::str::from_utf8(&haystack).unwrap(),
+                std::str::from_utf8(&needle).unwrap(),
+            );
+            assert_eq!(
+                contains_case_insensitive(hay, need),
+                plain_ascii_contains_ignore_case(&haystack, &needle),
+                "case {case}: {need:?} in {hay:?}"
+            );
+        }
+    }
+
     #[test]
     fn ascii_case_insensitive_search_matches_across_case_boundaries() {
         assert!(contains_case_insensitive("Alpha BRAVO charlie", "bravo"));
