@@ -1204,6 +1204,9 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   crate to check the signature of an update and for SFTP. By the advisory,
   the worst case for a signature check is that a valid signature is taken
   for invalid.
+- Updated the Rust crates `serde`, `serde_core` and `serde_derive` from
+  1.0.229 to 1.0.230. Their 1.0.229 release was withdrawn from crates.io,
+  and the dependency audit refuses a withdrawn release.
 
 ---
 
