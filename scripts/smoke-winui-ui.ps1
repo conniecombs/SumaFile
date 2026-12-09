@@ -632,6 +632,12 @@ try {
     # Video thumbnails through the service's video process: cold, and again from the cache.
     $report.results | Where-Object { $_.scenario -eq 'video-thumbnails' } | Format-List | Out-Host
     Write-Host ("Completed scenarios: " + (($report.results | ForEach-Object { $_.scenario } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))
+    # Every dialog the scenarios opened was looked at for controls it cuts off; a finding fails the run above.
+    $dialogLooks = $report.results | Where-Object { $_.scenario -eq 'dialog-visibility' } | Select-Object -Last 1
+    if ($dialogLooks) {
+        Write-Host ("Dialogs held to showing their controls: $($dialogLooks.lookedAtTwice) of $($dialogLooks.dialogs), " +
+            "$($dialogLooks.controls) controls, $($dialogLooks.failedLooks) looks that could not be finished: " + (@($dialogLooks.titles) -join ' | '))
+    }
     $report.uiHeartbeat | Format-List | Out-Host
     $smokeCompleted = $true
 } finally {

@@ -47,8 +47,8 @@ scenarios: `large-folder` and `navigate-during-loading` for each folder size,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
-`transfer-pause`, `transfer-kept-files`, `adaptive-bulk-copy` and
-`transfer-guide`.
+`transfer-pause`, `transfer-kept-files`, `adaptive-bulk-copy`,
+`transfer-guide` and, last, `dialog-visibility`.
 
 | Mode | Switch | Plugins loaded | Additional scenarios | Needs |
 | --- | --- | --- | --- | --- |
@@ -225,6 +225,30 @@ run folder by hand.
   answer must bring the two missing files and leave the file of another
   size as it is; a second comparison then finds nothing missing. The command
   itself, which needs a second pane, is not pressed.
+- No dialog cuts a control off (the `dialog-visibility` scenario, which is
+  the report of a check that runs through all the others). A dialog cuts off
+  what does not fit without a scroll bar or any other sign of it: a check box
+  below the last line that fits is simply not there. So every dialog that is
+  open while the smoke runs is looked at, four times a second and twice when
+  a scenario opens it, whichever scenario that is:
+  - each button, check box, choice, field, list box, switch and slider must
+    lie within the dialog's card, and within the part above the buttons that
+    holds the title and the content. Content that is larger than its place
+    in that part is cut off at the edges of the place.
+  - within a list or a pane that scrolls, a control is held only the way
+    that does not scroll, and the list or pane must be in view itself.
+  - a button with a plain text on one line must have room for it: its width
+    less its padding and border, against the width of the text.
+
+  A finding counts after two looks in a row at one dialog made it, since a
+  section that slides open passes through places it does not stay in. The
+  run fails at its end with every finding in the message, each as the
+  dialog's title and what is cut off by how many units, and it fails too
+  when fewer than 5 dialogs or 20 controls were looked at. The rules are
+  SimpleFile.Core's `DialogVisibility`, with tests of their own; the report
+  has the dialogs' titles, and the script prints them.
+  Running text is not held to anything, and nothing is looked for inside a
+  field, a list box, a switch or a slider.
 - The conflict prompt keeps its choices in view. It is shown for two
   versions of a picture under long names (each card then has a thumbnail,
   which leaves its path less width and more lines) in a window 620 units
@@ -232,7 +256,9 @@ run folder by hand.
   for all remaining conflicts" must lie above the dialog's buttons, and the
   dialog within the window; `conflict-short-polish.png` is a picture of it.
   A dialog cuts off what does not fit, from its end, and the check box is
-  the last thing in this one.
+  the last thing in this one. The prompt is also held there to the rules of
+  `dialog-visibility`, which go by where the content is cut off and not by
+  where the buttons begin.
 - The conflict prompt offers five choices, with Skip selected. The fourth,
   "Replace if the copied file is newer", is chosen and confirmed, and the
   rule is then sent through the real file service for two files: the one
@@ -308,26 +334,37 @@ copies `guide-*.png` to `test-results/ui-smoke/last-passed/` with the polish
 screenshots, and prints their names and sizes. CI keeps them in the
 `sumafile-winui-runtime` artifact, under `last-passed/` and `plugins-passed/`.
 
-To bring them into the guide:
+To take new pictures and bring them into the guide, on Windows, in one
+command (`npm run guide:screenshots` is the same):
 
-1. Run the smoke on Windows, or download the `sumafile-winui-runtime` artifact
-   of a successful **WinUI host** job and unpack it.
+```powershell
+pwsh scripts/update-transfer-guide-screenshots.ps1 -Smoke
+```
+
+`-Smoke` runs the smoke first, as `scripts/smoke-winui-ui.ps1 -Counts 10000
+-NoPlugins`, in a process of its own; add `-SkipBuild` to use the build that
+is there. When the smoke fails, nothing is changed. The script then copies
+each picture the guide shows to `docs/assets/screenshots/transfer-guide/`,
+removes the pictures the guide no longer shows, and changes nothing when a
+picture is missing.
+
+To use the pictures of a CI run instead:
+
+1. Download the `sumafile-winui-runtime` artifact of a successful **WinUI
+   host** job and unpack it.
+
+2. Run the script without `-Smoke`, with the artifact's `last-passed` folder
+   as `-From`. Without `-From` it takes the pictures of the last smoke that
+   passed on this PC.
 
    ```powershell
-   pwsh scripts/smoke-winui-ui.ps1 -Counts 10000 -NoPlugins
+   pwsh scripts/update-transfer-guide-screenshots.ps1 -From <unpacked>\last-passed
    ```
 
-2. Run `scripts/update-transfer-guide-screenshots.ps1`. It copies each picture
-   the guide shows to `docs/assets/screenshots/transfer-guide/`, removes the
-   pictures the guide no longer shows, and changes nothing when a picture is
-   missing. For an unpacked artifact, pass its `last-passed` folder with
-   `-From`.
-
-   ```powershell
-   pwsh scripts/update-transfer-guide-screenshots.ps1
-   ```
-
-3. Look at every picture at full size before committing it.
+Either way, look at every picture at full size before committing it. The
+smoke checks that a picture has something drawn in it, not that it shows what
+the guide says: the first set had a leftover message above the panes and a
+transfer pictured before it had moved a byte.
 
 `scripts/tests/transfer-guide.test.mjs` holds the guide to the app: every
 setting, button and answer is named in it as the app names it, each picture

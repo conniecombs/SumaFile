@@ -56,6 +56,11 @@ public sealed partial class MainWindow
             lastTick = now;
         };
         heartbeat.Start();
+        // Every dialog that is open while the scenarios run is looked at: none may cut a control off.
+        var dialogLooks = DispatcherQueue.CreateTimer();
+        dialogLooks.Interval = TimeSpan.FromMilliseconds(250);
+        dialogLooks.Tick += (_, _) => SmokeLookAtOpenDialogs();
+        dialogLooks.Start();
         try
         {
             var workspace = _workspace!;
@@ -286,12 +291,19 @@ public sealed partial class MainWindow
                 await CheckpointAsync("service-reconnect");
                 await SmokeServiceReconnectAsync(results);
             }
+
+            // Last: what the looks at the dialogs of every scenario above found.
+            await CheckpointAsync("dialog-visibility");
+            dialogLooks.Stop();
+            SmokeAssertDialogsShowTheirControls();
         }
         catch (Exception exception) { failure = exception.ToString(); }
         finally
         {
             CloseTransferProgressWindow();
             heartbeat.Stop();
+            dialogLooks.Stop();
+            results.Add(SmokeDialogVisibilityResult());
             gaps.Sort();
             var report = new { passed = failure is null, failure, stage = currentStage, results,
                 uiHeartbeat = new { samples = gaps.Count, maxGapMs = gaps.Count == 0 ? 0 : gaps[^1],
@@ -1188,6 +1200,8 @@ public sealed partial class MainWindow
             await Task.Delay(25);
         }
 
+        // Held to the rules for what a dialog shows before the scenario goes on, which may close it at once.
+        await SmokeHoldDialogAsync(dialog);
         return dialog;
     }
 

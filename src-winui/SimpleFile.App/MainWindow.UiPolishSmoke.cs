@@ -304,6 +304,14 @@ public sealed partial class MainWindow
                     + $"of a dialog {card.ActualHeight:0} tall whose buttons begin at {buttons.Y:0}: it is cut off");
             }
 
+            // The same by the rules every dialog is held to, which go by where the content is cut off and not by
+            // where the buttons begin: the check box, each choice and each button, and nothing of them cut off.
+            await SmokeHoldDialogAsync(dialog);
+            var (cutOff, held) = SmokeDialogFindings(dialog);
+            SmokeAssert(held >= 5, $"Only {held} controls of the conflict prompt were held to the rules for what a dialog shows");
+            SmokeAssert(cutOff.Count == 0,
+                $"In a window {RootGrid.ActualHeight:0} units tall the conflict prompt cuts off: " + string.Join("; ", cutOff));
+
             await SmokeCaptureAsync(dialog, Path.Combine(root, "conflict-short-polish.png"));
             SmokeInvoke(SmokeDescendants<Button>(dialog).Single(button => button.Name == "CloseButton"));
         }
