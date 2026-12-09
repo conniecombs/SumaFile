@@ -44,6 +44,49 @@ public class TransferConflictRulesTests
     }
 
     /// <summary>
+    /// The choices, their hint and "Do this for all remaining conflicts" are always in view. A dialog is 756 units
+    /// tall at most, or as tall as its window, and cuts off what does not fit, from its end. As one stack the
+    /// prompt lost its check box first: with two versions of a picture, whose thumbnails leave the paths less
+    /// width and more lines, with long paths, and in a short window. Now the choices have a row that keeps its
+    /// height, and the comparison above them takes the height that is left and scrolls.
+    /// </summary>
+    [Fact]
+    public void TheConflictPromptKeepsItsChoicesInViewAndScrollsTheComparison()
+    {
+        var xaml = Read("ConflictDialog.xaml").ReplaceLineEndings("\n");
+
+        // Two rows: what is left, and what the choices need.
+        var rows = Slice(xaml, "<Grid.RowDefinitions>", "</Grid.RowDefinitions>");
+        Assert.Matches(@"^<Grid\.RowDefinitions>\s*<RowDefinition Height=""\*"" />\s*<RowDefinition Height=""Auto"" />\s*$", rows);
+
+        // The comparison scrolls: what is copied, where to, which names are taken, and the cards.
+        var scroller = xaml.IndexOf("x:Name=\"ComparisonScroller\"", StringComparison.Ordinal);
+        var scrollerEnd = xaml.IndexOf("</ScrollViewer>", scroller, StringComparison.Ordinal);
+        Assert.True(0 <= scroller && scroller < scrollerEnd);
+        var comparison = xaml[scroller..scrollerEnd];
+        Assert.Contains("VerticalScrollBarVisibility=\"Auto\"", comparison);
+        foreach (var name in new[] { "OperationSummary", "DestinationSummary", "ConflictMessage", "ComparisonCards" })
+        {
+            Assert.Contains($"x:Name=\"{name}\"", comparison);
+        }
+
+        // Nothing in the dialog has a height of its own to keep: the comparison has what the choices leave.
+        Assert.DoesNotContain("MaxHeight", xaml);
+        Assert.DoesNotContain("MinHeight", xaml);
+        Assert.Equal(1, xaml.Split("<ScrollViewer").Length - 1);
+
+        // The choices are below it, in the row that keeps its height, and in the order they are read.
+        var panel = xaml.IndexOf("x:Name=\"ChoicePanel\"", StringComparison.Ordinal);
+        Assert.True(panel > scrollerEnd, "the choices are not inside what scrolls");
+        var pinned = xaml[panel..];
+        Assert.Matches("^x:Name=\"ChoicePanel\"\\s+Grid\\.Row=\"1\"", pinned);
+        var choices = pinned.IndexOf("x:Name=\"ChoiceButtons\"", StringComparison.Ordinal);
+        var hint = pinned.IndexOf("x:Name=\"ChoiceHint\"", StringComparison.Ordinal);
+        var forAll = pinned.IndexOf("x:Name=\"ApplyToAll\"", StringComparison.Ordinal);
+        Assert.True(0 < choices && choices < hint && hint < forAll);
+    }
+
+    /// <summary>
     /// The dialog is WinUI code that cannot run in a test, so this reads it: the two rules are the fourth and
     /// fifth choice, after the three that were there (whose places the UI smoke goes by), they are greyed with
     /// Replace when nothing may be replaced, and the window sends them to the service under their names.

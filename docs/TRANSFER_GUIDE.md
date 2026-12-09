@@ -142,7 +142,8 @@ A file that is there and differs is a conflict, and you are asked:
 ![The dialog "Copy conflict": the incoming file and the existing file side by side with their sizes and times, five choices, and the check box "Do this for all remaining conflicts"](assets/screenshots/transfer-guide/conflict.png)
 
 The two cards show the incoming and the existing file with size and time, and
-a badge on whichever is newer or larger.
+a badge on whichever is newer or larger. In a small window, or with long
+paths, the cards scroll; the choices below them always stay in view.
 
 | Choice | What happens |
 | --- | --- |

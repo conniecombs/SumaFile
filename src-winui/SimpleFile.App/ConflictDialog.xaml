@@ -6,56 +6,75 @@
     PrimaryButtonText="Continue"
     CloseButtonText="Stop transfer"
     DefaultButton="Primary">
-    <StackPanel Spacing="12">
-        <TextBlock x:Name="OperationSummary" FontWeight="SemiBold" TextWrapping="Wrap" />
-        <TextBlock x:Name="DestinationSummary" TextWrapping="Wrap" />
-        <TextBlock x:Name="ConflictMessage" TextWrapping="Wrap" />
-        <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">
-            <StackPanel x:Name="ComparisonCards" Spacing="12" />
+    <!-- A dialog is as tall as its window at most, and cuts off what does not fit, from its end. So the choices
+         have a row that keeps its height, and the comparison above them takes the height that is left and scrolls:
+         the choices, their hint and "Do this for all remaining conflicts" are in view whatever the paths, the
+         thumbnails and the window are. As one stack the dialog lost its check box first. -->
+    <Grid RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <ScrollViewer
+            x:Name="ComparisonScroller"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto">
+            <!-- The padding at the right is where the scroll bar comes, so that it covers no text. -->
+            <StackPanel Padding="0,0,14,0" Spacing="12">
+                <TextBlock x:Name="OperationSummary" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock x:Name="DestinationSummary" TextWrapping="Wrap" />
+                <TextBlock x:Name="ConflictMessage" TextWrapping="Wrap" />
+                <StackPanel x:Name="ComparisonCards" Spacing="12" />
+            </StackPanel>
         </ScrollViewer>
-        <RadioButtons
-            x:Name="ChoiceButtons"
-            AutomationProperties.Name="Conflict choice"
-            SelectedIndex="1">
-            <RadioButton x:Name="ReplaceChoice">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="Replace the existing file" />
-                    <TextBlock
-                        FontSize="12"
-                        Foreground="{ThemeResource SfTextMutedBrush}"
-                        Text="Replaced files cannot be undone." />
-                </StackPanel>
-            </RadioButton>
-            <TextBlock Text="Skip this file" />
-            <TextBlock x:Name="KeepBothOption" Text="Keep both" TextWrapping="Wrap" />
-            <!-- Two rules, which the file service settles file by file. After the three choices that were
-                 here, so that those keep their places. -->
-            <RadioButton x:Name="ReplaceIfNewerChoice">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="Replace if the copied file is newer" />
-                    <TextBlock
-                        FontSize="12"
-                        Foreground="{ThemeResource SfTextMutedBrush}"
-                        Text="An existing file that is as new, or newer, is kept."
-                        TextWrapping="Wrap" />
-                </StackPanel>
-            </RadioButton>
-            <RadioButton x:Name="ReplaceIfDifferentChoice">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="Replace if the files are different" />
-                    <TextBlock
-                        FontSize="12"
-                        Foreground="{ThemeResource SfTextMutedBrush}"
-                        Text="A file that is the same at both ends is skipped. In a move it stays where it is."
-                        TextWrapping="Wrap" />
-                </StackPanel>
-            </RadioButton>
-        </RadioButtons>
-        <TextBlock
-            x:Name="ChoiceHint"
-            FontSize="12"
-            Foreground="{ThemeResource SfTextMutedBrush}"
-            TextWrapping="Wrap" />
-        <CheckBox x:Name="ApplyToAll" Content="Do this for all remaining conflicts" />
-    </StackPanel>
+        <StackPanel
+            x:Name="ChoicePanel"
+            Grid.Row="1"
+            Spacing="12">
+            <RadioButtons
+                x:Name="ChoiceButtons"
+                AutomationProperties.Name="Conflict choice"
+                SelectedIndex="1">
+                <RadioButton x:Name="ReplaceChoice">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Replace the existing file" />
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="Replaced files cannot be undone." />
+                    </StackPanel>
+                </RadioButton>
+                <TextBlock Text="Skip this file" />
+                <TextBlock x:Name="KeepBothOption" Text="Keep both" TextWrapping="Wrap" />
+                <!-- Two rules, which the file service settles file by file. After the three choices that were
+                     here, so that those keep their places. -->
+                <RadioButton x:Name="ReplaceIfNewerChoice">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Replace if the copied file is newer" />
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="An existing file that is as new, or newer, is kept."
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="ReplaceIfDifferentChoice">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="Replace if the files are different" />
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="A file that is the same at both ends is skipped. In a move it stays where it is."
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </RadioButton>
+            </RadioButtons>
+            <TextBlock
+                x:Name="ChoiceHint"
+                FontSize="12"
+                Foreground="{ThemeResource SfTextMutedBrush}"
+                TextWrapping="Wrap" />
+            <CheckBox x:Name="ApplyToAll" Content="Do this for all remaining conflicts" />
+        </StackPanel>
+    </Grid>
 </ContentDialog>

@@ -481,6 +481,15 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   takes the pictures of the running app, and a test holds the guide to the
   app: a setting, button or answer that is added or renamed fails it until
   the guide names it.
+- **The conflict prompt keeps its choices in view.** "Do this for all
+  remaining conflicts" could be missing from the prompt, and with it the
+  hint and the last choices: a dialog is as tall as its window at most and
+  cuts off what does not fit, from its end. Two versions of a picture were
+  enough, since a thumbnail beside each card's text leaves the path less
+  width and more lines; so were long paths, or a window under some 780
+  units. The choices, their hint and the check box now keep their place
+  above the buttons, and the comparison above them takes the height that is
+  left and scrolls when it has to.
 - **The comparison's result shows its buttons in full.** With files missing
   and files that differ, the result has three buttons, and "Copy missing and
   different files" was cut off after "diffe": a dialog's buttons share its
