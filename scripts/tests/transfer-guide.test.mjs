@@ -248,6 +248,15 @@ test('the pictures in the repository are the guide\'s: all of them or none yet',
 });
 
 const pwsh = ['pwsh', 'powershell'].find(name => spawnSync(name, ['-NoProfile', '-Command', 'exit 0']).status === 0);
+// What the script says, as text. PowerShell 7 shows an error coloured and wrapped at the console's width, with a
+// "| " at the start of each line it continues; how wide that is depends on where it runs (the CI runner's console
+// broke "nothing was changed" over two lines). Colours, the gutter and line breaks are taken out, and so, for a name
+// that may be broken anywhere, is every space.
+const plain = result => (result.stdout + result.stderr)
+  .replace(/\x1B\[[0-9;]*m/gu, '')
+  .replace(/\s*\n\s*\|\s*/gu, ' ')
+  .replace(/\s+/gu, ' ');
+const compact = result => plain(result).replace(/\s+/gu, '');
 const update = (...args) => spawnSync(
   pwsh,
   ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'update-transfer-guide-screenshots.ps1'), ...args],
@@ -286,12 +295,12 @@ test('the pictures are brought from a smoke run into the guide\'s folder by one 
     writeFileSync(path.join(from, 'guide-defaults.png'), 'newer');
     const short = update('-From', from, '-Guide', guideCopy, '-Into', into);
     assert.notEqual(short.status, 0);
-    assert.match(short.stdout + short.stderr, /guide-transfers-paused\.png/u);
+    assert.match(compact(short), /guide-transfers-paused\.png/u);
     assert.equal(readFileSync(path.join(into, 'defaults.png'), 'utf8'), 'defaults', 'nothing is copied when a picture is missing');
 
     const nowhere = update('-From', path.join(dir, 'missing'), '-Guide', guideCopy, '-Into', into);
     assert.notEqual(nowhere.status, 0);
-    assert.match(nowhere.stdout + nowhere.stderr, /smoke/iu, 'says how to make the pictures');
+    assert.match(plain(nowhere), /smoke/iu, 'says how to make the pictures');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -339,7 +348,7 @@ test('one command takes the pictures and brings them in: -Smoke runs the UI smok
     writeFileSync(smoke, "param([int[]]$Counts, [switch]$NoPlugins, [switch]$SkipBuild)\nthrow 'UI smoke failed: a dialog cuts a control off'\n");
     const failed = update('-Smoke', '-SmokeScript', smoke, '-From', from, '-Guide', guideCopy, '-Into', into);
     assert.notEqual(failed.status, 0);
-    assert.match(failed.stdout + failed.stderr, /nothing was changed/iu);
+    assert.match(plain(failed), /nothing was changed/iu);
     assert.equal(readFileSync(path.join(into, 'defaults.png'), 'utf8'), 'kept');
   } finally {
     rmSync(dir, { recursive: true, force: true });
