@@ -607,3 +607,6 @@ pictures after the app changed, run the smoke and then
 `scripts/update-transfer-guide-screenshots.ps1`; [Windows runtime
 verification](WINUI_RUNTIME_VERIFICATION.md#refresh-the-transfer-guides-pictures)
 has the steps.
+
+The pictures in the repository now were taken by CI run 48227688857, at commit
+`ee90890`, in its smoke without plugins.
