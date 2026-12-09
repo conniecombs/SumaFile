@@ -171,6 +171,12 @@ public sealed partial class MainWindow
                 (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels);
             await encoder.FlushAsync();
         }
+        // The guide's picture of a running task: once bytes have moved and the row has a speed. At 4 MB/s the 64 MB
+        // take sixteen seconds; should the row never name a speed, the picture is taken part-way all the same.
+        await SmokeWaitAsync(
+            () => (operation.ProgressPercent >= 15 && !operation.StatusDetailText.Contains("Calculating speed", StringComparison.Ordinal))
+                || operation.ProgressPercent >= 40 || operation.IsTerminal,
+            "a running transfer with bytes moved for the guide's picture");
         await SmokeGuideShotAsync("transfers-running", view);
         operation.PolicyOverride = saved with { ManualConcurrency = 1, MaxConcurrency = 1 };
         await TransferPolicyStore.SetOverrideAsync(backend, operation.OperationId!, operation.PolicyOverride);

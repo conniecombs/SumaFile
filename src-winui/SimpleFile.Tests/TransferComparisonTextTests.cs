@@ -24,6 +24,29 @@ public class TransferComparisonTextTests
         Unreadable = new() { Folders = 1, First = @"D:\Photos\locked: access denied" },
     };
 
+    /// <summary>
+    /// The dialog's buttons share its width in equal parts. With both copy buttons and Close there are three,
+    /// and a third of a dialog of the usual width cuts "Copy missing and different files" off after "diffe". The
+    /// dialog is then as wide as three such buttons need, where the window has the room.
+    /// </summary>
+    [Fact]
+    public void TheDialogIsWideEnoughForThreeButtons()
+    {
+        // Close alone, or with one copy button: the usual width, whatever the window.
+        Assert.Equal(440, TransferComparisonText.ContentWidth(twoCopyButtons: false, windowWidth: 1400));
+        Assert.Equal(440, TransferComparisonText.ContentWidth(twoCopyButtons: false, windowWidth: 500));
+
+        // Three buttons of 232, which hold the longest label, and the two gaps of 8 between them.
+        Assert.Equal(712, TransferComparisonText.ContentWidth(twoCopyButtons: true, windowWidth: 1400));
+        Assert.Equal(712, TransferComparisonText.ContentWidth(twoCopyButtons: true, windowWidth: 808));
+
+        // A window without that room gives what it has, less the dialog's own edges, and never less than usual.
+        Assert.Equal(604, TransferComparisonText.ContentWidth(twoCopyButtons: true, windowWidth: 700));
+        Assert.Equal(440, TransferComparisonText.ContentWidth(twoCopyButtons: true, windowWidth: 300));
+        Assert.Equal(440, TransferComparisonText.ContentWidth(twoCopyButtons: true, windowWidth: 0));
+        Assert.Equal(440, TransferComparisonText.ContentWidth(twoCopyButtons: true, windowWidth: double.NaN));
+    }
+
     [Fact]
     public void TheRowNamesWhatIsComparedWithWhat()
     {

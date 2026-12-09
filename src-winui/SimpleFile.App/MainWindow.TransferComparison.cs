@@ -96,7 +96,11 @@ public sealed partial class MainWindow
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var content = new StackPanel { Spacing = 12, MinWidth = 440, MaxWidth = 640 };
+            // Both copy buttons and Close share the dialog's width in thirds, and a third of the usual dialog cuts
+            // "Copy missing and different files" off: the dialog is then wider, where the window has the room.
+            var twoCopyButtons = TransferComparisonText.CanCopyMissing(found.Total) && TransferComparisonText.CanCopyDifferent(found.Total);
+            var width = TransferComparisonText.ContentWidth(twoCopyButtons, Content.XamlRoot?.Size.Width ?? 0);
+            var content = new StackPanel { Spacing = 12, MinWidth = width, MaxWidth = Math.Max(width, 640) };
             content.Children.Add(new TextBlock { Text = TransferComparisonText.Read(found), TextWrapping = TextWrapping.Wrap });
             content.Children.Add(ComparisonTable(TransferComparisonText.Rows(found.Total)));
             if (found.Items.Length > 1)
@@ -139,6 +143,12 @@ public sealed partial class MainWindow
                 DefaultButton = ContentDialogButton.Close,
                 XamlRoot = Content.XamlRoot,
             };
+            if (width > TransferComparisonText.UsualContentWidth)
+            {
+                // A dialog is 548 wide at most unless it is told otherwise: the content and the padding around it.
+                dialog.Resources["ContentDialogMaxWidth"] = width + 64;
+            }
+
             // A copy button is there only when it has something to copy.
             if (TransferComparisonText.CanCopyMissing(found.Total))
             {

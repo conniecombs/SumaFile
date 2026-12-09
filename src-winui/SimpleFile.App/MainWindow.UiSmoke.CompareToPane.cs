@@ -1,4 +1,5 @@
 #if DEBUG
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
@@ -54,6 +55,20 @@ public sealed partial class MainWindow
             "The dialog does not show every class: " + string.Join(" | ", shown));
         SmokeAssert(shown.Contains(TransferComparisonText.Rule), "The dialog does not name the rule the classes go by");
         SmokeAssert(dialog.DefaultButton == ContentDialogButton.Close, "Close is not the dialog's default button");
+        // Each of the three buttons shows its whole text. They share the dialog's width in thirds, and a third of a
+        // dialog of the usual width cut "Copy missing and different files" off after "diffe".
+        var buttons = 0;
+        foreach (var button in SmokeDescendants<Button>(dialog).Where(candidate => candidate.Name is "PrimaryButton" or "SecondaryButton" or "CloseButton"))
+        {
+            if (button.Visibility != Visibility.Visible || button.Content is not string label) continue;
+            var probe = new TextBlock { Text = label, FontSize = button.FontSize, FontFamily = button.FontFamily, FontWeight = button.FontWeight };
+            probe.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            var room = button.ActualWidth - button.Padding.Left - button.Padding.Right - button.BorderThickness.Left - button.BorderThickness.Right;
+            SmokeAssert(probe.DesiredSize.Width <= room, $"The button \"{label}\" has {room:0} units for a text of {probe.DesiredSize.Width:0}");
+            buttons++;
+        }
+
+        SmokeAssert(buttons == 3, $"The result of this comparison has {buttons} buttons with a text, not both copy buttons and Close");
         await SmokeCaptureAsync(dialog, Path.Combine(root, "compare-to-pane.png"));
         await SmokeGuideShotAsync("compare", dialog, SmokeDialogCard(dialog), 24);
         SmokeInvoke(SmokeDescendants<Button>(dialog).Single(button => button.Name == "CloseButton"));

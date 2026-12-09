@@ -205,6 +205,10 @@ public sealed partial class MainWindow
         if (!workspace.DualPaneEnabled) await workspace.ToggleDualPaneAsync();
         workspace.SetFilterQuery(PaneId.Secondary, "");
         await workspace.NavigatePaneAsync(PaneId.Secondary, backup);
+        // The tutorial copies from the left pane to the right one: the left pane is the active one, so that the
+        // toolbar reads "Copy to right pane". The receipt of an earlier scenario's copy is not part of the picture.
+        workspace.ActivatePane(PaneId.Primary);
+        MessageBar.IsOpen = false;
         ApplyDualPaneLayout();
         SyncFromWorkspace();
         await SmokeWaitAsync(
@@ -212,6 +216,10 @@ public sealed partial class MainWindow
                 && PrimaryFiles.Count == inPhotos && SecondaryFiles.Count == inBackup
                 && SmokeSameFolder(workspace.Primary.Path, photos) && SmokeSameFolder(workspace.Secondary.Path, backup),
             "a folder in each pane for the guide's picture of the main window");
+        await SmokeWaitAsync(
+            () => workspace.ActivePane == PaneId.Primary && !MessageBar.IsOpen
+                && SmokeDescendants<TextBlock>(RootGrid).Any(text => text.Text == "Copy to right pane"),
+            "the left pane active and the toolbar reading \"Copy to right pane\"");
         await Task.Delay(400);
         await SmokeGuideShotAsync("main-window", RootGrid);
         if (!wasDualPane)

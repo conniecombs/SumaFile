@@ -25,6 +25,12 @@ test('the UI smoke compares with the real file service and drives the real dialo
   assert.match(scenario, /"PrimaryButton"/u, 'Copy missing files');
   assert.match(scenario, /decidedAction: /u, 'the copy starts with the answer the button gave');
   assert.match(scenario, /SmokeCaptureAsync\(/u, 'a picture of the dialog for the report');
+  // "Copy missing and different files" was cut off in a third of a dialog of the usual width: every button's text
+  // is measured against the room its button has.
+  assert.match(scenario, /probe\.Measure\(/u);
+  assert.match(scenario, /has \{room:0\} units for a text of/u);
+  const dialog = read('src-winui/SimpleFile.App/MainWindow.TransferComparison.cs');
+  assert.match(dialog, /TransferComparisonText\.ContentWidth\(/u, 'the dialog is as wide as three buttons need');
 });
 
 test('the command is where Copy to other pane is, and has a handler', () => {

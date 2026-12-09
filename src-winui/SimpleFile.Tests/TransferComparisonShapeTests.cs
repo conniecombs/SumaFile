@@ -59,6 +59,10 @@ public class TransferComparisonShapeTests
         Assert.Contains("TransferComparisonText.CanCopyDifferent(found.Total)", dialog);
         Assert.Contains("PrimaryButtonText = TransferComparisonText.CopyMissing", dialog);
         Assert.Contains("SecondaryButtonText = TransferComparisonText.CopyMissingAndDifferent", dialog);
+        // Three buttons need a wider dialog than the usual one, which cuts the longest label off.
+        Assert.Contains("TransferComparisonText.ContentWidth(", dialog);
+        Assert.Contains("MinWidth = width", dialog);
+        Assert.Contains("dialog.Resources[\"ContentDialogMaxWidth\"] = ", dialog);
         Assert.Contains("DialogHost.ShowAsync(dialog)", dialog);
         Assert.Contains("ContentDialogResult.Primary => TransferComparisonText.ActionForMissing", dialog);
         Assert.Contains("ContentDialogResult.Secondary => TransferComparisonText.ActionForMissingAndDifferent", dialog);

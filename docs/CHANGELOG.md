@@ -481,6 +481,12 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   takes the pictures of the running app, and a test holds the guide to the
   app: a setting, button or answer that is added or renamed fails it until
   the guide names it.
+- **The comparison's result shows its buttons in full.** With files missing
+  and files that differ, the result has three buttons, and "Copy missing and
+  different files" was cut off after "diffe": a dialog's buttons share its
+  width in thirds. The dialog is now as wide as three such buttons need,
+  where the window has the room. The first picture taken for the guide
+  showed it.
 - **A folder that is already there is compared from its listing.** A copy
   into a folder that exists used to ask about each file by its path: up to
   three requests at the destination and one at the source for every file

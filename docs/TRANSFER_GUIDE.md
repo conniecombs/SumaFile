@@ -57,11 +57,12 @@ its final name and was checked against it.
 2. Choose **Second pane** in the toolbar, and in the new pane open the folder
    to copy into.
 3. In the first pane, select the files and folders to copy.
-4. Right-click the selection, choose **Send to**, and there "Copy to right
-   pane: *folder*" (the entry names the other pane and its folder). Or press
-   `Ctrl+Alt+C`, or use **Copy to other pane** in the toolbar.
+4. Choose "Copy to right pane" in the toolbar, or press `Ctrl+Alt+C`. The
+   same command is in the context menu: right-click the selection, choose
+   **Send to**, and there "Copy to right pane: *folder*". (With one pane only,
+   the toolbar button reads **Copy to other pane** and is greyed out.)
 
-![The main window with two panes side by side: the folder to copy from on the left, the folder to copy into on the right, and the status bar below](assets/screenshots/transfer-guide/main-window.png)
+![The main window with two panes side by side: the folder to copy from on the left, which is the active pane, the folder to copy into on the right, the toolbar buttons "Copy to right pane" and "Move to right pane" above them, and the status bar below](assets/screenshots/transfer-guide/main-window.png)
 
 There are three other ways to start the same copy:
 
@@ -97,7 +98,7 @@ window to the front. You can open it yourself at any time: click the status
 button in the status bar (it reads "Idle" when nothing runs) and choose
 **Transfers**, or run the command **Show transfers**.
 
-![The Transfers window with one running task: its title and route, a progress bar, the file being copied, and under Details the tuning line and the list of files in progress](assets/screenshots/transfer-guide/transfers-running.png)
+![The Transfers window with one running task: its title and route, a progress bar, the file being copied with the bytes done, the speed and the time remaining, and under Details the tuning line and the list of files in progress](assets/screenshots/transfer-guide/transfers-running.png)
 
 Each task is one row. The row shows what is copied and where to, how far it
 is, its speed and time remaining, and the file in progress. While several
@@ -218,7 +219,7 @@ and "Compare with right pane: *folder*…" (in the command palette:
 nothing. It is a task in the Transfers window, with Pause and Cancel, and ends
 in a result:
 
-![The comparison's result "Compared with out": how many files and folders were read, a row for each class (missing, different size, same size other time, the same, only at the destination), the rule the classes go by, and the buttons Copy missing files and Close](assets/screenshots/transfer-guide/compare.png)
+![The comparison's result "Compared with out": how many files and folders were read, a row for each class (missing, different size, same size other time, the same, only at the destination), the rule the classes go by, and the buttons Copy missing files, Copy missing and different files, and Close](assets/screenshots/transfer-guide/compare.png)
 
 | Class | Meaning |
 | --- | --- |
@@ -263,9 +264,9 @@ look*; it never makes one write, replace or delete.
 
 ### 6. Move instead of copy
 
-Choose **Send to** and "Move to right pane: *folder*", press `Ctrl+Alt+M`, use
-**Move to other pane** in the toolbar, or cut and paste. A move differs from a
-copy in four ways:
+Choose "Move to right pane" in the toolbar, press `Ctrl+Alt+M`, choose
+**Send to** and "Move to right pane: *folder*" in the context menu, or cut and
+paste. A move differs from a copy in four ways:
 
 - **On the same drive it is a rename.** A folder whose name is free at the
   destination is moved in one step; nothing is copied.
@@ -344,8 +345,8 @@ cloud drive or a share to a NAS:
 | **Copy** | `Ctrl+C` | Context menu, command palette |
 | **Cut** | `Ctrl+X` | Context menu, command palette |
 | **Paste** | `Ctrl+V` | Context menu, command palette. On a selected folder it reads "Paste into folder" |
-| **Copy to other pane** | `Ctrl+Alt+C` | Toolbar; **Send to** in the context menu (as "Copy to right pane: *folder*"); command palette |
-| **Move to other pane** | `Ctrl+Alt+M` | Toolbar; **Send to** in the context menu (as "Move to right pane: *folder*"); command palette |
+| **Copy to other pane** | `Ctrl+Alt+C` | Toolbar (as "Copy to right pane" or "Copy to left pane"); **Send to** in the context menu (as "Copy to right pane: *folder*"); command palette |
+| **Move to other pane** | `Ctrl+Alt+M` | Toolbar (as "Move to right pane" or "Move to left pane"); **Send to** in the context menu (as "Move to right pane: *folder*"); command palette |
 | **Compare with other pane…** | | **Send to** in the context menu (as "Compare with right pane: *folder*…"); command palette |
 | **Show transfers** | | Command palette. In the status bar: the status button, then **Transfers** |
 | **Undo** | `Ctrl+Z` | Command palette. Also offered in the message after a transfer |

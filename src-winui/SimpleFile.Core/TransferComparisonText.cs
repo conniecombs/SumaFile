@@ -112,6 +112,29 @@ public static class TransferComparisonText
             + "leave them, set \"Decide a file is already up to date by\" to Size only in Transfer defaults.";
     }
 
+    /// <summary>The width of the dialog's content when its buttons fit in a dialog of the usual width.</summary>
+    public const double UsualContentWidth = 440;
+
+    /// <summary>
+    /// The width three buttons need: each 232, which holds <see cref="CopyMissingAndDifferent"/>, and the two
+    /// gaps of 8 between them.
+    /// </summary>
+    public const double ContentWidthForThreeButtons = 712;
+
+    /// <summary>What is not content between the two edges of the window: the dialog's padding and a margin.</summary>
+    private const double AroundTheContent = 96;
+
+    /// <summary>
+    /// How wide the dialog's content is at least. The buttons of a dialog share its width in equal parts. With
+    /// both copy buttons and Close there are three, and a third of the usual dialog cuts the longest label
+    /// off: the dialog is then as wide as three such buttons need, where a window
+    /// <paramref name="windowWidth"/> wide has the room.
+    /// </summary>
+    public static double ContentWidth(bool twoCopyButtons, double windowWidth) =>
+        twoCopyButtons && double.IsFinite(windowWidth)
+            ? Math.Clamp(windowWidth - AroundTheContent, UsualContentWidth, ContentWidthForThreeButtons)
+            : UsualContentWidth;
+
     public static bool CanCopyMissing(ComparisonCounts total) => total.Missing.Files > 0;
 
     public static bool CanCopyDifferent(ComparisonCounts total) =>
