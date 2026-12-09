@@ -66,10 +66,10 @@ public class CodeAudit20261205Tests
     public void DuplicateChecker_TheBinButtonGoesByWhatIsSelectedNotByItsSize()
     {
         var dialog = App("DuplicateCheckerDialog.xaml.cs");
-        var summary = Slice(dialog, "internal void UpdateSummary()", "\n    }\n");
+        var summary = Slice(dialog, "private void OnSelectionChanged(object? sender, EventArgs e)", "\n    }\n");
 
-        Assert.Contains("TrashButton.IsEnabled = selectedCount > 0;", summary);
-        Assert.DoesNotContain("TrashButton.IsEnabled = selectedSize > 0;", summary);
+        Assert.Contains("ApplyButton.IsEnabled = Results.CanAct && Results.SelectedCount > 0;", summary);
+        Assert.DoesNotContain("SelectedBytes > 0", summary);
     }
 
     /// <summary>

@@ -51,12 +51,15 @@ test('a dialog a scenario opens is looked at twice before the scenario goes on',
 });
 
 test('a look holds each control to the parts of the dialog that show it, and each button to its text', () => {
-  const findings = method(looking, 'private static (List<string> Findings, int Controls) SmokeDialogFindings(ContentDialog dialog)');
+  // A dialog's card, with its content presenter; a window's content, without one. One walk for both.
+  const dialogFindings = method(looking, 'private static (List<string> Findings, int Controls) SmokeDialogFindings(ContentDialog dialog)');
+  assert.match(dialogFindings, /return SmokeFindings\(card, SmokeDescendants<ContentPresenter>\(card\)\.FirstOrDefault\(presenter => presenter\.Name == "Content"\)\);/u);
+  const findings = method(looking, 'private static (List<string> Findings, int Controls) SmokeFindings(FrameworkElement card, ContentPresenter? content)');
   assert.match(findings, /DialogVisibility\.CutOff\(/u);
   assert.match(findings, /DialogVisibility\.TextCutOff\(text\.Label, text\.TextWidth, text\.Room\)/u);
   // The card, for the buttons; the presenter of the content, which cuts off content that is larger than it.
   assert.match(findings, /Walk\(card, \[new SmokeDialogView\(card, SmokeOwnBox\(card\), true, true\)\]\);/u);
-  assert.match(findings, /presenter\.Name == "Content"/u);
+  assert.match(findings, /ReferenceEquals\(element, content\)/u, 'the content presenter, where there is one, is a view of its own');
   assert.match(findings, /if \(tooWide \|\| tooTall\) inside = \[\.\. views, new SmokeDialogView\(element, room, tooWide, tooTall\)\];/u);
   // What scrolls can be scrolled to that way, and is cut off the other way by the scroller's own edges.
   assert.match(findings, /view with \{ Across = view\.Across && !across, Down = view\.Down && !down \}/u);
@@ -97,8 +100,8 @@ test('a finding fails the run, and so does a run that looked at nothing', () => 
 test('a look that cannot be finished is counted and never ends the run', () => {
   // A dialog can close between two steps of a look. An exception out of a timer's tick would end the app.
   const look = method(looking, 'private void SmokeLookAtOpenDialogs()');
-  assert.equal(look.match(/catch \(Exception exception\)/gu)?.length, 3);
-  assert.equal(look.match(/SmokeDialogLookFailed\(exception\);/gu)?.length, 3);
+  assert.equal(look.match(/catch \(Exception exception\)/gu)?.length, 4);
+  assert.equal(look.match(/SmokeDialogLookFailed\(exception\);/gu)?.length, 4);
   assert.doesNotMatch(look, /SmokeAssert\(/u);
   assert.match(method(looking, 'private static async Task SmokeHoldDialogAsync(ContentDialog dialog)'), /catch \(Exception exception\)\s+\{\s+SmokeDialogLookFailed\(exception\);/u);
 });
@@ -120,4 +123,24 @@ test('the script says what was looked at, and the check is described where the s
   assert.match(verification, /SimpleFile\.Core's `DialogVisibility`|`DialogVisibility`/u);
   assert.match(verification, /two looks in a row/u);
   assert.match(verification, /Running text is not held/u, 'what the check does not cover is said');
+});
+
+test('the app\'s own windows are looked at as dialogs are, the duplicate checker among them', () => {
+  // The duplicate checker is a window, not a dialog: its results had to be stretched to show each group's buttons,
+  // and the look at dialogs never saw it.
+  const look = method(looking, 'private void SmokeLookAtOpenDialogs()');
+  assert.match(look, /foreach \(var window in SecondaryWindowChrome\.OpenWindows\(\)\)\s+\{\s+try\s+\{\s+SmokeLookAtWindow\(window\);/u);
+  const window = method(looking, 'private static void SmokeLookAtWindow(Window window)');
+  assert.match(window, /SmokeFindings\(root, content: null\)/u);
+  assert.match(window, /SmokeDialogLooks\.Look\(window, "Window: "/u);
+  assert.match(read('src-winui/SimpleFile.App/SecondaryWindowChrome.cs'), /public static IReadOnlyList<Window> OpenWindows\(\)/u);
+
+  // The duplicate checker's scenario holds its window to the rules at a small size, and fails on a finding.
+  const duplicates = read('src-winui/SimpleFile.App/MainWindow.UiSmoke.Duplicates.cs');
+  assert.match(duplicates, /SecondaryWindowChrome\.Resize\(dialog, 620, 520\);/u);
+  assert.match(duplicates, /var \(cutOff, held\) = SmokeFindings\(page, content: null\);/u);
+  assert.match(duplicates, /SmokeAssert\(cutOff\.Count == 0,/u);
+  assert.match(duplicates, /scenario = "duplicate-checker"/u);
+  assert.match(smoke, /await CheckpointAsync\("duplicate-checker"\);\s+await SmokeDuplicateCheckerAsync\(root, results\);/u);
+  assert.match(read('docs/WINUI_RUNTIME_VERIFICATION.md'), /`duplicate-checker`/u);
 });

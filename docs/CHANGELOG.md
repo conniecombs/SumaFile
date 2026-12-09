@@ -1108,6 +1108,34 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Other changes
 
+- **The duplicate checker is faster, fits its window, and has its options.**
+  - *Its window* no longer has to be stretched: a group's line was as wide as
+    its three buttons and was cut off. Rows now fit the list and shorten long
+    names, and the actions are in menus: **Select** (keep the newest, the
+    oldest, the shortest path, the copies in a folder, or select by pattern),
+    **Protect** (folders nothing is selected in), and a right-click on a row
+    (preview, open, show in folder, keep only this copy). A double-click
+    previews. The list draws only the rows in view. The window opens at the
+    size it was closed at, and its options are kept between scans.
+  - *Its scan* lists folders and reads files several at once (one at a time
+    on a hard disk, eight on an SSD or a share), reads a small file once
+    instead of twice, looks at the two ends of a file before reading all of
+    it, and hashes with BLAKE3. It can keep its hashes, so that a scan of the
+    same files again reads only what changed. Measured on 20,060 made-up
+    files: 2.0 s before and 0.56 s now on a RAM disk; with a share's delay on
+    each listing and file, 60 s before, 6.6 s now and 0.25 s for a second
+    scan. It finds the same copies.
+  - *Its options:* several folders, and copies across them alone; a largest
+    size; kinds of file (photos, videos, music, documents, archives, or a
+    list of extensions) and extensions to skip; hidden and system files left
+    out; links and junctions followed; and a quick preview by size and name,
+    or by name, which reads nothing and is marked as unconfirmed.
+  - *Its actions:* the Recycle Bin, a move into a folder (through the
+    Transfers window), a permanent delete, or replacing copies with hard links
+    on an NTFS drive. Before any of them every group is checked again by the
+    file service, and a group whose files changed since the scan is left as it
+    is and named. One copy of every group always stays.
+  - The list can be sorted, filtered, and exported as CSV.
 - A damaged saved scan can no longer make the file service's reader panic.
   The first line of a scan says when its pass began, in seconds since 1970; a
   line damaged so that the number is too large to be a time (thirteen digits

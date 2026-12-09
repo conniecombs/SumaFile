@@ -1,85 +1,30 @@
-using System;
-using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.ComponentModel;
-using System.Linq;
-using System.Runtime.CompilerServices;
-using Microsoft.UI.Windowing;
+using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
-using Windows.Graphics;
+using Windows.Storage.Pickers;
 
 namespace SimpleFile.App;
 
+/// <summary>
+/// The duplicate checker: its options, the scan's progress and its results. What is selected, and the rules that
+/// select, are <see cref="DuplicateResults"/>'s (SimpleFile.Core); this window shows them and passes the user's
+/// choice back to <see cref="FileOperationDialogService"/>, which checks the files again and acts.
+/// </summary>
 public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<DuplicateCheckResult>
 {
-    private const double LocalMinSizeKb = 1;
-    private const double LocalPartialHashKb = 1024;
-    private const double NetworkMinSizeKb = 64;
-    private const double NetworkPartialHashKb = 256;
-    private const double MaxPartialHashKb = 16384;
+    private const int DefaultWidth = 900;
+    private const int DefaultHeight = 680;
+    private const int FoldersInMenus = 12;
 
-    private readonly ObservableCollection<DuplicateGroupViewModel> _groups = new();
     private TaskCompletionSource<ContentDialogResult>? _resultSource;
     private ContentDialogResult _result = ContentDialogResult.None;
     private bool _closed;
-
-    public string Directory { get; set; } = string.Empty;
-
-    public ulong MinSizeBytes =>
-        IncludeEmptyCheck.IsChecked == true
-            ? 0
-            : (ulong)Math.Max(1, NormalizeNumber(MinSizeInput.Value, LocalMinSizeKb)) * 1024;
-
-    public ulong PartialHashBytes =>
-        (ulong)Math.Clamp(
-            NormalizeNumber(PartialHashInput.Value, LocalPartialHashKb),
-            4,
-            MaxPartialHashKb) * 1024;
-
-    public int? MaxDepth =>
-        LimitDepthCheck.IsChecked == true
-            ? (int)Math.Max(0, NormalizeNumber(MaxDepthInput.Value, 4))
-            : null;
-
-    public string[] ExcludePatterns => ParseExcludePatterns(ExcludePatternsTextBox.Text);
-
-    public bool? NetworkMode
-    {
-        get
-        {
-            var tag = (NetworkModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString();
-            return tag switch
-            {
-                "On" => true,
-                "Off" => false,
-                _ => null,
-            };
-        }
-    }
-
-    public DuplicateScanOptions ScanOptions => new()
-    {
-        MinSize = MinSizeBytes,
-        PartialHashBytes = PartialHashBytes,
-        MaxDepth = MaxDepth,
-        ExcludePatterns = ExcludePatterns,
-        NetworkMode = NetworkMode,
-    };
-
-    public DuplicateCheckResult? Result { get; set; }
-    public string[] PathsToDelete => _groups.SelectMany(g => g.Files).Where(f => f.IsSelected).Select(f => f.Path).ToArray();
-    public bool DeleteRequested { get; private set; }
-    public bool IsScanning { get; private set; }
-    public bool ScanWasCancelled { get; private set; }
-
-    public event EventHandler? ScanCancelled;
-    public event EventHandler<string>? PreviewRequested;
-    public event EventHandler<string>? OpenRequested;
-    public event EventHandler<string>? RevealRequested;
+    private bool _isNetwork;
+    private DuplicateCheckerOptions _options = new();
 
     public DuplicateCheckerDialog()
     {
@@ -87,26 +32,84 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
         SecondaryWindowChrome.Apply(
             this,
             title: null,
-            900,
-            640,
+            DefaultWidth,
+            DefaultHeight,
             cancel: OnCancelAccelerator,
             primary: OnPrimaryAccelerator);
 
         Closed += OnWindowClosed;
-        GroupsList.ItemsSource = _groups;
-        NetworkModeBox.SelectedIndex = 0;
         LimitDepthCheck_Changed(this, new RoutedEventArgs());
     }
 
-    public void ConfigureForPath(string directory, bool isNetwork)
+    public string Directory { get; set; } = string.Empty;
+
+    /// <summary>The scan's options as the window shows them now, and its size when it closed.</summary>
+    public DuplicateCheckerOptions CurrentOptions => _closed ? _options : ReadOptions();
+
+    /// <summary>The folders to scan: one on each line of the folder box, each once.</summary>
+    public string[] Folders =>
+    [
+        .. FoldersTextBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase),
+    ];
+
+    public DuplicateScanOptions ScanOptions => ReadOptions().ToScanOptions(Folders, _isNetwork);
+
+    public DuplicateCheckResult? Result { get; private set; }
+
+    /// <summary>The results and what is selected in them; null until a scan has finished.</summary>
+    public DuplicateResults? Results { get; private set; }
+
+    /// <summary>The action chosen with Apply: <c>recycle</c>, <c>move</c>, <c>delete</c> or <c>hardlink</c>; null when none was.</summary>
+    public string? RequestedAction { get; private set; }
+
+    public bool IsScanning { get; private set; }
+    public bool ScanWasCancelled { get; private set; }
+
+    /// <summary>Asks for a folder; set by the dialog service, which owns the main window's picker.</summary>
+    public Func<string?, Task<string?>>? PickFolderAsync { get; set; }
+
+    public event EventHandler? ScanCancelled;
+    public event EventHandler<string>? PreviewRequested;
+    public event EventHandler<string>? OpenRequested;
+    public event EventHandler<string>? RevealRequested;
+
+    /// <summary>
+    /// Fills the window from the saved options, with <paramref name="directory"/> as the folder to scan, and gives
+    /// it the size it had when it was last closed.
+    /// </summary>
+    public void ConfigureForPath(string directory, bool isNetwork, DuplicateCheckerOptions options)
     {
+        ArgumentNullException.ThrowIfNull(options);
         Directory = directory;
-        MinSizeInput.Value = isNetwork ? NetworkMinSizeKb : LocalMinSizeKb;
-        PartialHashInput.Value = isNetwork ? NetworkPartialHashKb : LocalPartialHashKb;
-        ExcludePatternsTextBox.Text = isNetwork
-            ? "@eaDir; #recycle; .@__thumb"
-            : string.Empty;
-        NetworkModeBox.SelectedIndex = 0;
+        _isNetwork = isNetwork;
+        _options = options;
+        FoldersTextBox.Text = directory;
+        MinSizeInput.Value = options.MinSizeKb;
+        IncludeEmptyCheck.IsChecked = options.IncludeEmpty;
+        MaxSizeInput.Value = options.MaxSizeMb;
+        Choose(FileTypesBox, options.FileTypes);
+        CustomExtensionsTextBox.Text = options.CustomExtensions;
+        ExcludePatternsTextBox.Text = options.SkipPatterns;
+        SkipExtensionsTextBox.Text = options.SkipExtensions;
+        Choose(MatchByBox, options.MatchBy);
+        SkipHiddenCheck.IsChecked = options.SkipHidden;
+        FollowLinksCheck.IsChecked = options.FollowLinks;
+        AcrossFoldersCheck.IsChecked = options.AcrossFoldersOnly;
+        LimitDepthCheck.IsChecked = options.LimitDepth;
+        MaxDepthInput.Value = options.MaxDepth;
+        PartialHashInput.Value = options.QuickCheckKb;
+        Choose(NetworkModeBox, options.NetworkMode);
+        UseCacheCheck.IsChecked = options.UseCache;
+        Choose(SortBox, options.Sort);
+        Choose(ActionBox, options.Action);
+        if (options.WindowWidth >= 600 && options.WindowHeight >= 480)
+        {
+            SecondaryWindowChrome.Resize(this, (int)options.WindowWidth, (int)options.WindowHeight);
+        }
+
+        FileTypesBox_SelectionChanged(this, null!);
+        FoldersTextBox_TextChanged(this, null!);
         BindFolderPath();
     }
 
@@ -114,13 +117,13 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
     {
         IsScanning = false;
         ScanWasCancelled = false;
-        DeleteRequested = false;
+        RequestedAction = null;
         Title = "Find Duplicates";
         WindowTitleText.Text = "Find Duplicates";
         PhaseConfig.Visibility = Visibility.Visible;
         PhaseScan.Visibility = Visibility.Collapsed;
         PhaseResults.Visibility = Visibility.Collapsed;
-        StartScanButton.IsEnabled = true;
+        StartScanButton.IsEnabled = Folders.Length > 0;
         BindFolderPath();
     }
 
@@ -132,7 +135,7 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
         ScanProgress.IsIndeterminate = true;
         ScanProgress.Value = 0;
         ScanStatusText.Text = "Preparing scan";
-        ScanCurrentItem.Text = Directory;
+        ScanCurrentItem.Text = string.Join("; ", Folders);
         CancelScanButton.IsEnabled = true;
         PhaseConfig.Visibility = Visibility.Collapsed;
         PhaseScan.Visibility = Visibility.Visible;
@@ -141,18 +144,36 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
 
     public void ShowResults(DuplicateCheckResult result)
     {
+        ArgumentNullException.ThrowIfNull(result);
         IsScanning = false;
         Result = result;
+        if (Results is not null)
+        {
+            Results.SelectionChanged -= OnSelectionChanged;
+        }
+
+        Results = new DuplicateResults(result, _options.ProtectedFolders);
+        Results.SelectionChanged += OnSelectionChanged;
         Title = "Duplicate Results";
         WindowTitleText.Text = "Duplicate Results";
         PhaseConfig.Visibility = Visibility.Collapsed;
         PhaseScan.Visibility = Visibility.Collapsed;
         PhaseResults.Visibility = Visibility.Visible;
-        LoadResult(result);
+        SummaryGroups.Text = Results.GroupCount.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+        SummaryFiles.Text = Results.FileCount.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+        SummaryReclaimable.Text = EntryPresentation.FormatCompactFileSize(Results.ReclaimableBytes);
+        ShowNote(result);
+        SelectMenuButton.IsEnabled = Results.CanAct;
+        ProtectMenuButton.IsEnabled = Results.CanAct;
+        ActionBox.IsEnabled = Results.CanAct;
+        BuildFolderMenus();
+        ShowRows();
+        OnSelectionChanged(this, EventArgs.Empty);
     }
 
     public void UpdateProgress(ProgressUpdate update)
     {
+        ArgumentNullException.ThrowIfNull(update);
         if (update.Total > 0)
         {
             ScanProgress.IsIndeterminate = false;
@@ -164,7 +185,7 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
         {
             ScanProgress.IsIndeterminate = true;
             ScanStatusText.Text = update.Current > 0
-                ? $"{update.Current:N0} files discovered"
+                ? $"{update.Current:N0} files found"
                 : string.IsNullOrWhiteSpace(update.Status)
                     ? "Scanning files"
                     : update.Status;
@@ -196,45 +217,93 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
         }
     }
 
-    private void LoadResult(DuplicateCheckResult result)
+    private DuplicateCheckerOptions ReadOptions()
     {
-        _groups.Clear();
-        foreach (var group in result.Groups)
+        static double Number(NumberBox box, double fallback) => double.IsNaN(box.Value) ? fallback : box.Value;
+        var options = _options;
+        options.MinSizeKb = Math.Max(0, Number(MinSizeInput, 1));
+        options.IncludeEmpty = IncludeEmptyCheck.IsChecked == true;
+        options.MaxSizeMb = Math.Max(0, Number(MaxSizeInput, 0));
+        options.FileTypes = Chosen(FileTypesBox, "all");
+        options.CustomExtensions = CustomExtensionsTextBox.Text;
+        options.SkipPatterns = ExcludePatternsTextBox.Text;
+        options.SkipExtensions = SkipExtensionsTextBox.Text;
+        options.MatchBy = Chosen(MatchByBox, "content");
+        options.SkipHidden = SkipHiddenCheck.IsChecked == true;
+        options.FollowLinks = FollowLinksCheck.IsChecked == true;
+        options.AcrossFoldersOnly = AcrossFoldersCheck.IsChecked == true && AcrossFoldersCheck.IsEnabled;
+        options.LimitDepth = LimitDepthCheck.IsChecked == true;
+        options.MaxDepth = (int)Math.Max(0, Math.Floor(Number(MaxDepthInput, 4)));
+        options.QuickCheckKb = Math.Clamp(Number(PartialHashInput, 64), 4, DuplicateCheckerOptions.MaxQuickCheckKb);
+        options.NetworkMode = Chosen(NetworkModeBox, "auto");
+        options.UseCache = UseCacheCheck.IsChecked == true;
+        options.Sort = Chosen(SortBox, "reclaimable");
+        options.Action = Chosen(ActionBox, "recycle");
+        if (Results is not null)
         {
-            var gvm = new DuplicateGroupViewModel(group, this);
-            _groups.Add(gvm);
+            options.ProtectedFolders = [.. Results.ProtectedFolders];
         }
-        UpdateSummary();
+
+        return options;
     }
 
-    internal void UpdateSummary()
-    {
-        int groupsCount = _groups.Count;
-        int filesCount = _groups.Sum(g => g.Files.Count);
-        long reclaimable = _groups.Sum(g => g.WastedBytes);
-        long selectedSize = _groups.SelectMany(g => g.Files).Where(f => f.IsSelected).Sum(f => f.Size);
-        int selectedCount = _groups.SelectMany(g => g.Files).Count(f => f.IsSelected);
+    private static void Choose(ComboBox box, string tag) =>
+        box.SelectedItem = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, tag)) ?? box.Items.FirstOrDefault();
 
-        SummaryGroups.Text = groupsCount.ToString();
-        SummaryFiles.Text = filesCount.ToString();
-        SummaryReclaimable.Text = EntryPresentation.FormatCompactFileSize(reclaimable);
-        SummarySelected.Text = EntryPresentation.FormatCompactFileSize(selectedSize);
-
-        // By what is selected, not by its size: empty duplicates add nothing to it.
-        TrashButton.IsEnabled = selectedCount > 0;
-    }
+    private static string Chosen(ComboBox box, string fallback) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? fallback;
 
     private void OnLoaded(object sender, RoutedEventArgs e) => BindFolderPath();
 
     private void BindFolderPath()
     {
-        FolderPathText.Text = string.IsNullOrWhiteSpace(Directory) ? "Current folder" : Directory;
-        ToolTipService.SetToolTip(FolderPathText, FolderPathText.Text);
+        var folders = Folders;
+        FolderPathText.Text = folders.Length switch
+        {
+            0 => "No folder chosen",
+            1 => folders[0],
+            _ => $"{folders[0]} and {folders.Length - 1} more",
+        };
+        ToolTipService.SetToolTip(FolderPathText, string.Join(Environment.NewLine, folders));
+    }
+
+    private void FoldersTextBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var several = Folders.Length > 1;
+        AcrossFoldersCheck.IsEnabled = several;
+        if (StartScanButton is not null && PhaseConfig.Visibility == Visibility.Visible)
+        {
+            StartScanButton.IsEnabled = Folders.Length > 0;
+        }
+
+        BindFolderPath();
+    }
+
+    private async void AddFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (PickFolderAsync is null || await PickFolderAsync(Folders.FirstOrDefault()) is not { Length: > 0 } folder)
+        {
+            return;
+        }
+
+        FoldersTextBox.Text = string.Join(Environment.NewLine, [.. Folders, folder]);
+    }
+
+    private void FileTypesBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CustomExtensionsTextBox is not null)
+        {
+            CustomExtensionsTextBox.Visibility = Chosen(FileTypesBox, "all") == "custom" ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private void StartScanButton_Click(object sender, RoutedEventArgs e)
     {
-        NormalizeConfigurationInputs();
+        if (Folders.Length == 0)
+        {
+            return;
+        }
+
+        ReadOptions();
         _result = ContentDialogResult.Primary;
         StartScanButton.IsEnabled = false;
         _resultSource?.TrySetResult(_result);
@@ -253,16 +322,16 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
         CloseWithResult(ContentDialogResult.None);
     }
 
-    // Ctrl+Enter: start the scan on the configuration page, or trash the selection on the results page.
+    // Ctrl+Enter: start the scan on the options page, or apply the action on the results page.
     private void OnPrimaryAccelerator()
     {
         if (PhaseConfig.Visibility == Visibility.Visible && StartScanButton.IsEnabled)
         {
             StartScanButton_Click(this, new RoutedEventArgs());
         }
-        else if (PhaseResults.Visibility == Visibility.Visible && TrashButton.IsEnabled)
+        else if (PhaseResults.Visibility == Visibility.Visible && ApplyButton.IsEnabled)
         {
-            TrashButton_Click(this, new RoutedEventArgs());
+            ApplyButton_Click(this, new RoutedEventArgs());
         }
     }
 
@@ -280,14 +349,45 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
         }
     }
 
-    private void TrashButton_Click(object sender, RoutedEventArgs e)
+    private void ApplyButton_Click(object sender, RoutedEventArgs e)
     {
-        DeleteRequested = true;
+        if (Results is not { CanAct: true, SelectedCount: > 0 })
+        {
+            return;
+        }
+
+        RequestedAction = Chosen(ActionBox, "recycle");
         CloseWithResult(ContentDialogResult.Primary);
+    }
+
+    private void ActionBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ApplyButton is null)
+        {
+            return;
+        }
+
+        ApplyButton.Content = Chosen(ActionBox, "recycle") switch
+        {
+            "move" => "Move…",
+            "delete" => "Delete",
+            "hardlink" => "Replace",
+            _ => "Move to Recycle Bin",
+        };
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
+        // What the controls say, while they are there to ask.
+        ReadOptions();
+        // The size it is opened at next time, in layout units.
+        var scale = SecondaryWindowChrome.ScaleFor(this);
+        if (scale > 0)
+        {
+            _options.WindowWidth = AppWindow.Size.Width / scale;
+            _options.WindowHeight = AppWindow.Size.Height / scale;
+        }
+
         _closed = true;
         if (IsScanning)
         {
@@ -317,259 +417,320 @@ public sealed partial class DuplicateCheckerDialog : Window, IScanDialog<Duplica
         CloseScanHost();
     }
 
-    private void NormalizeConfigurationInputs()
+    // ---------------------------------------------------------------------------------------------------------
+    // Results
+    // ---------------------------------------------------------------------------------------------------------
+
+    private void ShowNote(DuplicateCheckResult result)
     {
-        if (double.IsNaN(MinSizeInput.Value) || MinSizeInput.Value < 0)
+        var lines = new List<string>();
+        var severity = InfoBarSeverity.Informational;
+        if (Results is { CanAct: false })
         {
-            MinSizeInput.Value = LocalMinSizeKb;
+            severity = InfoBarSeverity.Warning;
+            lines.Add(result.MatchBy == "name"
+                ? "These files have the same name; nothing was read, so they may differ. Scan by contents to act on them."
+                : "These files have the same size and name; nothing was read, so they may differ. Scan by contents to act on them.");
         }
 
-        if (double.IsNaN(PartialHashInput.Value) || PartialHashInput.Value < 4)
+        if (result.CachedFiles > 0)
         {
-            PartialHashInput.Value = NetworkMode == true ? NetworkPartialHashKb : LocalPartialHashKb;
+            lines.Add($"{result.CachedFiles:N0} copies were known from an earlier scan and were not read again. They are read before anything is done to them.");
         }
 
-        if (PartialHashInput.Value > MaxPartialHashKb)
+        if (result.SkippedFiles > 0)
         {
-            PartialHashInput.Value = MaxPartialHashKb;
+            lines.Add($"{result.SkippedFiles:N0} files or folders could not be read and are not in the results.");
         }
 
-        if (LimitDepthCheck.IsChecked == true
-            && (double.IsNaN(MaxDepthInput.Value) || MaxDepthInput.Value < 0))
+        ResultsNote.Severity = severity;
+        ResultsNote.Message = string.Join(" ", lines);
+        ResultsNote.IsOpen = lines.Count > 0;
+    }
+
+    private void ShowRows()
+    {
+        if (Results is null)
         {
-            MaxDepthInput.Value = 4;
+            return;
         }
-    }
 
-    private static double NormalizeNumber(double value, double fallback)
-        => double.IsNaN(value) ? fallback : Math.Floor(value);
-
-    private static string[] ParseExcludePatterns(string text)
-        => text.Split([';', ',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(pattern => pattern.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-    private void GlobalKeepNewest_Click(object sender, RoutedEventArgs e)
-    {
-        foreach (var g in _groups) g.KeepNewest();
-        UpdateSummary();
-    }
-
-    private void GlobalKeepCurrentFolder_Click(object sender, RoutedEventArgs e)
-    {
-        foreach (var g in _groups) g.KeepCopyInFolder(Directory);
-        UpdateSummary();
-    }
-
-    private void GlobalClear_Click(object sender, RoutedEventArgs e)
-    {
-        foreach (var g in _groups) g.ClearSelection();
-        UpdateSummary();
-    }
-
-    private void GroupKeepNewest_Click(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.Tag is DuplicateGroupViewModel g)
+        var sort = Chosen(SortBox, "reclaimable") switch
         {
-            g.KeepNewest();
-            UpdateSummary();
-        }
+            "size" => DuplicateSort.FileSize,
+            "copies" => DuplicateSort.Copies,
+            "name" => DuplicateSort.Name,
+            "folder" => DuplicateSort.Folder,
+            _ => DuplicateSort.ReclaimableSpace,
+        };
+        GroupsList.ItemsSource = Results.Rows(sort, FilterTextBox.Text);
     }
 
-    private void GroupKeepCurrentFolder_Click(object sender, RoutedEventArgs e)
+    private void OnSelectionChanged(object? sender, EventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is DuplicateGroupViewModel g)
+        if (Results is null)
         {
-            g.KeepCopyInFolder(Directory);
-            UpdateSummary();
+            return;
         }
+
+        SummarySelected.Text = Results.SelectedCount == 0
+            ? "None"
+            : $"{EntryPresentation.FormatCompactFileSize(Results.SelectedBytes)} in {Results.SelectedCount:N0}";
+        ApplyButton.IsEnabled = Results.CanAct && Results.SelectedCount > 0;
     }
 
-    private void GroupClear_Click(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.Tag is DuplicateGroupViewModel g)
-        {
-            g.ClearSelection();
-            UpdateSummary();
-        }
-    }
+    private void FilterTextBox_TextChanged(object sender, TextChangedEventArgs e) => ShowRows();
+
+    private void SortBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => ShowRows();
 
     private void FileCheckbox_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is DuplicateFileViewModel f)
+        if (sender is CheckBox { DataContext: DuplicateFileItem file } box && Results is not null)
         {
-            f.Group.UpdateCanSelect();
-            UpdateSummary();
+            if (!Results.SetSelected(file, box.IsChecked == true))
+            {
+                box.IsChecked = file.IsSelected;
+            }
         }
     }
 
-    private void PreviewFile_Click(object sender, RoutedEventArgs e)
+    private void KeepNewest_Click(object sender, RoutedEventArgs e) => Results?.Keep(DuplicateKeepRule.Newest);
+
+    private void KeepOldest_Click(object sender, RoutedEventArgs e) => Results?.Keep(DuplicateKeepRule.Oldest);
+
+    private void KeepShortest_Click(object sender, RoutedEventArgs e) => Results?.Keep(DuplicateKeepRule.ShortestPath);
+
+    private void GlobalClear_Click(object sender, RoutedEventArgs e) => Results?.Clear();
+
+    private async void SelectMatching_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is DuplicateFileViewModel file)
+        if (Results is null || Content.XamlRoot is null)
+        {
+            return;
+        }
+
+        var pattern = NamedTextBox("Pattern");
+        pattern.PlaceholderText = "*.tmp or *\\Downloads\\*";
+        var dialog = new ContentDialog
+        {
+            Title = "Select files that match",
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "A name or path, with * for any text and ? for one character. One copy of every group stays.",
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    pattern,
+                },
+            },
+            PrimaryButtonText = "Select",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot,
+        };
+        if (await DialogHost.ShowAsync(dialog) == ContentDialogResult.Primary)
+        {
+            Results.SelectMatching(pattern.Text);
+        }
+    }
+
+    private static TextBox NamedTextBox(string name)
+    {
+        var box = new TextBox();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, name);
+        return box;
+    }
+
+    /// <summary>The scanned folders and those with the most copies, for "Keep the copies in" and "Protect".</summary>
+    private void BuildFolderMenus()
+    {
+        if (Results is null)
+        {
+            return;
+        }
+
+        var folders = Results.FoldersByCount(FoldersInMenus);
+        KeepInFolderMenu.Items.Clear();
+        foreach (var folder in folders)
+        {
+            var item = new MenuFlyoutItem { Text = folder };
+            item.Click += (_, _) => Results?.Keep(DuplicateKeepRule.InFolder, folder);
+            KeepInFolderMenu.Items.Add(item);
+        }
+
+        var other = new MenuFlyoutItem { Text = "Another folder…" };
+        other.Click += async (_, _) =>
+        {
+            if (PickFolderAsync is not null && await PickFolderAsync(Folders.FirstOrDefault()) is { Length: > 0 } folder)
+            {
+                Results?.Keep(DuplicateKeepRule.InFolder, folder);
+            }
+        };
+        KeepInFolderMenu.Items.Add(other);
+        BuildProtectMenu(folders);
+    }
+
+    private void BuildProtectMenu(IReadOnlyList<string> folders)
+    {
+        ProtectMenu.Items.Clear();
+        if (Results is null)
+        {
+            return;
+        }
+
+        foreach (var folder in folders)
+        {
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = folder,
+                IsChecked = Results.ProtectedFolders.Contains(folder, StringComparer.OrdinalIgnoreCase),
+            };
+            item.Click += (_, _) => SetProtected(folder, item.IsChecked);
+            ProtectMenu.Items.Add(item);
+        }
+
+        foreach (var folder in Results.ProtectedFolders.Where(folder => !folders.Contains(folder, StringComparer.OrdinalIgnoreCase)))
+        {
+            var item = new ToggleMenuFlyoutItem { Text = folder, IsChecked = true };
+            item.Click += (_, _) => SetProtected(folder, item.IsChecked);
+            ProtectMenu.Items.Add(item);
+        }
+
+        ProtectMenu.Items.Add(new MenuFlyoutSeparator());
+        var other = new MenuFlyoutItem { Text = "Protect another folder…" };
+        other.Click += async (_, _) =>
+        {
+            if (PickFolderAsync is not null && await PickFolderAsync(Folders.FirstOrDefault()) is { Length: > 0 } folder)
+            {
+                SetProtected(folder, true);
+            }
+        };
+        ProtectMenu.Items.Add(other);
+    }
+
+    private void SetProtected(string folder, bool isProtected)
+    {
+        if (Results is null)
+        {
+            return;
+        }
+
+        var folders = Results.ProtectedFolders.Where(existing => !PathRules.PathsEqual(existing, folder)).ToList();
+        if (isProtected)
+        {
+            folders.Add(folder);
+        }
+
+        Results.SetProtectedFolders(folders);
+        _options.ProtectedFolders = folders;
+        BuildProtectMenu(Results.FoldersByCount(FoldersInMenus));
+    }
+
+    private void GroupRow_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: DuplicateGroupItem group } element || Results is not { CanAct: true })
+        {
+            return;
+        }
+
+        var menu = new MenuFlyout();
+        Add(menu, "Keep the newest copy here", () => Results.Keep(DuplicateKeepRule.Newest, only: group));
+        Add(menu, "Keep the oldest copy here", () => Results.Keep(DuplicateKeepRule.Oldest, only: group));
+        Add(menu, "Clear this group", () => Results.Clear(group));
+        ShowMenu(menu, element, args);
+    }
+
+    private void FileRow_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: DuplicateFileItem file } element)
+        {
+            return;
+        }
+
+        var menu = new MenuFlyout();
+        Add(menu, "Preview", () => PreviewRequested?.Invoke(this, file.Path));
+        Add(menu, "Open", () => OpenRequested?.Invoke(this, file.Path));
+        Add(menu, "Show in folder", () => RevealRequested?.Invoke(this, file.Path));
+        if (Results is { CanAct: true })
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Add(menu, "Keep only this copy", () => Results.KeepOnly(file));
+            Add(menu, "Protect this folder", () => SetProtected(file.Folder, true));
+        }
+
+        ShowMenu(menu, element, args);
+    }
+
+    private static void Add(MenuFlyout menu, string text, Action action)
+    {
+        var item = new MenuFlyoutItem { Text = text };
+        item.Click += (_, _) => action();
+        menu.Items.Add(item);
+    }
+
+    private static void ShowMenu(MenuFlyout menu, FrameworkElement element, ContextRequestedEventArgs args)
+    {
+        if (args.TryGetPosition(element, out var point))
+        {
+            menu.ShowAt(element, point);
+        }
+        else
+        {
+            menu.ShowAt(element);
+        }
+
+        args.Handled = true;
+    }
+
+    private void FileRow_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: DuplicateFileItem file })
         {
             PreviewRequested?.Invoke(this, file.Path);
+            e.Handled = true;
         }
     }
 
-    private void OpenFile_Click(object sender, RoutedEventArgs e)
+    private async void ExportButton_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is DuplicateFileViewModel file)
+        if (Results is null)
         {
-            OpenRequested?.Invoke(this, file.Path);
+            return;
         }
-    }
 
-    private void RevealFile_Click(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.Tag is DuplicateFileViewModel file)
+        var picker = new FileSavePicker { SuggestedFileName = "duplicates" };
+        picker.FileTypeChoices.Add("CSV", [".csv"]);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if (await picker.PickSaveFileAsync() is not { } file)
         {
-            RevealRequested?.Invoke(this, file.Path);
+            return;
+        }
+
+        try
+        {
+            // With a byte order mark, so that a spreadsheet reads the names as UTF-8.
+            await File.WriteAllTextAsync(file.Path, Results.ToCsv(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            ResultsNote.Severity = InfoBarSeverity.Error;
+            ResultsNote.Message = $"The list could not be saved: {exception.Message}";
+            ResultsNote.IsOpen = true;
         }
     }
 }
 
-public class DuplicateGroupViewModel
+/// <summary>A group's line or a file's line, by what the row is.</summary>
+public sealed partial class DuplicateRowTemplateSelector : DataTemplateSelector
 {
-    public ObservableCollection<DuplicateFileViewModel> Files { get; set; } = new();
-    private readonly DuplicateCheckerDialog _dialog;
-    public long SizeEach { get; }
+    public DataTemplate? GroupTemplate { get; set; }
+    public DataTemplate? FileTemplate { get; set; }
 
-    public long WastedBytes => (Files.Count > 1) ? (Files.Count - 1) * SizeEach : 0;
+    protected override DataTemplate? SelectTemplateCore(object item) => item is DuplicateGroupItem ? GroupTemplate : FileTemplate;
 
-    public string HeaderText => $"{Files.Count} matching files · {EntryPresentation.FormatCompactFileSize(SizeEach)} each · {EntryPresentation.FormatCompactFileSize(WastedBytes)} wasted";
-
-    public DuplicateGroupViewModel(DuplicateCheckGroup group, DuplicateCheckerDialog dialog)
-    {
-        _dialog = dialog;
-        SizeEach = group.Files.FirstOrDefault() != null ? (long)group.Files.First().Size : 0;
-        foreach (var f in group.Files)
-        {
-            Files.Add(new DuplicateFileViewModel(f, this));
-        }
-        UpdateCanSelect();
-    }
-
-    public void UpdateCanSelect()
-    {
-        int unselectedCount = Files.Count(f => !f.IsSelected);
-        foreach (var f in Files)
-        {
-            f.CanSelect = f.IsSelected || unselectedCount > 1;
-        }
-    }
-
-    public void KeepNewest()
-    {
-        var newest = Files.OrderByDescending(f => f.Modified).FirstOrDefault();
-        if (newest != null)
-        {
-            foreach (var f in Files) f.SetIsSelected(f != newest);
-        }
-        UpdateCanSelect();
-    }
-
-    /// <summary>
-    /// Keeps the copy whose parent is the scanned folder (first in ordinal path order when there
-    /// are several); otherwise the copy with the shortest path, ties broken by ordinal path order.
-    /// </summary>
-    public void KeepCopyInFolder(string folder)
-    {
-        var keep = ChooseKeeper(Files, folder);
-        if (keep != null)
-        {
-            foreach (var f in Files) f.SetIsSelected(f != keep);
-        }
-        UpdateCanSelect();
-    }
-
-    internal static DuplicateFileViewModel? ChooseKeeper(IEnumerable<DuplicateFileViewModel> files, string folder)
-    {
-        var ordered = files
-            .OrderBy(f => f.Path.Length)
-            .ThenBy(f => f.Path, StringComparer.Ordinal)
-            .ToArray();
-        if (!string.IsNullOrWhiteSpace(folder))
-        {
-            var inFolder = ordered
-                .Where(f => System.IO.Path.GetDirectoryName(f.Path) is { } parent && PathRules.PathsEqual(parent, folder))
-                .OrderBy(f => f.Path, StringComparer.Ordinal)
-                .FirstOrDefault();
-            if (inFolder != null)
-            {
-                return inFolder;
-            }
-        }
-
-        return ordered.FirstOrDefault();
-    }
-
-    public void ClearSelection()
-    {
-        foreach (var f in Files) f.SetIsSelected(false);
-        UpdateCanSelect();
-    }
-
-}
-
-public class DuplicateFileViewModel : INotifyPropertyChanged
-{
-    private bool _isSelected;
-    private bool _canSelect = true;
-
-    public DuplicateGroupViewModel Group { get; }
-    public string Path { get; }
-    public string FileName { get; }
-    public long Size { get; }
-    public DateTime Modified { get; }
-
-    public string SizeAndDate => $"{EntryPresentation.FormatCompactFileSize(Size)} · {Modified:g}";
-
-    public bool IsSelected
-    {
-        get => _isSelected;
-        set
-        {
-            if (_isSelected != value)
-            {
-                _isSelected = value;
-                OnPropertyChanged();
-            }
-        }
-    }
-
-    public bool CanSelect
-    {
-        get => _canSelect;
-        set
-        {
-            if (_canSelect != value)
-            {
-                _canSelect = value;
-                OnPropertyChanged();
-            }
-        }
-    }
-
-    public DuplicateFileViewModel(DuplicateCheckFile file, DuplicateGroupViewModel group)
-    {
-        Group = group;
-        Path = file.Path;
-        FileName = file.Name;
-        Size = (long)file.Size;
-        if (DateTime.TryParse(file.Modified, out DateTime parsed))
-            Modified = parsed;
-        else
-            Modified = DateTime.MinValue;
-    }
-
-    public void SetIsSelected(bool value)
-    {
-        _isSelected = value;
-        OnPropertyChanged(nameof(IsSelected));
-    }
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-    protected void OnPropertyChanged([CallerMemberName] string? name = null) =>
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    protected override DataTemplate? SelectTemplateCore(object item, DependencyObject container) => SelectTemplateCore(item);
 }

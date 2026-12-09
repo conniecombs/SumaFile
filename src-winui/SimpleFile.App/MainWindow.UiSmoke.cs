@@ -285,6 +285,9 @@ public sealed partial class MainWindow
             await CheckpointAsync("transfer-guide");
             await SmokeTransferGuideAsync(root, results);
             CloseTransferProgressWindow();
+            // The duplicate checker: options, a scan, the results, the check before an action and hard links.
+            await CheckpointAsync("duplicate-checker");
+            await SmokeDuplicateCheckerAsync(root, results);
             if (Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_PLUGINS") == "with")
             {
                 // Last, just before the report: the reconnect resets the Transfers rows and swaps the IPC client.

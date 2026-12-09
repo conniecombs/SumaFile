@@ -162,6 +162,7 @@ public sealed partial class MainWindow : Window
             action => DispatcherQueue.TryEnqueue(() => action()),
             () => _plugins,
             EnqueueArchiveTransfer);
+        _fileOperationDialogs.MoveToFolderAsync = async (paths, destination) => await TransferWithConflictAsync(paths, destination, move: true);
 
         RootGrid.ActualThemeChanged += OnRootActualThemeChanged;
         Title = "SumaFile";

@@ -873,8 +873,10 @@ internal sealed partial class FileOperationDialogService
             return;
         }
 
-        var dialog = new DuplicateCheckerDialog();
-        dialog.ConfigureForPath(path, workspace.Active.PathIsNetwork);
+        var isNetwork = workspace.Active.PathIsNetwork;
+        var options = DuplicateCheckerOptions.Parse(await ReadSettingAsync(fileOps, DuplicateCheckerOptions.SettingKey), isNetwork);
+        var dialog = new DuplicateCheckerDialog { PickFolderAsync = _pickFolderAsync };
+        dialog.ConfigureForPath(path, isNetwork, options);
         dialog.PreviewRequested += (_, filePath) =>
         {
             if (!ReferenceEquals(_workspace(), workspace))
@@ -905,64 +907,245 @@ internal sealed partial class FileOperationDialogService
                     : Task.CompletedTask);
         };
 
-        await RunScanDialogAsync(
-            workspace,
-            fileOps,
-            dialog,
-            "Duplicate checker",
-            (scanDialog, progress, token) => fileOps.DuplicateCheckAsync(
-                path,
-                scanDialog.ScanOptions,
-                progress: progress,
-                ct: token),
-            async (scanDialog, _, token) =>
+        try
+        {
+            await RunScanDialogAsync(
+                workspace,
+                fileOps,
+                dialog,
+                "Duplicate checker",
+                (scanDialog, progress, token) => fileOps.DuplicateCheckAsync(
+                    scanDialog.Folders.FirstOrDefault() ?? path,
+                    scanDialog.ScanOptions,
+                    progress: progress,
+                    ct: token),
+                (scanDialog, _, token) => ActOnDuplicatesAsync(scanDialog, workspace, fileOps, token),
+                exception =>
+                {
+                    if (exception is IpcException ipcException && FileOperationService.IsTrashUnavailable(ipcException))
+                    {
+                        _showMessage(
+                            "Recycle Bin unavailable",
+                            FileOperationService.TrashUnavailableMessage(ipcException),
+                            InfoBarSeverity.Warning);
+                    }
+                    else
+                    {
+                        _showMessage("Duplicate checker", exception.Message, InfoBarSeverity.Error);
+                    }
+                });
+        }
+        finally
+        {
+            // The options, the protected folders and the window's size are kept for the next scan.
+            try
             {
-                if (!scanDialog.DeleteRequested)
-                {
-                    return;
-                }
-
-                var trash = scanDialog.PathsToDelete;
-                if (trash.Length == 0)
-                {
-                    return;
-                }
-
-                if (workspace.Settings.ConfirmDelete && !await ConfirmRecycleAsync(trash))
-                {
-                    return;
-                }
-
-                try
-                {
-                    // Through the workspace so the pane refreshes and the trash is undoable.
-                    await workspace.TrashSelectedAsync(trash, token);
-                }
-                catch (IpcException ipcException) when (FileOperationService.IsTrashUnavailable(ipcException))
-                {
-                    await PromptPermanentDeleteAfterTrashUnavailableAsync(trash, workspace, ipcException, token);
-                    return;
-                }
-
-                if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
-                {
-                    await workspace.RefreshAffectedPanesAsync(trash, token);
-                }
-            },
-            exception =>
+                await fileOps.SetSettingAsync(DuplicateCheckerOptions.SettingKey, dialog.CurrentOptions.ToJson());
+            }
+            catch (Exception exception) when (exception is IpcException or IOException or OperationCanceledException or InvalidOperationException)
             {
-                if (exception is IpcException ipcException && FileOperationService.IsTrashUnavailable(ipcException))
+            }
+        }
+    }
+
+    /// <summary>
+    /// Moves the given paths into a folder with the transfer engine (conflicts asked as in any move). Set by the main
+    /// window, which owns the Transfers window.
+    /// </summary>
+    public Func<string[], string, Task>? MoveToFolderAsync { get; set; }
+
+    private static async Task<string?> ReadSettingAsync(ISettingsBackend settings, string key)
+    {
+        try
+        {
+            return await settings.GetSettingAsync(key);
+        }
+        catch (Exception exception) when (exception is IpcException or IOException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// What the duplicate checker's Apply asked for. Every group with a selection is first checked by the file service:
+    /// the copies to act on, and at least one that stays, must be as the scan found them, and a copy whose hash came
+    /// from the hash cache is read again. Groups that fail are left as they are and named. The action is then taken
+    /// on the others: the Recycle Bin, a move into a folder, a permanent delete, or hard links.
+    /// </summary>
+    private async Task ActOnDuplicatesAsync(
+        DuplicateCheckerDialog dialog,
+        ExplorerWorkspace workspace,
+        FileOperationService fileOps,
+        CancellationToken token)
+    {
+        if (dialog.RequestedAction is not { } action || dialog.Results is not { CanAct: true } results)
+        {
+            return;
+        }
+
+        var groups = results.ToVerify();
+        if (groups.Length == 0)
+        {
+            return;
+        }
+
+        var checks = await fileOps.DuplicateVerifyAsync(groups, token);
+        var passed = new List<DuplicateGroupToCheck>();
+        var reasons = new List<string>();
+        for (var index = 0; index < groups.Length; index++)
+        {
+            var check = index < checks.Length ? checks[index] : null;
+            if (check is { Ok: true })
+            {
+                passed.Add(groups[index]);
+            }
+            else
+            {
+                reasons.Add(check?.Reason ?? "it could not be checked");
+            }
+        }
+
+        if (reasons.Count > 0)
+        {
+            var groupsText = reasons.Count == 1 ? "One group was" : $"{reasons.Count} groups were";
+            _showMessage(
+                "Duplicate checker",
+                $"{groupsText} left as they were, as the files are not as the scan found them: {reasons[0]}.",
+                InfoBarSeverity.Warning);
+        }
+
+        if (passed.Count == 0 || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        var paths = passed.SelectMany(group => group.ActOn).Select(file => file.Path).ToArray();
+        switch (action)
+        {
+            case "move":
+                if (MoveToFolderAsync is not null && await _pickFolderAsync(null) is { Length: > 0 } destination)
                 {
-                    _showMessage(
-                        "Recycle Bin unavailable",
-                        FileOperationService.TrashUnavailableMessage(ipcException),
-                        InfoBarSeverity.Warning);
+                    await MoveToFolderAsync(paths, destination);
                 }
-                else
-                {
-                    _showMessage("Duplicate checker", exception.Message, InfoBarSeverity.Error);
-                }
-            });
+
+                return;
+            case "delete":
+                await DeleteDuplicatesPermanentlyAsync(paths, workspace, token);
+                return;
+            case "hardlink":
+                await ReplaceDuplicatesWithHardLinksAsync(passed, workspace, fileOps, token);
+                return;
+        }
+
+        var trash = paths;
+        if (workspace.Settings.ConfirmDelete && !await ConfirmRecycleAsync(trash))
+        {
+            return;
+        }
+
+        try
+        {
+            // Through the workspace so the pane refreshes and the trash is undoable.
+            await workspace.TrashSelectedAsync(trash, token);
+        }
+        catch (IpcException ipcException) when (FileOperationService.IsTrashUnavailable(ipcException))
+        {
+            await PromptPermanentDeleteAfterTrashUnavailableAsync(trash, workspace, ipcException, token);
+            return;
+        }
+
+        if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
+        {
+            await workspace.RefreshAffectedPanesAsync(trash, token);
+        }
+    }
+
+    private async Task DeleteDuplicatesPermanentlyAsync(string[] paths, ExplorerWorkspace workspace, CancellationToken token)
+    {
+        var itemText = paths.Length == 1 ? "this copy" : $"these {paths.Length:N0} copies";
+        var confirm = new ContentDialog
+        {
+            Title = "Delete permanently",
+            Content = $"Delete {itemText} permanently? They do not go to the Recycle Bin, and this cannot be undone. One copy of each file stays.",
+            PrimaryButtonText = "Delete permanently",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = _xamlRoot(),
+        };
+        if (await DialogHost.ShowAsync(confirm) != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        var deleted = 0;
+        try
+        {
+            foreach (var path in paths)
+            {
+                token.ThrowIfCancellationRequested();
+                await workspace.DeleteSelectedAsync(path, token);
+                deleted++;
+            }
+
+            _showMessage("Deleted permanently", $"Deleted {deleted:N0} copies.", InfoBarSeverity.Success);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            _showMessage("Delete", $"{deleted:N0} copies were deleted; then: {exception.Message}", InfoBarSeverity.Error);
+        }
+
+        if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
+        {
+            await workspace.RefreshAffectedPanesAsync(paths, token);
+        }
+    }
+
+    private async Task ReplaceDuplicatesWithHardLinksAsync(
+        IReadOnlyList<DuplicateGroupToCheck> groups,
+        ExplorerWorkspace workspace,
+        FileOperationService fileOps,
+        CancellationToken token)
+    {
+        var count = groups.Sum(group => group.ActOn.Count);
+        var confirm = new ContentDialog
+        {
+            Title = "Replace with hard links",
+            Content = $"Replace {count:N0} copies with hard links to the copy that stays? Each keeps its name and folder and takes no space of its own. "
+                + "Afterwards the names are one file: a change made under one name is seen under all of them. "
+                + "Hard links need the copies on the same NTFS drive; a copy where that is not so is left as it is.",
+            PrimaryButtonText = "Replace",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = _xamlRoot(),
+        };
+        if (await DialogHost.ShowAsync(confirm) != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        var replaced = 0;
+        var failures = new List<string>();
+        foreach (var group in groups)
+        {
+            token.ThrowIfCancellationRequested();
+            var outcomes = await fileOps.DuplicateHardLinkAsync(group.Keep[0].Path, [.. group.ActOn.Select(file => file.Path)], token);
+            replaced += outcomes.Count(outcome => outcome.Error is null);
+            failures.AddRange(outcomes.Where(outcome => outcome.Error is not null).Select(outcome => $"{Path.GetFileName(outcome.Path)}: {outcome.Error}"));
+        }
+
+        _showMessage(
+            "Replace with hard links",
+            failures.Count == 0
+                ? $"Replaced {replaced:N0} copies with hard links."
+                : $"Replaced {replaced:N0} copies; {failures.Count:N0} were left as they were. {failures[0]}",
+            failures.Count == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
+        {
+            await workspace.RefreshAffectedPanesAsync([.. groups.SelectMany(group => group.ActOn).Select(file => file.Path)], token);
+        }
     }
 
     public async Task ShowDiskCleanupAsync()

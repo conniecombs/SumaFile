@@ -64,6 +64,15 @@ internal static class SecondaryWindowChrome
         };
     }
 
+    /// <summary>The secondary windows that are open: the UI smoke looks at each for controls it cuts off.</summary>
+    public static IReadOnlyList<Window> OpenWindows()
+    {
+        lock (LiveWindows)
+        {
+            return [.. LiveWindows.Select(reference => reference.TryGetTarget(out var window) ? window : null).OfType<Window>()];
+        }
+    }
+
     /// <summary>Escape runs <paramref name="cancel"/>; Ctrl+Enter runs <paramref name="primary"/>.</summary>
     private static void RegisterAccelerators(Window window, Action? cancel, Action? primary)
     {

@@ -233,12 +233,44 @@ public class DialogsAndTransfersUxTests
         var xaml = Read("DuplicateCheckerDialog.xaml");
         Assert.DoesNotContain("#AA0000", xaml);
         Assert.DoesNotContain("Keep first", xaml);
-        Assert.Contains("Keep the copy in the current folder", xaml);
-        Assert.Contains("Move selected to Recycle Bin", xaml);
-        Assert.Matches(new Regex("x:Name=\"TrashButton\"\\s+Style=\"\\{StaticResource AccentButtonStyle\\}\""), xaml);
+        Assert.Contains("Keep the copies in", xaml);
+        Assert.Contains("Move to the Recycle Bin", xaml);
+        Assert.Matches(new Regex("x:Name=\"ApplyButton\"[^>]*Style=\"\\{StaticResource AccentButtonStyle\\}\""), xaml);
         var advanced = Slice(xaml, "Header=\"Advanced\"", "</Expander>");
         Assert.Contains("PartialHashInput", advanced);
         Assert.Contains("NetworkModeBox", advanced);
+        Assert.Contains("UseCacheCheck", advanced);
+    }
+
+    /// <summary>
+    /// The results needed the window stretched to show each group's buttons: a list row was as wide as its contents,
+    /// and a group's line held three buttons, one of them "Keep the copy in the current folder". Rows now fit the
+    /// list, their text is shortened, and the actions are in menus: the toolbar's, and a right-click on a row.
+    /// </summary>
+    [Fact]
+    public void DuplicateChecker_RowsFitTheListAndTheirActionsAreInMenus()
+    {
+        var xaml = Read("DuplicateCheckerDialog.xaml");
+        var list = Slice(xaml, "x:Name=\"GroupsList\"", "</ListView>");
+        Assert.Contains("<Setter Property=\"HorizontalContentAlignment\" Value=\"Stretch\" />", list);
+        Assert.Contains("ItemTemplateSelector=\"{StaticResource RowTemplateSelector}\"", list);
+        foreach (var key in new[] { "GroupRowTemplate", "FileRowTemplate" })
+        {
+            var template = Slice(xaml, $"x:Key=\"{key}\"", "</DataTemplate>");
+            Assert.DoesNotContain("<Button", template);
+            Assert.Contains("ContextRequested=", template);
+            Assert.Contains("TextTrimming=\"CharacterEllipsis\"", template);
+        }
+
+        Assert.Contains("DoubleTapped=\"FileRow_DoubleTapped\"", Slice(xaml, "x:Key=\"FileRowTemplate\"", "</DataTemplate>"));
+        // The selection rules and the folders to protect are menus.
+        Assert.Contains("<DropDownButton x:Name=\"SelectMenuButton\"", xaml);
+        Assert.Contains("<DropDownButton x:Name=\"ProtectMenuButton\"", xaml);
+        Assert.DoesNotContain("MinWidth=\"720\"", xaml);
+        // The window opens at the size it was closed at, and keeps it for the next time.
+        var code = Read("DuplicateCheckerDialog.xaml.cs");
+        Assert.Contains("SecondaryWindowChrome.Resize(this, (int)options.WindowWidth, (int)options.WindowHeight);", code);
+        Assert.Contains("_options.WindowWidth = AppWindow.Size.Width / scale;", code);
     }
 
     [Fact]

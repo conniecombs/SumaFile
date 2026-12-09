@@ -72,6 +72,46 @@ public sealed partial class MainWindow
                 SmokeDialogLookFailed(exception);
             }
         }
+
+        // The app's own windows other than this one (the duplicate checker, Transfers, Settings): the same rules,
+        // with the window's content as the part that shows what is in it.
+        foreach (var window in SecondaryWindowChrome.OpenWindows())
+        {
+            try
+            {
+                SmokeLookAtWindow(window);
+            }
+            catch (Exception exception)
+            {
+                SmokeDialogLookFailed(exception);
+            }
+        }
+    }
+
+    private static void SmokeLookAtWindow(Window window)
+    {
+        if (window.Content is not FrameworkElement { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } root || !window.AppWindow.IsVisible)
+        {
+            return;
+        }
+
+        var (findings, controls) = SmokeFindings(root, content: null);
+        SmokeDialogLooks.Look(window, "Window: " + (string.IsNullOrWhiteSpace(window.Title) ? window.GetType().Name : window.Title), findings, controls);
+    }
+
+    /// <summary>Two looks at a window a moment apart, as <see cref="SmokeHoldDialogAsync"/> does for a dialog.</summary>
+    private static async Task SmokeHoldWindowAsync(Window window)
+    {
+        try
+        {
+            SmokeLookAtWindow(window);
+            await Task.Delay(150);
+            SmokeLookAtWindow(window);
+        }
+        catch (Exception exception)
+        {
+            SmokeDialogLookFailed(exception);
+        }
     }
 
     private static void SmokeDialogLookFailed(Exception exception)
@@ -128,14 +168,22 @@ public sealed partial class MainWindow
     /// </summary>
     private static (List<string> Findings, int Controls) SmokeDialogFindings(ContentDialog dialog)
     {
-        var findings = new List<string>();
-        var controls = 0;
         var card = SmokeDialogCard(dialog);
-        if (ReferenceEquals(card, dialog) || card.ActualWidth <= 0 || card.ActualHeight <= 0) return (findings, controls);
+        if (ReferenceEquals(card, dialog) || card.ActualWidth <= 0 || card.ActualHeight <= 0) return ([], 0);
 
         // The presenter the dialog's content is in. Content that is larger than it is cut off at its edges; content
         // that fits is not cut off by it at all, and may reach into the space around it.
-        var content = SmokeDescendants<ContentPresenter>(card).FirstOrDefault(presenter => presenter.Name == "Content");
+        return SmokeFindings(card, SmokeDescendants<ContentPresenter>(card).FirstOrDefault(presenter => presenter.Name == "Content"));
+    }
+
+    /// <summary>
+    /// What <paramref name="card"/> does not show of its controls, and how many controls that was asked of: a
+    /// dialog's card, or a window's content. <paramref name="content"/> is a dialog's content presenter.
+    /// </summary>
+    private static (List<string> Findings, int Controls) SmokeFindings(FrameworkElement card, ContentPresenter? content)
+    {
+        var findings = new List<string>();
+        var controls = 0;
 
         void Hold(FrameworkElement control, IReadOnlyList<SmokeDialogView> views)
         {

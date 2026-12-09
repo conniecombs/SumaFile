@@ -176,13 +176,33 @@ Held by:
 - `crates/simplefile-ipc/src/frame.rs` — `any_four_bytes_are_a_length_within_the_limit_or_refused`, `a_frame_is_its_payloads_length_and_its_payload`
 - `src-winui/SimpleFile.Tests/BoundaryFuzzTests.cs` — `AFrameThatClaimsMoreEntriesThanItHoldsIsRefusedBeforeRoomIsMadeForThem`, `AnyBytesAfterAFramesTagAreDecodedOrRefusedInProportionToTheirLength`, `ADamagedFrameIsDecodedOrRefusedInProportionToItsLength`, `ADamagedManifestIsAManifestOrHasErrors`
 
+## 14. The duplicate checker never takes the last copy of a file, nor a file that changed since the scan
+
+Files are called copies only when their contents are the same, byte for
+byte; a match by size and name, or by name, is a preview that no action is
+taken on. One copy of every group always stays: a tick that would select the
+last one is refused, every selection rule leaves one, and nothing in a
+protected folder is selected. Before the Recycle Bin, a move, a delete or a
+hard link, the file service looks at every group again: the copies to act on,
+and at least one that stays, must be as the scan found them, and a copy whose
+hash came from the hash cache is read again. A copy replaced by a hard link
+is replaced in two steps that never leave its name empty.
+
+Held by:
+
+- `crates/simplefile-core/src/duplicates/tests.rs` — `a_scan_finds_the_copies_a_comparison_of_every_byte_finds`, `hard_links_to_one_file_count_once`, `files_can_be_matched_by_size_and_name_or_by_name_without_reading_them`
+- `crates/simplefile-core/src/duplicates/act.rs` — `a_file_that_changed_or_went_since_the_scan_stops_its_group`, `the_copy_that_stays_must_still_be_there_as_it_was`, `a_file_with_its_old_size_and_time_but_other_contents_is_found_when_its_contents_are_checked`, `a_group_with_no_copy_kept_or_matched_by_name_is_never_acted_on`, `a_copy_replaced_by_a_hard_link_is_the_kept_file_under_its_own_name`, `a_copy_that_cannot_be_linked_is_left_as_it_was`
+- `crates/simplefile-core/src/duplicates/cache.rs` — `a_damaged_cache_is_read_without_a_panic_and_says_only_what_its_whole_lines_say`
+- `src-winui/SimpleFile.Tests/DuplicateCheckerTests.cs` — `OneCopyOfEveryGroupAlwaysStays`, `NothingInAProtectedFolderIsEverSelected`, `GroupsMatchedByNameCanBeLookedAtButNotSelected`, `TheCheckBeforeAnActionNamesWhatStaysWhatGoesAndWhatIsReadAgain`
+- UI smoke — `duplicate-checker`
+
 ## What is not on this list
 
 Rules that hold by there being no code for the opposite are not listed,
 since no test can name them: nothing is ever deleted at a destination to
 make it match its source, and a copy takes no access-control list.
 
-The tests with made-up input (rules 6, 8 and 13) make their inputs from a
+The tests with made-up input (rules 6, 8, 13 and 14) make their inputs from a
 case's number, so every run makes the same ones. They are not coverage-guided
 fuzzing: they find what a few thousand cut-off, repeated and damaged inputs
 find, in a few seconds, on every push. A run of CI started by hand can make

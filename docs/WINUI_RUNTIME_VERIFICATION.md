@@ -48,7 +48,7 @@ scenarios: `large-folder` and `navigate-during-loading` for each folder size,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
 `transfer-pause`, `transfer-kept-files`, `adaptive-bulk-copy`,
-`transfer-guide` and, last, `dialog-visibility`.
+`transfer-guide`, `duplicate-checker` and, last, `dialog-visibility`.
 
 | Mode | Switch | Plugins loaded | Additional scenarios | Needs |
 | --- | --- | --- | --- | --- |
@@ -230,7 +230,9 @@ run folder by hand.
   what does not fit without a scroll bar or any other sign of it: a check box
   below the last line that fits is simply not there. So every dialog that is
   open while the smoke runs is looked at, four times a second and twice when
-  a scenario opens it, whichever scenario that is:
+  a scenario opens it, whichever scenario that is. So is every window of the
+  app other than the main one (the duplicate checker, Transfers, Settings),
+  with the window's content in place of a dialog's card:
   - each button, check box, choice, field, list box, switch and slider must
     lie within the dialog's card, and within the part above the buttons that
     holds the title and the content. Content that is larger than its place
@@ -249,6 +251,18 @@ run folder by hand.
   has the dialogs' titles, and the script prints them.
   Running text is not held to anything, and nothing is looked for inside a
   field, a list box, a switch or a slider.
+- The duplicate checker works with the real file service (the
+  `duplicate-checker` scenario). Its window opens on a made-up folder, a
+  second folder is added, and the scan finds the three groups of copies there
+  (three of a photo, two of a video, two of a document; a file of the photo's
+  size with other contents is not one). "Keep the newest copy" selects four
+  copies and enables Apply. The check before an action passes every group,
+  and after one selected file is changed it stops that group alone, saying
+  the file changed. A copy is replaced by a hard link and a change made under
+  the kept name shows under the other, with no temporary name left. At 620 by
+  520 the window cuts nothing off (the list scrolls). The run captures
+  `duplicates-options-polish.png`, `duplicates-results-polish.png` and
+  `duplicates-small-polish.png`.
 - The conflict prompt keeps its choices in view. It is shown for two
   versions of a picture under long names (each card then has a thumbnail,
   which leaves its path less width and more lines) in a window 620 units
