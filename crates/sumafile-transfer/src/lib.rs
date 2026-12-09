@@ -7,6 +7,8 @@
 
 pub mod compare;
 pub mod direct_io;
+#[cfg(test)]
+pub(crate) mod fuzz;
 pub mod ids;
 pub mod interrupted;
 pub mod journal;

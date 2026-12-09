@@ -211,7 +211,7 @@ public static class BinaryFrameCodec
             Revision = reader.ReadUInt64(),
             Offset = reader.ReadUInt32(),
         };
-        var count = reader.ReadCount();
+        var count = reader.ReadItemCount();
         var entries = new List<FileEntry>(count);
         for (var i = 0; i < count; i++)
         {
@@ -284,7 +284,7 @@ public static class BinaryFrameCodec
 
     private static List<FileEntry> ReadEntries(ref BinaryPayloadReader reader)
     {
-        var count = reader.ReadCount();
+        var count = reader.ReadItemCount();
         var entries = new List<FileEntry>(count);
         for (var i = 0; i < count; i++)
         {
@@ -311,7 +311,7 @@ public static class BinaryFrameCodec
 
     private static SearchResult[] ReadSearchResults(ref BinaryPayloadReader reader)
     {
-        var count = reader.ReadCount();
+        var count = reader.ReadItemCount();
         var results = new SearchResult[count];
         for (var i = 0; i < count; i++)
         {
@@ -375,7 +375,7 @@ public static class BinaryFrameCodec
 
     private static ThumbnailResult[] ReadThumbnailResults(ref BinaryPayloadReader reader)
     {
-        var count = reader.ReadCount();
+        var count = reader.ReadItemCount();
         var results = new ThumbnailResult[count];
         for (var i = 0; i < count; i++)
         {
@@ -496,6 +496,22 @@ public static class BinaryFrameCodec
             }
 
             return (int)value;
+        }
+
+        /// <summary>
+        /// A count of things that follow, each of which takes at least one byte: a count the rest of the frame
+        /// cannot hold is refused here, before room is made for that many. A frame says how many entries it has
+        /// before it has them, and a few damaged bytes must not make the reader ask for gigabytes.
+        /// </summary>
+        public int ReadItemCount()
+        {
+            var count = ReadCount();
+            if (count > _remaining.Length)
+            {
+                throw new InvalidOperationException("Binary payload count exceeds its length.");
+            }
+
+            return count;
         }
 
         public string ReadString()

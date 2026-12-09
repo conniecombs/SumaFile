@@ -4244,3 +4244,204 @@ mod tests {
         }
     }
 }
+
+/// Many folders nobody thought of, each made from its case's number
+/// ([`crate::fuzz`]): recovery reads records that a crash, a power loss or
+/// a failing drive may have left in any state, and it deletes and renames.
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use crate::fuzz;
+
+    /// Names a user's own files may have, among them names that look like
+    /// SumaFile's without being them.
+    const USERS: [&str; 8] = [
+        "photo.jpg",
+        "notes.txt",
+        ".hidden",
+        "report.sumafile",
+        "old.state",
+        "film.bin",
+        ".y.0123456789abcdef.sumafile-partial.txt",
+        "sumafile-partial",
+    ];
+
+    fn record(staged: &Path, destination: &Path, staged_id: FileIdentity, version: u32) -> Record {
+        Record {
+            version,
+            source: r"C:\somewhere\else".to_string(),
+            destination: destination.to_path_buf(),
+            staged: staged.to_path_buf(),
+            staged_id,
+            backup: None,
+            committed: false,
+            moved: None,
+            look: None,
+            recycled: false,
+            resume: None,
+        }
+    }
+
+    fn line(record: &Record) -> Vec<u8> {
+        let mut line = serde_json::to_vec(record).unwrap();
+        line.push(b'\n');
+        line
+    }
+
+    /// Whatever the records in a folder say, and however they were
+    /// damaged, recovery removes and changes no file whose identity no
+    /// record carries. A user's files are such files, also when a record
+    /// names one of them as its own under another file's identity, and so
+    /// is a partial file that no record names. Recovery does not panic.
+    #[test]
+    fn recovery_touches_nothing_a_record_does_not_carry_the_identity_of() {
+        let root = crate::test_folder().join(format!(
+            "sumafile_journal_properties_{}_{}",
+            std::process::id(),
+            crate::ids::generate_transfer_operation_id()
+        ));
+        // The partial files that a record carried the identity of and that
+        // recovery removed: were there none, the records would be ignored
+        // altogether, and the test would say nothing.
+        let mut cleaned_up = 0;
+        fuzz::cases(250, |number, random| {
+            let folder = root.join(number.to_string());
+            fs::create_dir_all(&folder).unwrap();
+
+            // The user's files.
+            let mut users: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+            for name in USERS {
+                if random.chance(2) {
+                    let length = 1 + random.below(64);
+                    let bytes = random.bytes(length);
+                    fs::write(folder.join(name), &bytes).unwrap();
+                    users.push((folder.join(name), bytes));
+                }
+            }
+            if users.is_empty() {
+                fs::write(folder.join("photo.jpg"), b"a photo").unwrap();
+                users.push((folder.join("photo.jpg"), b"a photo".to_vec()));
+            }
+            // A file to borrow a wrong identity from, which is nobody's.
+            let other = folder.join("another file");
+            fs::write(&other, b"another").unwrap();
+            let Ok(wrong) = crate::staging::file_identity(&other) else {
+                return;
+            };
+
+            // Partial files: some with an honest record, some with a record
+            // under a wrong identity, some with none.
+            let mut honest: Vec<PathBuf> = Vec::new();
+            let mut left_alone: Vec<PathBuf> = Vec::new();
+            let mut texts: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+            let mut folder_lines: Vec<u8> = Vec::new();
+            for index in 0..random.below(4) {
+                let base = format!("copied {index}.bin");
+                let partial =
+                    folder.join(format!(".{base}.{:016x}.sumafile-partial", random.next()));
+                let length = 1 + random.below(64);
+                fs::write(&partial, random.bytes(length)).unwrap();
+                let identity = crate::staging::file_identity(&partial).unwrap();
+                let version = if random.chance(2) {
+                    OWN_RECORD
+                } else {
+                    FOLDER_RECORD
+                };
+                let (carried, owned) = match random.below(3) {
+                    0 => (identity, true),
+                    1 => (wrong, false),
+                    _ => {
+                        left_alone.push(partial);
+                        continue;
+                    }
+                };
+                let text = line(&record(&partial, &folder.join(&base), carried, version));
+                if version == FOLDER_RECORD {
+                    folder_lines.extend(text);
+                } else {
+                    texts.push((record_path(&partial).unwrap(), text));
+                }
+                if owned {
+                    honest.push(partial);
+                } else {
+                    left_alone.push(partial);
+                }
+            }
+            // Records that name a user's file as their own, under an
+            // identity that is not that file's.
+            for (user, _) in &users {
+                match random.below(4) {
+                    // As a file that was written under its final name.
+                    0 => {
+                        if let Some(path) = record_path(user) {
+                            texts.push((path, line(&record(user, user, wrong, OWN_RECORD))));
+                        }
+                    }
+                    // As the file a Replace moved aside.
+                    1 => {
+                        let partial =
+                            folder.join(format!(".{:016x}.sumafile-partial", random.next()));
+                        let mut lying =
+                            record(&partial, &folder.join("replaced"), wrong, OWN_RECORD);
+                        lying.backup = Some((user.clone(), wrong));
+                        texts.push((record_path(&partial).unwrap(), line(&lying)));
+                    }
+                    // As a line of the folder's record.
+                    2 => folder_lines.extend(line(&record(
+                        user,
+                        &folder.join("x"),
+                        wrong,
+                        FOLDER_RECORD,
+                    ))),
+                    _ => {}
+                }
+            }
+            if !folder_lines.is_empty() {
+                texts.push((folder_record_path(&folder, "a pass", 1), folder_lines));
+            }
+            // Bytes that were never a record's, under a record's name.
+            if random.chance(3) {
+                let length = random.below(200);
+                let garbage = random.bytes(length);
+                texts.push((
+                    folder.join(format!(".x.{:016x}.sumafile-partial.state", random.next())),
+                    garbage,
+                ));
+            }
+            // And any of them damaged.
+            for (path, text) in &texts {
+                let text = if random.chance(2) {
+                    fuzz::mutate(random, text)
+                } else {
+                    text.clone()
+                };
+                fs::write(path, text).unwrap();
+            }
+
+            let _ = recover_directory(&folder);
+
+            for (user, bytes) in &users {
+                assert_eq!(
+                    fs::read(user).ok().as_ref(),
+                    Some(bytes),
+                    "recovery changed or removed the user's file {}",
+                    user.display()
+                );
+            }
+            for partial in &left_alone {
+                assert!(
+                    partial.is_file(),
+                    "recovery removed {}, whose identity no record carried",
+                    partial.display()
+                );
+            }
+            cleaned_up += honest.iter().filter(|partial| !partial.exists()).count();
+            let _ = fs::remove_dir_all(&folder);
+        });
+        assert!(
+            cleaned_up >= 20,
+            "recovery removed {cleaned_up} of the partial files a record carried the identity of"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+}

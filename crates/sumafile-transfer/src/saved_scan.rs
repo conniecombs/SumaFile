@@ -1114,3 +1114,324 @@ mod tests {
         let _ = fs::remove_dir_all(folder);
     }
 }
+
+/// Many inputs nobody thought of, each made from its case's number
+/// ([`crate::fuzz`]): what a saved scan is asked to be right about
+/// whatever a pass does and whatever a crash leaves of its file.
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use crate::fuzz::{self, Random};
+    use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
+
+    fn scans(name: &str) -> PathBuf {
+        let folder = crate::test_folder().join(format!(
+            "sumafile_saved_scan_properties_{name}_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// A relative path of up to three of four names, or the selected
+    /// folder itself.
+    fn some_folder(random: &mut Random) -> String {
+        let names = ["a", "b", "c d", "é"];
+        let depth = random.below(4);
+        (0..depth)
+            .map(|_| *random.pick(&names))
+            .collect::<Vec<_>>()
+            .join(MAIN_SEPARATOR_STR)
+    }
+
+    fn some_mark(random: &mut Random) -> Mark {
+        let folder = some_folder(random);
+        match random.below(4) {
+            0 => Mark::Finished(folder),
+            1 => Mark::Whole(folder),
+            2 => Mark::Present(folder),
+            _ => Mark::PresentWhole(folder),
+        }
+    }
+
+    /// The folder and every folder above it, the selected folder last.
+    fn with_those_above(folder: &str) -> Vec<String> {
+        let mut found = vec![folder.to_string()];
+        let mut rest = folder;
+        while let Some(at) = rest.rfind(MAIN_SEPARATOR) {
+            rest = &rest[..at];
+            found.push(rest.to_string());
+        }
+        if !folder.is_empty() {
+            found.push(String::new());
+        }
+        found
+    }
+
+    /// What `marks` say of `folder` to a pass that leaves what is there
+    /// (`skip`) and to any other, worked out from the rule and not from the
+    /// reader.
+    fn expected(marks: &[Mark], folder: &str, skip: bool) -> State {
+        let says = |wanted: &Mark| marks.contains(wanted);
+        let whole = with_those_above(folder).iter().any(|above| {
+            says(&Mark::Whole(above.clone())) || (skip && says(&Mark::PresentWhole(above.clone())))
+        });
+        if whole {
+            State::Whole
+        } else if says(&Mark::Finished(folder.to_string()))
+            || (skip && says(&Mark::Present(folder.to_string())))
+        {
+            State::Finished
+        } else {
+            State::Unknown
+        }
+    }
+
+    fn written(path: &Path, marks: &[Mark]) -> Header {
+        let header = Header::new("a source", "a destination", COMPARED, "size_and_mod_time");
+        let mut writer = Writer::create(path, &header).unwrap();
+        for mark in marks {
+            writer.mark(mark).unwrap();
+        }
+        writer.end(true).unwrap();
+        header
+    }
+
+    fn read(path: &Path) -> Option<SavedScan> {
+        SavedScan::read(path, "a source", "a destination", SystemTime::now())
+    }
+
+    /// Whatever marks a pass wrote, in whatever order, the scan that is
+    /// read back says of every folder what the marks say: to a pass under
+    /// Skip, and to every other pass.
+    #[test]
+    fn what_is_read_back_is_what_the_marks_say() {
+        let folder = scans("round_trip");
+        let path = folder.join("any.scan");
+        fuzz::cases(300, |_, random| {
+            let marks: Vec<Mark> = (0..random.below(12)).map(|_| some_mark(random)).collect();
+            written(&path, &marks);
+            let probes: Vec<String> = (0..12).map(|_| some_folder(random)).collect();
+            let scan = read(&path).expect("a scan that was just written");
+            for probe in &probes {
+                assert_eq!(
+                    scan.state(probe),
+                    expected(&marks, probe, false),
+                    "{probe:?} of {marks:?}"
+                );
+            }
+            let skip = read(&path).unwrap().under("skip");
+            let other = read(&path).unwrap().under("replace_different");
+            for probe in &probes {
+                assert_eq!(
+                    skip.state(probe),
+                    expected(&marks, probe, true),
+                    "{probe:?} of {marks:?} under Skip"
+                );
+                assert_eq!(
+                    other.state(probe),
+                    expected(&marks, probe, false),
+                    "{probe:?} of {marks:?}"
+                );
+            }
+        });
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A file that was cut short anywhere (a crash, a power loss, a full
+    /// disk) says what its whole lines say and nothing else. Cut within
+    /// its first line it is no scan at all.
+    #[test]
+    fn a_file_cut_short_anywhere_says_what_its_whole_lines_say() {
+        let folder = scans("cut_short");
+        let path = folder.join("any.scan");
+        fuzz::cases(120, |_, random| {
+            let marks: Vec<Mark> = (0..1 + random.below(8))
+                .map(|_| some_mark(random))
+                .collect();
+            written(&path, &marks);
+            let whole = fs::read(&path).unwrap();
+            // Where each line's own text ends, the line break not counted.
+            let ends: Vec<usize> = whole
+                .iter()
+                .enumerate()
+                .filter_map(|(at, byte)| (*byte == b'\n').then_some(at))
+                .collect();
+            assert_eq!(
+                ends.len(),
+                marks.len() + 1,
+                "a line for the header and one for each mark"
+            );
+            for _ in 0..24 {
+                let length = random.below(whole.len() + 1);
+                fs::write(&path, &whole[..length]).unwrap();
+                let lines = ends.iter().filter(|end| **end <= length).count();
+                let scan = read(&path);
+                if lines == 0 {
+                    assert!(
+                        scan.is_none(),
+                        "{length} bytes are less than the first line"
+                    );
+                    continue;
+                }
+                let scan = scan.unwrap_or_else(|| panic!("{length} bytes hold the first line"));
+                let kept = &marks[..lines - 1];
+                let skip = read(&path).unwrap().under("skip");
+                for probe in (0..8).map(|_| some_folder(random)) {
+                    assert_eq!(
+                        scan.state(&probe),
+                        expected(kept, &probe, false),
+                        "{probe:?} after {length} bytes of {marks:?}"
+                    );
+                    assert_eq!(
+                        skip.state(&probe),
+                        expected(kept, &probe, true),
+                        "{probe:?} after {length} bytes of {marks:?}"
+                    );
+                }
+            }
+        });
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A file with bytes that are not the writer's is read without a
+    /// panic: it is no scan, or one of these two folders in this version.
+    #[test]
+    fn a_damaged_file_is_read_without_a_panic() {
+        let folder = scans("damaged");
+        let path = folder.join("any.scan");
+        let mut used = 0;
+        fuzz::cases(600, |_, random| {
+            let marks: Vec<Mark> = (0..random.below(8)).map(|_| some_mark(random)).collect();
+            written(&path, &marks);
+            let damaged = fuzz::mutate(random, &fs::read(&path).unwrap());
+            fs::write(&path, &damaged).unwrap();
+            if let Some(scan) = read(&path) {
+                used += 1;
+                assert_eq!(scan.header.v, VERSION);
+                assert_eq!(scan.header.source, "a source");
+                assert_eq!(scan.header.destination, "a destination");
+                let _ = scan.summary_under("skip");
+                let scan = scan.under("skip");
+                for _ in 0..4 {
+                    let _ = scan.state(&some_folder(random));
+                }
+            }
+        });
+        // Both happen: a damaged first line is refused, a damaged mark is not.
+        assert!(
+            (50..550).contains(&used),
+            "{used} of 600 damaged files were used"
+        );
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// One folder of a made-up tree, and what a pass finds of it.
+    struct Folder {
+        parent: Option<usize>,
+        /// Whether each file directly in it is at the destination in the end.
+        files: Vec<bool>,
+        /// Read to its end.
+        listed: bool,
+        /// Could not be read, or the pass left it.
+        spoiled: bool,
+    }
+
+    /// The ledger tells a folder as whole exactly when the rule says so: it
+    /// was read to its end, every file directly in it is at the
+    /// destination, nothing spoiled it, and every folder below it is whole.
+    /// It tells one as finished only when its own part of that holds. The
+    /// order in which files end does not matter, and no mark is told twice.
+    #[test]
+    fn the_ledger_tells_whole_and_finished_by_the_rule() {
+        fuzz::cases(400, |_, random| {
+            let count = 1 + random.below(10);
+            let tree: Vec<Folder> = (0..count)
+                .map(|index| Folder {
+                    parent: (index > 0).then(|| random.below(index)),
+                    files: (0..random.below(4)).map(|_| !random.chance(5)).collect(),
+                    listed: !random.chance(6),
+                    spoiled: random.chance(7),
+                })
+                .collect();
+            let finished = |index: usize| {
+                let folder = &tree[index];
+                folder.listed && !folder.spoiled && folder.files.iter().all(|there| *there)
+            };
+            let mut whole = vec![false; count];
+            for index in (0..count).rev() {
+                whole[index] = finished(index)
+                    && (0..count).all(|child| tree[child].parent != Some(index) || whole[child]);
+            }
+
+            // A pass: each folder is read after the folder above it. Reading
+            // one adds the folders below it and sends its files; the files
+            // end whenever they do.
+            let mut ledger = Ledger::new();
+            let mut marks: Vec<Mark> = Vec::new();
+            let mut numbers = vec![usize::MAX; count];
+            let mut sent: Vec<(usize, bool)> = Vec::new();
+            numbers[0] = ledger.folder(None, "0");
+            for index in 0..count {
+                for child in (0..count).filter(|child| tree[*child].parent == Some(index)) {
+                    numbers[child] = ledger.folder(Some(numbers[index]), &child.to_string());
+                }
+                for there in &tree[index].files {
+                    ledger.file_sent(numbers[index]);
+                    sent.push((numbers[index], *there));
+                }
+                if tree[index].spoiled {
+                    ledger.spoil(numbers[index]);
+                }
+                if tree[index].listed {
+                    marks.extend(ledger.listed(numbers[index]));
+                }
+                while !sent.is_empty() && random.chance(2) {
+                    let (folder, there) = sent.swap_remove(random.below(sent.len()));
+                    marks.extend(ledger.file_ended(folder, there));
+                }
+            }
+            while !sent.is_empty() {
+                let (folder, there) = sent.swap_remove(random.below(sent.len()));
+                marks.extend(ledger.file_ended(folder, there));
+            }
+
+            for (index, is_whole) in whole.iter().enumerate().take(count) {
+                let name = index.to_string();
+                let told_whole = marks
+                    .iter()
+                    .filter(|mark| **mark == Mark::Whole(name.clone()))
+                    .count();
+                let told_finished = marks
+                    .iter()
+                    .filter(|mark| **mark == Mark::Finished(name.clone()))
+                    .count();
+                assert!(
+                    told_whole <= 1 && told_finished <= 1,
+                    "folder {index} was told twice: {marks:?}"
+                );
+                assert_eq!(
+                    told_whole == 1,
+                    *is_whole,
+                    "folder {index} whole, of {marks:?}"
+                );
+                if told_finished == 1 {
+                    assert!(
+                        finished(index),
+                        "folder {index} was told finished: {marks:?}"
+                    );
+                }
+                if finished(index) {
+                    assert!(
+                        told_whole + told_finished >= 1,
+                        "folder {index} is finished and was not told: {marks:?}"
+                    );
+                }
+            }
+        });
+    }
+}
