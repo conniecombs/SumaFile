@@ -1112,6 +1112,13 @@ public sealed class FileOperationService : ISettingsBackend
 
     public Task CancelDiskCleanupAsync(CancellationToken ct = default) => _ipc.CancelDiskCleanupAsync(ct: ct);
     public Task CancelDuplicateCheckAsync(CancellationToken ct = default) => _ipc.CancelDuplicateCheckAsync(ct: ct);
+
+    /// <summary>Whether each group is still as the scan found it; see <see cref="ISimpleFileIpc.DuplicateVerifyAsync"/>.</summary>
+    public Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default) =>
+        _ipc.DuplicateVerifyAsync(groups, ct);
+
+    public Task<HardLinkOutcome[]> DuplicateHardLinkAsync(string keep, string[] replace, CancellationToken ct = default) =>
+        _ipc.DuplicateHardLinkAsync(keep, replace, ct);
     public Task CancelFolderSizeAsync(CancellationToken ct = default) => _ipc.CancelFolderSizeAsync(null, ct);
     public Task CancelFolderItemCountAsync(CancellationToken ct = default) => _ipc.CancelFolderItemCountAsync(null, ct);
     public Task CancelFolderMetricsAsync(CancellationToken ct = default) => _ipc.CancelFolderMetricsAsync(null, ct);

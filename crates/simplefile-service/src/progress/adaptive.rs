@@ -521,6 +521,24 @@ fn normalized_volume_path(path: &str) -> String {
         .unwrap_or(normalized)
 }
 
+/// How many files the duplicate checker reads at once on the drive `path` is
+/// on. One on a hard disk, an optical disc or a removable drive, whose head
+/// would travel between them; eight on a solid-state disk, which reads them
+/// side by side, and on a network share, whose reads each wait on the
+/// server; four on a drive Windows does not describe.
+pub(crate) fn duplicate_reads_at_once(path: &str) -> usize {
+    let drives = simplefile_core::drives::list_drives_light().unwrap_or_default();
+    reads_at_once_on(drive_kind(path, &drives))
+}
+
+fn reads_at_once_on(kind: DriveKind) -> usize {
+    match kind {
+        DriveKind::Rotational | DriveKind::Optical | DriveKind::Removable => 1,
+        DriveKind::SolidState | DriveKind::Network => 8,
+        DriveKind::Unknown => 4,
+    }
+}
+
 /// What kind of storage a path is on, from the drive list and, for fixed
 /// disks, the storage driver's seek-penalty answer (hard disk or not).
 fn drive_kind(path: &str, drives: &[simplefile_core::models::DriveInfo]) -> DriveKind {
@@ -1222,6 +1240,18 @@ mod tests {
         let drives = simplefile_core::drives::list_drives_light().unwrap_or_default();
         let temp = std::env::temp_dir().to_string_lossy().into_owned();
         let first = drive_kind(&temp, &drives);
+        // The duplicate checker reads one file at a time where a head travels.
+        for (kind, reads) in [
+            (DriveKind::Rotational, 1),
+            (DriveKind::Optical, 1),
+            (DriveKind::Removable, 1),
+            (DriveKind::SolidState, 8),
+            (DriveKind::Network, 8),
+            (DriveKind::Unknown, 4),
+        ] {
+            assert_eq!(reads_at_once_on(kind), reads, "{kind:?}");
+        }
+        assert!(duplicate_reads_at_once(r"\\server\share\photos") == 8);
         assert_eq!(drive_kind(&temp, &drives), first, "the answer is stable");
         assert_eq!(
             drive_kind(r"\\server\share\file.bin", &drives),

@@ -265,25 +265,70 @@ fn duplicate_check_and_cleanup_are_dispatched() {
     );
     match duplicate {
         Dispatch::DuplicateCheck {
-            directory,
-            min_size,
-            partial_hash_bytes,
-            max_depth,
-            exclude_patterns,
-            network_mode,
+            options,
+            use_cache,
             operation_id,
             ..
         } => {
-            assert_eq!(directory, "C:\\");
-            assert_eq!(min_size, Some(1));
-            assert_eq!(partial_hash_bytes, Some(262144));
-            assert_eq!(max_depth, Some(4));
+            assert_eq!(options.roots, vec!["C:\\".to_string()]);
+            assert_eq!(options.min_size, Some(1));
+            assert_eq!(options.quick_check_bytes, Some(262144));
+            assert_eq!(options.max_depth, Some(4));
             assert_eq!(
-                exclude_patterns,
+                options.exclude_patterns,
                 vec!["@eaDir".to_string(), "#recycle".to_string()]
             );
-            assert_eq!(network_mode, Some(true));
+            assert_eq!(options.network_mode, Some(true));
+            // What a request from before the options does not say is as it was.
+            assert_eq!(
+                options.match_by,
+                simplefile_core::duplicates::MatchBy::Content
+            );
+            assert!(!options.skip_hidden && !options.follow_links && !options.across_roots_only);
+            assert!(options.include_extensions.is_empty() && options.max_size.is_none());
+            assert!(use_cache);
             assert_eq!(operation_id.as_deref(), Some("dup-1"));
+        }
+        other => panic!("expected DuplicateCheck, got {other:?}"),
+    }
+
+    // Every option the window sends.
+    let every = dispatch(
+        &mut state,
+        &request(
+            "duplicate_check",
+            6,
+            json!({
+                "directory": "C:\\Photos",
+                "directories": ["C:\\Photos", "D:\\Backup"],
+                "maxSize": 1000,
+                "includeExtensions": ["jpg"],
+                "excludeExtensions": ["tmp"],
+                "skipHidden": true,
+                "followLinks": true,
+                "matchBy": "size_and_name",
+                "acrossFoldersOnly": true,
+                "useCache": false
+            }),
+        ),
+    );
+    match every {
+        Dispatch::DuplicateCheck {
+            options, use_cache, ..
+        } => {
+            assert_eq!(
+                options.roots,
+                vec!["C:\\Photos".to_string(), "D:\\Backup".to_string()]
+            );
+            assert_eq!(options.max_size, Some(1000));
+            assert_eq!(options.include_extensions, vec!["jpg".to_string()]);
+            assert_eq!(options.exclude_extensions, vec!["tmp".to_string()]);
+            assert!(options.skip_hidden && options.follow_links && options.across_roots_only);
+            assert_eq!(
+                options.match_by,
+                simplefile_core::duplicates::MatchBy::SizeAndName
+            );
+            assert!(!use_cache);
         }
         other => panic!("expected DuplicateCheck, got {other:?}"),
     }

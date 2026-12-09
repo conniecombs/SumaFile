@@ -135,15 +135,31 @@
     },
     "DuplicateCheckFile": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["path", "name", "size", "modified"]
+      "fields": ["path", "name", "size", "modified", "modified_ms", "root", "from_cache"]
     },
     "DuplicateCheckGroup": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["id", "hash", "size", "wasted_bytes", "files"]
+      "fields": ["id", "hash", "size", "wasted_bytes", "files", "confirmed"]
     },
     "DuplicateCheckResult": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["groups", "scanned_files", "candidate_files", "hashed_files", "skipped_files", "errors", "total_reclaimable_bytes"]
+      "fields": ["groups", "scanned_files", "candidate_files", "hashed_files", "skipped_files", "errors", "total_reclaimable_bytes", "cached_files", "roots", "match_by"]
+    },
+    "DuplicateFileAsScanned": {
+      "source": "crates/simplefile-core/src/duplicates/act.rs",
+      "fields": ["path", "size", "modifiedMs", "checkContent"]
+    },
+    "DuplicateGroupToCheck": {
+      "source": "crates/simplefile-core/src/duplicates/act.rs",
+      "fields": ["hash", "keep", "actOn"]
+    },
+    "DuplicateGroupCheck": {
+      "source": "crates/simplefile-core/src/duplicates/act.rs",
+      "fields": ["ok", "reason"]
+    },
+    "HardLinkOutcome": {
+      "source": "crates/simplefile-core/src/duplicates/act.rs",
+      "fields": ["path", "error"]
     },
     "FilePreview": {
       "source": "crates/simplefile-core/src/models.rs",

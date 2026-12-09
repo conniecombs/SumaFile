@@ -42,6 +42,7 @@ mod tuning;
 // Moved to the leaf crate `sumafile-transfer`; re-exported under the old names.
 use sumafile_transfer::resources;
 
+pub(crate) use adaptive::duplicate_reads_at_once;
 pub use adaptive::{transfer_drives, TransferDrive};
 pub(crate) use comparing::compare_with_tuning_blocking;
 pub(crate) use drives::root_of as drive_root_of;

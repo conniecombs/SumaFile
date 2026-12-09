@@ -195,12 +195,8 @@ pub(crate) enum Dispatch {
     },
     DuplicateCheck {
         id: Option<Value>,
-        directory: String,
-        min_size: Option<u64>,
-        partial_hash_bytes: Option<u64>,
-        max_depth: Option<usize>,
-        exclude_patterns: Vec<String>,
-        network_mode: Option<bool>,
+        options: simplefile_core::duplicates::DuplicateScanOptions,
+        use_cache: bool,
         operation_id: Option<String>,
     },
     CancelDuplicateCheck {

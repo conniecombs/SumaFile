@@ -1349,10 +1349,22 @@ public sealed class CleanupResult
 
 public sealed class DuplicateScanOptions
 {
+    /// <summary>Every folder to scan, the first of them included; the scan's directory alone when null.</summary>
+    [JsonPropertyName("directories")] public string[]? Directories { get; set; }
     [JsonPropertyName("minSize")] public ulong? MinSize { get; set; }
+    [JsonPropertyName("maxSize")] public ulong? MaxSize { get; set; }
+    /// <summary>The bytes read at each end of a file for the quick look.</summary>
     [JsonPropertyName("partialHashBytes")] public ulong? PartialHashBytes { get; set; }
     [JsonPropertyName("maxDepth")] public int? MaxDepth { get; set; }
     [JsonPropertyName("excludePatterns")] public string[]? ExcludePatterns { get; set; }
+    [JsonPropertyName("includeExtensions")] public string[]? IncludeExtensions { get; set; }
+    [JsonPropertyName("excludeExtensions")] public string[]? ExcludeExtensions { get; set; }
+    [JsonPropertyName("skipHidden")] public bool? SkipHidden { get; set; }
+    [JsonPropertyName("followLinks")] public bool? FollowLinks { get; set; }
+    /// <summary><c>content</c> (the default), <c>size_and_name</c> or <c>name</c>.</summary>
+    [JsonPropertyName("matchBy")] public string? MatchBy { get; set; }
+    [JsonPropertyName("acrossFoldersOnly")] public bool? AcrossFoldersOnly { get; set; }
+    [JsonPropertyName("useCache")] public bool? UseCache { get; set; }
     [JsonPropertyName("networkMode")] public bool? NetworkMode { get; set; }
 }
 
@@ -1362,6 +1374,12 @@ public sealed class DuplicateCheckFile
     [JsonPropertyName("name")] public string Name { get; set; } = "";
     [JsonPropertyName("size")] public ulong Size { get; set; }
     [JsonPropertyName("modified")] public string Modified { get; set; } = "";
+    /// <summary>Milliseconds since 1970; 0 when unknown.</summary>
+    [JsonPropertyName("modified_ms")] public ulong ModifiedMs { get; set; }
+    /// <summary>Which of the scan's folders (<see cref="DuplicateCheckResult.Roots"/>) it is in.</summary>
+    [JsonPropertyName("root")] public uint Root { get; set; }
+    /// <summary>Its hash came from the hash cache: it is read again before an action.</summary>
+    [JsonPropertyName("from_cache")] public bool FromCache { get; set; }
 }
 
 public sealed class DuplicateCheckGroup
@@ -1371,6 +1389,8 @@ public sealed class DuplicateCheckGroup
     [JsonPropertyName("size")] public ulong Size { get; set; }
     [JsonPropertyName("files")] public List<DuplicateCheckFile> Files { get; set; } = [];
     [JsonPropertyName("wasted_bytes")] public ulong WastedBytes { get; set; }
+    /// <summary>Compared by content. A group matched by name is not, and no action is taken on it.</summary>
+    [JsonPropertyName("confirmed")] public bool Confirmed { get; set; }
 }
 
 public sealed class DuplicateCheckResult
@@ -1382,6 +1402,38 @@ public sealed class DuplicateCheckResult
     [JsonPropertyName("skipped_files")] public ulong SkippedFiles { get; set; }
     [JsonPropertyName("errors")] public List<string> Errors { get; set; } = [];
     [JsonPropertyName("total_reclaimable_bytes")] public ulong TotalReclaimableBytes { get; set; }
+    [JsonPropertyName("cached_files")] public ulong CachedFiles { get; set; }
+    [JsonPropertyName("roots")] public List<string> Roots { get; set; } = [];
+    [JsonPropertyName("match_by")] public string MatchBy { get; set; } = "content";
+}
+
+/// <summary>A file of a group as the scan found it, for the check before an action.</summary>
+public sealed class DuplicateFileAsScanned
+{
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("size")] public ulong Size { get; set; }
+    [JsonPropertyName("modifiedMs")] public ulong ModifiedMs { get; set; }
+    [JsonPropertyName("checkContent")] public bool CheckContent { get; set; }
+}
+
+/// <summary>A group of copies: the ones that stay and the ones an action is for.</summary>
+public sealed class DuplicateGroupToCheck
+{
+    [JsonPropertyName("hash")] public string Hash { get; set; } = "";
+    [JsonPropertyName("keep")] public List<DuplicateFileAsScanned> Keep { get; set; } = [];
+    [JsonPropertyName("actOn")] public List<DuplicateFileAsScanned> ActOn { get; set; } = [];
+}
+
+public sealed class DuplicateGroupCheck
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+}
+
+public sealed class HardLinkOutcome
+{
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("error")] public string? Error { get; set; }
 }
 
 public sealed class AppAboutInfo

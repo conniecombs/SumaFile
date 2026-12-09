@@ -657,6 +657,28 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         METHOD_UNWATCH_DIRECTORY => async_ops::unwatch_directory(request),
         METHOD_DUPLICATE_CHECK => async_ops::duplicate_check(request),
         METHOD_CANCEL_DUPLICATE_CHECK => async_ops::cancel_duplicate_check(request),
+        // Before an action on a scan's groups: are the files still as the scan found them.
+        METHOD_DUPLICATE_VERIFY => {
+            match parse_params::<super::params::DuplicateVerifyParams>(request) {
+                Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                    simplefile_core::duplicates::act::verify_groups(
+                        &p.groups,
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
+                }),
+                Err(r) => Dispatch::Reply(r),
+            }
+        }
+        METHOD_DUPLICATE_HARD_LINK => {
+            match parse_params::<super::params::DuplicateHardLinkParams>(request) {
+                Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                    Ok::<_, String>(simplefile_core::duplicates::act::replace_with_hard_links(
+                        &p.keep, &p.replace,
+                    ))
+                }),
+                Err(r) => Dispatch::Reply(r),
+            }
+        }
         METHOD_DISK_CLEANUP => async_ops::disk_cleanup(request),
         METHOD_CANCEL_DISK_CLEANUP => async_ops::cancel_disk_cleanup(request),
         METHOD_GET_ALL_TAGS => reply_result(request, simplefile_core::tags::get_all_tags()),

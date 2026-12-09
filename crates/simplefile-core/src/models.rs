@@ -322,15 +322,30 @@ pub struct DuplicateCheckFile {
     pub name: String,
     pub size: u64,
     pub modified: String,
+    /// The modified time in milliseconds since 1970; 0 when unknown.
+    #[serde(default)]
+    pub modified_ms: u64,
+    /// Which of the scan's folders (`DuplicateCheckResult::roots`) it is in.
+    #[serde(default)]
+    pub root: u32,
+    /// Its hash came from the hash cache, not from a read in this scan: it
+    /// is read again before an action.
+    #[serde(default)]
+    pub from_cache: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DuplicateCheckGroup {
     pub id: String,
+    /// The hash of the files' contents; empty for a group matched by name.
     pub hash: String,
     pub size: u64,
     pub wasted_bytes: u64,
     pub files: Vec<DuplicateCheckFile>,
+    /// The files were compared by content. A group matched by size and name,
+    /// or by name, is not, and no action is taken on it.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -342,6 +357,15 @@ pub struct DuplicateCheckResult {
     pub skipped_files: u64,
     pub errors: Vec<String>,
     pub total_reclaimable_bytes: u64,
+    /// Files in groups whose hash came from the hash cache.
+    #[serde(default)]
+    pub cached_files: u64,
+    /// The folders scanned, each once, in the order given.
+    #[serde(default)]
+    pub roots: Vec<String>,
+    /// `content`, `size_and_name` or `name`.
+    #[serde(default)]
+    pub match_by: String,
 }
 
 // ============================================================================

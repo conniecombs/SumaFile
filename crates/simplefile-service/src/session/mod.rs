@@ -278,12 +278,8 @@ where
                 }
                 Dispatch::DuplicateCheck {
                     id,
-                    directory,
-                    min_size,
-                    partial_hash_bytes,
-                    max_depth,
-                    exclude_patterns,
-                    network_mode,
+                    options,
+                    use_cache,
                     operation_id,
                 } => {
                     let operation_id =
@@ -296,12 +292,8 @@ where
                         events.clone(),
                         DuplicateCheckJob {
                             id,
-                            directory,
-                            min_size,
-                            partial_hash_bytes,
-                            max_depth,
-                            exclude_patterns,
-                            network_mode,
+                            options,
+                            use_cache,
                             operation_id,
                             cancel,
                         },

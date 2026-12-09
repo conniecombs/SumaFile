@@ -338,12 +338,27 @@ pub(super) fn duplicate_check(request: &JsonRpcRequest) -> Dispatch {
     match parse_params::<DuplicateCheckParams>(request) {
         Ok(params) => Dispatch::DuplicateCheck {
             id: request.id.clone(),
-            directory: params.directory,
-            min_size: params.min_size,
-            partial_hash_bytes: params.partial_hash_bytes,
-            max_depth: params.max_depth,
-            exclude_patterns: params.exclude_patterns.unwrap_or_default(),
-            network_mode: params.network_mode,
+            options: simplefile_core::duplicates::DuplicateScanOptions {
+                roots: params
+                    .directories
+                    .filter(|directories| !directories.is_empty())
+                    .unwrap_or_else(|| vec![params.directory]),
+                min_size: params.min_size,
+                max_size: params.max_size,
+                quick_check_bytes: params.partial_hash_bytes,
+                max_depth: params.max_depth,
+                exclude_patterns: params.exclude_patterns.unwrap_or_default(),
+                include_extensions: params.include_extensions.unwrap_or_default(),
+                exclude_extensions: params.exclude_extensions.unwrap_or_default(),
+                skip_hidden: params.skip_hidden.unwrap_or(false),
+                follow_links: params.follow_links.unwrap_or(false),
+                match_by: params.match_by.unwrap_or_default(),
+                across_roots_only: params.across_folders_only.unwrap_or(false),
+                network_mode: params.network_mode,
+                reads_at_once: None,
+                cache_file: None,
+            },
+            use_cache: params.use_cache.unwrap_or(true),
             operation_id: params.operation_id,
         },
         Err(response) => Dispatch::Reply(response),

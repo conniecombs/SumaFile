@@ -150,6 +150,8 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `cancel_disk_cleanup` | Cancel analyze | IPC | Schema/client | — | `PASS` |
 | `duplicate_check` | Duplicate groups | Duplicate checker dialog | IPC + progress | Find duplicates | `MANUAL` |
 | `cancel_duplicate_check` | Cancel scan | IPC | Schema/client | — | `PASS` |
+| `duplicate_verify` | Files still as scanned | Duplicate checker dialog | IPC + engine tests | Before an action | `MANUAL` |
+| `duplicate_hard_link` | Replace with hard links | Duplicate checker dialog | IPC + engine tests | Replace with hard links | `MANUAL` |
 
 ### 2.4 Archives
 

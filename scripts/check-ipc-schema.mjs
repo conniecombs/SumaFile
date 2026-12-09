@@ -97,11 +97,11 @@ const schemaMethods = new Set(
   Object.keys(commands.methods || {}).filter((name) => !name.startsWith('ipc.')),
 );
 
-if (handlers.size !== 93) {
-  fail(`expected 93 domain handlers, found ${handlers.size}`);
+if (handlers.size !== 95) {
+  fail(`expected 95 domain handlers, found ${handlers.size}`);
 }
-if (commands.domainMethodCount !== 93) {
-  fail(`commands.json domainMethodCount must be 93, found ${commands.domainMethodCount}`);
+if (commands.domainMethodCount !== 95) {
+  fail(`commands.json domainMethodCount must be 95, found ${commands.domainMethodCount}`);
 }
 if (protocol.protocolVersion !== 1 || commands.protocolVersion !== 1) {
   fail('schema protocolVersion must be 1');

@@ -395,19 +395,52 @@ pub(super) struct CreateArchiveParams {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct DuplicateCheckParams {
+    /// The first folder; `directories`, when given, are all of them.
     pub(super) directory: String,
+    #[serde(default)]
+    pub(super) directories: Option<Vec<String>>,
     #[serde(rename = "minSize")]
     pub(super) min_size: Option<u64>,
+    #[serde(rename = "maxSize", default)]
+    pub(super) max_size: Option<u64>,
+    /// The bytes read at each end of a file for the quick look.
     #[serde(rename = "partialHashBytes")]
     pub(super) partial_hash_bytes: Option<u64>,
     #[serde(rename = "maxDepth")]
     pub(super) max_depth: Option<usize>,
     #[serde(rename = "excludePatterns")]
     pub(super) exclude_patterns: Option<Vec<String>>,
+    #[serde(rename = "includeExtensions", default)]
+    pub(super) include_extensions: Option<Vec<String>>,
+    #[serde(rename = "excludeExtensions", default)]
+    pub(super) exclude_extensions: Option<Vec<String>>,
+    #[serde(rename = "skipHidden", default)]
+    pub(super) skip_hidden: Option<bool>,
+    #[serde(rename = "followLinks", default)]
+    pub(super) follow_links: Option<bool>,
+    /// `content` (the default), `size_and_name` or `name`.
+    #[serde(rename = "matchBy", default)]
+    pub(super) match_by: Option<simplefile_core::duplicates::MatchBy>,
+    #[serde(rename = "acrossFoldersOnly", default)]
+    pub(super) across_folders_only: Option<bool>,
+    /// Use the hash cache; on unless false.
+    #[serde(rename = "useCache", default)]
+    pub(super) use_cache: Option<bool>,
     #[serde(rename = "networkMode")]
     pub(super) network_mode: Option<bool>,
     #[serde(rename = "operationId")]
     pub(super) operation_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct DuplicateVerifyParams {
+    pub(super) groups: Vec<simplefile_core::duplicates::act::DuplicateGroupToCheck>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct DuplicateHardLinkParams {
+    pub(super) keep: String,
+    pub(super) replace: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

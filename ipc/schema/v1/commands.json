@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 93,
+  "domainMethodCount": 95,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -267,15 +267,35 @@
     "duplicate_check": {
       "params": {
         "directory": "string",
+        "directories": "string[]?",
         "minSize": "number?",
+        "maxSize": "number?",
         "partialHashBytes": "number?",
         "maxDepth": "number?",
         "excludePatterns": "string[]?",
+        "includeExtensions": "string[]?",
+        "excludeExtensions": "string[]?",
+        "skipHidden": "bool?",
+        "followLinks": "bool?",
+        "matchBy": "string?",
+        "acrossFoldersOnly": "bool?",
+        "useCache": "bool?",
         "networkMode": "bool?"
       },
-      "result": "DuplicateCheckResult"
+      "result": "DuplicateCheckResult",
+      "notes": "directories, when given, are all the folders (directory is the first). partialHashBytes is read at each end of a file. matchBy: content (default), size_and_name or name; the last two read no file and give unconfirmed groups."
     },
     "cancel_duplicate_check": { "params": { "operationId": "string?" }, "result": "null", "cancellation": true },
+    "duplicate_verify": {
+      "params": { "groups": "DuplicateGroupToCheck[]" },
+      "result": "DuplicateGroupCheck[]",
+      "notes": "Before an action on a scan's groups: each group's files to act on, and at least one it keeps, are as the scan found them (read again where checkContent is set)."
+    },
+    "duplicate_hard_link": {
+      "params": { "keep": "string", "replace": "string[]" },
+      "result": "HardLinkOutcome[]",
+      "notes": "Replaces each file of replace with a hard link to keep, without leaving its name empty."
+    },
     "compute_checksum": { "params": { "path": "string" }, "result": "Checksums" },
     "get_image_metadata": { "params": { "path": "string" }, "result": "ImageMetadata" },
     "get_file_metadata": { "params": { "path": "string" }, "result": "FileMetadata" },

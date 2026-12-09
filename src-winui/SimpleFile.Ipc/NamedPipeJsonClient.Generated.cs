@@ -252,10 +252,16 @@ public sealed partial class NamedPipeJsonClient
         => InvokeAsync<object?>(Protocol.CancelDiskCleanupMethod, new { operationId }, ct);
 
     public Task<DuplicateCheckResult> DuplicateCheckAsync(string directory, DuplicateScanOptions? options, string? operationId, CancellationToken ct = default)
-        => InvokeAsync<DuplicateCheckResult>(Protocol.DuplicateCheckMethod, new { directory, minSize = options?.MinSize, partialHashBytes = options?.PartialHashBytes, maxDepth = options?.MaxDepth, excludePatterns = options?.ExcludePatterns, networkMode = options?.NetworkMode, operationId }, ct);
+        => InvokeAsync<DuplicateCheckResult>(Protocol.DuplicateCheckMethod, new { directory, directories = options?.Directories, minSize = options?.MinSize, maxSize = options?.MaxSize, partialHashBytes = options?.PartialHashBytes, maxDepth = options?.MaxDepth, excludePatterns = options?.ExcludePatterns, includeExtensions = options?.IncludeExtensions, excludeExtensions = options?.ExcludeExtensions, skipHidden = options?.SkipHidden, followLinks = options?.FollowLinks, matchBy = options?.MatchBy, acrossFoldersOnly = options?.AcrossFoldersOnly, useCache = options?.UseCache, networkMode = options?.NetworkMode, operationId }, ct);
 
     public Task CancelDuplicateCheckAsync(string? operationId = null, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.CancelDuplicateCheckMethod, new { operationId }, ct);
+
+    public Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default)
+        => InvokeAsync<DuplicateGroupCheck[]>(Protocol.DuplicateVerifyMethod, new { groups }, ct);
+
+    public Task<HardLinkOutcome[]> DuplicateHardLinkAsync(string keep, string[] replace, CancellationToken ct = default)
+        => InvokeAsync<HardLinkOutcome[]>(Protocol.DuplicateHardLinkMethod, new { keep, replace }, ct);
 
     public Task<Tag[]> GetAllTagsAsync(CancellationToken ct = default)
         => InvokeAsync<Tag[]>(Protocol.GetAllTagsMethod, new { }, ct);

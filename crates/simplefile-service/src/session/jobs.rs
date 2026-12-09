@@ -8,8 +8,9 @@ use crate::scheduler::{BlockingScheduler, MediaLane};
 use crate::session_cache::SessionCache;
 use serde::Serialize;
 use serde_json::{json, Value};
-use simplefile_core::cleanup::{scan_disk_cleanup, scan_duplicate_check, DuplicateScanOptions};
+use simplefile_core::cleanup::scan_disk_cleanup;
 use simplefile_core::dir_list::ListDirectoryOptions;
+use simplefile_core::duplicates::{scan_duplicates, DuplicateScanOptions};
 use simplefile_core::models::{
     FileChangeEvent, ListingViewDelta, ProgressUpdate, SearchOptions, SearchResult, ThumbnailResult,
 };
@@ -29,12 +30,10 @@ pub(super) struct EventSink {
 
 pub(super) struct DuplicateCheckJob {
     pub(super) id: Option<Value>,
-    pub(super) directory: String,
-    pub(super) min_size: Option<u64>,
-    pub(super) partial_hash_bytes: Option<u64>,
-    pub(super) max_depth: Option<usize>,
-    pub(super) exclude_patterns: Vec<String>,
-    pub(super) network_mode: Option<bool>,
+    pub(super) options: DuplicateScanOptions,
+    /// Keep hashes in the app's data folder, so that a scan of the same
+    /// files again reads only what changed.
+    pub(super) use_cache: bool,
     /// Registered by the session loop before the job is spawned, so a cancel
     /// that arrives right after the start request finds the token.
     pub(super) operation_id: String,
@@ -1279,15 +1278,12 @@ pub(super) fn spawn_duplicate_check(
 ) {
     let DuplicateCheckJob {
         id,
-        directory,
-        min_size,
-        partial_hash_bytes,
-        max_depth,
-        exclude_patterns,
-        network_mode,
+        mut options,
+        use_cache,
         operation_id,
         cancel,
     } = job;
+    let directory = options.roots.join("; ");
     tokio::spawn(async move {
         let cancel_for_task = cancel.clone();
         let events_for_task = events.clone();
@@ -1326,18 +1322,20 @@ pub(super) fn spawn_duplicate_check(
                         transferred: 0,
                     });
                 };
-                scan_duplicate_check(
-                    &directory,
-                    DuplicateScanOptions::from_params(
-                        min_size,
-                        partial_hash_bytes,
-                        max_depth,
-                        exclude_patterns,
-                        network_mode,
-                    ),
-                    &cancel_for_task,
-                    emit,
-                )
+                // As many reads at once as the slowest of the drives takes.
+                if options.reads_at_once.is_none() {
+                    options.reads_at_once = options
+                        .roots
+                        .iter()
+                        .map(|root| crate::progress::duplicate_reads_at_once(root))
+                        .min();
+                }
+                if use_cache {
+                    options.cache_file = simplefile_core::settings_store::app_data_dir()
+                        .ok()
+                        .map(|folder| folder.join(simplefile_core::duplicates::CACHE_FILE_NAME));
+                }
+                scan_duplicates(options, &cancel_for_task, emit)
             })
             .await;
         let run_ms = start.elapsed().as_secs_f64() * 1000.0;

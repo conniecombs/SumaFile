@@ -21,6 +21,7 @@ pub mod collation;
 pub mod compare;
 pub mod dir_list;
 pub mod drives;
+pub mod duplicates;
 pub mod entry_facts;
 pub mod fact_cache;
 pub mod file_attributes;
