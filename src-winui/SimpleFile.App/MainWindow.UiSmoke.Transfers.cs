@@ -171,6 +171,7 @@ public sealed partial class MainWindow
                 (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels);
             await encoder.FlushAsync();
         }
+        await SmokeGuideShotAsync("transfers-running", view);
         operation.PolicyOverride = saved with { ManualConcurrency = 1, MaxConcurrency = 1 };
         await TransferPolicyStore.SetOverrideAsync(backend, operation.OperationId!, operation.PolicyOverride);
         await SmokeWaitAsync(() => operation.TuningText.Contains("up to 1 file", StringComparison.Ordinal), "live concurrency override");
@@ -215,6 +216,7 @@ public sealed partial class MainWindow
             SmokeAssert(!pressureOperation.TuningText.Contains("safety limit", StringComparison.Ordinal), "A file retry introduced a hidden bandwidth cap");
             using var reader = new StreamReader(held, leaveOpen: true);
             SmokeAssert(await reader.ReadToEndAsync() == "original destination", "Replacement changed the original before storage recovered");
+            await SmokeGuideShotAsync("transfers-retrying", view);
             var pressureBitmap = new RenderTargetBitmap();
             await pressureBitmap.RenderAsync(view);
             var pressurePixels = (await pressureBitmap.GetPixelsAsync()).ToArray();

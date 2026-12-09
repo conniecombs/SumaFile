@@ -47,7 +47,8 @@ scenarios: `large-folder` and `navigate-during-loading` for each folder size,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
-`transfer-pause`, `transfer-kept-files` and `adaptive-bulk-copy`.
+`transfer-pause`, `transfer-kept-files`, `adaptive-bulk-copy` and
+`transfer-guide`.
 
 | Mode | Switch | Plugins loaded | Additional scenarios | Needs |
 | --- | --- | --- | --- | --- |
@@ -276,6 +277,51 @@ graphics card, after a change to `crates/sumafile-video` or to how video thumbna
 
 If the phone video shows on its side, the turn direction in `rules::Turn::from_degrees`
 (`crates/sumafile-video/src/rules.rs`) is the wrong way round.
+
+## Refresh the transfer guide's pictures
+
+Every picture in [the transfer guide](TRANSFER_GUIDE.md) is taken by the UI
+smoke. A scenario that already shows a transfer screen takes the guide's
+picture of it there (`SmokeGuideShotAsync`), and the `transfer-guide` scenario
+opens the screens no other scenario has: the main window with a folder in each
+pane, Settings on its Behavior page, the transfer options dialog (as it opens,
+with Advanced open, with Engine tuning open, in Custom mode, and for one
+task), and the questions about a saved scan and about failed files. It closes
+each dialog with Cancel and checks that the saved transfer defaults are as
+they were.
+
+A picture is written to the run folder as `guide-<name>.png`, laid over an
+opaque colour so that it reads on a dark page, and the run fails when the
+upper or the lower third of a picture has nothing drawn in it. A passing run
+copies `guide-*.png` to `test-results/ui-smoke/last-passed/` with the polish
+screenshots, and prints their names and sizes. CI keeps them in the
+`sumafile-winui-runtime` artifact, under `last-passed/` and `plugins-passed/`.
+
+To bring them into the guide:
+
+1. Run the smoke on Windows, or download the `sumafile-winui-runtime` artifact
+   of a successful **WinUI host** job and unpack it.
+
+   ```powershell
+   pwsh scripts/smoke-winui-ui.ps1 -Counts 10000 -NoPlugins
+   ```
+
+2. Run `scripts/update-transfer-guide-screenshots.ps1`. It copies each picture
+   the guide shows to `docs/assets/screenshots/transfer-guide/`, removes the
+   pictures the guide no longer shows, and changes nothing when a picture is
+   missing. For an unpacked artifact, pass its `last-passed` folder with
+   `-From`.
+
+   ```powershell
+   pwsh scripts/update-transfer-guide-screenshots.ps1
+   ```
+
+3. Look at every picture at full size before committing it.
+
+`scripts/tests/transfer-guide.test.mjs` holds the guide to the app: every
+setting, button and answer is named in it as the app names it, each picture
+it shows is one the smoke takes, and the pictures in the repository are all
+of the guide's or none.
 
 ## Refresh the README screenshots
 

@@ -53,6 +53,7 @@ public sealed partial class MainWindow
         SmokeAssert(lines.All(line => shown.Contains(line)), "The dialog does not show every finding: " + string.Join(" | ", shown));
         SmokeAssert(dialog.DefaultButton == ContentDialogButton.Close, "Cancel is not the dialog's default button");
         await SmokeCaptureAsync(dialog, Path.Combine(root, "transfer-preflight.png"));
+        await SmokeGuideShotAsync("before-copying", dialog, SmokeDialogCard(dialog), 24);
         SmokeInvoke(SmokeDescendants<Button>(dialog).Single(button => button.Name == "CloseButton"));
         SmokeAssert(!await asking, "Cancel did not end the transfer");
 

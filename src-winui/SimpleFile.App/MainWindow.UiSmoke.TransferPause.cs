@@ -96,6 +96,7 @@ public sealed partial class MainWindow
         // After that nothing moves: at 4 MB/s the readout would be a quarter further after a second and a half.
         SmokeAssert(percent > 0 && percent < 100, $"The copy was paused at {percent:0.##}%, not part-way");
         await SmokeCaptureAsync(view, Path.Combine(root, "transfer-paused.png"));
+        await SmokeGuideShotAsync("transfers-paused", view);
         await Task.Delay(1500);
         SmokeAssert(operation.IsPaused && !operation.IsTerminal, $"A paused transfer became {operation.Status}");
         SmokeAssert(Math.Abs(operation.ProgressPercent - percent) < 0.01, $"A paused transfer went from {percent:0.##}% to {operation.ProgressPercent:0.##}%");

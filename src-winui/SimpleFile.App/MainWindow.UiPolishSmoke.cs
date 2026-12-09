@@ -128,6 +128,7 @@ public sealed partial class MainWindow
             if (dialogTask.IsFaulted) await dialogTask;
             SmokeAssert(comparisons[0].KeepBothName == "report (1).txt", "Unexpected Keep both preview");
             await SmokeCaptureAsync(conflict, Path.Combine(root, "conflict-polish.png"));
+            await SmokeGuideShotAsync("conflict", conflict, SmokeDialogCard(conflict), 24);
             var choices = SmokeDescendants<RadioButtons>(conflict).Single(group => group.Name == "ChoiceButtons");
             var keepBothIndex = choices.Items.IndexOf(choices.Items.OfType<TextBlock>()
                 .Single(item => item.Text.StartsWith("Keep both", StringComparison.Ordinal)));

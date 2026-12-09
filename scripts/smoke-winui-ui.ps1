@@ -116,9 +116,9 @@ function Remove-UiSmokeRunFolder {
 }
 
 # The passed report and screenshots live beside the run folders: test-results\ui-smoke\last-passed-report.json and
-# test-results\ui-smoke\last-passed\*-polish.png. A run first deletes the previous run's, so a failed run never
-# leaves an older pass's report or screenshots looking like its own. Only those files: the folder and anything else in
-# it stay, and nothing is deleted through a link.
+# test-results\ui-smoke\last-passed\*-polish.png, with the pictures of the transfer guide, guide-*.png. A run first
+# deletes the previous run's, so a failed run never leaves an older pass's report or screenshots looking like its
+# own. Only those files: the folder and anything else in it stay, and nothing is deleted through a link.
 function Clear-UiSmokeLastPassed {
     param([Parameter(Mandatory = $true)][string]$ResultsRoot)
     if (-not (Test-Path -LiteralPath $ResultsRoot -PathType Container)) { return }
@@ -129,13 +129,16 @@ function Clear-UiSmokeLastPassed {
     if (([System.IO.File]::GetAttributes($shots) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "$shots is a link; remove it and rerun."
     }
-    foreach ($shot in @(Get-ChildItem -LiteralPath $shots -Filter '*-polish.png' -File)) {
-        if (($shot.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { [System.IO.File]::Delete($shot.FullName) }
+    foreach ($pattern in @('*-polish.png', 'guide-*.png')) {
+        foreach ($shot in @(Get-ChildItem -LiteralPath $shots -Filter $pattern -File)) {
+            if (($shot.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { [System.IO.File]::Delete($shot.FullName) }
+        }
     }
 }
 
 # Copies the polish screenshots the run produced (workspace-, conflict- and rename-polish.png, and with plugins
-# remote-manager-polish.png; none for -Baseline)
+# remote-manager-polish.png; none for -Baseline) and the pictures it took for docs\TRANSFER_GUIDE.md (guide-*.png;
+# scripts\update-transfer-guide-screenshots.ps1 brings them into the guide's folder)
 # from the top of the run folder into Destination, so they outlive the folder. $false, with a warning, when a copy
 # fails: the caller then keeps the run folder, which still holds them.
 function Copy-UiSmokePassedScreenshots {
@@ -145,8 +148,10 @@ function Copy-UiSmokePassedScreenshots {
     )
     try {
         New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-        foreach ($shot in @(Get-ChildItem -LiteralPath $RunRoot -Filter '*-polish.png' -File)) {
-            Copy-Item -LiteralPath $shot.FullName -Destination (Join-Path $Destination $shot.Name) -Force
+        foreach ($pattern in @('*-polish.png', 'guide-*.png')) {
+            foreach ($shot in @(Get-ChildItem -LiteralPath $RunRoot -Filter $pattern -File)) {
+                Copy-Item -LiteralPath $shot.FullName -Destination (Join-Path $Destination $shot.Name) -Force
+            }
         }
         return $true
     } catch {
@@ -681,7 +686,14 @@ $passedReportPath = Join-Path $uiSmokeRoot 'last-passed-report.json'
 Copy-Item -LiteralPath $reportPath -Destination $passedReportPath -Force
 $shotsCopied = Copy-UiSmokePassedScreenshots -RunRoot $testRoot -Destination $passedShotsRoot
 Write-Host "UI runtime smoke passed. Report: $passedReportPath"
-if ($shotsCopied) { Write-Host "Screenshots: $passedShotsRoot" }
+if ($shotsCopied) {
+    Write-Host "Screenshots: $passedShotsRoot"
+    # The pictures of the transfer guide, each with its size: a picture of nothing is a few hundred bytes.
+    $guideShots = @(Get-ChildItem -LiteralPath $passedShotsRoot -Filter 'guide-*.png' -File | Sort-Object Name)
+    if ($guideShots.Count -gt 0) {
+        Write-Host ("Pictures for docs\TRANSFER_GUIDE.md: " + (($guideShots | ForEach-Object { "$($_.BaseName)=$($_.Length)" }) -join ', '))
+    }
+}
 if ($KeepResults) {
     Write-Host "Kept the run folder (-KeepResults): $testRoot"
 } elseif (-not $shotsCopied) {

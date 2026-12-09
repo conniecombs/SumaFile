@@ -53,6 +53,7 @@ public sealed partial class MainWindow
             $"The Remove button is named \"{operation.RemoveLabel}\"");
         SmokeAssert(RowButton(operation.RemoveLabel) is { IsEnabled: true }, "The row's Remove button is not there under its name");
         await SmokeCaptureAsync(view, Path.Combine(root, "transfer-kept-files.png"));
+        await SmokeGuideShotAsync("transfers-kept", view);
 
         // Clear completed leaves the row: it is where the kept file is continued or deleted.
         _transfer.ClearCompleted();

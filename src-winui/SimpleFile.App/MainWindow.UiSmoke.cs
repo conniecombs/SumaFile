@@ -275,6 +275,10 @@ public sealed partial class MainWindow
             SmokeAssert(Directory.GetFiles(source).Length == int.Parse(Path.GetFileName(source)), "Cancellation changed the source files");
             results.Add(new { scenario = "transfer-cancellation", status = operation.Status.ToString(), passed = true });
             await SmokeAdaptiveTransfersAsync(root, source, results, CheckpointAsync);
+
+            // The pictures of docs\TRANSFER_GUIDE.md that no scenario above has the screen for.
+            await CheckpointAsync("transfer-guide");
+            await SmokeTransferGuideAsync(root, results);
             CloseTransferProgressWindow();
             if (Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_PLUGINS") == "with")
             {

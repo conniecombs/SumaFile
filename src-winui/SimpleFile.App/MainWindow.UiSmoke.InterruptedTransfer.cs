@@ -71,6 +71,7 @@ public sealed partial class MainWindow
         // Continue: the transfer is started again through the queue, and copies what was left.
         SmokeAssert(!File.Exists(final), "The file the copy was at is there before it was continued");
         await SmokeWaitAsync(() => MessageBar.ActionButton is Button { Content: "Continue" }, "the Continue button of the message");
+        await SmokeGuideShotAsync("interrupted", RootGrid);
         SmokeInvoke((Button)MessageBar.ActionButton);
         await SmokeWaitAsync(
             () => _transfer!.Operations.Any(operation => operation.Sources.Contains(source) && operation.IsTerminal),

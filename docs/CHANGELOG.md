@@ -473,6 +473,14 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Transfers
 
+- **A guide to transfers.** [The transfer guide](TRANSFER_GUIDE.md) is a
+  tutorial (a first copy, pausing, names that are taken, failures, running a
+  copy again, moves, what happens after an interruption, a very large copy to
+  a NAS) followed by a description of every button of the Transfers window,
+  every prompt and every setting, with a picture of each screen. The UI smoke
+  takes the pictures of the running app, and a test holds the guide to the
+  app: a setting, button or answer that is added or renamed fails it until
+  the guide names it.
 - **A folder that is already there is compared from its listing.** A copy
   into a folder that exists used to ask about each file by its path: up to
   three requests at the destination and one at the source for every file
@@ -1120,6 +1128,12 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Maintenance, CI and releases
 
+- The UI smoke takes the pictures of the transfer guide (`guide-*.png`, kept
+  beside the polish screenshots of a passing run and in CI's
+  `sumafile-winui-runtime` artifact), in the scenarios that show a transfer
+  screen and in a new `transfer-guide` scenario for the settings dialogs and
+  two prompts. `scripts/update-transfer-guide-screenshots.ps1` brings them
+  into `docs/assets/screenshots/transfer-guide/`.
 - Every file of a release is attested with GitHub's build provenance:
   `gh attestation verify <file> --repo conniecombs/SumaFile` checks that it
   was built by the release workflow from the tagged commit. A release also

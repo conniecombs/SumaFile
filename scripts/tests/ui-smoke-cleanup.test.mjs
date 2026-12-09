@@ -100,8 +100,10 @@ test('the delete runs only on the success path, after the app and every helper p
 test('the passed run\'s polish screenshots are copied beside last-passed-report.json before the folder goes', () => {
   assert.match(script, /\$passedShotsRoot = Join-Path \$uiSmokeRoot 'last-passed'/);
   const body = functionBody(script, 'Copy-UiSmokePassedScreenshots');
-  // Whatever polish screenshots the run produced (a -Baseline run produces none), from the top of the run folder.
-  assert.match(body, /Get-ChildItem -LiteralPath \$RunRoot -Filter '\*-polish\.png' -File/);
+  // Whatever polish screenshots the run produced (a -Baseline run produces none), and the pictures it took for the
+  // transfer guide, from the top of the run folder.
+  assert.match(body, /foreach \(\$pattern in @\('\*-polish\.png', 'guide-\*\.png'\)\)/);
+  assert.match(body, /Get-ChildItem -LiteralPath \$RunRoot -Filter \$pattern -File/);
   assert.match(body, /Copy-Item -LiteralPath \$shot\.FullName -Destination/);
   // A copy failure warns and returns $false; it never throws out of a passed smoke.
   assert.match(body, /\btry \{[\s\S]*Copy-Item[\s\S]*\} catch \{[\s\S]*Write-Warning[\s\S]*return \$false/);
@@ -111,7 +113,8 @@ test('a stale passed report and its screenshots are deleted before the run start
   const body = functionBody(script, 'Clear-UiSmokeLastPassed');
   assert.match(body, /'last-passed-report\.json'/);
   assert.match(body, /'last-passed'/);
-  assert.match(body, /-Filter '\*-polish\.png'/);
+  assert.match(body, /foreach \(\$pattern in @\('\*-polish\.png', 'guide-\*\.png'\)\)/);
+  assert.match(body, /Get-ChildItem -LiteralPath \$shots -Filter \$pattern -File/);
   // Files only, never a recursive delete, and never through a link.
   assert.match(body, /\[System\.IO\.File\]::Delete\(/);
   assert.doesNotMatch(body, /Directory\]::Delete|Remove-Item/);
@@ -298,10 +301,12 @@ test('Clear-UiSmokeLastPassed and Copy-UiSmokePassedScreenshots', { skip: !pwsh 
     writeFileSync(path.join(results, 'last-passed-report.json'), '{"stale":true}');
     writeFileSync(path.join(results, 'plugins-passed-report.json'), '{"plugins":true}');
     writeFileSync(path.join(lastPassed, 'workspace-polish.png'), 'stale');
+    writeFileSync(path.join(lastPassed, 'guide-gone.png'), 'a picture an earlier run took for the transfer guide');
     writeFileSync(path.join(lastPassed, 'notes.txt'), 'not the smoke\'s');
     const run = path.join(results, '20261110-120000-0123abcd');
     mkdirSync(path.join(run, 'fixtures'), { recursive: true });
-    for (const name of ['conflict-polish.png', 'rename-polish.png']) writeFileSync(path.join(run, name), name);
+    for (const name of ['conflict-polish.png', 'rename-polish.png', 'guide-defaults.png']) writeFileSync(path.join(run, name), name);
+    writeFileSync(path.join(run, 'fixtures', 'guide-fixture.png'), 'fixture, not a picture of the guide');
     writeFileSync(path.join(run, 'fixtures', 'file-000000-polish.png'), 'fixture, not a screenshot');
     writeFileSync(path.join(run, 'storage-pressure.png'), 'not a polish screenshot');
 
@@ -322,7 +327,8 @@ test('Clear-UiSmokeLastPassed and Copy-UiSmokePassedScreenshots', { skip: !pwsh 
     assert.ok(existsSync(path.join(lastPassed, 'notes.txt')), 'only the smoke\'s own screenshots are cleared');
     assert.equal(readFileSync(path.join(lastPassed, 'conflict-polish.png'), 'utf8'), 'conflict-polish.png');
     assert.equal(readFileSync(path.join(lastPassed, 'rename-polish.png'), 'utf8'), 'rename-polish.png');
-    for (const name of ['workspace-polish.png', 'file-000000-polish.png', 'storage-pressure.png']) {
+    assert.equal(readFileSync(path.join(lastPassed, 'guide-defaults.png'), 'utf8'), 'guide-defaults.png', 'the pictures of the transfer guide are kept too');
+    for (const name of ['workspace-polish.png', 'file-000000-polish.png', 'storage-pressure.png', 'guide-gone.png', 'guide-fixture.png']) {
       assert.equal(existsSync(path.join(lastPassed, name)), false, `${name} is not copied`);
     }
   } finally {

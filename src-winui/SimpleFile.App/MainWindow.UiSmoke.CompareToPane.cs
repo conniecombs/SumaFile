@@ -55,6 +55,7 @@ public sealed partial class MainWindow
         SmokeAssert(shown.Contains(TransferComparisonText.Rule), "The dialog does not name the rule the classes go by");
         SmokeAssert(dialog.DefaultButton == ContentDialogButton.Close, "Close is not the dialog's default button");
         await SmokeCaptureAsync(dialog, Path.Combine(root, "compare-to-pane.png"));
+        await SmokeGuideShotAsync("compare", dialog, SmokeDialogCard(dialog), 24);
         SmokeInvoke(SmokeDescendants<Button>(dialog).Single(button => button.Name == "CloseButton"));
         SmokeAssert(await asking is null, "Close started a copy");
         SmokeAssert(before.SequenceEqual(Everything()), "Closing the result changed something");

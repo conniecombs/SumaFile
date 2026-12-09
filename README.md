@@ -274,10 +274,12 @@ uninstalling, or remove those entries in Credential Manager. Settings in
 - Clipboard history for recent copy/cut sets
 - Operation journal written to `%LOCALAPPDATA%\SumaFile\operations.jsonl`
 
-[Transfers](docs/TRANSFER_TUNING.md) is the reference for the transfer engine:
-every setting, how the automatic modes decide, what a failed or cancelled
-transfer leaves behind, and how recovery works. FTP, FTPS and SFTP transfers
-run in the FTP/SFTP plugin with the plugin's own settings.
+The [transfer guide](docs/TRANSFER_GUIDE.md) is the place to start: a
+tutorial, then every screen, button and setting of a transfer with a picture
+of each. [Transfers](docs/TRANSFER_TUNING.md) is the reference for the
+transfer engine: every setting, how the automatic modes decide, what a failed
+or cancelled transfer leaves behind, and how recovery works. FTP, FTPS and
+SFTP transfers run in the FTP/SFTP plugin with the plugin's own settings.
 
 ### Preview and Inspection
 
@@ -818,6 +820,7 @@ key and what the app verifies before it installs an update.
 | [docs/RELEASE_1.2.0.md](docs/RELEASE_1.2.0.md) | The current version: changes, upgrading, known limitations |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Open work and what is out of scope |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Processes, projects and crates, the IPC contract, storage, where a change goes |
+| [docs/TRANSFER_GUIDE.md](docs/TRANSFER_GUIDE.md) | Copying and moving: a tutorial, and every screen, button and setting of a transfer |
 | [docs/TRANSFER_TUNING.md](docs/TRANSFER_TUNING.md) | Transfers: settings, automatic modes, failures, retries, leftovers and recovery |
 | [docs/PLUGINS.md](docs/PLUGINS.md) | Writing SumaFile plugins: `plugin.json`, contributions, the SDK, the backend protocol, signing and packaging |
 | [templates/sumafile-plugin](templates/sumafile-plugin/README.md) | A plugin to copy and rename |
