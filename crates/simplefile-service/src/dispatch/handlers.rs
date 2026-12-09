@@ -121,13 +121,23 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             Err(response) => Dispatch::Reply(response),
         },
         METHOD_SET_DB_SETTING => match parse_params::<SettingValueParams>(request) {
-            Ok(p) => match simplefile_core::settings_store::set_db_setting(p.key, p.value) {
-                Ok(()) => Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null)),
-                Err(message) => Dispatch::Reply(JsonRpcResponse::application_error(
-                    request.id.clone(),
-                    message,
-                )),
-            },
+            Ok(p) => {
+                // The one setting the service itself acts on when it is written: how much it logs.
+                let log_level =
+                    (p.key == crate::logging::LEVEL_SETTING_KEY).then(|| p.value.clone());
+                match simplefile_core::settings_store::set_db_setting(p.key, p.value) {
+                    Ok(()) => {
+                        if let Some(level) = log_level {
+                            crate::logging::apply_setting(Some(&level));
+                        }
+                        Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null))
+                    }
+                    Err(message) => Dispatch::Reply(JsonRpcResponse::application_error(
+                        request.id.clone(),
+                        message,
+                    )),
+                }
+            }
             Err(response) => Dispatch::Reply(response),
         },
         METHOD_LIST_DIRECTORY => async_ops::list_directory(request),

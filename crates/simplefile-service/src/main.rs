@@ -12,6 +12,16 @@ async fn main() {
 async fn run() -> Result<(), String> {
     let startup = Instant::now();
     simplefile_service::logging::install();
+    // How much to log is a stored setting. It is read beside the start, not
+    // in it: the store may be opening for the first time.
+    std::thread::spawn(|| {
+        let setting = simplefile_core::settings_store::get_db_setting(
+            simplefile_service::logging::LEVEL_SETTING_KEY.to_string(),
+        )
+        .ok()
+        .flatten();
+        simplefile_service::logging::apply_setting(setting.as_deref());
+    });
     // Only registers a provider; the media process starts when a thumbnail
     // or a preview first needs it.
     simplefile_service::media_provider::install();

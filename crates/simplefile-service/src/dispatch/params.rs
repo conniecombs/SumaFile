@@ -106,6 +106,10 @@ pub(crate) struct OpenListingViewParams {
     pub(crate) filter: Option<String>,
     #[serde(default)]
     pub(crate) locale: Option<String>,
+    /// Numbers in names sort by their value. Absent, as an older app sends
+    /// it, they sort as characters, which is what that app does itself.
+    #[serde(rename = "numericNames", default)]
+    pub(crate) numeric_names: Option<bool>,
     #[serde(rename = "pageSize", default)]
     pub(crate) page_size: Option<u32>,
     /// Enumerate again even when the view already shows the folder.
@@ -127,6 +131,7 @@ impl OpenListingViewParams {
             include_hidden: self.include_hidden.unwrap_or(defaults.include_hidden),
             filter: self.filter.clone(),
             locale: self.locale.clone(),
+            numeric_names: self.numeric_names.unwrap_or(defaults.numeric_names),
         }
     }
 }

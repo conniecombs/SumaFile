@@ -15,6 +15,7 @@
 /// Produces sort keys whose bytewise order is the name order.
 pub struct Collator {
     imp: Imp,
+    numeric: bool,
 }
 
 enum Imp {
@@ -27,22 +28,42 @@ impl Collator {
     /// A collator for `locale` (a culture name such as `en-US`; `None` or an
     /// empty name is ICU's default locale), or the fallback when ICU is not
     /// available or does not know the locale.
-    pub fn for_locale(locale: Option<&str>) -> Self {
+    ///
+    /// With `numeric`, a run of digits in a name is ordered by its value, as
+    /// Windows Explorer orders names: `file2` before `file10`. Where ICU
+    /// cannot be told to do that, the fallback does it.
+    pub fn for_locale(locale: Option<&str>, numeric: bool) -> Self {
         #[cfg(windows)]
         {
-            if let Some(collator) = icu::IcuCollator::open(locale.unwrap_or("")) {
+            if let Some(collator) = icu::IcuCollator::open(locale.unwrap_or(""), numeric) {
                 return Self {
                     imp: Imp::Icu(collator),
+                    numeric,
                 };
             }
         }
         let _ = locale;
-        Self::fold()
+        Self {
+            imp: Imp::Fold,
+            numeric,
+        }
     }
 
     /// The fallback: lowercase, then ordinal.
     pub fn fold() -> Self {
-        Self { imp: Imp::Fold }
+        Self {
+            imp: Imp::Fold,
+            numeric: false,
+        }
+    }
+
+    /// The fallback with digits by value: lowercase, then ordinal, with each
+    /// run of ASCII digits ordered as the number it writes.
+    pub fn fold_numeric() -> Self {
+        Self {
+            imp: Imp::Fold,
+            numeric: true,
+        }
     }
 
     /// True when keys come from ICU rather than the ordinal fallback.
@@ -54,14 +75,71 @@ impl Collator {
         }
     }
 
+    /// True when digits in names are ordered by their value.
+    pub fn is_numeric(&self) -> bool {
+        self.numeric
+    }
+
     /// The sort key of `text`. Keys from different collators do not compare.
     pub fn sort_key(&self, text: &str) -> Box<[u8]> {
         match &self.imp {
             #[cfg(windows)]
-            Imp::Icu(collator) => collator.sort_key(text).unwrap_or_else(|| fold_key(text)),
-            Imp::Fold => fold_key(text),
+            Imp::Icu(collator) => collator
+                .sort_key(text)
+                .unwrap_or_else(|| self.fallback_key(text)),
+            Imp::Fold => self.fallback_key(text),
         }
     }
+
+    fn fallback_key(&self, text: &str) -> Box<[u8]> {
+        if self.numeric {
+            numeric_fold_key(text)
+        } else {
+            fold_key(text)
+        }
+    }
+}
+
+/// The marker a run of digits starts with in a numeric key. It is the digit
+/// zero, so a number still sorts where digits sort: after a space or a dot,
+/// before every letter.
+const DIGITS: u8 = b'0';
+
+/// The case-folded key with each run of ASCII digits written as the marker,
+/// the count of its digits without leading zeros (two bytes, big end first),
+/// and those digits. A longer number is a greater number, and two numbers of
+/// one length compare digit by digit, so the bytes order by value. A run of
+/// more digits than the count can hold is cut to that many: such names differ
+/// long before, and the key must not grow a third byte for them.
+fn numeric_fold_key(text: &str) -> Box<[u8]> {
+    let folded = crate::native_accel::case_fold_for_sort(text);
+    let bytes = folded.as_bytes();
+    if !bytes.iter().any(u8::is_ascii_digit) {
+        return folded.into_bytes().into_boxed_slice();
+    }
+
+    let mut key = Vec::with_capacity(bytes.len() + 8);
+    let mut index = 0;
+    while index < bytes.len() {
+        if !bytes[index].is_ascii_digit() {
+            key.push(bytes[index]);
+            index += 1;
+            continue;
+        }
+
+        let start = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        let run = &bytes[start..index];
+        let zeros = run.iter().take_while(|digit| **digit == b'0').count();
+        let significant = &run[zeros..];
+        let count = significant.len().min(usize::from(u16::MAX));
+        key.push(DIGITS);
+        key.extend_from_slice(&(count as u16).to_be_bytes());
+        key.extend_from_slice(&significant[..count]);
+    }
+    key.into_boxed_slice()
 }
 
 fn fold_key(text: &str) -> Box<[u8]> {
@@ -85,12 +163,21 @@ mod icu {
 
     type UcolOpen = unsafe extern "C" fn(*const c_char, *mut i32) -> *mut c_void;
     type UcolSetStrength = unsafe extern "C" fn(*mut c_void, i32);
+    type UcolSetAttribute = unsafe extern "C" fn(*mut c_void, i32, i32, *mut i32);
+
+    /// `UCOL_NUMERIC_COLLATION`: a run of digits compares as its value.
+    const UCOL_NUMERIC_COLLATION: i32 = 7;
+    /// `UCOL_ON`, the value that turns an attribute on.
+    const UCOL_ON: i32 = 17;
     type UcolGetSortKey = unsafe extern "C" fn(*const c_void, *const u16, i32, *mut u8, i32) -> i32;
     type UcolClose = unsafe extern "C" fn(*mut c_void);
 
     struct Api {
         open: UcolOpen,
         set_strength: UcolSetStrength,
+        /// Absent in an ICU that does not export it: a numeric collator then
+        /// is not opened, and the fallback orders the digits.
+        set_attribute: Option<UcolSetAttribute>,
         get_sort_key: UcolGetSortKey,
         close: UcolClose,
     }
@@ -128,6 +215,8 @@ mod icu {
                     module,
                     b"ucol_setStrength\0",
                 )?),
+                set_attribute: symbol(module, b"ucol_setAttribute\0")
+                    .map(|address| std::mem::transmute::<*const c_void, UcolSetAttribute>(address)),
                 get_sort_key: std::mem::transmute::<*const c_void, UcolGetSortKey>(symbol(
                     module,
                     b"ucol_getSortKey\0",
@@ -158,8 +247,11 @@ mod icu {
     unsafe impl Sync for IcuCollator {}
 
     impl IcuCollator {
-        pub(super) fn open(locale: &str) -> Option<Self> {
+        pub(super) fn open(locale: &str, numeric: bool) -> Option<Self> {
             let api = api()?;
+            if numeric && api.set_attribute.is_none() {
+                return None;
+            }
             // ICU locale ids separate with underscores; culture names with hyphens.
             let locale = CString::new(locale.trim().replace('-', "_")).ok()?;
             let mut status = 0i32;
@@ -177,7 +269,20 @@ mod icu {
             }
             // SAFETY: `handle` is the open collator.
             unsafe { (api.set_strength)(handle, UCOL_SECONDARY) };
-            Some(Self { api, handle })
+            let collator = Self { api, handle };
+            if numeric {
+                let set_attribute = api.set_attribute?;
+                let mut status = 0i32;
+                // SAFETY: `handle` is the open collator, the attribute and its
+                // value are ICU's documented constants, and `status` is a valid
+                // out-pointer for the call.
+                unsafe { set_attribute(handle, UCOL_NUMERIC_COLLATION, UCOL_ON, &mut status) };
+                if status > 0 {
+                    // Dropping `collator` closes the handle.
+                    return None;
+                }
+            }
+            Some(collator)
         }
 
         pub(super) fn sort_key(&self, text: &str) -> Option<Box<[u8]>> {
@@ -246,8 +351,8 @@ mod tests {
     #[test]
     fn every_collator_ignores_case_and_orders_plain_names() {
         for collator in [
-            Collator::for_locale(Some("en-US")),
-            Collator::for_locale(None),
+            Collator::for_locale(Some("en-US"), false),
+            Collator::for_locale(None, false),
         ] {
             assert_eq!(
                 collator.sort_key("Report.TXT"),
@@ -260,9 +365,71 @@ mod tests {
         }
     }
 
+    /// Numbers in names by their value, as Windows Explorer orders them. Every
+    /// collator has to give this order, the fallback included: the app orders
+    /// the same names itself for a folder the service did not sort.
+    #[test]
+    fn a_numeric_collator_orders_numbers_in_names_by_value() {
+        for collator in [
+            Collator::fold_numeric(),
+            Collator::for_locale(Some("en-US"), true),
+            Collator::for_locale(None, true),
+        ] {
+            assert!(collator.is_numeric());
+            assert_eq!(
+                vec!["file1.txt", "file2.txt", "file10.txt", "file100.txt"],
+                sorted(
+                    &collator,
+                    &["file100.txt", "file10.txt", "file2.txt", "file1.txt"]
+                )
+            );
+            assert_eq!(
+                vec!["2 b", "10 a", "a2", "a10"],
+                sorted(&collator, &["a10", "10 a", "a2", "2 b"])
+            );
+            assert_eq!(
+                collator.sort_key("IMG_0042.JPG"),
+                collator.sort_key("img_0042.jpg")
+            );
+        }
+    }
+
+    #[test]
+    fn a_collator_that_is_not_numeric_orders_digits_as_characters() {
+        for collator in [Collator::fold(), Collator::for_locale(Some("en-US"), false)] {
+            assert!(!collator.is_numeric());
+            assert_eq!(
+                vec!["file10", "file2"],
+                sorted(&collator, &["file2", "file10"])
+            );
+        }
+    }
+
+    #[test]
+    fn the_numeric_fallback_keeps_digits_before_letters_and_takes_any_run() {
+        let collator = Collator::fold_numeric();
+        assert_eq!(
+            vec!["1", "9z", "a", "a1", "ab"],
+            sorted(&collator, &["ab", "a1", "a", "9z", "1"])
+        );
+        // Leading zeros do not change the value.
+        assert!(collator.sort_key("a007") < collator.sort_key("a8"));
+        // A run of digits longer than any number type holds: still in order of value.
+        let long = "9".repeat(300);
+        let longer = format!("1{}", "0".repeat(300));
+        assert!(collator.sort_key(&long) < collator.sort_key(&longer));
+        assert!(collator.sort_key("x") > collator.sort_key(&long));
+        // A run longer than the count can hold is cut, not an overflow.
+        let endless = "7".repeat(70_000);
+        assert_eq!(collator.sort_key(&endless).len(), 3 + usize::from(u16::MAX));
+        assert_eq!(collator.sort_key(""), Collator::fold().sort_key(""));
+        // Digits that are not ASCII are characters, as before.
+        assert!(collator.sort_key("٣") > collator.sort_key("10"));
+    }
+
     #[test]
     fn an_unknown_locale_still_gives_a_working_collator() {
-        let collator = Collator::for_locale(Some("zz-not-a-culture"));
+        let collator = Collator::for_locale(Some("zz-not-a-culture"), false);
         assert_eq!(vec!["a", "b"], sorted(&collator, &["b", "a"]));
     }
 
@@ -270,7 +437,7 @@ mod tests {
     /// letters, as the host's culture comparison does.
     #[test]
     fn the_linguistic_collator_sorts_accents_beside_their_base_letter() {
-        let collator = Collator::for_locale(Some("en-US"));
+        let collator = Collator::for_locale(Some("en-US"), false);
         if !collator.is_linguistic() {
             // No system ICU (a non-Windows build, or Windows before 1903).
             return;

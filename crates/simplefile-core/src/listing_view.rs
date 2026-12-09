@@ -50,6 +50,8 @@ pub struct ListingViewOptions {
     pub filter: Option<String>,
     /// The culture whose order names sort in (for example `en-US`).
     pub locale: Option<String>,
+    /// Numbers in names sort by their value: `file2` before `file10`.
+    pub numeric_names: bool,
 }
 
 impl Default for ListingViewOptions {
@@ -61,6 +63,7 @@ impl Default for ListingViewOptions {
             include_hidden: true,
             filter: None,
             locale: None,
+            numeric_names: false,
         }
     }
 }
@@ -161,7 +164,7 @@ impl ListingView {
         clock: RevisionClock,
     ) -> Self {
         let options = options.normalized();
-        let collator = Collator::for_locale(options.locale.as_deref());
+        let collator = Collator::for_locale(options.locale.as_deref(), options.numeric_names);
         let mut view = Self {
             view_id: view_id.into(),
             path: listing.path,
@@ -248,9 +251,11 @@ impl ListingView {
             return false;
         }
 
-        let locale_changed = options.locale != self.options.locale;
+        // Either changes every name's key.
+        let locale_changed = options.locale != self.options.locale
+            || options.numeric_names != self.options.numeric_names;
         if locale_changed {
-            self.collator = Collator::for_locale(options.locale.as_deref());
+            self.collator = Collator::for_locale(options.locale.as_deref(), options.numeric_names);
         }
         self.options = options;
         for index in 0..self.slots.len() {
@@ -849,6 +854,39 @@ mod tests {
         assert_eq!(
             vec!["alpha.TXT", "Archive", "beta.md", "notes.txt", "zeta"],
             names(&view)
+        );
+    }
+
+    #[test]
+    fn numbers_in_names_sort_by_value_when_the_view_is_asked_to() {
+        let entries = || {
+            vec![
+                entry("scan10.png", false, 1),
+                entry("scan2.png", false, 1),
+                entry("Take 12", true, 0),
+                entry("Take 3", true, 0),
+            ]
+        };
+        let numeric = ListingViewOptions {
+            numeric_names: true,
+            ..ListingViewOptions::default()
+        };
+        let mut shown = view(entries(), numeric.clone());
+        assert_eq!(
+            vec!["Take 3", "Take 12", "scan2.png", "scan10.png"],
+            names(&shown)
+        );
+
+        // Turned off for a view that is already open, the names are keyed again.
+        assert!(shown.set_options(ListingViewOptions::default()));
+        assert_eq!(
+            vec!["Take 12", "Take 3", "scan10.png", "scan2.png"],
+            names(&shown)
+        );
+        assert!(shown.set_options(numeric));
+        assert_eq!(
+            vec!["Take 3", "Take 12", "scan2.png", "scan10.png"],
+            names(&shown)
         );
     }
 
