@@ -225,6 +225,14 @@ run folder by hand.
   answer must bring the two missing files and leave the file of another
   size as it is; a second comparison then finds nothing missing. The command
   itself, which needs a second pane, is not pressed.
+- The conflict prompt keeps its choices in view. It is shown for two
+  versions of a picture under long names (each card then has a thumbnail,
+  which leaves its path less width and more lines) in a window 620 units
+  tall, which is less than the prompt would take. The choices and "Do this
+  for all remaining conflicts" must lie above the dialog's buttons, and the
+  dialog within the window; `conflict-short-polish.png` is a picture of it.
+  A dialog cuts off what does not fit, from its end, and the check box is
+  the last thing in this one.
 - The conflict prompt offers five choices, with Skip selected. The fourth,
   "Replace if the copied file is newer", is chosen and confirmed, and the
   rule is then sent through the real file service for two files: the one

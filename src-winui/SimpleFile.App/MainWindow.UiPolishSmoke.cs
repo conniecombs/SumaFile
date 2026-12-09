@@ -198,7 +198,8 @@ public sealed partial class MainWindow
             "\"Replace if newer\" kept a file that was older than the incoming one");
         SmokeAssert(await File.ReadAllTextAsync(Path.Combine(existingFolder, "older.txt")) == "existing",
             "\"Replace if newer\" replaced a file that was newer than the incoming one");
-        results.Add(new { scenario = "conflict-comparison-dialog", rules = true, passed = true });
+        await SmokeConflictPromptInAShortWindowAsync(root);
+        results.Add(new { scenario = "conflict-comparison-dialog", rules = true, choicesInViewInAShortWindow = true, passed = true });
 
         var longName = "quarterly-financial-review-with-a-long-filename-that-must-wrap-and-keep-its-extension-visible.txt";
         var longPath = Path.Combine(incomingFolder, longName);
@@ -240,6 +241,80 @@ public sealed partial class MainWindow
         finally { rename.Close(); }
         await renameTask;
         results.Add(new { scenario = "rename-before-after-preview", passed = true });
+    }
+
+    /// <summary>
+    /// The conflict prompt in a window that is too short for all of it, for two versions of a picture under long
+    /// names: each card has a thumbnail beside its text, which leaves the path less width and more lines. The
+    /// choices and "Do this for all remaining conflicts" must be above the buttons all the same. A dialog cuts
+    /// off what does not fit, from its end, and the check box is the last thing in this one.
+    /// </summary>
+    private async Task SmokeConflictPromptInAShortWindowAsync(string root)
+    {
+        const string folder = "Pictures of one long summer holiday by the sea, sorted by day";
+        const string name = "IMG_20260712_142233 - the harbour in the evening light.png";
+        var incomingFolder = Path.Combine(root, "conflict-short", "incoming", folder);
+        var existingFolder = Path.Combine(root, "conflict-short", "existing", folder);
+        Directory.CreateDirectory(incomingFolder);
+        Directory.CreateDirectory(existingFolder);
+        var picture = Convert.FromBase64String(SmokeOnePixelPng);
+        await File.WriteAllBytesAsync(Path.Combine(incomingFolder, name), picture);
+        await File.WriteAllBytesAsync(Path.Combine(existingFolder, name), picture);
+        var comparisons = TransferConflictComparisonLoader.Load(
+            [Path.Combine(incomingFolder, name)], existingFolder, [name], CancellationToken.None);
+        SmokeAssert(comparisons[0].Incoming.HasThumbnail && comparisons[0].Existing.HasThumbnail,
+            "The two versions of a picture are not shown with their thumbnails");
+
+        // 620 units: a laptop's 768 less its taskbar and the window's own frame, or a larger display that is scaled.
+        var before = AppWindow.Size;
+        var scale = RootGrid.XamlRoot.RasterizationScale;
+        AppWindow.Resize(new global::Windows.Graphics.SizeInt32(before.Width, (int)Math.Round(620 * scale)));
+        await Task.Delay(300);
+        var dialog = new ConflictDialog { XamlRoot = RootGrid.XamlRoot, ThumbnailLoader = LoadConflictThumbnailAsync };
+        dialog.SetConflict(new(false, 1, existingFolder, null, [name]));
+        dialog.SetComparisons(comparisons);
+        var shown = dialog.ShowAsync().AsTask();
+        try
+        {
+            await SmokeWaitAsync(() => dialog.IsLoaded || shown.IsCompleted, "the conflict dialog to open in a short window");
+            if (shown.IsFaulted) await shown;
+            await SmokeWaitAsync(() => dialog.ShownThumbnails == 2, "both thumbnails of a picture conflict in a short window");
+            await Task.Delay(300);
+            dialog.UpdateLayout();
+
+            // Where each thing is within the dialog's card, which holds its title, its content and its buttons.
+            var card = SmokeDialogCard(dialog);
+            global::Windows.Foundation.Rect Within(FrameworkElement element) => element.TransformToVisual(card)
+                .TransformBounds(new global::Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+            var buttons = Within(SmokeDescendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
+            var choices = SmokeDescendants<RadioButtons>(dialog).Single(group => group.Name == "ChoiceButtons");
+            var forAll = SmokeDescendants<CheckBox>(dialog).Single(box => box.Name == "ApplyToAll");
+            SmokeAssert(card.ActualHeight <= RootGrid.ActualHeight + 0.5,
+                $"The conflict dialog is {card.ActualHeight:0} units tall in a window of {RootGrid.ActualHeight:0}");
+            foreach (var (what, element) in new (string, FrameworkElement)[]
+                     {
+                         ("the choices", choices),
+                         ("\"Do this for all remaining conflicts\"", forAll),
+                     })
+            {
+                var place = Within(element);
+                var (top, bottom) = (place.Y, place.Y + place.Height);
+                SmokeAssert(element.ActualHeight > 0 && top >= 0 && bottom <= buttons.Y + 0.5,
+                    $"In a window {RootGrid.ActualHeight:0} units tall, {what} of the conflict prompt is at {top:0} to {bottom:0} "
+                    + $"of a dialog {card.ActualHeight:0} tall whose buttons begin at {buttons.Y:0}: it is cut off");
+            }
+
+            await SmokeCaptureAsync(dialog, Path.Combine(root, "conflict-short-polish.png"));
+            SmokeInvoke(SmokeDescendants<Button>(dialog).Single(button => button.Name == "CloseButton"));
+        }
+        finally
+        {
+            dialog.Hide();
+            AppWindow.Resize(before);
+        }
+
+        await shown;
+        await Task.Delay(300);
     }
 
     private static void SmokeInvoke(Button button)
