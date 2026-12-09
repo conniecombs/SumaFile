@@ -822,6 +822,7 @@ key and what the app verifies before it installs an update.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Processes, projects and crates, the IPC contract, storage, where a change goes |
 | [docs/TRANSFER_GUIDE.md](docs/TRANSFER_GUIDE.md) | Copying and moving: a tutorial, and every screen, button and setting of a transfer |
 | [docs/TRANSFER_TUNING.md](docs/TRANSFER_TUNING.md) | Transfers: settings, automatic modes, failures, retries, leftovers and recovery |
+| [docs/INTEGRITY_RULES.md](docs/INTEGRITY_RULES.md) | What SumaFile must never do to a user's files, and the tests that hold each rule |
 | [docs/PLUGINS.md](docs/PLUGINS.md) | Writing SumaFile plugins: `plugin.json`, contributions, the SDK, the backend protocol, signing and packaging |
 | [templates/sumafile-plugin](templates/sumafile-plugin/README.md) | A plugin to copy and rename |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | Setup, rules and checks for a change |

@@ -619,7 +619,8 @@ Every call in these modules that changes the file system has a crash point befor
 missing). `progress/crash.rs` runs each kind of transfer in a child process, stops it at each crash
 point in turn, runs recovery and checks what is left: no file lost, no half-written file under a
 final name, nothing left behind, and a second run that finishes the job.
-[CI maintenance](CI_MAINTENANCE.md#ci) says how CI runs them. The adaptive scheduler is split the same way:
+[CI maintenance](CI_MAINTENANCE.md#ci) says how CI runs them, and [INTEGRITY_RULES.md](INTEGRITY_RULES.md)
+lists what must hold for a user's files with the tests that hold each rule. The adaptive scheduler is split the same way:
 `sumafile_transfer::tuning` holds the decisions as pure functions (the starting concurrency, how
 throughput and write latency are read, when to try more or fewer simultaneous files), and
 `progress/adaptive.rs` and `progress/tuning.rs` supply the drive kinds, the clock, the stored

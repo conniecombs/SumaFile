@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+// docs/INTEGRITY_RULES.md lists what SumaFile must never do to a user's files, and for each rule the tests that
+// hold it. This holds the list to the tests: a test that is renamed, removed or switched off fails here until the
+// rule names what holds it now. The tests themselves run in CI's Rust and WinUI jobs; this runs with the repo checks.
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const read = relative => readFileSync(path.join(root, relative), 'utf8');
+const rulesFile = 'docs/INTEGRITY_RULES.md';
+
+// A rule: "## 3. A move never destroys the only copy of a file", some text, and "Held by:" with one line for each
+// file: "- `path` — `test`, `test`", or "- UI smoke — `scenario`".
+function rules() {
+  const text = read(rulesFile);
+  const sections = text.split(/^## /mu).slice(1);
+  return sections.filter(section => /^\d+\. /u.test(section)).map(section => {
+    const [heading, ...body] = section.split('\n');
+    const [, number, title] = heading.match(/^(\d+)\. (.+)$/u);
+    const held = body.join('\n').split(/^Held by:$/mu)[1] ?? '';
+    const tests = [];
+    for (const line of held.split('\n').filter(line => line.startsWith('- '))) {
+      const names = [...line.matchAll(/`([^`]+)`/gu)].map(match => match[1]);
+      if (line.startsWith('- UI smoke — ')) {
+        for (const scenario of names) tests.push({ kind: 'smoke', name: scenario });
+      } else {
+        const [file, ...inFile] = names;
+        assert.ok(line.startsWith(`- \`${file}\` — `), `rule ${number}: a line names a file and then its tests: ${line}`);
+        for (const name of inFile) tests.push({ kind: file.endsWith('.cs') ? 'csharp' : 'rust', file, name });
+      }
+    }
+    return { number: Number(number), title, text: body.join('\n'), tests };
+  });
+}
+
+// The lines just above a test's declaration: its attributes.
+function above(source, at, lines) {
+  return source.slice(0, at).split('\n').slice(-lines - 1).join('\n');
+}
+
+test('every rule is numbered, says what it protects, and is held by a test that runs', () => {
+  const all = rules();
+  assert.ok(all.length >= 10, `${all.length} rules`);
+  assert.deepEqual(all.map(rule => rule.number), all.map((_, index) => index + 1), 'numbered from 1, in order');
+  const smoke = readdirSync(path.join(root, 'src-winui/SimpleFile.App'))
+    .filter(name => /^MainWindow\.Ui(?:Polish)?Smoke.*\.cs$/u.test(name))
+    .map(name => read(`src-winui/SimpleFile.App/${name}`))
+    .join('\n');
+  const verification = read('docs/WINUI_RUNTIME_VERIFICATION.md');
+
+  for (const rule of all) {
+    const where = `rule ${rule.number} (${rule.title})`;
+    assert.ok(rule.text.trim().length > 80, `${where} says what it protects and how`);
+    const automated = rule.tests.filter(held => held.kind !== 'smoke');
+    assert.ok(automated.length >= 1, `${where} is held by at least one Rust or C# test`);
+    const names = rule.tests.map(held => `${held.file ?? 'smoke'}:${held.name}`);
+    assert.deepEqual(names, [...new Set(names)], `${where} names no test twice`);
+
+    for (const held of rule.tests) {
+      if (held.kind === 'smoke') {
+        assert.ok(smoke.includes(`scenario = "${held.name}"`), `${where}: the UI smoke has the scenario ${held.name}`);
+        assert.ok(verification.includes(`\`${held.name}\``), `${where}: ${held.name} is described in WINUI_RUNTIME_VERIFICATION.md`);
+        continue;
+      }
+      assert.ok(existsSync(path.join(root, held.file)), `${where}: ${held.file} is there`);
+      const source = read(held.file);
+      if (held.kind === 'rust') {
+        const at = source.search(new RegExp(`^\\s*(?:async )?fn ${held.name}\\(\\)`, 'mu'));
+        assert.ok(at >= 0, `${where}: ${held.file} has the test ${held.name}`);
+        // What stands between the end of the item before and this declaration: the test's own attributes.
+        const attributes = above(source, at, 6).split(/^\s*\}\s*$/mu).at(-1);
+        assert.match(attributes, /#\[(?:tokio::)?test\]/u, `${where}: ${held.name} is a test`);
+        assert.doesNotMatch(attributes, /#\[ignore/u, `${where}: ${held.name} is not switched off`);
+      } else {
+        const at = source.search(new RegExp(`^\\s*public (?:async Task|void) ${held.name}\\(`, 'mu'));
+        assert.ok(at >= 0, `${where}: ${held.file} has the test ${held.name}`);
+        const attributes = above(source, at, 4);
+        assert.match(attributes, /\[(?:Fact|Theory)[\](]/u, `${where}: ${held.name} is a test`);
+        assert.doesNotMatch(attributes, /Skip\s*=/u, `${where}: ${held.name} is not switched off`);
+      }
+    }
+  }
+});
+
+test('the rules are reached from the README and the transfer reference, and link to headings that exist', () => {
+  assert.match(read('README.md'), /\(docs\/INTEGRITY_RULES\.md\)/u);
+  assert.match(read('docs/TRANSFER_TUNING.md'), /\(INTEGRITY_RULES\.md\)/u);
+  const text = read(rulesFile);
+  const anchorsOf = file => new Set([...read(file).matchAll(/^#{1,6} (.+)$/gmu)].map(([, heading]) => heading
+    .toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').trim().replaceAll(' ', '-')));
+  for (const [, file, anchor] of text.matchAll(/\]\(([A-Z_]+\.md)#([^)]+)\)/gu)) {
+    assert.ok(anchorsOf(`docs/${file}`).has(anchor), `docs/${file} has the heading #${anchor}`);
+  }
+});
+
+test('the check notices a rule whose test is gone', () => {
+  // The parser reads what the check goes by: were it to find no tests, every rule would pass.
+  const all = rules();
+  const total = all.reduce((sum, rule) => sum + rule.tests.length, 0);
+  assert.ok(total >= 30, `${total} tests are named by the rules`);
+  assert.ok(all.every(rule => rule.tests.length >= 1));
+  assert.ok(all.some(rule => rule.tests.some(held => held.kind === 'csharp')), 'a C# test is among them');
+  assert.ok(all.some(rule => rule.tests.some(held => held.kind === 'smoke')), 'a smoke scenario is among them');
+});

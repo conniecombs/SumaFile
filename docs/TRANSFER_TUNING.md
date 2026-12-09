@@ -10,7 +10,9 @@ separate engines and are not covered here. [Architecture](ARCHITECTURE.md)
 says where the code is; the [changelog](CHANGELOG.md) says what changed in
 each release. To learn how to use transfers, start with the
 [transfer guide](TRANSFER_GUIDE.md): a tutorial, and a picture and a
-description of every screen and setting.
+description of every screen and setting. What a transfer must never do to a
+file, whatever stops it, is in the [integrity rules](INTEGRITY_RULES.md),
+with the tests that hold each rule.
 
 Words used below: a *task* is one row of the Transfers window. A *pass* is one
 run of the engine over a task's items; answering the retry prompt or a
