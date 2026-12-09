@@ -97,19 +97,82 @@ impl Drop for Told {
     }
 }
 
+/// The environment variable that says how many times their usual number of
+/// cases the tests with made-up input make. CI sets it for a run started by
+/// hand that asks for a deeper test (`.github/workflows/ci.yml`, the option
+/// "Tests with made-up input").
+pub(crate) const CASES_VARIABLE: &str = "SUMAFILE_FUZZ_CASES";
+
+/// How many times the usual number of cases, by what [`CASES_VARIABLE`]
+/// holds: a whole number from 1 to 1000. Anything else, and nothing, is
+/// once: a setting nobody can read must not make the tests make no cases.
+pub(crate) fn times(setting: Option<&str>) -> u64 {
+    setting
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|times| (1..=1000).contains(times))
+        .unwrap_or(1)
+}
+
 /// Runs `case` with the numbers 0 to `cases`, each with its own source of
-/// random numbers.
-pub(crate) fn cases(cases: u64, mut case: impl FnMut(u64, &mut Random)) {
-    for number in 0..cases {
+/// random numbers; with [`CASES_VARIABLE`] set, with that many times as many
+/// numbers. The first `cases` of them are the same either way. Returns how
+/// many cases it ran, for a test that counts what happened in them: a share
+/// of the cases holds for any number of them, and a count of them does not.
+pub(crate) fn cases(cases: u64, case: impl FnMut(u64, &mut Random)) -> u64 {
+    let setting = std::env::var(CASES_VARIABLE).ok();
+    cases_times(cases, times(setting.as_deref()), case)
+}
+
+fn cases_times(cases: u64, times: u64, mut case: impl FnMut(u64, &mut Random)) -> u64 {
+    let ran = cases.saturating_mul(times);
+    for number in 0..ran {
         let told = Told(number);
         case(number, &mut Random::new(number));
         drop(told);
     }
+    ran
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_number_of_cases_is_the_usual_one_times_what_was_asked_for() {
+        for (setting, expected) in [
+            (None, 1),
+            (Some("1"), 1),
+            (Some("20"), 20),
+            (Some(" 100\n"), 100),
+            (Some("1000"), 1000),
+            // Not a number of times anyone asked for: once.
+            (Some(""), 1),
+            (Some("0"), 1),
+            (Some("-3"), 1),
+            (Some("1001"), 1),
+            (Some("2.5"), 1),
+            (Some("many"), 1),
+        ] {
+            assert_eq!(times(setting), expected, "{setting:?}");
+        }
+
+        let mut seen = Vec::new();
+        let ran = cases_times(5, 3, |number, random| seen.push((number, random.next())));
+        assert_eq!(ran, 15);
+        assert_eq!(seen.len(), 15);
+        assert_eq!(
+            seen.iter().map(|(number, _)| *number).collect::<Vec<_>>(),
+            (0..15).collect::<Vec<_>>()
+        );
+        // The first cases are the usual ones, and no two cases are the same.
+        let mut usual = Vec::new();
+        cases_times(5, 1, |number, random| usual.push((number, random.next())));
+        assert_eq!(seen[..5], usual[..]);
+        let mut numbers: Vec<u64> = seen.iter().map(|(_, first)| *first).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), 15);
+    }
 
     #[test]
     fn a_seed_gives_the_same_numbers_each_time() {

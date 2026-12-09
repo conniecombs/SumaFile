@@ -77,8 +77,15 @@ mod tests {
         for near in MAX_FRAME_BYTES.saturating_sub(3)..=MAX_FRAME_BYTES.saturating_add(3) {
             headers.push(near.to_le_bytes());
         }
+        // SUMAFILE_FUZZ_CASES: how many times the usual number, when a run of
+        // CI asks for a deeper test; anything but a number from 1 to 1000 is once.
+        let times = std::env::var("SUMAFILE_FUZZ_CASES")
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|times| (1..=1000).contains(times))
+            .unwrap_or(1);
         let mut state = 0x9e37_79b9_u32;
-        for _ in 0..100_000 {
+        for _ in 0..100_000 * times {
             // A xorshift: the numbers of a run are those of every run.
             state ^= state << 13;
             state ^= state >> 17;

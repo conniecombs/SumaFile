@@ -435,7 +435,11 @@ impl SavedScan {
         if !same(&header.source, source) || !same(&header.destination, destination) {
             return None;
         }
-        if too_old(UNIX_EPOCH + Duration::from_secs(header.since())) {
+        // A number of seconds too large to be a time is not one a pass
+        // wrote, and adding it to a time would panic: such a file is no
+        // scan. It is left as it is, and goes when it is old by its own date.
+        let since = UNIX_EPOCH.checked_add(Duration::from_secs(header.since()))?;
+        if too_old(since) {
             drop(lines);
             discard();
             return None;
@@ -1298,14 +1302,62 @@ mod properties {
         let _ = fs::remove_dir_all(folder);
     }
 
+    /// The first line says when the pass began, in seconds since 1970. A
+    /// number there that is too large to be a time is not one a pass wrote:
+    /// the file is no scan, and reading it is no reason to stop. (Adding
+    /// such a number to a time panics. A damaged file with a run of digits
+    /// written twice has one; on Windows, where times end in the year
+    /// 30828, thirteen digits are enough.)
+    #[test]
+    fn a_scan_that_says_it_began_at_no_time_is_not_used() {
+        let folder = scans("no-time");
+        let path = folder.join("any.scan");
+        let with = |started: u64, since: u64| {
+            let mut header = written(&path, &[Mark::Whole(String::new())]);
+            header.started = started;
+            header.since = since;
+            let text = fs::read_to_string(&path).unwrap();
+            let marks = text.split_once('\n').unwrap().1;
+            let line = serde_json::to_string(&header).unwrap();
+            fs::write(&path, format!("{line}\n{marks}")).unwrap();
+            read(&path)
+        };
+        // As it was written, the scan is used.
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(with(now, 0).is_some());
+        // No time anywhere.
+        assert!(with(u64::MAX, 0).is_none());
+        assert!(with(u64::MAX, u64::MAX).is_none());
+        assert!(with(u64::MAX / 2 + 1, 0).is_none());
+        // A time on some systems and none on others: read without a panic
+        // on both, whatever it is taken for.
+        let _ = with(1_000_000_000_000, 0);
+        let _ = with(u64::MAX / 2, 0);
+        // The file is left as it is: it goes when it is old by its own date.
+        assert!(with(u64::MAX, 0).is_none());
+        assert!(path.exists());
+        let _ = fs::remove_dir_all(folder);
+    }
+
     /// A file with bytes that are not the writer's is read without a
     /// panic: it is no scan, or one of these two folders in this version.
+    /// "These two folders" is what Windows takes for them: a name that
+    /// differs in the case of a letter is the same folder, so a first line
+    /// damaged in just that way is still this scan's (case 822 was the
+    /// first to be).
     #[test]
     fn a_damaged_file_is_read_without_a_panic() {
         let folder = scans("damaged");
         let path = folder.join("any.scan");
-        let mut used = 0;
-        fuzz::cases(600, |_, random| {
+        let mut used = 0u64;
+        let same_folder = |one: &str, other: &str| {
+            crate::path_conflict::path_collision_key(Path::new(one))
+                == crate::path_conflict::path_collision_key(Path::new(other))
+        };
+        let damaged_files = fuzz::cases(600, |_, random| {
             let marks: Vec<Mark> = (0..random.below(8)).map(|_| some_mark(random)).collect();
             written(&path, &marks);
             let damaged = fuzz::mutate(random, &fs::read(&path).unwrap());
@@ -1313,8 +1365,16 @@ mod properties {
             if let Some(scan) = read(&path) {
                 used += 1;
                 assert_eq!(scan.header.v, VERSION);
-                assert_eq!(scan.header.source, "a source");
-                assert_eq!(scan.header.destination, "a destination");
+                assert!(
+                    same_folder(&scan.header.source, "a source"),
+                    "{:?}",
+                    scan.header.source
+                );
+                assert!(
+                    same_folder(&scan.header.destination, "a destination"),
+                    "{:?}",
+                    scan.header.destination
+                );
                 let _ = scan.summary_under("skip");
                 let scan = scan.under("skip");
                 for _ in 0..4 {
@@ -1322,10 +1382,12 @@ mod properties {
                 }
             }
         });
-        // Both happen: a damaged first line is refused, a damaged mark is not.
+        // Both happen: a damaged first line is refused, a damaged mark is
+        // not. Between a twelfth and eleven twelfths of the files are used,
+        // however many there were.
         assert!(
-            (50..550).contains(&used),
-            "{used} of 600 damaged files were used"
+            used * 12 > damaged_files && used * 12 < damaged_files * 11,
+            "{used} of {damaged_files} damaged files were used"
         );
         let _ = fs::remove_dir_all(folder);
     }

@@ -40,6 +40,38 @@ public class BoundaryFuzzTests
     }
 
     /// <summary>
+    /// How many times the usual number of cases, by what the environment variable SUMAFILE_FUZZ_CASES holds: a
+    /// whole number from 1 to 1000. A run of CI that asks for a deeper test sets it (the option "Tests with
+    /// made-up input"). Anything else, and nothing, is once: a setting nobody can read must not make the tests
+    /// make no cases.
+    /// </summary>
+    internal static ulong Times(string? setting) =>
+        ulong.TryParse(setting?.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var times)
+        && times is >= 1 and <= 1000
+            ? times
+            : 1;
+
+    /// <summary><paramref name="usual"/> cases, times what was asked for. The first of them are the usual ones.</summary>
+    private static ulong Cases(ulong usual) => usual * Times(Environment.GetEnvironmentVariable("SUMAFILE_FUZZ_CASES"));
+
+    [Theory]
+    [InlineData(null, 1ul)]
+    [InlineData("1", 1ul)]
+    [InlineData("20", 20ul)]
+    [InlineData(" 100\n", 100ul)]
+    [InlineData("1000", 1000ul)]
+    [InlineData("", 1ul)]
+    [InlineData("0", 1ul)]
+    [InlineData("-3", 1ul)]
+    [InlineData("1001", 1ul)]
+    [InlineData("2.5", 1ul)]
+    [InlineData("many", 1ul)]
+    public void TheNumberOfCasesIsTheUsualOneTimesWhatWasAskedFor(string? setting, ulong expected)
+    {
+        Assert.Equal(expected, Times(setting));
+    }
+
+    /// <summary>
     /// <paramref name="bytes"/> with one to four changes of the kinds a message or a file suffers: an end cut off,
     /// a bit changed, a run of bytes removed, inserted or written twice, and bytes that were never the writer's.
     /// </summary>
@@ -141,7 +173,7 @@ public class BoundaryFuzzTests
         // Refused by a reader that had begun on the frame's fields, not at its tag: were there none, the test's
         // frames would not reach what it is about.
         var (refused, withinAReader) = (0, 0);
-        for (ulong number = 0; number < 6000; number++)
+        for (ulong number = 0; number < Cases(6000); number++)
         {
             var random = new Seeded(number);
             // The tags there are, and some there are not.
@@ -159,8 +191,8 @@ public class BoundaryFuzzTests
             }
         }
 
-        Assert.True(refused > 4000, $"{refused} of 6000 were refused");
-        Assert.True(withinAReader > 3000, $"Only {withinAReader} of 6000 random frames got as far as a reader of their fields");
+        Assert.True(refused > 4000, $"{refused} of {Cases(6000)} were refused");
+        Assert.True(withinAReader > 3000, $"Only {withinAReader} of {Cases(6000)} random frames got as far as a reader of their fields");
     }
 
     /// <summary>
@@ -184,7 +216,7 @@ public class BoundaryFuzzTests
         foreach (var frame in written) Assert.Equal("decoded", Decode(frame).Outcome);
 
         var (decoded, refused) = (0, 0);
-        for (ulong number = 0; number < 4000; number++)
+        for (ulong number = 0; number < Cases(4000); number++)
         {
             var random = new Seeded(number);
             var frame = Mutate(random, written[random.Below(written.Length)]);
@@ -194,7 +226,7 @@ public class BoundaryFuzzTests
             else if (outcome.StartsWith("refused", StringComparison.Ordinal)) refused++;
         }
 
-        Assert.True(decoded > 100 && refused > 1000, $"{decoded} decoded and {refused} refused of 4000");
+        Assert.True(decoded > 100 && refused > 1000, $"{decoded} decoded and {refused} refused of {Cases(4000)}");
     }
 
     private const string Manifest = """
@@ -240,7 +272,7 @@ public class BoundaryFuzzTests
 
         var bytes = System.Text.Encoding.UTF8.GetBytes(Manifest);
         var (read, refused) = (0, 0);
-        for (ulong number = 0; number < 4000; number++)
+        for (ulong number = 0; number < Cases(4000); number++)
         {
             var random = new Seeded(number);
             var text = System.Text.Encoding.UTF8.GetString(Mutate(random, bytes));
@@ -253,6 +285,6 @@ public class BoundaryFuzzTests
             else read++;
         }
 
-        Assert.True(read > 20 && refused > 2000, $"{read} read and {refused} refused of 4000");
+        Assert.True(read > 20 && refused > 2000, $"{read} read and {refused} refused of {Cases(4000)}");
     }
 }
