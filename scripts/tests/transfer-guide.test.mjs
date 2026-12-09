@@ -297,6 +297,66 @@ test('the pictures are brought from a smoke run into the guide\'s folder by one 
   }
 });
 
+test('one command takes the pictures and brings them in: -Smoke runs the UI smoke first', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sumafile-transfer-guide-'));
+  try {
+    const from = path.join(dir, 'last-passed');
+    const into = path.join(dir, 'docs', 'assets', 'screenshots', 'transfer-guide');
+    const guideCopy = path.join(dir, 'docs', 'GUIDE.md');
+    const ran = path.join(dir, 'smoke-ran.txt');
+    mkdirSync(from, { recursive: true });
+    mkdirSync(into, { recursive: true });
+    writeFileSync(guideCopy, '# Guide\n![the dialog as it opens](assets/screenshots/transfer-guide/defaults.png)\n');
+    writeFileSync(path.join(from, 'guide-defaults.png'), 'from an earlier run');
+    writeFileSync(path.join(into, 'defaults.png'), 'old');
+
+    // In place of the smoke: it notes how it was started and takes the picture, as a passing smoke does.
+    const smoke = path.join(dir, 'smoke.ps1');
+    const quoted = value => `'${value.replaceAll("'", "''")}'`;
+    writeFileSync(smoke, [
+      'param([int[]]$Counts, [switch]$NoPlugins, [switch]$SkipBuild)',
+      `Set-Content -LiteralPath ${quoted(ran)} -Value "counts=$($Counts -join ',') noPlugins=$NoPlugins skipBuild=$SkipBuild"`,
+      `Set-Content -LiteralPath ${quoted(path.join(from, 'guide-defaults.png'))} -Value 'from this run' -NoNewline`,
+    ].join('\n'));
+
+    const done = update('-Smoke', '-SmokeScript', smoke, '-From', from, '-Guide', guideCopy, '-Into', into);
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.equal(readFileSync(ran, 'utf8').trim(), 'counts=10000 noPlugins=True skipBuild=False', 'the smoke is run the way the guide says');
+    assert.equal(readFileSync(path.join(into, 'defaults.png'), 'utf8'), 'from this run', 'the pictures are this run\'s');
+
+    // -SkipBuild is handed on, for a build that is already there.
+    const skipped = update('-Smoke', '-SkipBuild', '-SmokeScript', smoke, '-From', from, '-Guide', guideCopy, '-Into', into);
+    assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr);
+    assert.equal(readFileSync(ran, 'utf8').trim(), 'counts=10000 noPlugins=True skipBuild=True');
+
+    // Without -Smoke nothing is run.
+    rmSync(ran);
+    assert.equal(update('-SmokeScript', smoke, '-From', from, '-Guide', guideCopy, '-Into', into).status, 0);
+    assert.ok(!existsSync(ran), 'the smoke runs only when it is asked for');
+
+    // A smoke that fails: the pictures of an earlier run are still in its folder, and none of them is brought.
+    writeFileSync(path.join(into, 'defaults.png'), 'kept');
+    writeFileSync(smoke, "param([int[]]$Counts, [switch]$NoPlugins, [switch]$SkipBuild)\nthrow 'UI smoke failed: a dialog cuts a control off'\n");
+    const failed = update('-Smoke', '-SmokeScript', smoke, '-From', from, '-Guide', guideCopy, '-Into', into);
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stdout + failed.stderr, /nothing was changed/iu);
+    assert.equal(readFileSync(path.join(into, 'defaults.png'), 'utf8'), 'kept');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the one command is in package.json and in both places that say how the pictures are made', () => {
+  const scripts = JSON.parse(read('package.json')).scripts;
+  assert.match(scripts['guide:screenshots'], /scripts\/update-transfer-guide-screenshots\.ps1 -Smoke$/u);
+  const script = read('scripts/update-transfer-guide-screenshots.ps1');
+  assert.match(script, /smoke-winui-ui\.ps1/u, 'the smoke it runs is the UI smoke');
+  assert.match(script, /-Counts 10000 -NoPlugins/u);
+  for (const file of ['docs/WINUI_RUNTIME_VERIFICATION.md', 'docs/TRANSFER_GUIDE.md']) {
+    assert.match(read(file), /update-transfer-guide-screenshots\.ps1 -Smoke/u, `${file} gives the one command`);
+  }
+});
+
 test('the script defaults to the last passed smoke and to the guide', () => {
   const script = read('scripts/update-transfer-guide-screenshots.ps1');
   assert.match(script, /test-results\\ui-smoke\\last-passed/u);

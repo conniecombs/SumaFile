@@ -612,10 +612,16 @@ Every picture in this guide is taken of the running app by the UI smoke test,
 in its `transfer-guide` scenario and in the transfer scenarios beside it. The
 folders and files in them are test data the smoke makes on the machine it
 runs on, which is why the paths are long and the names plain. To refresh the
-pictures after the app changed, run the smoke and then
-`scripts/update-transfer-guide-screenshots.ps1`; [Windows runtime
+pictures after the app changed, one command on Windows takes them and puts
+them into the guide's folder:
+
+```powershell
+pwsh scripts/update-transfer-guide-screenshots.ps1 -Smoke
+```
+
+Every CI run takes them as well; [Windows runtime
 verification](WINUI_RUNTIME_VERIFICATION.md#refresh-the-transfer-guides-pictures)
-has the steps.
+says how to bring those in, and what to look at before committing a picture.
 
 The pictures in the repository now were taken by CI run 48348296171, at commit
 `f7d4481`, in its smoke without plugins.

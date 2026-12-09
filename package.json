@@ -37,6 +37,7 @@
     "dev:winui": "cargo build -p simplefile-service && npm run build:plugins && dotnet run --project src-winui/SimpleFile.App/SimpleFile.App.csproj -c Debug",
     "smoke:winui": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-winui-startup.ps1",
     "smoke:winui-ui": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-winui-ui.ps1",
+    "guide:screenshots": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/update-transfer-guide-screenshots.ps1 -Smoke",
     "smoke:winui-file-ops": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-winui-file-ops.ps1",
     "smoke:winui-msi": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-winui-msi.ps1",
     "smoke:winui-installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-winui-nsis.ps1",

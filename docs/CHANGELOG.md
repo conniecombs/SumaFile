@@ -1096,6 +1096,12 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Other changes
 
+- A damaged frame from the file service can no longer make the app set aside
+  memory for entries that are not in it. A frame's lists begin with a count,
+  and the count was taken at its word: fourteen bytes that claimed eight
+  million entries made the reader ask for 64 MB before it found the frame too
+  short. A count larger than what is left of the frame is now refused at
+  once. The new tests with made-up input found it.
 - Uninstalling SumaFile removes its Start menu and desktop shortcuts also
   when one of them is open elsewhere at that moment (the shell showing its
   icon, a virus scanner reading it). The uninstaller tried once and said
@@ -1153,7 +1159,34 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   `sumafile-winui-runtime` artifact), in the scenarios that show a transfer
   screen and in a new `transfer-guide` scenario for the settings dialogs and
   two prompts. `scripts/update-transfer-guide-screenshots.ps1` brings them
-  into `docs/assets/screenshots/transfer-guide/`.
+  into `docs/assets/screenshots/transfer-guide/`, and with `-Smoke` it runs
+  the smoke first: one command on Windows takes new pictures and puts them
+  into the guide's folder (`npm run guide:screenshots` is the same). When
+  the smoke fails, nothing is changed.
+- **The UI smoke looks at every dialog for controls it cuts off.** A dialog
+  cuts off what does not fit without any sign of it; a button's text and a
+  check box were lost that way. Every dialog that is open while the smoke
+  runs is now looked at, whichever scenario opened it: each button, check
+  box, choice, field, list box, switch and slider must lie within the part of
+  the dialog that shows it (within a list or pane that scrolls, only the way
+  that does not scroll), and each button with a plain text must have room for
+  it. The run fails at its end with every finding, and it fails too when
+  fewer than 5 dialogs were looked at. The rules are `DialogVisibility` in
+  SimpleFile.Core, with tests; running text is not checked.
+- **What SumaFile must never do to a file is written down and held to its
+  tests.** [INTEGRITY_RULES.md](INTEGRITY_RULES.md) has thirteen rules (a
+  half-written file never has its final name, a move never destroys the only
+  copy, a comparison changes nothing, recovery touches only what a record
+  carries the identity of, and so on), each with the tests that hold it.
+  `scripts/tests/integrity-rules.test.mjs` runs with the repo checks and
+  fails when a test a rule names is renamed, removed or switched off.
+- **Tests with made-up input for what is read back.** The files and frames
+  SumaFile reads without having written them just now (a saved scan, the
+  ownership records recovery goes by, frames from the file service's pipe,
+  plugin manifests) are now also tested with thousands of cut-off, repeated
+  and damaged inputs made from a case's number, so every run makes the same
+  ones and a failure names its case. They use no new dependency and run with
+  the other tests on every push.
 - Every file of a release is attested with GitHub's build provenance:
   `gh attestation verify <file> --repo conniecombs/SumaFile` checks that it
   was built by the release workflow from the tagged commit. A release also
