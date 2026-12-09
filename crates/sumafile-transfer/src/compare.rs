@@ -361,6 +361,14 @@ impl Report {
             && self.in_the_way.files == 0
             && self.unreadable.folders == 0
     }
+
+    /// Whether a copy that leaves every file that is there would find
+    /// nothing to do: no entry of the source is missing or in the way, and
+    /// every folder could be read. A file of another size or time is there,
+    /// and such a copy leaves it.
+    pub fn nothing_missing(&self) -> bool {
+        self.missing.files == 0 && self.in_the_way.files == 0 && self.unreadable.folders == 0
+    }
 }
 
 /// Whether `name` is one SumaFile leaves in a destination folder itself: a
@@ -819,6 +827,33 @@ mod tests {
         assert!(report.nothing_differs(), "what is only there is not copied");
         report.add(Class::OtherTime, "c", 1);
         assert!(!report.nothing_differs());
+    }
+
+    /// What is missing: a copy that leaves every file that is there would
+    /// have something to do. A file of another size or time is there, and
+    /// such a copy leaves it.
+    #[test]
+    fn a_report_says_whether_anything_is_missing() {
+        let mut report = Report::default();
+        assert!(report.nothing_missing());
+        report.add(Class::Same, "same", 3);
+        report.add(Class::OtherTime, "b", 1);
+        report.add(Class::DifferentSize, "c", 1);
+        report.only_there(OsStr::new("x"), "out/x", &file(1, at(0)));
+        assert!(report.nothing_missing());
+        assert!(!report.nothing_differs());
+
+        let mut missing = Report::default();
+        missing.add(Class::Missing, "new", 1);
+        assert!(!missing.nothing_missing());
+        // What is in the way is not left in silence, and of a folder that
+        // could not be read nothing is known.
+        let mut clash = Report::default();
+        clash.add(Class::InTheWay, "clash", 0);
+        assert!(!clash.nothing_missing());
+        let mut unread = Report::default();
+        unread.unreadable("src/a", "timed out");
+        assert!(!unread.nothing_missing());
     }
 
     /// The entries of a table that no source entry matched.

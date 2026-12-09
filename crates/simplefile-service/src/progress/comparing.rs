@@ -196,6 +196,9 @@ pub(super) fn compare_with_policy_blocking(
             writes: true,
             // A comparison gives no file a name: nothing to wait for.
             holds: false,
+            // It sees every file of a folder at both ends, and so also
+            // where none is missing.
+            presence: true,
         },
         &selected
             .iter()
@@ -587,10 +590,16 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
             report.only_there(name, &path.to_string_lossy(), there);
         }
     }
-    // Finished, for a copy that comes after: both lists were whole, and
-    // every file directly in the folder was the same.
-    if listed_all && table.is_some() && report.nothing_differs() && !spelled_otherwise {
+    // For a copy that comes after, when both lists were whole. Finished:
+    // every file directly in the folder was the same, and no copy has
+    // anything to do there. Or nothing is missing, though a file is of
+    // another size or time: a copy that leaves what is there ("Copy missing
+    // files") has nothing to do there either, and every other has.
+    let read_whole = listed_all && table.is_some() && !spelled_otherwise;
+    if read_whole && report.nothing_differs() {
         shared.scans.listed(folder.item, folder.scan);
+    } else if read_whole && report.nothing_missing() {
+        shared.scans.nothing_missing(folder.item, folder.scan);
     } else {
         shared.scans.spoil(folder.item, folder.scan);
     }
@@ -1097,6 +1106,94 @@ mod tests {
         }
     }
 
+    /// A comparison also saves where nothing is missing. A folder whose
+    /// files are all at the destination, though of another size or time,
+    /// needs no visit from a copy that leaves what is there: "Copy missing
+    /// files" would copy nothing into it. Every other copy has to look, and
+    /// to it the folder is as unknown as before.
+    #[test]
+    fn a_comparison_saves_where_nothing_is_missing() {
+        use sumafile_transfer::saved_scan::{SavedScan, State};
+        let pair = Pair::new("saves_present");
+        crate::progress::scans::keep_under(&pair.root.join("out"), &pair.root.join("scans"));
+        for side in ["src", "out"] {
+            pair.file(&format!("{side}/album/top.jpg"), 10, at(0));
+            pair.file(&format!("{side}/album/same/d.jpg"), 10, at(0));
+            pair.file(&format!("{side}/album/part/c.jpg"), 10, at(0));
+        }
+        // Another time here, and another size in the folder below.
+        pair.file("src/album/times/a.jpg", 10, at(0));
+        pair.file("out/album/times/a.jpg", 10, at(600));
+        pair.file("src/album/times/deep/b.jpg", 10, at(0));
+        pair.file("out/album/times/deep/b.jpg", 20, at(0));
+        // A file is missing.
+        pair.file("src/album/part/new.jpg", 10, at(0));
+        // A folder is in the way of a file.
+        pair.file("src/album/clash/e.jpg", 10, at(0));
+        pair.folder("out/album/clash/e.jpg");
+
+        let found = pair.compare(&["album"]).unwrap();
+
+        let total = &found.total;
+        assert_eq!(
+            (
+                total.other_time.files,
+                total.different_size.files,
+                total.missing.files,
+                total.in_the_way.files
+            ),
+            (1, 1, 1, 1)
+        );
+        let read = || {
+            let path = saved_scan::path_in(
+                &pair.root.join("scans"),
+                &pair.path("src/album"),
+                &pair.path("out/album"),
+            );
+            SavedScan::read(
+                &path,
+                &pair.path("src/album"),
+                &pair.path("out/album"),
+                SystemTime::now(),
+            )
+            .expect("a saved scan")
+        };
+        let deep = Path::new("times").join("deep");
+        let deep = deep.to_string_lossy();
+
+        // What holds under every answer is as it was.
+        let scan = read();
+        assert_eq!(scan.state(""), State::Finished, "its own file is the same");
+        assert_eq!(scan.state("same"), State::Whole);
+        for folder in ["times", &deep, "part", "clash"] {
+            assert_eq!(scan.state(folder), State::Unknown, "{folder}");
+        }
+
+        // A copy that leaves what is there has nothing to do where nothing
+        // is missing.
+        let skip = read().under("skip");
+        assert_eq!(skip.state("times"), State::Whole);
+        assert_eq!(skip.state(&deep), State::Whole);
+        assert_eq!(skip.state("same"), State::Whole);
+        assert_eq!(
+            skip.state(""),
+            State::Finished,
+            "a file is missing below it"
+        );
+        assert_eq!(skip.state("part"), State::Unknown, "a file is missing");
+        assert_eq!(
+            skip.state("clash"),
+            State::Unknown,
+            "a folder is in the way"
+        );
+
+        for answer in ["error", "replace_different"] {
+            let other = read().under(answer);
+            assert_eq!(other.state("times"), State::Unknown, "{answer}");
+            assert_eq!(other.state(&deep), State::Unknown, "{answer}");
+        }
+    }
+
     /// A file the destination has under another spelling counts as there
     /// in the comparison: that is what a copy to a drive that folds names
     /// would meet. Its folder is not saved as finished, though: on a drive
@@ -1125,6 +1222,8 @@ mod tests {
         )
         .expect("a saved scan");
         assert_eq!(scan.state(""), State::Unknown);
+        // Nor as a folder with nothing missing: there the file would be added too.
+        assert_eq!(scan.under("skip").state(""), State::Unknown);
     }
 
     /// What is selected has to be there, and so has the folder it is

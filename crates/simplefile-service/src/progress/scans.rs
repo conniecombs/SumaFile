@@ -78,6 +78,10 @@ pub(crate) fn directory(destination: &Path) -> Option<PathBuf> {
 /// The scan of one selected folder while its pass runs.
 struct Root {
     ledger: Ledger,
+    /// For a comparison: the same folders, told when nothing is missing in
+    /// them (`Mark::Present`). A folder is in both ledgers under one
+    /// number.
+    present: Option<Ledger>,
     writer: Option<Writer>,
     /// What an earlier pass saved, when this pass goes by it.
     earlier: Option<SavedScan>,
@@ -100,6 +104,26 @@ impl Drop for Root {
 }
 
 impl Root {
+    /// Writes what the two ledgers told of one event: `marks` of folders
+    /// that are finished, and `present` of folders in which nothing is
+    /// missing. A folder that is finished needs no second line to say that
+    /// nothing is missing in it.
+    fn write_both(&mut self, marks: Vec<Mark>, present: Vec<Mark>) {
+        let present: Vec<Mark> = present
+            .into_iter()
+            .filter_map(|mark| match mark {
+                Mark::Whole(folder) => (!marks.contains(&Mark::Whole(folder.clone())))
+                    .then_some(Mark::PresentWhole(folder)),
+                Mark::Finished(folder) => (!marks.contains(&Mark::Finished(folder.clone()))
+                    && !marks.contains(&Mark::Whole(folder.clone())))
+                .then_some(Mark::Present(folder)),
+                other => Some(other),
+            })
+            .collect();
+        self.write(marks);
+        self.write(present);
+    }
+
     fn write(&mut self, marks: Vec<Mark>) {
         let Some(writer) = &mut self.writer else {
             return;
@@ -131,6 +155,10 @@ pub(crate) struct Pass<'a> {
     pub holds: bool,
     /// Whether the pass writes scans: a copy whose files are flushed.
     pub writes: bool,
+    /// Whether the pass also tells where nothing is missing
+    /// ([`Scans::nothing_missing`]): a comparison, which sees every file
+    /// of a folder at both ends and does nothing about it.
+    pub presence: bool,
 }
 
 impl Scans {
@@ -159,7 +187,10 @@ impl Scans {
                 let earlier = uses_earlier
                     .then(|| SavedScan::read(&path, &source, &destination, SystemTime::now()))
                     .flatten()
-                    .filter(|scan| scan.usable_by(answer, pass.check));
+                    .filter(|scan| scan.usable_by(answer, pass.check))
+                    // To a pass that leaves what is there, a folder with
+                    // nothing missing is finished as well.
+                    .map(|scan| scan.under(answer));
                 // One pass writes a scan's file at a time.
                 let free = pass.writes
                     && WRITING
@@ -186,6 +217,7 @@ impl Scans {
                 });
                 Some(Root {
                     ledger: Ledger::new(),
+                    present: pass.presence.then(Ledger::new),
                     writer: writer.flatten(),
                     earlier,
                     writing: free.then_some(path),
@@ -229,7 +261,14 @@ impl Scans {
         parent: Option<usize>,
         relative: &str,
     ) -> Option<usize> {
-        self.with(root, |scan| scan.ledger.folder(parent, relative))
+        self.with(root, |scan| {
+            let folder = scan.ledger.folder(parent, relative);
+            if let Some(present) = &mut scan.present {
+                let same = present.folder(parent, relative);
+                debug_assert_eq!(same, folder, "a folder has one number in both ledgers");
+            }
+            folder
+        })
     }
 
     /// A folder an earlier pass left whole: it is not read, and is whole
@@ -237,7 +276,11 @@ impl Scans {
     pub(crate) fn whole(&self, root: usize, parent: Option<usize>, relative: &str) {
         self.with(root, |scan| {
             let marks = scan.ledger.whole(parent, relative);
-            scan.write(marks);
+            let present = scan
+                .present
+                .as_mut()
+                .map_or_else(Vec::new, |present| present.whole(parent, relative));
+            scan.write_both(marks, present);
         });
     }
 
@@ -261,7 +304,29 @@ impl Scans {
         if let Some(folder) = folder {
             self.with(root, |scan| {
                 let marks = scan.ledger.listed(folder);
-                scan.write(marks);
+                let present = scan
+                    .present
+                    .as_mut()
+                    .map_or_else(Vec::new, |present| present.listed(folder));
+                scan.write_both(marks, present);
+            });
+        }
+    }
+
+    /// Every entry of `folder` has been read, and none of its files is
+    /// missing at the destination, though some are of another size or
+    /// time. The folder is not finished, and it is one a pass that leaves
+    /// what is there need not read. Told by a pass that began with
+    /// [`Pass::presence`]; to any other it is [`Self::spoil`].
+    pub(crate) fn nothing_missing(&self, root: usize, folder: Option<usize>) {
+        if let Some(folder) = folder {
+            self.with(root, |scan| {
+                scan.ledger.spoil(folder);
+                let present = scan
+                    .present
+                    .as_mut()
+                    .map_or_else(Vec::new, |present| present.listed(folder));
+                scan.write_both(Vec::new(), present);
             });
         }
     }
@@ -269,7 +334,12 @@ impl Scans {
     /// `folder` does not become finished in this pass.
     pub(crate) fn spoil(&self, root: usize, folder: Option<usize>) {
         if let Some(folder) = folder {
-            self.with(root, |scan| scan.ledger.spoil(folder));
+            self.with(root, |scan| {
+                scan.ledger.spoil(folder);
+                if let Some(present) = &mut scan.present {
+                    present.spoil(folder);
+                }
+            });
         }
     }
 
@@ -387,11 +457,13 @@ pub(crate) fn saved_for(
         let Some(scan) = SavedScan::read(&path, source, &there, SystemTime::now()) else {
             continue;
         };
-        let summary = scan.summary();
         for told in &mut found {
             if !scan.usable_by(&told.answer, check) {
                 continue;
             }
+            // What a copy under this answer would go by: under Skip, the
+            // folders in which nothing is missing as well.
+            let summary = scan.summary_under(&told.answer);
             told.whole += u64::from(summary.whole);
             told.folders += summary.folders;
             told.since = match told.selected {
@@ -517,6 +589,20 @@ mod tests {
             self.pass("copy", answer, Policy::default(), goes_by_earlier)
         }
 
+        /// "Compare with other pane…" for the album, which saves a scan.
+        fn compare(&self) {
+            crate::progress::comparing::compare_with_policy_blocking(
+                self.sources().to_vec(),
+                self.out(),
+                crate::progress::generate_transfer_operation_id(),
+                Arc::new(AtomicBool::new(false)),
+                &|_| {},
+                &|_| {},
+                &Policy::default,
+            )
+            .expect("a comparison");
+        }
+
         fn sources(&self) -> [String; 1] {
             [self.source().to_string_lossy().into_owned()]
         }
@@ -616,6 +702,55 @@ mod tests {
         assert_eq!(source.counts().get(Op::List), 5, "album, a, b, c, deep");
         assert_eq!(unasked, again, "what a pass tells is the same either way");
         assert_eq!(said.last().unwrap().scan_skipped, 0);
+    }
+
+    /// "Copy missing files" after a comparison. A copy under Skip that
+    /// goes by the comparison's scan does not read a folder in which
+    /// nothing is missing, though a file in it is of another size: it would
+    /// copy nothing into it. The folder with the missing file is read, and
+    /// the file is brought.
+    #[test]
+    fn a_copy_of_what_is_missing_does_not_read_where_nothing_is_missing() {
+        let album = Album::new("present");
+        // Everything is brought once. `b/x.bin` was there in another
+        // version and is left.
+        album.copy("skip", false);
+        // Since then a file was added to `a`.
+        write(&album.source().join("a").join("3.bin"), 5, at(0));
+        album.compare();
+
+        let scan = album.saved().expect("the comparison's scan");
+        assert_eq!(scan.header.answer, saved_scan::COMPARED);
+        assert_eq!(
+            state(&scan, &["b"]),
+            State::Unknown,
+            "its file is of another size: not the same"
+        );
+        // What the question before a copy counts: for Skip, `b` as well.
+        let told_skip = album.told_for("skip").expect("scans for Skip");
+        let told_error = album.told_for("error").expect("scans for nothing decided");
+        assert_eq!((told_skip.selected, told_error.selected), (1, 1));
+        assert_eq!(told_skip.folders, told_error.folders + 1);
+
+        let source = Counter::under(&album.source());
+        let left_alone = [
+            Counter::under(&album.there().join("b")),
+            Counter::under(&album.there().join("c")),
+        ];
+        let (told, said) = album.copy("skip", true);
+
+        // At the source: the album for its folders, and `a`.
+        assert_eq!(source.counts().get(Op::List), 2, "{told}");
+        for counter in &left_alone {
+            assert_eq!(
+                counter.counts().describe(),
+                "",
+                "a folder with nothing missing was asked something"
+            );
+        }
+        assert!(album.there().join("a").join("3.bin").is_file(), "{told}");
+        // The album's own files, `b` and `c`.
+        assert_eq!(said.last().unwrap().scan_skipped, 3);
     }
 
     /// The marks an earlier scan had are in the next one too: a third copy
@@ -771,6 +906,7 @@ mod tests {
             check: "size_and_mod_time",
             writes: true,
             holds: false,
+            presence: false,
         };
         let first = Scans::begin(&pass("first"), &roots("skip"));
         let second = Scans::begin(&pass("second"), &roots(saved_scan::COMPARED));

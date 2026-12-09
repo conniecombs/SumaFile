@@ -987,6 +987,8 @@ fn transfer_with_policy_blocking(
                     check,
                     writes: ctx.policy.flush_on_close,
                     holds: true,
+                    // A copy sees a file only as far as its answer makes it look.
+                    presence: false,
                 },
                 &roots
                     .iter()

@@ -58,6 +58,13 @@ pub enum State {
 pub enum Mark {
     Finished(String),
     Whole(String),
+    /// Told by a comparison, which sees more than a copy does: no file
+    /// directly in the folder is missing at the destination, though some
+    /// are of another size or time. That is finished to a pass that leaves
+    /// every file that is there, and nothing to any other pass.
+    Present(String),
+    /// Present, and so is every folder below it.
+    PresentWhole(String),
 }
 
 #[derive(Debug)]
@@ -231,6 +238,12 @@ struct Line {
     f: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     w: Option<String>,
+    /// Nothing missing in the folder, and in it and everything below it.
+    /// A SumaFile that does not know these reads such a line as no mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    p: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pw: Option<String>,
 }
 
 /// The name of the file a scan of `source` into `destination` is saved in:
@@ -332,16 +345,14 @@ impl Writer {
     }
 
     fn write(&mut self, mark: &Mark) -> std::io::Result<()> {
-        let line = match mark {
-            Mark::Finished(relative) => Line {
-                f: Some(relative.clone()),
-                w: None,
-            },
-            Mark::Whole(relative) => Line {
-                f: None,
-                w: Some(relative.clone()),
-            },
-        };
+        let (mut f, mut w, mut p, mut pw) = (None, None, None, None);
+        match mark {
+            Mark::Finished(relative) => f = Some(relative.clone()),
+            Mark::Whole(relative) => w = Some(relative.clone()),
+            Mark::Present(relative) => p = Some(relative.clone()),
+            Mark::PresentWhole(relative) => pw = Some(relative.clone()),
+        }
+        let line = Line { f, w, p, pw };
         let line = serde_json::to_string(&line).map_err(std::io::Error::other)?;
         // crash-point: as in `create`.
         self.file.write_all(line.as_bytes())?;
@@ -377,7 +388,16 @@ pub struct SavedScan {
     pub header: Header,
     finished: HashSet<String>,
     whole: HashSet<String>,
+    /// The folders in which nothing was missing, and those of which that
+    /// holds for everything below them too ([`Mark::Present`]). They count
+    /// for a pass under Skip only: see [`Self::under`].
+    present: HashSet<String>,
+    present_whole: HashSet<String>,
 }
+
+/// The answer under which a folder with nothing missing needs no visit: a
+/// pass that leaves every file that is there.
+const LEAVES_WHAT_IS_THERE: &str = "skip";
 
 impl SavedScan {
     /// Reads the scan at `path` of copying `source` into `destination`.
@@ -421,10 +441,12 @@ impl SavedScan {
             return None;
         }
         let (mut finished, mut whole) = (HashSet::new(), HashSet::new());
+        let (mut present, mut present_whole) = (HashSet::new(), HashSet::new());
         for line in lines {
             // A line that is no mark ends the file: the pass was cut short
             // while it wrote it.
-            let Some(Line { f, w }) = line.ok().and_then(|line| serde_json::from_str(&line).ok())
+            let Some(Line { f, w, p, pw }) =
+                line.ok().and_then(|line| serde_json::from_str(&line).ok())
             else {
                 break;
             };
@@ -432,13 +454,36 @@ impl SavedScan {
                 whole.insert(relative);
             } else if let Some(relative) = f {
                 finished.insert(relative);
+            } else if let Some(relative) = pw {
+                present_whole.insert(relative);
+            } else if let Some(relative) = p {
+                present.insert(relative);
             }
         }
         Some(Self {
             header,
             finished,
             whole,
+            present,
+            present_whole,
         })
+    }
+
+    /// The scan as a pass under `answer` goes by it. To a pass that leaves
+    /// every file that is there, a folder in which nothing was missing is
+    /// finished: it would copy nothing into it. To every other pass such a
+    /// folder is one to read, since a file in it may be one to replace or
+    /// to ask about.
+    #[must_use]
+    pub fn under(mut self, answer: &str) -> Self {
+        if answer == LEAVES_WHAT_IS_THERE {
+            self.finished.extend(self.present.drain());
+            self.whole.extend(self.present_whole.drain());
+        } else {
+            self.present.clear();
+            self.present_whole.clear();
+        }
+        self
     }
 
     /// What the folder at `relative`, below the selected folder, is to
@@ -495,6 +540,26 @@ impl SavedScan {
             // A folder that was finished and became whole later has a
             // line for each.
             folders: self.finished.union(&self.whole).count() as u64,
+            since: self.header.since(),
+        }
+    }
+
+    /// [`Self::summary`] of the scan as a pass under `answer` goes by it
+    /// ([`Self::under`]).
+    pub fn summary_under(&self, answer: &str) -> Summary {
+        if answer != LEAVES_WHAT_IS_THERE {
+            return self.summary();
+        }
+        let named: HashSet<&String> = self
+            .finished
+            .iter()
+            .chain(&self.whole)
+            .chain(&self.present)
+            .chain(&self.present_whole)
+            .collect();
+        Summary {
+            whole: self.whole.contains("") || self.present_whole.contains(""),
+            folders: named.len() as u64,
             since: self.header.since(),
         }
     }
@@ -669,6 +734,95 @@ mod tests {
         assert_eq!(later.summary().folders, 4);
         assert_eq!(later.state("august/day 2"), State::Whole);
         assert_eq!(summary.since, header.started);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A comparison also tells of the folders in which no file is missing,
+    /// though some are of another size or time. A pass that leaves every
+    /// file that is there (Skip) has nothing to do in such a folder, and
+    /// every other pass has: the mark is finished to the one and nothing
+    /// to the others.
+    #[test]
+    fn a_folder_with_nothing_missing_is_finished_for_skip_alone() {
+        let folder = scans();
+        let path = folder.join("present.scan");
+        let header = Header::new("a", "b", COMPARED, "size_and_mod_time");
+        let mut writer = Writer::create(&path, &header).unwrap();
+        // The selected folder: nothing missing in it, and a folder below it
+        // with a file to copy.
+        writer.mark(&Mark::Present(String::new())).unwrap();
+        writer.mark(&whole("same")).unwrap();
+        // Files of another time, here and in a folder below.
+        writer.mark(&Mark::PresentWhole("times".into())).unwrap();
+        // Its own files are the same, and below it some are not.
+        writer.mark(&finished("mixed")).unwrap();
+        writer.mark(&Mark::PresentWhole("mixed".into())).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        let read = || SavedScan::read(&path, "a", "b", SystemTime::now()).expect("a scan to use");
+
+        // As it is read, it says what holds under every answer.
+        let scan = read();
+        assert_eq!(scan.state(""), State::Unknown);
+        assert_eq!(scan.state("times"), State::Unknown);
+        assert_eq!(scan.state("times/deep"), State::Unknown);
+        assert_eq!(scan.state("mixed"), State::Finished);
+        assert_eq!(scan.state("same"), State::Whole);
+        assert_eq!(
+            (scan.summary().whole, scan.summary().folders),
+            (false, 2),
+            "mixed and same"
+        );
+
+        let skip = read().under("skip");
+        assert_eq!(skip.state(""), State::Finished);
+        assert_eq!(skip.state("times"), State::Whole);
+        assert_eq!(
+            skip.state("times/deep"),
+            State::Whole,
+            "below a whole folder"
+        );
+        assert_eq!(skip.state("mixed"), State::Whole);
+        assert_eq!(skip.state("same"), State::Whole);
+        assert_eq!(skip.state("part"), State::Unknown);
+        assert_eq!((skip.summary().whole, skip.summary().folders), (false, 4));
+
+        for answer in ["error", "replace", "replace_different", "replace_older"] {
+            let other = read().under(answer);
+            assert_eq!(other.state(""), State::Unknown, "{answer}");
+            assert_eq!(other.state("times"), State::Unknown, "{answer}");
+            assert_eq!(other.state("mixed"), State::Finished, "{answer}");
+            assert_eq!(other.state("same"), State::Whole, "{answer}");
+            assert_eq!(other.summary().folders, 2, "{answer}");
+        }
+
+        // What the question before a copy counts, for each answer.
+        assert_eq!(read().summary_under("skip").folders, 4);
+        assert_eq!(read().summary_under("error").folders, 2);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A selected folder in which nothing is missing anywhere is whole to
+    /// a pass under Skip: it reads nothing of it.
+    #[test]
+    fn a_selected_folder_with_nothing_missing_is_whole_for_skip() {
+        let folder = scans();
+        let path = folder.join("present-whole.scan");
+        let header = Header::new("a", "b", COMPARED, "size_and_mod_time");
+        let mut writer = Writer::create(&path, &header).unwrap();
+        writer.mark(&Mark::PresentWhole(String::new())).unwrap();
+        writer.flush().unwrap();
+        drop(writer);
+        let read = || SavedScan::read(&path, "a", "b", SystemTime::now()).expect("a scan to use");
+
+        assert!(read().summary_under("skip").whole);
+        assert!(!read().summary_under("error").whole);
+        assert_eq!(read().under("skip").state("any/folder"), State::Whole);
+        assert_eq!(read().under("error").state(""), State::Unknown);
+        // The marks have lines of their own, which a SumaFile that does
+        // not know them reads as no mark.
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().nth(1), Some(r#"{"pw":""}"#));
         let _ = fs::remove_dir_all(folder);
     }
 

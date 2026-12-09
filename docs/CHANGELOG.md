@@ -538,8 +538,13 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   what could not be read, and shows up to a hundred files of a class on
   request. **Copy missing files** and **Copy missing and different files**
   start the copy that would follow, without another question; Close is the
-  default. For 300 folders with two million photos that were copied before,
-  a comparison is some 600 folder listings and no request for any file. See
+  default. That copy does not start over: it reads again only the folders
+  in which the comparison found something for it to do. For Copy missing
+  files those are the folders with a missing file; a folder whose files are
+  all at the destination is left unread, also when they are of another size
+  or time, as on a destination that does not keep a file's time. For 300
+  folders with two million photos that were copied before, a comparison is
+  some 600 folder listings and no request for any file. See
   [Comparing before copying](TRANSFER_TUNING.md#comparing-before-copying).
 - **Each end of a transfer reads folders at its own pace.** "Folder
   scanners" was one number of threads that made a destination folder ready

@@ -239,6 +239,13 @@ start the copy without answering anything further:
 - **Copy missing and different files** also replaces the files that differ.
 - **Close**, the default, does nothing.
 
+The copy does not start over. It reads again only the folders in which the
+comparison found something for it to do: for Copy missing files, the folders
+with a missing file. A folder whose files are all there is not read a second
+time, also when they are of another size or time. The row's Details line
+says how many folders were left unread ("212 folders finished earlier are
+not read").
+
 When "Same size, other time" is most of what differs, the dialog says so. Such
 files are usually the same, at a destination that does not keep a file's time
 (some cloud mounts and servers). Setting "Decide a file is already up to date

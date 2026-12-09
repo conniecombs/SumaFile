@@ -590,6 +590,24 @@ The three things the review left, and what the build had noted as costs, were ta
   that answer the list saved no request and cost one for each folder; under Skip or a rule it
   saves a look for each missing file and is kept.
 
+### After its first use
+
+On 2026-12-09 the first use of **Copy missing files** on a large tree showed that the copy read
+again what the comparison had just read. A comparison marked a folder finished only when every
+file in it was the same; a folder whose files were all there in another size or time was not
+marked, and the copy listed it at both ends to copy nothing. Where the destination does not keep
+a file's time that was every folder.
+
+Decided with the user (option 1 of two): a comparison also notes the folders in which no file is
+missing (`Mark::Present`, `Mark::PresentWhole`; lines `p` and `pw` in the scan's file, which an
+older SumaFile reads as no mark), and only a pass under Skip counts them as finished
+(`SavedScan::under`). A folder with something in the way, or with a name in another spelling, is
+not noted. The comparison keeps a second ledger for it beside the first, with the same folders.
+
+Not chosen (option 2): keeping the list of missing files and copying exactly those, without a
+listing. It would not copy a file added at the source after the comparison, and it saves only
+the listings of folders that are about to be copied into.
+
 Not done: listings that ask Windows for larger batches than `fs::read_dir` (to be decided by
 measuring a folder of 100,000 entries on a share, which this work had no share for), and
 listing the destination folder once for the selected folders themselves, which are still asked

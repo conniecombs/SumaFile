@@ -245,7 +245,14 @@ which folders below it are **finished**, and which are **whole**.
 * A folder is whole when it is finished and every folder below it is whole.
 
 The comparison of [Comparing before copying](#comparing-before-copying)
-saves one too: a folder in which every file was the same is finished.
+saves one too: a folder in which every file was the same is finished. A
+comparison sees every file of a folder at both ends, so it notes a second
+thing a copy cannot: the folders in which **no file is missing**, though
+some are of another size or time. Such a folder is not finished. It counts
+as finished for one kind of copy only, the one that leaves every file that
+is there (**Skip**, which is what **Copy missing files** starts): that copy
+would bring nothing into it. A folder with something in the way, or with a
+name the destination has in another spelling, is not noted.
 
 **When a copy goes by it.** A copy that goes by a saved scan does nothing in
 a whole folder and does not go below it. Of a finished folder it lists the
@@ -260,6 +267,7 @@ a folder the scan calls finished:
 | With nothing decided, by **Replace**, by "Replace if the files are different", or by a comparison | Each of those three answers, with the check mode the scan was made by (a comparison's is "Size and modification time") or with "Size only". Made by size and time, also "Replace if the copied file is newer" with either of those two check modes |
 | By **Skip**, or by "Replace if the copied file is newer" | The same answer and check mode |
 | In any way | **Skip**, with any check mode: every file of a finished folder is there |
+| By a comparison, for the folders in which nothing was missing | **Skip** only, with any check mode. To every other copy such a folder is one to read |
 
 The first row's scans say that the files of a finished folder are the same
 at both ends. What Skip called finished may hold a file a rule would
@@ -278,7 +286,10 @@ what the question before a copy warns of.
 
 * **The same job going on** goes by it without a question: Retry after a
   pass stopped or failed, Continue after SumaFile or the PC went down, and
-  the copy started from a comparison's result.
+  the copy started from a comparison's result. So **Copy missing files**
+  reads again only the folders in which the comparison found a file
+  missing, and **Copy missing and different files** those in which it
+  found a file missing or different.
 * **A copy you start** is asked first, each time: "212 of the 300 selected
   folders were found finished on 7 December. Folders that were finished are
   not looked at: files added to them at the source since, or removed at the
