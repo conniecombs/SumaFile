@@ -198,6 +198,7 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures",
+ "rayon-core",
 ]
 
 [[package]]
@@ -3414,6 +3415,7 @@ version = "1.0.0"
 dependencies = [
  "blake3",
  "log",
+ "rayon-core",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

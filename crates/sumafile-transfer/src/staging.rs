@@ -302,15 +302,62 @@ pub struct TreeCopyManifest {
     pub source_dirs: Vec<(PathBuf, SourceVersion)>,
 }
 
-/// The checksum of Checksum mode: BLAKE3, which hashes several times faster
-/// than a drive reads, so that a verified copy is held up by its drives and
-/// not by its processor. The hash is independent of read boundaries,
-/// including short and resumed reads.
+/// The checksum of Checksum mode: BLAKE3. A verified copy is to be held up
+/// by its drives and not by its processor, and on one core the hash is
+/// slower than a fast drive reads (measured: 2.5 GiB/s, 4.8 with AVX-512), so
+/// a large piece is hashed on several ([`HASH_WIDE_FROM`],
+/// [`hash_threads`]). The hash is the same however many cores made it, and
+/// independent of read boundaries, including short and resumed reads.
 ///
-/// A hash is compared with another made by the same run and is then
-/// dropped: none is stored or sent, so nothing depends on the algorithm.
+/// A hash is compared with another of the same algorithm: one made by the
+/// same run, or a block's fingerprint in the record of a large file that is
+/// continued (`resume`).
 #[derive(Clone, Default)]
 pub struct ContentHasher(blake3::Hasher);
+
+/// From this size a piece is hashed on several cores. Below it the hand-over
+/// costs more than it saves: measured with four cores, a piece of 16 KiB was
+/// hashed a little slower that way, one of 64 KiB 1.6 times as fast, one of
+/// 128 KiB 1.9 times and one of 1 MiB 3.2 times.
+pub const HASH_WIDE_FROM: usize = 128 * 1024;
+
+/// How many cores hash a large piece on a PC with `cores` of them: at most
+/// four, which hash more than a drive reads, and one fewer than there are,
+/// so that one is left to everything else. One means the piece is hashed
+/// where it is.
+pub fn hash_threads(cores: usize) -> usize {
+    cores.saturating_sub(1).clamp(1, 4)
+}
+
+/// The cores that hash, started with the first large piece; `None` where
+/// there are too few of them, or they could not be started.
+fn hash_pool() -> Option<&'static rayon_core::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon_core::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let threads = hash_threads(cores);
+        if threads < 2 {
+            return None;
+        }
+        rayon_core::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|index| format!("sumafile-hash-{index}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
+#[cfg(test)]
+thread_local! {
+    static WIDE_UPDATES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pieces this thread has handed to several cores.
+#[cfg(test)]
+fn wide_updates() -> u64 {
+    WIDE_UPDATES.with(std::cell::Cell::get)
+}
 
 impl ContentHasher {
     pub fn new() -> Self {
@@ -318,6 +365,16 @@ impl ContentHasher {
     }
 
     pub fn update(&mut self, bytes: &[u8]) {
+        if bytes.len() >= HASH_WIDE_FROM {
+            if let Some(pool) = hash_pool() {
+                #[cfg(test)]
+                WIDE_UPDATES.with(|count| count.set(count.get() + 1));
+                pool.install(|| {
+                    self.0.update_rayon(bytes);
+                });
+                return;
+            }
+        }
         self.0.update(bytes);
     }
 
@@ -2069,6 +2126,68 @@ mod tests {
         }
         assert!(super::hash_file_from_disk(&root.join("missing.bin")).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A large piece is hashed on several cores. The hash is the one a
+    /// single core makes of the same bytes, whatever the sizes of the pieces
+    /// and wherever one of them reaches the size from which several cores
+    /// take it.
+    #[test]
+    fn a_hash_made_on_several_cores_is_the_hash_one_core_makes() {
+        let wide = super::HASH_WIDE_FROM;
+        crate::fuzz::cases(60, |_, random| {
+            let lengths = [
+                0,
+                1,
+                wide - 1,
+                wide,
+                wide + 1,
+                3 * wide + 5,
+                4 * 1024 * 1024 + 7,
+            ];
+            let length = *random.pick(&lengths);
+            let bytes = random.bytes(length);
+            let mut hasher = super::ContentHasher::new();
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                let most = *random.pick(&[64, wide, 2 * 1024 * 1024]);
+                let take = (1 + random.below(most)).min(rest.len());
+                hasher.update(&rest[..take]);
+                rest = &rest[take..];
+            }
+            assert_eq!(
+                hasher.finish(),
+                *blake3::hash(&bytes).as_bytes(),
+                "{length} bytes"
+            );
+        });
+    }
+
+    /// Hashing is not to take the PC: four cores hash a drive's worth and
+    /// more, and one core is always left to everything else.
+    #[test]
+    fn at_most_four_cores_hash_and_one_is_left_over() {
+        for (cores, threads) in [(1, 1), (2, 1), (3, 2), (4, 3), (5, 4), (8, 4), (128, 4)] {
+            assert_eq!(super::hash_threads(cores), threads, "{cores} cores");
+        }
+    }
+
+    /// Below 128 KiB the hand-over to other cores costs more than it saves,
+    /// so a small piece is hashed where it is.
+    #[test]
+    fn a_piece_goes_to_several_cores_from_128_kib_where_there_are_cores_for_it() {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let there_are = u64::from(super::hash_threads(cores) >= 2);
+        let taken = |length: usize| {
+            let before = super::wide_updates();
+            super::ContentHasher::new().update(&vec![7u8; length]);
+            super::wide_updates() - before
+        };
+        assert_eq!(super::HASH_WIDE_FROM, 128 * 1024);
+        assert_eq!(taken(0), 0);
+        assert_eq!(taken(super::HASH_WIDE_FROM - 1), 0);
+        assert_eq!(taken(super::HASH_WIDE_FROM), there_are);
+        assert_eq!(taken(4 * 1024 * 1024), there_are);
     }
 
     /// Checksum mode compares a BLAKE3 hash of what was read with one of

@@ -148,7 +148,9 @@ of changes is in the [changelog](CHANGELOG.md).
   Windows cache.
 - **A faster checksum.** Checksum mode hashes with BLAKE3 in place of
   SHA-256, which took about half the processor time for each byte where it
-  was measured.
+  was measured, and hashes a large piece on several cores (at most four, with
+  one left over), so that between fast SSDs the copy is held up less by the
+  processor.
 - **A file server copies between its own folders.** A copy between two
   folders of the same NAS or server no longer sends every byte through this
   PC: the server is asked to copy the file itself, as Windows' own copy

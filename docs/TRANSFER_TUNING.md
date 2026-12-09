@@ -1597,7 +1597,12 @@ cannot be removed either, the file's failure says both.
   copies the file again from its first byte. In a move, the source is read
   once more and must still have that hash before it is deleted. Checksum turns
   copying in several streams off. The extra reads and the flush cost time,
-  most of all on slow or cloud storage.
+  most of all on slow or cloud storage. The hash itself is not to hold a copy
+  up: a piece of 128 KiB or more is hashed on several cores, at most four,
+  and one core is always left to everything else. On one core the hash is
+  slower than a fast SSD reads; on several it is not. The benchmark's
+  `one-large-file-checksum` case measures Checksum mode between two drives
+  (see [Measuring a transfer](#measuring-a-transfer)).
 
 **In a first pass.** A copy leaves a file that counts as already copied as it
 is and asks nothing about it, so a folder copied again copies what is new and
@@ -1965,6 +1970,7 @@ cargo test -p simplefile-service --release -- --ignored --nocapture transfer_ben
 | `one-large-file` | one file of 1 GiB |
 | `one-large-file-no-cache` | the same file with "Bypass the Windows cache for large files" on (the file must be at least 64 MiB) |
 | `one-large-file-checkpoints` | the same file with a checkpoint for every 64 MiB, which is the most [continuing large files](#large-files-are-continued) can cost: the app takes one only when 15 seconds have passed as well. The other cases take none |
+| `one-large-file-checksum` | the same file in Checksum mode: beside `one-large-file` it says what hashing every byte twice and reading the copy back cost between these two drives |
 | `skip-all-300-folders` | the 300 folders again into a copy of them, with Skip |
 | `copied-again-300-folders` | the same with nothing decided: every file is there and the same, so nothing is copied and nothing asked |
 | `merge-move-300-folders` | a move of the 300 folders into a destination that already holds them empty, so the move merges file by file |
@@ -2015,9 +2021,10 @@ the benchmark. It is written to run in the Windows PowerShell every PC has
 as well, which no test covers. `-Runs`, `-SmallFiles`, `-MediumFiles` and
 `-LargeMiB` change how often and how much is copied. It gets the
 benchmark from `cargo` when it runs inside the repository on a PC with the
-Rust toolchain. A PC without one uses the **Transfer benchmark kit**: start
-that workflow on GitHub (Actions, "Transfer benchmark kit", Run workflow),
-download its `sumafile-transfer-benchmark` artifact, and run the
+Rust toolchain. A PC without one uses the **Transfer benchmark kit**: on
+GitHub, start a run of CI that builds it (Actions, **CI**, **Run workflow**,
+choose the branch, tick "Build the transfer benchmark kit"), download the
+run's `sumafile-transfer-benchmark` artifact, and run the
 `measure-transfers.ps1` in it; the benchmark program lies beside the script.
 `scripts/build-transfer-benchmark-kit.ps1` builds the same folder locally.
 

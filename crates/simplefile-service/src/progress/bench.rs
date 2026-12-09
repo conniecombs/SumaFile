@@ -208,6 +208,9 @@ struct Case {
     /// take none, whatever time they need: beside this one they say what
     /// the checkpoints cost between these two drives.
     checkpoints: bool,
+    /// The copy is made in Checksum mode: every byte is hashed as it is
+    /// read, and the copy is read back from the drive and hashed again.
+    checksum: bool,
 }
 
 const KIB: usize = 1024;
@@ -336,6 +339,7 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: false,
             checkpoints: false,
+            checksum: false,
         },
         Case {
             name: "small-300-folders",
@@ -348,6 +352,7 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: false,
             checkpoints: false,
+            checksum: false,
         },
         Case {
             name: "one-file-folders",
@@ -358,6 +363,7 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: false,
             checkpoints: false,
+            checksum: false,
         },
         Case {
             name: "medium-files",
@@ -372,6 +378,7 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: false,
             checkpoints: false,
+            checksum: false,
         },
         Case {
             name: "one-large-file",
@@ -382,6 +389,7 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: false,
             checkpoints: false,
+            checksum: false,
         },
         // The same file with "Bypass the Windows cache for large files" on:
         // beside the case above, it says whether the setting helps between
@@ -395,6 +403,7 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: true,
             checkpoints: false,
+            checksum: false,
         },
         // The same file once more with a checkpoint for every 64 MiB: a
         // flush of the file and a line in its record each
@@ -408,6 +417,22 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: false,
             checkpoints: true,
+            checksum: false,
+        },
+        // The same file in Checksum mode: beside `one-large-file` it says
+        // what hashing every byte twice and reading the copy back cost
+        // between these two drives. On drives slower than the hash that is
+        // the second read; on faster ones the hash shows too.
+        Case {
+            name: "one-large-file-checksum",
+            build: one_large_file,
+            operation: "copy",
+            conflict: "error",
+            prepare: nothing,
+            rebuild: false,
+            past_the_cache: false,
+            checkpoints: false,
+            checksum: true,
         },
         Case {
             name: "skip-all-300-folders",
@@ -420,6 +445,7 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: false,
             checkpoints: false,
+            checksum: false,
         },
         Case {
             name: "copied-again-300-folders",
@@ -432,6 +458,7 @@ fn cases() -> Vec<Case> {
             rebuild: false,
             past_the_cache: false,
             checkpoints: false,
+            checksum: false,
         },
         Case {
             name: "merge-move-300-folders",
@@ -444,6 +471,7 @@ fn cases() -> Vec<Case> {
             rebuild: true,
             past_the_cache: false,
             checkpoints: false,
+            checksum: false,
         },
     ]
 }
@@ -520,12 +548,15 @@ fn transfer_benchmark() {
             .collect()
     });
     let mode = std::env::var("SUMAFILE_BENCH_MODE").unwrap_or_default();
-    let policy = |flush: bool, past_the_cache: bool| {
+    let policy = |flush: bool, past_the_cache: bool, checksum: bool| {
         let mut policy = Policy {
             flush_on_close: flush,
             direct_io: past_the_cache,
             ..Policy::default()
         };
+        if checksum {
+            policy.check_mode = tuning::CheckMode::Checksum;
+        }
         if let Ok(limit) = mode.trim().parse::<usize>() {
             policy.mode = Mode::Manual;
             policy.manual_concurrency = limit;
@@ -586,7 +617,7 @@ fn transfer_benchmark() {
                     sources.clone(),
                     &destination,
                     case.conflict,
-                    policy(flush, case.past_the_cache),
+                    policy(flush, case.past_the_cache, case.checksum),
                     &roots,
                 );
                 times.push(started.elapsed());
@@ -682,7 +713,7 @@ const MEDIUM: usize = 4 * (3 * MIB + 128 * KIB);
 /// The large file is charged three 4 MiB buffers and 128 KiB.
 const LARGE: usize = 3 * 4 * MIB + 128 * KIB;
 
-const BUDGETS: [Budget; 10] = [
+const BUDGETS: [Budget; 11] = [
     // Each file: one read, the record's line and the data, one flush, one
     // rename. The folder: its record deleted, created, listed.
     Budget {
@@ -737,6 +768,18 @@ const BUDGETS: [Budget; 10] = [
         case: "one-large-file-checkpoints",
         structural: [43, 44, 7, 1, 1, 0, 3],
         metadata: 12,
+        windows: None,
+        memory: LARGE,
+    },
+    // Checksum mode hashes what the copy reads, so the copy itself is the
+    // same forty reads; the copy is then opened once more and read back.
+    // Those reads are counted where they go past the Windows cache, which is
+    // on Windows alone: there the case is held to what it renames, deletes,
+    // creates and lists, like the case that copies past the cache.
+    Budget {
+        case: "one-large-file-checksum",
+        structural: [40, 41, 1, 1, 1, 0, 1],
+        metadata: 13,
         windows: None,
         memory: LARGE,
     },
@@ -811,6 +854,11 @@ fn every_benchmark_case_stays_within_its_budget() {
                 manual_concurrency: 4,
                 multi_thread_streams: 0,
                 direct_io: case.past_the_cache,
+                check_mode: if case.checksum {
+                    tuning::CheckMode::Checksum
+                } else {
+                    Policy::default().check_mode
+                },
                 ..Policy::default()
             },
             &[&root],
@@ -820,8 +868,9 @@ fn every_benchmark_case_stays_within_its_budget() {
         let structural = STRUCTURAL.map(|op| cost.counts.get(op));
         let metadata: u64 = METADATA.iter().map(|op| cost.counts.get(*op)).sum();
         // Past the cache, Windows reads and writes through a routine of its
-        // own; elsewhere the case is the ordinary copy.
-        let own_routine = cfg!(windows) && case.past_the_cache;
+        // own; elsewhere the case is the ordinary copy. Checksum mode reads
+        // its copy back through that routine.
+        let own_routine = cfg!(windows) && (case.past_the_cache || case.checksum);
         let (structural_fits, metadata_fits) = match budget.windows.filter(|_| cfg!(windows)) {
             Some((windows_structural, windows_metadata)) => (
                 structural == windows_structural,
