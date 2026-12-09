@@ -163,9 +163,12 @@ public sealed partial class MainWindow : Window
             () => _plugins,
             EnqueueArchiveTransfer);
         _fileOperationDialogs.MoveToFolderAsync = async (paths, destination) => await TransferWithConflictAsync(paths, destination, move: true);
+        _fileOperationDialogs.ApplyFileListChoices = ApplyFileListChoices;
+        _fileOperationDialogs.StartedWithoutPlugins = StartedWithoutPlugins;
+        _fileOperationDialogs.RestartWithoutPlugins = RestartWithoutPlugins;
 
         RootGrid.ActualThemeChanged += OnRootActualThemeChanged;
-        Title = "SumaFile";
+        Title = StartedWithoutPlugins ? "SumaFile (started without plugins)" : "SumaFile";
         AppIcon.ApplyTo(this);
         SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
@@ -252,6 +255,7 @@ public sealed partial class MainWindow : Window
             ApplyKeyboardShortcuts();
             await LoadOpenWithPreferencesAsync(fileOps, CancellationToken.None);
             timer.Mark("open-with-preferences");
+            PresentFileListChoices(_workspace.Settings);
             ApplyTheme(_workspace.Settings.Theme);
             SyncSidebarCollapseStateFromSettings();
             ApplyPreviewVisibility();
@@ -548,6 +552,7 @@ public sealed partial class MainWindow : Window
         _applyingWorkspace = true;
         try
         {
+            PresentFileListChoices(_workspace.Settings);
             SyncFromWorkspaceCore();
         }
         finally

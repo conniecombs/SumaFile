@@ -48,7 +48,8 @@ scenarios: `large-folder` and `navigate-during-loading` for each folder size,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
 `transfer-pause`, `transfer-kept-files`, `adaptive-bulk-copy`,
-`transfer-guide`, `duplicate-checker` and, last, `dialog-visibility`.
+`transfer-guide`, `duplicate-checker`, `settings-pages` and, last,
+`dialog-visibility`.
 
 | Mode | Switch | Plugins loaded | Additional scenarios | Needs |
 | --- | --- | --- | --- | --- |
@@ -263,6 +264,21 @@ run folder by hand.
   520 the window cuts nothing off (the list scrolls). The run captures
   `duplicates-options-polish.png`, `duplicates-results-polish.png` and
   `duplicates-small-polish.png`.
+- The Settings pages added for transfers, the file lists, the settings file
+  and diagnostics work with the real file service (the `settings-pages`
+  scenario). A folder of names with numbers is listed by value (`scan2`
+  before `scan10`) and, with the setting off, character by character; on
+  Windows the first order comes from ICU's numeric collation in the file
+  service, which no test off Windows reaches. Settings opens on Transfers
+  with the transfer options on the page, and Transfers, Behavior,
+  Appearance, Backup & reset and Diagnostics are each shown and held to
+  cutting no control off; Reset this page is off on Backup & reset alone.
+  A settings file is exported and read back, holds no plugin setting, puts
+  back a setting changed after the export, and the import is undone; a
+  damaged file is refused and changes nothing. The settings are left as they
+  were found. The run captures `settings-transfers-polish.png`,
+  `settings-behavior-polish.png`, `settings-appearance-polish.png`,
+  `settings-backup-polish.png` and `settings-diagnostics-polish.png`.
 - The conflict prompt keeps its choices in view. It is shown for two
   versions of a picture under long names (each card then has a thumbnail,
   which leaves its path less width and more lines) in a window 620 units

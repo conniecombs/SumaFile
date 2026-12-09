@@ -76,7 +76,9 @@ test('every rule is numbered, says what it protects, and is held by a test that 
       } else {
         const at = source.search(new RegExp(`^\\s*public (?:async Task|void) ${held.name}\\(`, 'mu'));
         assert.ok(at >= 0, `${where}: ${held.file} has the test ${held.name}`);
-        const attributes = above(source, at, 4);
+        // As for Rust: what stands between the end of the member before and this declaration. A theory has a
+        // line for each of its cases there, so a fixed few lines above is not enough.
+        const attributes = above(source, at, 40).split(/^\s*\}\s*$/mu).at(-1);
         assert.match(attributes, /\[(?:Fact|Theory)[\](]/u, `${where}: ${held.name} is a test`);
         assert.doesNotMatch(attributes, /Skip\s*=/u, `${where}: ${held.name} is not switched off`);
       }

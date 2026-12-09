@@ -288,6 +288,9 @@ public sealed partial class MainWindow
             // The duplicate checker: options, a scan, the results, the check before an action and hard links.
             await CheckpointAsync("duplicate-checker");
             await SmokeDuplicateCheckerAsync(root, results);
+            // Settings: the Transfers, Backup & reset and Diagnostics pages, the file-list choices and a settings file.
+            await CheckpointAsync("settings-pages");
+            await SmokeSettingsPagesAsync(root, results);
             if (Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_PLUGINS") == "with")
             {
                 // Last, just before the report: the reconnect resets the Transfers rows and swaps the IPC client.

@@ -96,6 +96,7 @@ public sealed class ExplorerPane
     private bool _cachedShowHidden;
     private string _cachedFilterQuery = "";
     private bool _cachedKeepFoldersOnTop;
+    private bool _cachedNaturalSort = true;
 
     public int NextNavigationToken() => Interlocked.Increment(ref _navigationToken);
 
@@ -141,7 +142,8 @@ public sealed class ExplorerPane
         bool sortAscending,
         bool showHidden,
         string filterQuery,
-        bool keepFoldersOnTop = true)
+        bool keepFoldersOnTop = true,
+        bool naturalSort = true)
     {
         var entries = Entries;
         var count = entries.Count;
@@ -162,6 +164,7 @@ public sealed class ExplorerPane
                 IncludeHidden = showHidden,
                 Filter = normalizedFilter,
                 Locale = listing.Request.Locale,
+                NumericNames = naturalSort,
             }))
         {
             return entries;
@@ -175,7 +178,8 @@ public sealed class ExplorerPane
             && _cachedSortAscending == sortAscending
             && _cachedShowHidden == showHidden
             && string.Equals(_cachedFilterQuery, normalizedFilter, StringComparison.Ordinal)
-            && _cachedKeepFoldersOnTop == keepFoldersOnTop)
+            && _cachedKeepFoldersOnTop == keepFoldersOnTop
+            && _cachedNaturalSort == naturalSort)
         {
             return _cachedVisibleEntries;
         }
@@ -187,7 +191,8 @@ public sealed class ExplorerPane
             normalizedSortBy,
             sortAscending,
             keepFoldersOnTop,
-            DecorationTextFor);
+            DecorationTextFor,
+            naturalSort);
 
         _cachedEntriesRef = entries;
         _cachedEntriesCount = count;
@@ -197,13 +202,18 @@ public sealed class ExplorerPane
         _cachedShowHidden = showHidden;
         _cachedFilterQuery = normalizedFilter;
         _cachedKeepFoldersOnTop = keepFoldersOnTop;
+        _cachedNaturalSort = naturalSort;
         _cachedVisibleEntries = computed;
         return computed;
     }
 
-    public IReadOnlyList<FileEntry> VisibleEntries(bool showHidden, string filterQuery, bool keepFoldersOnTop = true)
+    public IReadOnlyList<FileEntry> VisibleEntries(
+        bool showHidden,
+        string filterQuery,
+        bool keepFoldersOnTop = true,
+        bool naturalSort = true)
     {
-        return VisibleEntries(SortBy, SortAscending, showHidden, filterQuery, keepFoldersOnTop);
+        return VisibleEntries(SortBy, SortAscending, showHidden, filterQuery, keepFoldersOnTop, naturalSort);
     }
 
     public IReadOnlyList<FileEntry> VisibleViewportEntries(
@@ -212,11 +222,12 @@ public sealed class ExplorerPane
         bool showHidden,
         string filterQuery,
         bool keepFoldersOnTop = true,
-        int progressiveViewportLimit = EntryPresentation.DefaultProgressiveViewportCount)
+        int progressiveViewportLimit = EntryPresentation.DefaultProgressiveViewportCount,
+        bool naturalSort = true)
     {
         if (!ListingInProgress)
         {
-            return VisibleEntries(sortBy, sortAscending, showHidden, filterQuery, keepFoldersOnTop);
+            return VisibleEntries(sortBy, sortAscending, showHidden, filterQuery, keepFoldersOnTop, naturalSort);
         }
 
         return EntryPresentation.VisibleViewportEntries(
@@ -228,14 +239,16 @@ public sealed class ExplorerPane
             keepFoldersOnTop,
             listingInProgress: true,
             progressiveViewportLimit: progressiveViewportLimit,
-            decorationText: DecorationTextFor);
+            decorationText: DecorationTextFor,
+            naturalSort: naturalSort);
     }
 
     public IReadOnlyList<FileEntry> VisibleViewportEntries(
         bool showHidden,
         string filterQuery,
         bool keepFoldersOnTop = true,
-        int progressiveViewportLimit = EntryPresentation.DefaultProgressiveViewportCount)
+        int progressiveViewportLimit = EntryPresentation.DefaultProgressiveViewportCount,
+        bool naturalSort = true)
     {
         return VisibleViewportEntries(
             SortBy,
@@ -243,7 +256,8 @@ public sealed class ExplorerPane
             showHidden,
             filterQuery,
             keepFoldersOnTop,
-            progressiveViewportLimit);
+            progressiveViewportLimit,
+            naturalSort);
     }
 
     public void ApplyViewDefaults(UiSettings settings)

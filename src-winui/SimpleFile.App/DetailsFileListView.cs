@@ -112,6 +112,8 @@ public sealed class DetailsFileListView : UserControl
 
         _list.SelectionChanged += OnListSelectionChanged;
         _list.DoubleTapped += OnListDoubleTapped;
+        // Also when a row has handled the tap to select itself: the row is selected by then.
+        _list.AddHandler(TappedEvent, new TappedEventHandler(OnListTapped), handledEventsToo: true);
         _list.RightTapped += OnListRightTapped;
         _list.ContextRequested += OnListContextRequested;
         _list.DragItemsStarting += OnListDragItemsStarting;
@@ -783,10 +785,41 @@ public sealed class DetailsFileListView : UserControl
         }
     }
 
+    /// <summary>
+    /// One click on a row opens it (Settings, Behavior). A double click then opens nothing more: its first click
+    /// already did.
+    /// </summary>
+    public bool SingleClickOpen { get; set; }
+
+    private void OnListTapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (!SingleClickOpen || RowFromSource(e.OriginalSource) is not { } row)
+        {
+            return;
+        }
+
+        var keys = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread;
+        bool Down(Windows.System.VirtualKey key) => keys(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var onTextBox = e.OriginalSource is DependencyObject source && FindAncestor<TextBox>(source) is not null;
+        if (!ItemActivation.OpensOnTap(
+                SingleClickOpen,
+                Down(Windows.System.VirtualKey.Control),
+                Down(Windows.System.VirtualKey.Shift),
+                Down(Windows.System.VirtualKey.Menu),
+                onTextBox,
+                _list.SelectedItems.Count)
+            || !ReferenceEquals(_list.SelectedItem, row))
+        {
+            return;
+        }
+
+        RowInvoked?.Invoke(this, new DetailsFileRowEventArgs(row));
+    }
+
     private void OnListDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
         var row = RowFromSource(e.OriginalSource);
-        if (row is null)
+        if (row is null || SingleClickOpen)
         {
             return;
         }

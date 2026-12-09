@@ -196,6 +196,24 @@ Held by:
 - `src-winui/SimpleFile.Tests/DuplicateCheckerTests.cs` — `OneCopyOfEveryGroupAlwaysStays`, `NothingInAProtectedFolderIsEverSelected`, `GroupsMatchedByNameCanBeLookedAtButNotSelected`, `TheCheckBeforeAnActionNamesWhatStaysWhatGoesAndWhatIsReadAgain`
 - UI smoke — `duplicate-checker`
 
+## 15. A settings file changes only SumaFile's own settings, and can be undone
+
+Only the keys SumaFile itself exports are ever written to a settings file or
+taken from one. A plugin's settings, which can hold account details, are not
+among them, and neither is what belongs to one session. A file that is not a
+settings file, is damaged, or was made by a newer SumaFile is refused whole
+and changes nothing. Every value of a file that is read is checked for its
+kind; one that fails is skipped and named. Before the first setting is
+written, the settings as they are go to a copy, and undoing the import puts
+them back. A diagnostic report shows neither a folder the user set nor any
+plugin setting, and the user's name is taken out of the log lines it quotes.
+
+Held by:
+
+- `src-winui/SimpleFile.Tests/SettingsArchiveTests.cs` — `NoKeyOfAPluginOrOfTheSessionCanBeExported`, `AKeyThatIsNotASettingOfSumaFileIsNeverAccepted`, `AFileThatIsNotASettingsFileIsRefusedWhole`, `AFileFromANewerVersionIsRefusedAndSaysSo`, `AValueOfTheWrongKindIsSkippedAndNamed`, `AFileThatIsRefusedChangesNothingAndKeepsTheEarlierCopy`, `TheCopyFromBeforeIsWrittenBeforeAnySetting`, `UndoingAnImportPutsBackWhatWasThereAndClearsWhatWasNot`, `AMadeUpSettingsFileIsReadWithoutThrowingAndAcceptsOnlyWhatItShould`
+- `src-winui/SimpleFile.Tests/DiagnosticsTests.cs` — `TheReportHoldsNoFolderOfTheUsersAndNoSettingOfAPlugin`, `TheUsersNameAndProfileFolderAreTakenOutOfTheLogs`
+- UI smoke — `settings-pages`
+
 ## What is not on this list
 
 Rules that hold by there being no code for the opposite are not listed,

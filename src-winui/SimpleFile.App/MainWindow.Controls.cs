@@ -218,6 +218,7 @@ public sealed partial class MainWindow
         PrimaryPane.FilePointerCaptureLost += OnFilePointerCaptureLost;
         PrimaryPane.FilePointerWheelChanged += OnFilePointerWheelChanged;
         PrimaryPane.FileDoubleTapped += OnPrimaryFileDoubleTapped;
+        PrimaryPane.FileTapped += (_, e) => OnFileTapped(SimpleFile.Core.PaneId.Primary, e);
         PrimaryPane.FileDragItemsStarting += OnFileDragItemsStarting;
         PrimaryPane.FileDragItemsCompleted += OnFileDragItemsCompleted;
         PrimaryPane.FileDragLeave += OnFileDragLeave;
@@ -253,6 +254,7 @@ public sealed partial class MainWindow
         SecondaryPane.FilePointerCaptureLost += OnFilePointerCaptureLost;
         SecondaryPane.FilePointerWheelChanged += OnFilePointerWheelChanged;
         SecondaryPane.FileDoubleTapped += OnSecondaryFileDoubleTapped;
+        SecondaryPane.FileTapped += (_, e) => OnFileTapped(SimpleFile.Core.PaneId.Secondary, e);
         SecondaryPane.FileDragItemsStarting += OnFileDragItemsStarting;
         SecondaryPane.FileDragItemsCompleted += OnFileDragItemsCompleted;
         SecondaryPane.FileDragLeave += OnFileDragLeave;

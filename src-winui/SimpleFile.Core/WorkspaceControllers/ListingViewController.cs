@@ -42,6 +42,7 @@ internal sealed class ListingViewController
             IncludeHidden = workspace.ShowHiddenFiles,
             Filter = workspace.FilterQueryFor(paneId) ?? "",
             Locale = CultureInfo.CurrentCulture.Name,
+            NumericNames = workspace.Settings.NaturalSort,
             PageSize = FirstPageRows,
             Reload = reload,
         };

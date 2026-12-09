@@ -231,23 +231,22 @@ public sealed partial class MainWindow
         if (!string.IsNullOrWhiteSpace(primaryBefore)) await workspace.NavigatePaneAsync(PaneId.Primary, primaryBefore);
         SyncFromWorkspace();
 
-        // Settings > Behavior, with the group that opens the transfer options.
-        var showing = _fileOperationDialogs.ShowSettingsAsync("Behavior");
+        // Settings > Transfers, with the same settings as the Transfer defaults dialog.
+        var showing = _fileOperationDialogs.ShowSettingsAsync("Transfers");
         try
         {
             SettingsWindow? settings = null;
             await SmokeWaitAsync(
                 () => (settings = _fileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
                     && settings.Content is FrameworkElement { IsLoaded: true },
-                "the Settings window on its Behavior page");
+                "the Settings window on its Transfers page");
             var page = (FrameworkElement)settings!.Content;
-            StackPanel? group = null;
             await SmokeWaitAsync(
-                () => (group = SmokeDescendants<StackPanel>(page).FirstOrDefault(panel => panel.Name == "TransfersSettingsGroup")) is { ActualHeight: > 0 },
-                "the Transfers group of Settings > Behavior");
-            group!.StartBringIntoView();
+                () => settings.SmokeTransferOptionsHost.Children.Count == 1
+                    && settings.SmokeTransferOptionsHost.ActualHeight > 0,
+                "the transfer options on the Transfers page of Settings");
             await Task.Delay(600);
-            await SmokeGuideShotAsync("settings-behavior", page);
+            await SmokeGuideShotAsync("settings-transfers", page);
         }
         finally
         {

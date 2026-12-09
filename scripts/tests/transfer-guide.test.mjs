@@ -172,7 +172,7 @@ test('a picture of the guide is rendered whole, opaque, and checked not to be em
   // The dialogs are the app's own, opened as the app opens them.
   for (const call of [
     'TransferOptionsDialog.ShowAsync(', 'AskAboutSavedScanAsync(', 'PromptRetryFailedTransfersAsync(',
-    '_fileOperationDialogs.ShowSettingsAsync("Behavior")',
+    '_fileOperationDialogs.ShowSettingsAsync("Transfers")',
   ]) {
     assert.ok(helper.includes(call), `the scenario opens ${call}`);
   }

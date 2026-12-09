@@ -114,6 +114,9 @@ public sealed class ListingViewRequest
     /// <summary>The culture names sort in, for example <c>en-US</c>.</summary>
     public string Locale { get; init; } = "";
 
+    /// <summary>Numbers in names sort by their value: <c>file2</c> before <c>file10</c>.</summary>
+    public bool NumericNames { get; init; }
+
     /// <summary>The rows of the first page.</summary>
     public uint PageSize { get; init; }
 
@@ -138,6 +141,7 @@ public sealed class ListingViewRequest
         IncludeHidden = IncludeHidden,
         Filter = Filter,
         Locale = Locale,
+        NumericNames = NumericNames,
         PageSize = PageSize,
         Reuse = true,
     };
@@ -150,7 +154,8 @@ public sealed class ListingViewRequest
         && FoldersFirst == other.FoldersFirst
         && IncludeHidden == other.IncludeHidden
         && string.Equals(Filter.Trim(), other.Filter.Trim(), StringComparison.Ordinal)
-        && string.Equals(Locale, other.Locale, StringComparison.OrdinalIgnoreCase);
+        && string.Equals(Locale, other.Locale, StringComparison.OrdinalIgnoreCase)
+        && NumericNames == other.NumericNames;
 }
 
 /// <summary>Rows <c>Offset..Offset + Entries.Count</c> of the <c>Total</c> rows a listing view shows, as of <c>Revision</c>.</summary>

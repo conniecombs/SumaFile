@@ -54,6 +54,7 @@
         "includeHidden": "boolean optional",
         "filter": "string optional",
         "locale": "string optional",
+        "numericNames": "boolean optional",
         "pageSize": "number optional",
         "reload": "boolean optional",
         "reuse": "boolean optional"

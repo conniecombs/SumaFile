@@ -1870,9 +1870,13 @@ public class WinUiSourceShapeTests
 
         var dialogs = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileOperationDialogService.cs"));
         var show = MethodBody(dialogs, "public async Task ShowSettingsAsync(");
-        var applied = show.IndexOf("_applyCommandSurfaceLayout();", StringComparison.Ordinal);
+        // What follows a change of the settings is one method, which Save, an import and an undone import all call:
+        // the toolbar is rebuilt in it.
+        Assert.Contains("_applyCommandSurfaceLayout();", MethodBody(dialogs, "private void ApplyChangedSettings("));
+        var applyTo = show.IndexOf("settingsWindow.ApplyTo(current.Settings);", StringComparison.Ordinal);
+        var applied = show.IndexOf("ApplyChangedSettings(current, listedWith);", applyTo, StringComparison.Ordinal);
         // The workspace there is when Save is clicked (audit B20: a reconnect can replace it meanwhile).
-        Assert.True(applied > show.IndexOf("settingsWindow.ApplyTo(current.Settings);", StringComparison.Ordinal));
+        Assert.True(applyTo >= 0 && applied > applyTo);
         Assert.True(show.IndexOf("await current.SaveUiSettingsAsync(", StringComparison.Ordinal) > applied);
     }
 

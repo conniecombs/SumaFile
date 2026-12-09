@@ -72,6 +72,53 @@ public sealed partial class ExplorerWorkspace
     public Task SaveUiSettingsAsync(CancellationToken cancellationToken = default) =>
         _folderViews.SaveUiSettingsAsync(this, cancellationToken);
 
+    /// <summary>All of SumaFile's own settings as a settings file, with what is on screen now saved first.</summary>
+    public async Task<string> ExportSettingsAsync(string appVersion, CancellationToken cancellationToken = default)
+    {
+        var fileOps = FileOps ?? throw new InvalidOperationException("SumaFile's file service is not available.");
+        await SaveUiSettingsAsync(cancellationToken);
+        return await SettingsArchive.ExportAsync(fileOps, appVersion, DateTimeOffset.Now, cancellationToken);
+    }
+
+    /// <summary>
+    /// Applies a settings file and reloads the settings from the store. What is on screen now is saved first, so
+    /// that the copy kept for <see cref="UndoSettingsImportAsync"/> is the state the user saw.
+    /// </summary>
+    public async Task<SettingsImportResult> ImportSettingsAsync(
+        string? json,
+        string appVersion,
+        CancellationToken cancellationToken = default)
+    {
+        var fileOps = FileOps ?? throw new InvalidOperationException("SumaFile's file service is not available.");
+        await SaveUiSettingsAsync(cancellationToken);
+        var result = await SettingsArchive.ImportAsync(fileOps, json, appVersion, DateTimeOffset.Now, cancellationToken);
+        if (result.Applied > 0)
+        {
+            await _folderViews.ReloadUiSettingsAsync(this, _places, cancellationToken);
+        }
+
+        return result;
+    }
+
+    /// <summary>Puts the settings back as they were before the last import. False when there is nothing to go back to.</summary>
+    public async Task<bool> UndoSettingsImportAsync(CancellationToken cancellationToken = default)
+    {
+        var fileOps = FileOps ?? throw new InvalidOperationException("SumaFile's file service is not available.");
+        if (!await SettingsArchive.UndoImportAsync(fileOps, cancellationToken))
+        {
+            return false;
+        }
+
+        await _folderViews.ReloadUiSettingsAsync(this, _places, cancellationToken);
+        return true;
+    }
+
+    /// <summary>True when there are settings from before an import to go back to.</summary>
+    public Task<bool> CanUndoSettingsImportAsync(CancellationToken cancellationToken = default) =>
+        FileOps is { } fileOps
+            ? SettingsArchive.CanUndoImportAsync(fileOps, cancellationToken)
+            : Task.FromResult(false);
+
     public Task<WorkspaceProfile> SaveWorkspaceProfileAsync(
         string name,
         bool overwrite = false,

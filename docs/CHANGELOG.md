@@ -1108,6 +1108,38 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Other changes
 
+- **Settings has pages for transfers, for all settings as one file, and for
+  diagnostics, and four choices for file lists.**
+  - *Transfers.* The transfer defaults are a page of Settings, with the same
+    form as the Transfer defaults dialog of the Transfers window. They are
+    saved with Save, like the other pages. The button under Behavior that
+    opened the dialog is gone.
+  - *Backup & reset.* Export settings writes SumaFile's own settings to one
+    file, and Import settings applies such a file at once. The file leaves
+    out the settings of plugins, which can hold account details, and what
+    belongs to a session: the recent folders, the open tabs and what the
+    transfer engine measured on this PC. An import checks every value for
+    its kind and skips and names the ones it cannot use; a file that is not
+    a settings file, or was made by a newer SumaFile, changes nothing. The
+    settings from before an import are kept, and Undo last import puts them
+    back.
+  - *Reset this page* puts the settings of the page that is showing back to
+    their defaults. Restore defaults still does it for every page, and now
+    includes the transfer defaults and the log detail.
+  - *File lists.* Numbers in names are ordered by their value, so `file2`
+    comes before `file10`, as in Windows Explorer. This is on unless turned
+    off under Behavior, and it changes the order of folders that have such
+    names. One click can open files and folders instead of two. Sizes can be
+    written as Windows shows them, in decimal units, or as exact bytes, and
+    dates as Windows is set or year first.
+  - *Diagnostics.* The file service's log can be set to problems only (as
+    before), to problems and what was done, or to everything; the change
+    takes effect on Save, without a restart. Save diagnostic report writes a
+    text file with the version, Windows, the plugins, the settings and the
+    end of each log, without the folders the user set, the bookmarks or any
+    plugin setting, and with the user's name taken out of the log lines.
+    Restart without plugins, and the command line option `--no-plugins`,
+    start SumaFile with no plugin read or run; the window's title says so.
 - **The duplicate checker is faster, fits its window, and has its options.**
   - *Its window* no longer has to be stretched: a group's line was as wide as
     its three buttons and was cut off. Rows now fit the list and shorten long

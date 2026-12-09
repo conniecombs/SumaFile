@@ -100,11 +100,15 @@ public class UxRecommendationsSettingsGitRemoteTests
         Assert.DoesNotContain("DeveloperSettingsGroup", xaml);
         Assert.DoesNotContain("EnableGitSwitch", xaml);
 
-        var transfers = Slice(behavior, "x:Name=\"TransfersSettingsGroup\"", "</StackPanel>");
-        Assert.Contains("Transfer options", transfers);
-        Assert.Contains("Speed, bandwidth limit, verification and retries.", transfers);
-        Assert.Contains("Content=\"Open transfer options...\"", transfers);
-        Assert.Contains("TransferOptionsDialog.ShowDefaultsAsync(Content.XamlRoot)", tools);
+        // The transfer defaults have a page of their own, with the form of the Transfer defaults dialog on it.
+        Assert.DoesNotContain("TransfersSettingsGroup", behavior);
+        Assert.DoesNotContain("Open transfer options", xaml);
+        var transfers = Slice(xaml, "x:Name=\"TransfersPanel\"", "x:Name=\"BackupPanel\"");
+        Assert.Contains("<NavigationViewItem Content=\"Transfers\" Tag=\"Transfers\" />", xaml);
+        Assert.Contains("speed, bandwidth limit, verification and retries", transfers);
+        Assert.Contains("x:Name=\"TransferOptionsHost\"", transfers);
+        Assert.Contains("new TransferOptionsForm(policy, _fileOps, forOneTask: false)", Read("SettingsWindow.Pages.cs"));
+        Assert.DoesNotContain("ShowDefaultsAsync", tools);
         Assert.Contains("Last checked: ", tools);
         Assert.Contains("$\"Version {version}\"", tools);
     }

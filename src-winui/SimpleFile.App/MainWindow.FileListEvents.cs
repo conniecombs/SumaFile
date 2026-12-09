@@ -339,7 +339,8 @@ public sealed partial class MainWindow
 
     private async void OnPrimaryFileDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (DoubleTapHitsRow(e.OriginalSource))
+        // With one click to open, the first click of a double click has opened the row already.
+        if (_workspace?.Settings.SingleClickOpen != true && DoubleTapHitsRow(e.OriginalSource))
         {
             await RunUiActionAsync("Open", () => OpenSelectedFile(PaneId.Primary));
         }
@@ -347,9 +348,42 @@ public sealed partial class MainWindow
 
     private async void OnSecondaryFileDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (DoubleTapHitsRow(e.OriginalSource))
+        if (_workspace?.Settings.SingleClickOpen != true && DoubleTapHitsRow(e.OriginalSource))
         {
             await RunUiActionAsync("Open", () => OpenSelectedFile(PaneId.Secondary));
+        }
+    }
+
+    /// <summary>
+    /// One click opens (Settings, Behavior): a plain click on a row of the List, Tiles or Content view, which that
+    /// click left as the only selected row. The Details view does the same itself.
+    /// </summary>
+    private async void OnFileTapped(PaneId pane, TappedRoutedEventArgs e)
+    {
+        if (_workspace?.Settings.SingleClickOpen != true || !DoubleTapHitsRow(e.OriginalSource))
+        {
+            return;
+        }
+
+        var onTextBox = false;
+        for (var current = e.OriginalSource as DependencyObject; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is TextBox)
+            {
+                onTextBox = true;
+                break;
+            }
+        }
+
+        if (ItemActivation.OpensOnTap(
+                singleClickOpen: true,
+                IsKeyDown(VirtualKey.Control),
+                IsKeyDown(VirtualKey.Shift),
+                IsKeyDown(VirtualKey.Menu),
+                onTextBox,
+                SelectedRowsForPane(pane).Count))
+        {
+            await RunUiActionAsync("Open", () => OpenSelectedFile(pane));
         }
     }
 

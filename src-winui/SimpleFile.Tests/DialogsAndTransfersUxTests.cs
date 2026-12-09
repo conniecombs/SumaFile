@@ -88,7 +88,10 @@ public class DialogsAndTransfersUxTests
     {
         var options = Read("TransferOptionsDialog.cs");
         Assert.DoesNotContain("(--", options);
-        Assert.Contains("public static async Task ShowDefaultsAsync(XamlRoot root)", options);
+        // Settings shows the same form on its Transfers page, so there is one set of labels.
+        Assert.Contains("internal sealed class TransferOptionsForm", options);
+        Assert.Contains("new TransferOptionsForm(policy, backend, forOneTask: operation is not null)", options);
+        Assert.DoesNotContain("ShowDefaultsAsync", options);
         Assert.Contains("Header = \"Advanced\"", options);
         Assert.Contains("Bandwidth limit (MB/s, 0 = unlimited)", options);
         Assert.Contains("Verify copies with a checksum (slower)", options);

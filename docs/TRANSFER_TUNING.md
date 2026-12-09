@@ -21,11 +21,13 @@ conflict starts a further pass. Within a pass a failing file gets several
 
 ## Where the settings are
 
-The defaults for all transfers are in the **Transfer defaults** dialog, which
-opens from two places:
+The defaults for all transfers are in two places, with the same settings in
+both:
 
-* the **Transfer defaults** button at the bottom of the Transfers window;
-* **Settings > Behavior > Transfers > Open transfer options...**.
+* the **Transfer defaults** dialog, opened with the button of that name at the
+  bottom of the Transfers window, where Apply saves them;
+* the **Transfers** page of Settings, where they are saved with Save and
+  **Reset this page** puts them back to their defaults.
 
 The dialog shows Mode, the bandwidth limit, the checksum checkbox and the
 Recycle Bin checkbox, and "Files at once" when the mode is Custom. Every other

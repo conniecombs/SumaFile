@@ -185,7 +185,8 @@ internal sealed class WorkspaceSelectionController
         var entries = state.VisibleEntries(
             workspace.ShowHiddenFiles,
             FilterQueryFor(workspace, target),
-            keepFoldersOnTop);
+            keepFoldersOnTop,
+            workspace.Settings.NaturalSort);
         return workspace.TagsController.FilterEntries(entries);
     }
 
@@ -202,7 +203,8 @@ internal sealed class WorkspaceSelectionController
             workspace.ShowHiddenFiles,
             FilterQueryFor(workspace, target),
             keepFoldersOnTop,
-            progressiveViewportLimit);
+            progressiveViewportLimit,
+            workspace.Settings.NaturalSort);
         return workspace.TagsController.FilterEntries(entries);
     }
 

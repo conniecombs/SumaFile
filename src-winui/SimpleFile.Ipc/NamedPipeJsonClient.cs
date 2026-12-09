@@ -249,6 +249,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
                         IncludeHidden = request.IncludeHidden,
                         Filter = string.IsNullOrWhiteSpace(request.Filter) ? null : request.Filter,
                         Locale = string.IsNullOrWhiteSpace(request.Locale) ? null : request.Locale,
+                        NumericNames = request.NumericNames ? true : null,
                         PageSize = request.PageSize == 0 ? null : request.PageSize,
                         Reload = request.Reload ? true : null,
                         Reuse = request.Reuse ? true : null,

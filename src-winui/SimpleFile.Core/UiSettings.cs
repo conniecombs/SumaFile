@@ -91,6 +91,126 @@ public sealed class UiSettings
     public uint ThumbnailCacheMaxMb { get; set; } = 500;
     public string ThumbnailCachePath { get; set; } = "";
 
+    public const string SingleClickOpenKey = "fileList.singleClickOpen";
+    public const string NaturalSortKey = "fileList.naturalSort";
+    public const string SizeFormatKey = "fileList.sizeFormat";
+    public const string DateFormatKey = "fileList.dateFormat";
+
+    /// <summary>One click on a file or folder opens it; off, it takes a double click.</summary>
+    public bool SingleClickOpen { get; set; }
+
+    /// <summary>
+    /// Numbers in names are ordered by their value, as Windows Explorer orders them: <c>file2</c> before
+    /// <c>file10</c>. Off, names are ordered character by character.
+    /// </summary>
+    public bool NaturalSort { get; set; } = true;
+
+    /// <summary>How sizes are written: one of <see cref="SizeFormatOptions"/>.</summary>
+    public string SizeFormat { get; set; } = "binary";
+
+    /// <summary>How dates are written: one of <see cref="DateFormatOptions"/>.</summary>
+    public string DateFormat { get; set; } = "system";
+
+    public static readonly IReadOnlyList<(string Id, string Label)> SizeFormatOptions =
+    [
+        ("binary", "As Windows shows them (1 KB = 1,024 bytes)"),
+        ("decimal", "Decimal, as drives are sold (1 kB = 1,000 bytes)"),
+        ("bytes", "Exact bytes"),
+    ];
+
+    public static readonly IReadOnlyList<(string Id, string Label)> DateFormatOptions =
+    [
+        ("system", "As Windows is set"),
+        ("iso", "Year first (2026-12-09 14:30)"),
+    ];
+
+    /// <summary>
+    /// The choices that decide how a folder that is already listed reads: the order of its names and the way its
+    /// sizes and dates are written. When this differs before and after a change of the settings, the folders on
+    /// screen are listed again.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string FileListKey =>
+        $"{(NaturalSort ? "natural" : "plain")}|{NormalizeSizeFormat(SizeFormat)}|{NormalizeDateFormat(DateFormat)}";
+
+    public static string NormalizeSizeFormat(string? format)
+    {
+        var normalized = (format ?? "").Trim().ToLowerInvariant();
+        return SizeFormatOptions.Any(option => string.Equals(option.Id, normalized, StringComparison.Ordinal))
+            ? normalized
+            : "binary";
+    }
+
+    public static string NormalizeDateFormat(string? format)
+    {
+        var normalized = (format ?? "").Trim().ToLowerInvariant();
+        return DateFormatOptions.Any(option => string.Equals(option.Id, normalized, StringComparison.Ordinal))
+            ? normalized
+            : "system";
+    }
+
+    /// <summary>The pages of Settings whose settings can be put back to their defaults one page at a time.</summary>
+    public static readonly IReadOnlyList<string> PagesWithDefaults =
+        ["Appearance", "Navigation", "Behavior", "Storage & Cache", "Shortcuts", "Toolbar"];
+
+    /// <summary>
+    /// Puts the settings shown on one page of Settings back to their defaults and leaves every other setting as it
+    /// is. False, with nothing changed, for a page that has no settings of its own here.
+    /// </summary>
+    public static bool ResetPage(UiSettings settings, string? page)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var defaults = CreateDefault();
+        switch (page)
+        {
+            case "Appearance":
+                settings.Theme = defaults.Theme;
+                settings.DefaultView = defaults.DefaultView;
+                settings.DefaultIconSize = defaults.DefaultIconSize;
+                settings.ColumnPreset = defaults.ColumnPreset;
+                settings.SecondaryColumnPreset = defaults.SecondaryColumnPreset;
+                settings.ShowHidden = defaults.ShowHidden;
+                settings.SizeFormat = defaults.SizeFormat;
+                settings.DateFormat = defaults.DateFormat;
+                return true;
+            case "Navigation":
+                settings.StartLocation = defaults.StartLocation;
+                settings.CustomPath = defaults.CustomPath;
+                settings.OpenInNewTab = defaults.OpenInNewTab;
+                settings.SidebarVisible = defaults.SidebarVisible;
+                settings.ShowQuickAccess = defaults.ShowQuickAccess;
+                settings.ShowFolderTree = defaults.ShowFolderTree;
+                settings.ShowBookmarks = defaults.ShowBookmarks;
+                settings.ShowRecentLocations = defaults.ShowRecentLocations;
+                settings.ShowSmartFolders = defaults.ShowSmartFolders;
+                settings.ShowTags = defaults.ShowTags;
+                return true;
+            case "Behavior":
+                settings.ConfirmDelete = defaults.ConfirmDelete;
+                settings.KeepFoldersOnTop = defaults.KeepFoldersOnTop;
+                settings.ShowFolderSizes = defaults.ShowFolderSizes;
+                settings.PreviewRenderHtml = defaults.PreviewRenderHtml;
+                settings.PreviewVideoPlaybackEnabled = defaults.PreviewVideoPlaybackEnabled;
+                settings.PreviewAutoCollapse = defaults.PreviewAutoCollapse;
+                settings.SingleClickOpen = defaults.SingleClickOpen;
+                settings.NaturalSort = defaults.NaturalSort;
+                return true;
+            case "Storage & Cache":
+                settings.ThumbnailCacheMaxMb = defaults.ThumbnailCacheMaxMb;
+                settings.ThumbnailCachePath = defaults.ThumbnailCachePath;
+                settings.VideoThumbnailsUseGpu = defaults.VideoThumbnailsUseGpu;
+                return true;
+            case "Shortcuts":
+                settings.ShortcutOverrides = defaults.ShortcutOverrides;
+                return true;
+            case "Toolbar":
+                settings.CommandSurface = defaults.CommandSurface;
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public static UiSettings CreateDefault() => new();
 
     public static readonly IReadOnlyList<(string Id, string Label)> ViewOptions =

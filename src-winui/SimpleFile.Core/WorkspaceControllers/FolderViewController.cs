@@ -201,6 +201,29 @@ internal sealed class FolderViewController
         }
     }
 
+    /// <summary>
+    /// Reads the stored settings again and applies them to a workspace that is already running: after an import,
+    /// or after an import was undone. The panes keep the folders and views they show. Unlike the load at start,
+    /// a store that cannot be read is an error here: the caller has just changed it and must know.
+    /// </summary>
+    public async Task ReloadUiSettingsAsync(
+        ExplorerWorkspace workspace,
+        PlacesController places,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(places);
+        if (workspace.FileOps is null)
+        {
+            return;
+        }
+
+        // Resumes where the caller is: what follows changes the workspace, which the UI thread owns.
+        var state = await WorkspaceSettingsStore.LoadAsync(workspace.FileOps, cancellationToken);
+        places.ApplyLoaded(state.Bookmarks, state.RecentPaths);
+        ApplyUiSettings(workspace, state.Settings, applyViewDefaultsToPanes: false);
+    }
+
     public async Task SaveUiSettingsAsync(
         ExplorerWorkspace workspace,
         CancellationToken cancellationToken = default)

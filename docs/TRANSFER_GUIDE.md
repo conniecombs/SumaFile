@@ -431,12 +431,13 @@ Every question a transfer can ask, in the order a task meets them:
 
 ## Every setting
 
-The settings for all transfers are in the **Transfer defaults** dialog. It
-opens from two places: the **Transfer defaults** button at the bottom of the
-Transfers window, and Settings, under Behavior, with **Open transfer
-options...**.
+The settings for all transfers are in two places, and they are the same
+settings in both. The **Transfer defaults** button at the bottom of the
+Transfers window opens them as a dialog, where **Apply** saves them. Settings
+shows them on its **Transfers** page, where they are saved with **Save** like
+the other pages, and **Reset this page** puts them back to their defaults.
 
-![The Settings window on its Behavior page, scrolled to the Transfers group with the button "Open transfer options..."](assets/screenshots/transfer-guide/settings-behavior.png)
+![The Settings window on its Transfers page: Mode, the bandwidth limit, the two check boxes for checksums and the Recycle Bin, and the closed Advanced section](assets/screenshots/transfer-guide/settings-transfers.png)
 
 ![The Transfer defaults dialog as it opens: Mode, the bandwidth limit, the two check boxes for checksums and the Recycle Bin, the closed Advanced section, and the buttons Forget learned settings, Apply and Cancel](assets/screenshots/transfer-guide/defaults.png)
 

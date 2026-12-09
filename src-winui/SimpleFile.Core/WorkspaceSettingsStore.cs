@@ -66,9 +66,16 @@ internal static class WorkspaceSettingsStore
         PluginPanelRightWidthSettingsKey,
         "thumbnailCacheMaxMb",
         "thumbnailCachePath",
+        UiSettings.SingleClickOpenKey,
+        UiSettings.NaturalSortKey,
+        UiSettings.SizeFormatKey,
+        UiSettings.DateFormatKey,
         BookmarksSettingsKey,
         RecentPathsSettingsKey,
     ];
+
+    /// <summary>Every key <see cref="LoadAsync"/> reads, in the one batch it reads them in.</summary>
+    public static IReadOnlyList<string> LoadedKeys => LoadSettingKeys;
 
     public static async Task<WorkspaceSettingsState> LoadAsync(
         ISettingsBackend fileOps,
@@ -140,6 +147,10 @@ internal static class WorkspaceSettingsStore
             ReadDoubleSetting(values, PluginPanelRightWidthSettingsKey, PluginPanelLayout.RightDefaultWidth));
         settings.ThumbnailCacheMaxMb = ReadUIntSetting(values, "thumbnailCacheMaxMb", 500);
         settings.ThumbnailCachePath = ReadSetting(values, "thumbnailCachePath") ?? "";
+        settings.SingleClickOpen = ReadBoolSetting(values, UiSettings.SingleClickOpenKey, false);
+        settings.NaturalSort = ReadBoolSetting(values, UiSettings.NaturalSortKey, true);
+        settings.SizeFormat = UiSettings.NormalizeSizeFormat(ReadSetting(values, UiSettings.SizeFormatKey));
+        settings.DateFormat = UiSettings.NormalizeDateFormat(ReadSetting(values, UiSettings.DateFormatKey));
         var bookmarks = ReadBookmarks(values);
         var recentPaths = ReadRecentPaths(values);
         timer.Mark("parsed");
@@ -192,6 +203,8 @@ internal static class WorkspaceSettingsStore
         settings.CollapsedPluginSidebarSections = UiSettings.NormalizePluginSectionKeys(settings.CollapsedPluginSidebarSections);
         settings.PluginPanelBottomHeight = UiSettings.NormalizePluginPanelBottomHeight(settings.PluginPanelBottomHeight);
         settings.PluginPanelRightWidth = UiSettings.NormalizePluginPanelRightWidth(settings.PluginPanelRightWidth);
+        settings.SizeFormat = UiSettings.NormalizeSizeFormat(settings.SizeFormat);
+        settings.DateFormat = UiSettings.NormalizeDateFormat(settings.DateFormat);
 
         (string Key, string Value)[] values =
         [
@@ -247,6 +260,10 @@ internal static class WorkspaceSettingsStore
             (PluginPanelRightWidthSettingsKey, settings.PluginPanelRightWidth.ToString(CultureInfo.InvariantCulture)),
             ("thumbnailCacheMaxMb", settings.ThumbnailCacheMaxMb.ToString(CultureInfo.InvariantCulture)),
             ("thumbnailCachePath", settings.ThumbnailCachePath),
+            (UiSettings.SingleClickOpenKey, settings.SingleClickOpen ? "true" : "false"),
+            (UiSettings.NaturalSortKey, settings.NaturalSort ? "true" : "false"),
+            (UiSettings.SizeFormatKey, settings.SizeFormat),
+            (UiSettings.DateFormatKey, settings.DateFormat),
             ("lastPath", settings.LastPath),
             (BookmarksSettingsKey, JsonSerializer.Serialize(bookmarks)),
             (RecentPathsSettingsKey, JsonSerializer.Serialize(recentPaths)),

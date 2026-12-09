@@ -192,6 +192,9 @@ public sealed partial class SettingsWindow : Window
             case "Appearance": AppearancePanel.Visibility = Visibility.Visible; break;
             case "Navigation": NavigationPanel.Visibility = Visibility.Visible; break;
             case "Behavior": BehaviorPanel.Visibility = Visibility.Visible; break;
+            case "Transfers": TransfersPanel.Visibility = Visibility.Visible; break;
+            case "Backup": BackupPanel.Visibility = Visibility.Visible; break;
+            case "Diagnostics": DiagnosticsPanel.Visibility = Visibility.Visible; break;
             case "Storage & Cache":
                 StoragePanel.Visibility = Visibility.Visible;
                 _ = RefreshVideoThumbnailStatusAsync();
@@ -215,6 +218,8 @@ public sealed partial class SettingsWindow : Window
 
                 break;
         }
+
+        ResetPageButton.IsEnabled = PageHasDefaults(TopLevelCategory(category));
     }
 
     private FrameworkElement? _firstSearchMatch;
@@ -224,11 +229,14 @@ public sealed partial class SettingsWindow : Window
         yield return ("Appearance", AppearancePanel);
         yield return ("Navigation", NavigationPanel);
         yield return ("Behavior", BehaviorPanel);
+        yield return ("Transfers", TransfersPanel);
         yield return ("Storage & Cache", StoragePanel);
         yield return ("Shortcuts", ShortcutsPanel);
         yield return ("Toolbar", ToolbarPanel);
         yield return ("Tools", ToolsPanel);
         yield return ("Plugins", PluginsPanel);
+        yield return ("Backup", BackupPanel);
+        yield return ("Diagnostics", DiagnosticsPanel);
         yield return ("Updates", UpdatesPanel);
         yield return ("About", AboutPanel);
     }
@@ -461,6 +469,9 @@ public sealed partial class SettingsWindow : Window
         AppearancePanel.Visibility = Visibility.Collapsed;
         NavigationPanel.Visibility = Visibility.Collapsed;
         BehaviorPanel.Visibility = Visibility.Collapsed;
+        TransfersPanel.Visibility = Visibility.Collapsed;
+        BackupPanel.Visibility = Visibility.Collapsed;
+        DiagnosticsPanel.Visibility = Visibility.Collapsed;
         StoragePanel.Visibility = Visibility.Collapsed;
         ShortcutsPanel.Visibility = Visibility.Collapsed;
         ToolbarPanel.Visibility = Visibility.Collapsed;
@@ -987,6 +998,13 @@ public sealed partial class SettingsWindow : Window
     private void OnRestoreDefaultsClicked(object sender, RoutedEventArgs e)
     {
         ApplySettingsSnapshot(UiSettings.CreateDefault());
+        // The pages that keep their settings elsewhere go back too; Save writes them as it does any change.
+        if (_loadedTransferPolicy is not null)
+        {
+            ShowTransferForm(new TransferPolicy().Normalize());
+        }
+
+        SelectLogLevel(DiagnosticSettings.DefaultLogLevel);
     }
 
     private void OnClosed(object sender, WindowEventArgs args)

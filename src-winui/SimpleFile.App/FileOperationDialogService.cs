@@ -616,6 +616,38 @@ internal sealed partial class FileOperationDialogService
 
         var utilityCts = _beginUtilityOperation("ShowSettingsAsync");
         settingsWindow.ClearRecentHistoryAction = () => _clearRecentHistoryAsync(utilityCts.Token);
+        settingsWindow.StartedWithoutPlugins = StartedWithoutPlugins;
+        settingsWindow.RestartWithoutPluginsAction = RestartWithoutPlugins;
+        settingsWindow.CurrentSettings = () => _workspace()?.Settings;
+        settingsWindow.ExportSettingsAction = async () =>
+        {
+            var (current, ops) = WorkspaceForSettingsFile();
+            return await current.ExportSettingsAsync(await ops.GetAppVersionAsync(CancellationToken.None), CancellationToken.None);
+        };
+        settingsWindow.ImportSettingsAction = async json =>
+        {
+            var (current, ops) = WorkspaceForSettingsFile();
+            var listedWith = current.Settings.FileListKey;
+            var result = await current.ImportSettingsAsync(json, await ops.GetAppVersionAsync(CancellationToken.None), CancellationToken.None);
+            if (result.Applied > 0)
+            {
+                ApplyChangedSettings(current, listedWith);
+            }
+
+            return result;
+        };
+        settingsWindow.UndoImportAction = async () =>
+        {
+            var (current, _) = WorkspaceForSettingsFile();
+            var listedWith = current.Settings.FileListKey;
+            var undone = await current.UndoSettingsImportAsync(CancellationToken.None);
+            if (undone)
+            {
+                ApplyChangedSettings(current, listedWith);
+            }
+
+            return undone;
+        };
         try
         {
             try
@@ -659,12 +691,16 @@ internal sealed partial class FileOperationDialogService
 
             try
             {
+                var listedWith = current.Settings.FileListKey;
                 settingsWindow.ApplyTo(current.Settings);
                 current.ApplyUiSettings(current.Settings, applyViewDefaultsToPanes: false);
-                _applyTheme(current.Settings.Theme);
-                _applyKeyboardShortcuts();
-                _applyCommandSurfaceLayout();
+                ApplyChangedSettings(current, listedWith);
                 await current.SaveUiSettingsAsync(CancellationToken.None);
+                // The transfer defaults and the log detail, which are not among the app's own UI settings.
+                if (current.FileOps is { } ops)
+                {
+                    await settingsWindow.SaveOwnSettingsAsync(ops, CancellationToken.None);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -953,6 +989,34 @@ internal sealed partial class FileOperationDialogService
     /// window, which owns the Transfers window.
     /// </summary>
     public Func<string[], string, Task>? MoveToFolderAsync { get; set; }
+
+    /// <summary>
+    /// Makes the file lists follow the settings. Its argument is true when the order of names or the way sizes and
+    /// dates are written changed: the folders on screen are then listed again.
+    /// </summary>
+    public Action<bool>? ApplyFileListChoices { get; set; }
+
+    /// <summary>True when this SumaFile was started without plugins.</summary>
+    public bool StartedWithoutPlugins { get; set; }
+
+    /// <summary>Starts SumaFile again without plugins and closes this one.</summary>
+    public Action? RestartWithoutPlugins { get; set; }
+
+    /// <summary>What follows every change of the settings the app runs with: a Save in Settings, an import, an undo.</summary>
+    /// <param name="current">The workspace whose settings changed.</param>
+    /// <param name="listedWith">Its <see cref="UiSettings.FileListKey"/> from before the change.</param>
+    private void ApplyChangedSettings(ExplorerWorkspace current, string listedWith)
+    {
+        _applyTheme(current.Settings.Theme);
+        _applyKeyboardShortcuts();
+        _applyCommandSurfaceLayout();
+        ApplyFileListChoices?.Invoke(!string.Equals(listedWith, current.Settings.FileListKey, StringComparison.Ordinal));
+    }
+
+    private (ExplorerWorkspace Workspace, FileOperationService FileOps) WorkspaceForSettingsFile() =>
+        _workspace() is { FileOps: { } ops } current
+            ? (current, ops)
+            : throw new InvalidOperationException("SumaFile is reconnecting to its file service. Try again in a moment.");
 
     private static async Task<string?> ReadSettingAsync(ISettingsBackend settings, string key)
     {

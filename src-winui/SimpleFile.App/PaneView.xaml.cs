@@ -28,6 +28,11 @@ public sealed partial class PaneView : UserControl
         ApplyPane(PaneId.Primary);
         PartDetailsFileList.SelectionChanged += (_, e) => DetailsSelectionChanged?.Invoke(this, e);
         PartDetailsFileList.RowInvoked += (_, e) => DetailsRowInvoked?.Invoke(this, e);
+        // Also when a row has handled the tap to select itself: the row is selected by then.
+        PartFileList.AddHandler(
+            TappedEvent,
+            new Microsoft.UI.Xaml.Input.TappedEventHandler((sender, e) => FileTapped?.Invoke(sender, e)),
+            handledEventsToo: true);
         PartDetailsFileList.ViewportChanged += (_, e) => DetailsViewportChanged?.Invoke(this, e);
         PartDetailsFileList.RowContextRequested += (_, e) => DetailsRowContextRequested?.Invoke(this, e);
         PartDetailsFileList.BackgroundContextRequested += (_, e) => DetailsBackgroundContextRequested?.Invoke(this, e);
@@ -132,6 +137,16 @@ public sealed partial class PaneView : UserControl
     public event RangeBaseValueChangedEventHandler? DetailsHorizontalScrollChanged;
     public event EventHandler<DetailsFileSelectionChangedEventArgs>? DetailsSelectionChanged;
     public event EventHandler<DetailsFileRowEventArgs>? DetailsRowInvoked;
+
+    /// <summary>A tap anywhere in the list of the views that are not Details: on a row, or on blank space.</summary>
+    public event Microsoft.UI.Xaml.Input.TappedEventHandler? FileTapped;
+
+    /// <summary>One click on a row of the Details view opens it; the other views ask the window on each tap.</summary>
+    public bool SingleClickOpen
+    {
+        get => PartDetailsFileList.SingleClickOpen;
+        set => PartDetailsFileList.SingleClickOpen = value;
+    }
     public event EventHandler? DetailsViewportChanged;
     public event EventHandler<DetailsFileRowContextEventArgs>? DetailsRowContextRequested;
     public event EventHandler<DetailsFileBackgroundContextEventArgs>? DetailsBackgroundContextRequested;
