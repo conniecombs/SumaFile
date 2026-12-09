@@ -616,5 +616,5 @@ pictures after the app changed, run the smoke and then
 verification](WINUI_RUNTIME_VERIFICATION.md#refresh-the-transfer-guides-pictures)
 has the steps.
 
-The pictures in the repository now were taken by CI run 48227688857, at commit
-`ee90890`, in its smoke without plugins.
+The pictures in the repository now were taken by CI run 48348296171, at commit
+`f7d4481`, in its smoke without plugins.
