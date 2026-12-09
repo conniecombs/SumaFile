@@ -547,6 +547,10 @@ fn by_content(
     };
     let mut groups = Vec::new();
     for ((size, whole), members) in by_whole {
+        // A file with no copy is not opened to tell whether it has another name.
+        if members.len() < 2 {
+            continue;
+        }
         let members = one_name_each(members, &candidates, ctx);
         if members.len() < 2 {
             continue;

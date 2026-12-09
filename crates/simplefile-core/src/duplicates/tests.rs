@@ -326,7 +326,8 @@ fn a_second_scan_reads_only_what_changed() {
 
     let (second, counts) = scan_and_count(scan_options());
     assert_eq!(named(&second), named(&first));
-    let identity_opens = if cfg!(windows) { 8 } else { 0 };
+    // On Windows the seven files in groups are opened for their identity, and nothing else.
+    let identity_opens = if cfg!(windows) { 7 } else { 0 };
     assert_eq!(counts.opens, identity_opens, "nothing is read for its hash");
     assert!(second
         .groups
