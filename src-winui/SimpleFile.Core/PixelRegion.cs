@@ -46,6 +46,40 @@ public static class PixelRegion
         return new Picture(pixels, right - left, bottom - top);
     }
 
+    /// <summary>Pictures of one width, one below the other in the order given.</summary>
+    public static Picture Stack(IReadOnlyList<Picture> pictures)
+    {
+        ArgumentNullException.ThrowIfNull(pictures);
+        if (pictures.Count == 0)
+        {
+            throw new ArgumentException("There is no picture to stack.", nameof(pictures));
+        }
+
+        var width = pictures[0].Width;
+        var height = 0;
+        foreach (var picture in pictures)
+        {
+            Check(picture);
+            if (picture.Width != width)
+            {
+                throw new ArgumentException(
+                    $"A picture {picture.Width} pixels wide cannot go below one of {width}.", nameof(pictures));
+            }
+
+            height += picture.Height;
+        }
+
+        var pixels = new byte[(long)width * height * 4];
+        var at = 0;
+        foreach (var picture in pictures)
+        {
+            Buffer.BlockCopy(picture.Pixels, 0, pixels, at, picture.Pixels.Length);
+            at += picture.Pixels.Length;
+        }
+
+        return new Picture(pixels, width, height);
+    }
+
     /// <summary>
     /// Lays pixels whose colours are already multiplied by their opacity over an opaque backing, in place:
     /// afterwards every pixel is opaque.

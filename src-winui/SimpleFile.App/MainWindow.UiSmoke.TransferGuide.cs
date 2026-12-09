@@ -22,8 +22,12 @@ public sealed partial class MainWindow
     /// <para>
     /// What is rendered is clear wherever nothing is drawn (around a dialog, behind the panes of the main window),
     /// and a clear picture is unreadable on a dark page: it is laid over the colour the app has behind it. A
-    /// picture with nothing drawn in its upper or its lower third fails the run: that is what a part that was
-    /// scrolled out of view and not rendered looks like.
+    /// picture with nothing drawn in its upper or its lower third fails the run.
+    /// </para>
+    /// <para>
+    /// With a <paramref name="scroller"/>, the surface is its content and the part may be longer than it shows at
+    /// once. What is scrolled far out of view is not drawn when the content is rendered, so the part is
+    /// scrolled through and taken a screenful at a time.
     /// </para>
     /// </summary>
     private async Task SmokeGuideShotAsync(
@@ -31,37 +35,23 @@ public sealed partial class MainWindow
         FrameworkElement surface,
         FrameworkElement? part = null,
         double margin = 0,
-        bool onCard = false)
+        bool onCard = false,
+        ScrollViewer? scroller = null)
     {
         var root = UiSmokeRoot() ?? throw new InvalidOperationException("The UI smoke has no folder for its pictures");
-        var bitmap = new RenderTargetBitmap();
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-        while (true)
+        PixelRegion.Picture picture;
+        if (scroller is not null && part is not null)
         {
-            surface.UpdateLayout();
-            try
-            {
-                await bitmap.RenderAsync(surface);
-                if (bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0) break;
-            }
-            catch (ArgumentException) when (timer.Elapsed < TimeSpan.FromSeconds(30))
-            {
-            }
-            if (timer.Elapsed >= TimeSpan.FromSeconds(30))
-                throw new TimeoutException($"UI smoke timed out: nothing to capture for the guide's picture {name}");
-            await Task.Delay(50);
+            picture = await SmokeRenderScrolledAsync(name, surface, part, margin, onCard, scroller);
         }
-
-        var pixels = (await bitmap.GetPixelsAsync()).ToArray();
-        // The window's own background, or a dialog's, in the theme the app is shown in.
-        var dark = surface.ActualTheme == ElementTheme.Dark;
-        byte backing = dark ? (onCard ? (byte)43 : (byte)32) : (onCard ? (byte)243 : (byte)255);
-        PixelRegion.Flatten(pixels, backing, backing, backing);
-        var picture = new PixelRegion.Picture(pixels, bitmap.PixelWidth, bitmap.PixelHeight);
-        if (part is not null && !ReferenceEquals(part, surface))
+        else
         {
-            var box = part.TransformToVisual(surface).TransformBounds(new global::Windows.Foundation.Rect(0, 0, part.ActualWidth, part.ActualHeight));
-            picture = PixelRegion.Crop(picture, box.X, box.Y, box.Width, box.Height, bitmap.PixelWidth / surface.ActualWidth, margin);
+            picture = await SmokeRenderFlatAsync(name, surface, onCard);
+            if (part is not null && !ReferenceEquals(part, surface))
+            {
+                var box = part.TransformToVisual(surface).TransformBounds(new global::Windows.Foundation.Rect(0, 0, part.ActualWidth, part.ActualHeight));
+                picture = PixelRegion.Crop(picture, box.X, box.Y, box.Width, box.Height, picture.Width / surface.ActualWidth, margin);
+            }
         }
 
         var third = Math.Max(1, picture.Height / 3);
@@ -81,6 +71,90 @@ public sealed partial class MainWindow
         }
 
         _smokeGuideShots.Add(name);
+    }
+
+    /// <summary>
+    /// <paramref name="surface"/> as it is drawn now, over the colour the app has behind it: the window's own
+    /// background, or a dialog's with <paramref name="onCard"/>, in the theme the app is shown in.
+    /// </summary>
+    private static async Task<PixelRegion.Picture> SmokeRenderFlatAsync(string name, FrameworkElement surface, bool onCard)
+    {
+        // A dialog that is still opening is not in the visual tree yet. RenderAsync refuses such an element with an
+        // ArgumentException, and draws nothing for one without a size: wait until there is something to capture.
+        var bitmap = new RenderTargetBitmap();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            surface.UpdateLayout();
+            try
+            {
+                await bitmap.RenderAsync(surface);
+                if (bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0) break;
+            }
+            catch (ArgumentException) when (timer.Elapsed < TimeSpan.FromSeconds(30))
+            {
+            }
+            if (timer.Elapsed >= TimeSpan.FromSeconds(30))
+                throw new TimeoutException($"UI smoke timed out: nothing to capture for the guide's picture {name}");
+            await Task.Delay(50);
+        }
+
+        var pixels = (await bitmap.GetPixelsAsync()).ToArray();
+        var dark = surface.ActualTheme == ElementTheme.Dark;
+        byte backing = dark ? (onCard ? (byte)43 : (byte)32) : (onCard ? (byte)243 : (byte)255);
+        PixelRegion.Flatten(pixels, backing, backing, backing);
+        return new PixelRegion.Picture(pixels, bitmap.PixelWidth, bitmap.PixelHeight);
+    }
+
+    /// <summary>
+    /// The part of a scroller's <paramref name="content"/> that <paramref name="part"/> takes, however long it
+    /// is: the scroller is moved a screenful at a time, the content is rendered each time, and the rows that
+    /// are in view then are kept. The scroller is left at its top.
+    /// </summary>
+    private static async Task<PixelRegion.Picture> SmokeRenderScrolledAsync(
+        string name,
+        FrameworkElement content,
+        FrameworkElement part,
+        double margin,
+        bool onCard,
+        ScrollViewer scroller)
+    {
+        var whole = await SmokeRenderFlatAsync(name, content, onCard);
+        var scale = whole.Width / content.ActualWidth;
+        var box = part.TransformToVisual(content).TransformBounds(new global::Windows.Foundation.Rect(0, 0, part.ActualWidth, part.ActualHeight));
+        // The part in whole pixels of the rendered content.
+        var left = Math.Clamp((int)Math.Floor((box.X - margin) * scale), 0, whole.Width - 1);
+        var right = Math.Clamp((int)Math.Ceiling((box.X + box.Width + margin) * scale), left + 1, whole.Width);
+        var top = Math.Clamp((int)Math.Floor((box.Y - margin) * scale), 0, whole.Height - 1);
+        var bottom = Math.Clamp((int)Math.Ceiling((box.Y + box.Height + margin) * scale), top + 1, whole.Height);
+        // A screenful, less a few pixels at its edge.
+        var screenful = (int)Math.Floor(scroller.ViewportHeight * scale) - 4;
+        SmokeAssert(screenful >= 100, $"The scroller of the guide's picture {name} shows {scroller.ViewportHeight:0} units at once");
+
+        // As few steps as the part needs, all of about one length: no step is a strip of a few rows.
+        var steps = (bottom - top + screenful - 1) / screenful;
+        var step = (bottom - top + steps - 1) / steps;
+        var slices = new List<PixelRegion.Picture>();
+        for (var row = top; row < bottom; row += step)
+        {
+            var rows = Math.Min(step, bottom - row);
+            // At the end of the content the scroller cannot go as far: the rows are then in the lower part of what it shows.
+            var offset = Math.Min(row / scale, scroller.ScrollableHeight);
+            scroller.ChangeView(null, offset, null, true);
+            await SmokeWaitAsync(() => Math.Abs(scroller.VerticalOffset - offset) < 1, $"the guide's picture {name} to be scrolled to {offset:0}");
+            await Task.Delay(250);
+            var shown = await SmokeRenderFlatAsync(name, content, onCard);
+            SmokeAssert(shown.Width == whole.Width && shown.Height == whole.Height,
+                $"The content of the guide's picture {name} changed its size while it was taken: {whole.Width} by {whole.Height}, then {shown.Width} by {shown.Height}");
+            var slice = PixelRegion.Crop(shown, left, row, right - left, rows);
+            SmokeAssert(PixelRegion.Colours(slice, 0, slice.Height, 8) >= 3,
+                $"Nothing was drawn in rows {row} to {row + rows} of the guide's picture {name}, scrolled to {scroller.VerticalOffset:0} of {scroller.ScrollableHeight:0}");
+            slices.Add(slice);
+        }
+
+        scroller.ChangeView(null, 0, null, true);
+        await SmokeWaitAsync(() => scroller.VerticalOffset < 1, $"the scroller of the guide's picture {name} to be back at its top");
+        return PixelRegion.Stack(slices);
     }
 
     /// <summary>
@@ -184,8 +258,8 @@ public sealed partial class MainWindow
         await Task.Delay(300);
         await SmokeGuideShotAsync("defaults", dialog, SmokeDialogCard(dialog), 24);
 
-        // Advanced is longer than the dialog shows at once: its picture is cut out of the dialog's whole content,
-        // which is rendered also where it is scrolled out of view.
+        // Advanced is longer than the dialog shows at once: its picture is cut out of the dialog's content, which
+        // is scrolled through for it.
         var scroll = (ScrollViewer)dialog.Content;
         var content = (StackPanel)scroll.Content;
         var mode = SmokeDescendants<ComboBox>(dialog).Single(box => Equals(box.Header, "Mode"));
@@ -196,7 +270,7 @@ public sealed partial class MainWindow
             () => (tuning = SmokeDescendants<Expander>(dialog).FirstOrDefault(section => Equals(section.Header, "Engine tuning"))) is { ActualHeight: > 0 },
             "the Engine tuning section under Advanced");
         await Task.Delay(500);
-        await SmokeGuideShotAsync("defaults-advanced", content, advanced, 8, onCard: true);
+        await SmokeGuideShotAsync("defaults-advanced", content, advanced, 8, onCard: true, scroller: scroll);
 
         // In Custom, Engine tuning also has a number of folder scanners for each side.
         const string scannersAtSource = "Folder scanners at the source (0 = as Folder scanners)";
@@ -206,7 +280,7 @@ public sealed partial class MainWindow
             () => SmokeDescendants<NumberBox>(dialog).Any(box => Equals(box.Header, scannersAtSource) && box.Visibility == Visibility.Visible && box.ActualHeight > 0),
             "the folder scanners of each side under Engine tuning");
         await Task.Delay(500);
-        await SmokeGuideShotAsync("defaults-engine-tuning", content, tuning, 8, onCard: true);
+        await SmokeGuideShotAsync("defaults-engine-tuning", content, tuning, 8, onCard: true, scroller: scroll);
 
         // And the dialog as it is in Custom, closed up again: "Files at once" is the field Custom adds.
         advanced.IsExpanded = false;

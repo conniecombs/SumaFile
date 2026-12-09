@@ -158,6 +158,13 @@ test('a picture of the guide is rendered whole, opaque, and checked not to be em
   assert.match(helper, /PixelRegion\.Crop\(/u, 'a part of what was rendered');
   assert.match(helper, /PixelRegion\.Flatten\(/u, 'over an opaque colour: a clear picture is unreadable on a dark page');
   assert.match(helper, /PixelRegion\.Colours\(/u, 'something was drawn in it, also in its lower part');
+  // A section longer than its dialog shows at once is not drawn where it is far out of view: it is scrolled
+  // through and rendered a screenful at a time.
+  assert.match(helper, /scroller\.ChangeView\(/u, 'scrolled through');
+  assert.match(helper, /PixelRegion\.Stack\(/u, 'and its screenfuls put together');
+  for (const name of ['defaults-advanced', 'defaults-engine-tuning']) {
+    assert.match(helper, new RegExp(`SmokeGuideShotAsync\\("${name}"[^;]*scroller: scroll\\)`, 'u'), `${name} is taken that way`);
+  }
   assert.match(helper, /scenario = "transfer-guide"/u);
   const smoke = read(`${app}/MainWindow.UiSmoke.cs`);
   assert.match(smoke, /CheckpointAsync\("transfer-guide"\)/u);

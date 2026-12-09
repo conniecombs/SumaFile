@@ -106,6 +106,36 @@ public class PixelRegionTests
     }
 
     /// <summary>
+    /// A section longer than a dialog shows at once is rendered a screenful at a time: what is scrolled far out
+    /// of view is not drawn. The screenfuls are put one below the other again.
+    /// </summary>
+    [Fact]
+    public void PicturesOfOneWidthAreStackedInTheirOrder()
+    {
+        var whole = Grid(5, 7);
+        var first = PixelRegion.Crop(whole, 0, 0, 5, 3);
+        var second = PixelRegion.Crop(whole, 0, 3, 5, 1);
+        var third = PixelRegion.Crop(whole, 0, 4, 5, 3);
+
+        var stacked = PixelRegion.Stack([first, second, third]);
+
+        Assert.Equal((5, 7), (stacked.Width, stacked.Height));
+        Assert.Equal(whole.Pixels, stacked.Pixels);
+
+        var one = PixelRegion.Stack([second]);
+        Assert.Equal((5, 1), (one.Width, one.Height));
+        Assert.Equal(second.Pixels, one.Pixels);
+    }
+
+    [Fact]
+    public void PicturesOfDifferentWidthsAreNotStacked()
+    {
+        Assert.Throws<ArgumentException>(() => PixelRegion.Stack([Grid(5, 2), Grid(4, 2)]));
+        Assert.Throws<ArgumentException>(() => PixelRegion.Stack([]));
+        Assert.Throws<ArgumentException>(() => PixelRegion.Stack([Grid(5, 2), new PixelRegion.Picture(new byte[3], 5, 2)]));
+    }
+
+    /// <summary>
     /// What is rendered has its colours multiplied by its opacity already. Over a backing, a clear pixel becomes
     /// the backing, an opaque one stays, and one in between is the two mixed.
     /// </summary>

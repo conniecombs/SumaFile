@@ -292,7 +292,10 @@ they were.
 
 A picture is written to the run folder as `guide-<name>.png`, laid over an
 opaque colour so that it reads on a dark page, and the run fails when the
-upper or the lower third of a picture has nothing drawn in it. A passing run
+upper or the lower third of a picture has nothing drawn in it. A section
+that is longer than its dialog shows at once (Advanced, Engine tuning) is
+scrolled through and taken a screenful at a time: rendered in one piece,
+what is far out of view comes out empty. A passing run
 copies `guide-*.png` to `test-results/ui-smoke/last-passed/` with the polish
 screenshots, and prints their names and sizes. CI keeps them in the
 `sumafile-winui-runtime` artifact, under `last-passed/` and `plugins-passed/`.
