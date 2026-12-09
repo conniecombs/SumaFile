@@ -3,7 +3,10 @@ name: Transfer benchmark kit
 # Builds the transfer benchmark as a program, for measuring copies on a PC that has no Rust toolchain: download
 # the artifact, and run measure-transfers.ps1 from it (see docs/TRANSFER_TUNING.md, "Measuring a transfer").
 
+# Started through CI: Actions, CI, Run workflow, with "Build the transfer benchmark kit" chosen (job benchmark-kit
+# there calls this workflow). Once this file is on the default branch it can also be started by itself.
 on:
+  workflow_call:
   workflow_dispatch:
 
 permissions:

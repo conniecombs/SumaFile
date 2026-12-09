@@ -357,6 +357,36 @@ test('the one command is in package.json and in both places that say how the pic
   }
 });
 
+test('without paths the script finds the guide, its folder and the last smoke, on Windows and elsewhere', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+  // CI's pictures job runs it on Linux, where a backslash is part of a name and not a separator. The script is
+  // copied into a tree of its own, so that its defaults are that tree's and not the repository's.
+  const dir = mkdtempSync(path.join(tmpdir(), 'sumafile-transfer-guide-'));
+  try {
+    mkdirSync(path.join(dir, 'scripts'));
+    mkdirSync(path.join(dir, 'docs'));
+    mkdirSync(path.join(dir, 'test-results', 'ui-smoke', 'last-passed'), { recursive: true });
+    writeFileSync(path.join(dir, 'scripts', 'update.ps1'), read('scripts/update-transfer-guide-screenshots.ps1'));
+    writeFileSync(path.join(dir, 'docs', 'TRANSFER_GUIDE.md'), '# Guide\n![the dialog as it opens](assets/screenshots/transfer-guide/defaults.png)\n');
+    writeFileSync(path.join(dir, 'test-results', 'ui-smoke', 'last-passed', 'guide-defaults.png'), 'defaults');
+    const run = (...args) => spawnSync(pwsh, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'scripts', 'update.ps1'), ...args], { encoding: 'utf8' });
+
+    const done = run();
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    assert.equal(readFileSync(path.join(dir, 'docs', 'assets', 'screenshots', 'transfer-guide', 'defaults.png'), 'utf8'), 'defaults');
+    assert.deepEqual(readdirSync(dir).sort(), ['docs', 'scripts', 'test-results'], 'nothing is made beside the three folders');
+
+    // As the pictures job runs it: the pictures from somewhere else, the guide and its folder by default.
+    const elsewhere = path.join(dir, 'test-results', 'artifact', 'last-passed');
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(path.join(elsewhere, 'guide-defaults.png'), 'from the artifact');
+    const from = run('-From', elsewhere);
+    assert.equal(from.status, 0, from.stdout + from.stderr);
+    assert.equal(readFileSync(path.join(dir, 'docs', 'assets', 'screenshots', 'transfer-guide', 'defaults.png'), 'utf8'), 'from the artifact');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the script defaults to the last passed smoke and to the guide', () => {
   const script = read('scripts/update-transfer-guide-screenshots.ps1');
   assert.match(script, /test-results\\ui-smoke\\last-passed/u);

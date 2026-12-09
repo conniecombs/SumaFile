@@ -7,7 +7,33 @@ on:
     branches: [main, 'C#', WorkingBranch]
   pull_request:
     branches: [main, 'C#']
+  # A run started by hand has options. A push has none, and neither has a run the maintenance automation starts
+  # (scripts/lib/publish-maintenance.mjs), which the nightly and the merge gate take for CI in full: so every option
+  # adds to a run or changes when its jobs run, and none takes a check away. docs/CI_MAINTENANCE.md describes them.
   workflow_dispatch:
+    inputs:
+      guide_pictures:
+        description: 'Open a pull request with new pictures for the transfer guide'
+        type: boolean
+        default: false
+      benchmark_kit:
+        description: 'Build the transfer benchmark kit'
+        type: boolean
+        default: false
+      keep_going:
+        description: 'Run every job even after an earlier one failed'
+        type: boolean
+        default: false
+      made_up_cases:
+        description: 'Tests with made-up input: times the usual number of cases'
+        type: choice
+        options: ['1', '20', '100']
+        default: '1'
+      crash_sweeps:
+        description: 'Crash tests: sweeps over the crash points (a push makes 3)'
+        type: choice
+        options: ['3', '10']
+        default: '3'
 
 permissions:
   contents: read
@@ -73,8 +99,11 @@ jobs:
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         env:
           # The crash tests stop a transfer before each change to the disk. Where the engine uses a second thread a
-          # sweep is a sample of the orders, so it is made three times here.
-          SUMAFILE_CRASH_SWEEPS: 3
+          # sweep is a sample of the orders, so it is made three times here, and ten when a run started by hand asks.
+          SUMAFILE_CRASH_SWEEPS: ${{ inputs.crash_sweeps || '3' }}
+          # The tests with made-up input make this many times their usual number of cases (crate sumafile-transfer,
+          # module fuzz): once on a push, more when a run started by hand asks.
+          SUMAFILE_FUZZ_CASES: ${{ inputs.made_up_cases || '1' }}
         run: cargo test --locked --all-features --no-fail-fast
 
       # Recovery tells a transfer's leftovers by their file IDs, which FAT and exFAT do not keep across a rename:
@@ -153,6 +182,9 @@ jobs:
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     needs: [quality, repo-checks, security]
+    # After the three gates have passed, as before; after one of them failed only when "Run every job even after an
+    # earlier one failed" was chosen, so that one run shows every failure. The run fails all the same (job required).
+    if: ${{ !cancelled() && (inputs.keep_going || (needs.quality.result == 'success' && needs.repo-checks.result == 'success' && needs.security.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -183,6 +215,9 @@ jobs:
     name: WinUI host
     runs-on: windows-2025
     needs: [quality]
+    # After the Rust gate has passed, as before; after it failed only when "Run every job even after an earlier one
+    # failed" was chosen: a Rust failure then no longer hides what the app's tests and the UI smoke would have said.
+    if: ${{ !cancelled() && (inputs.keep_going || needs.quality.result == 'success') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -226,36 +261,51 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-plugin-staging.ps1
 
       - name: Run WinUI tests
+        env:
+          # The tests with made-up input make this many times their usual number of cases (BoundaryFuzzTests).
+          SUMAFILE_FUZZ_CASES: ${{ inputs.made_up_cases || '1' }}
         run: npm run check:winui
+
+      # From here on a step runs after the steps before it passed, as before, and with "Run every job even after an
+      # earlier one failed" also after one of them failed: failing tests then no longer hide the build and the smokes.
 
       # A dry run: packs SumaFile.PluginSdk (the SDK, its XML documentation and README) into target\packages. Nothing is
       # published.
       - name: Pack the plugin SDK (dry run)
+        if: ${{ !cancelled() && (success() || inputs.keep_going) }}
         run: npm run pack:sdk
 
       - name: Build WinUI application and XAML
+        if: ${{ !cancelled() && (success() || inputs.keep_going) }}
         run: npm run build:winui
 
       - name: Verify release artifact hashing
+        if: ${{ !cancelled() && (success() || inputs.keep_going) }}
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-winui-release-hash.ps1
 
       - name: Smoke WinUI rendering, layout, cancellation, and the Hello plugin
+        id: smoke_plugins
+        if: ${{ !cancelled() && (success() || inputs.keep_going) }}
         run: npm run smoke:winui-ui -- -Counts 10000 -PluginsDir target\fixture-plugins\com.sumafile.hello
 
       # Directly after the -PluginsDir smoke and before the -NoPlugins one, so it reads the session that had plugins.
+      # It reads what that smoke left, so after a failure it runs only when that smoke passed.
       - name: Check the WinUI startup budget
+        if: ${{ !cancelled() && (success() || (inputs.keep_going && steps.smoke_plugins.outcome == 'success')) }}
         run: npm run check:winui-startup-budget -- --expect-plugins
 
       # A passing smoke deletes its run folder and leaves test-results\ui-smoke\last-passed-report.json and its polish
       # screenshots in test-results\ui-smoke\last-passed\, which the next smoke clears and replaces, so the plugin
       # run's copies are kept under their own names for the upload below.
       - name: Keep the plugin smoke report
+        if: ${{ !cancelled() && (success() || (inputs.keep_going && steps.smoke_plugins.outcome == 'success')) }}
         run: |
           Copy-Item -LiteralPath test-results\ui-smoke\last-passed-report.json -Destination test-results\ui-smoke\plugins-passed-report.json
           New-Item -ItemType Directory -Force -Path test-results\ui-smoke\plugins-passed | Out-Null
           Copy-Item -Path test-results\ui-smoke\last-passed\*.png -Destination test-results\ui-smoke\plugins-passed -Force
 
       - name: Smoke WinUI rendering, layout, and cancellation without plugins
+        if: ${{ !cancelled() && (success() || inputs.keep_going) }}
         run: npm run smoke:winui-ui -- -Counts 10000 -SkipBuild -NoPlugins
 
       - name: Upload WinUI runtime reports
@@ -277,6 +327,7 @@ jobs:
           retention-days: 14
 
       - name: Check WinUI packaging surface
+        if: ${{ !cancelled() && (success() || inputs.keep_going) }}
         run: node scripts/check-winui-packaging.mjs
 
   installer:
@@ -288,6 +339,57 @@ jobs:
       github.event.pull_request.user.login == 'dependabot[bot]' ||
       startsWith(github.head_ref, 'connie/maintenance/')
     uses: ./.github/workflows/installer-smoke.yml
+
+  # The transfer benchmark as a program, for measuring copies on a PC that has no Rust toolchain. A workflow file has
+  # a "Run workflow" button only once it is on the default branch; this builds the kit from any branch, when "Build
+  # the transfer benchmark kit" was chosen. It tests nothing of this run, so it waits for nothing.
+  benchmark-kit:
+    name: Transfer benchmark kit
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_kit }}
+    uses: ./.github/workflows/transfer-benchmark.yml
+
+  # The pictures of docs/TRANSFER_GUIDE.md are taken by the UI smoke of every run. With "Open a pull request with new
+  # pictures for the transfer guide" this job brings the ones of this run into the guide's folder and opens a pull
+  # request with what changed, into the branch the run is of: the pictures are looked at there, old beside new,
+  # before they reach the branch. It is the one job of CI that can write to the repository. It runs only when a
+  # person chose it and the smoke passed, and the run's own gate (job required) does not wait for it.
+  guide-pictures:
+    name: Guide pictures as a pull request
+    needs: [winui]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.guide_pictures && needs.winui.result == 'success' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the pictures this run's smoke took
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name sumafile-winui-runtime --dir "$RUNNER_TEMP/winui-runtime"
+
+      - name: Bring the pictures into the guide's folder
+        run: pwsh scripts/update-transfer-guide-screenshots.ps1 -From "$RUNNER_TEMP/winui-runtime/last-passed"
+
+      - name: Hold the guide to its pictures
+        run: node --test scripts/tests/transfer-guide.test.mjs
+
+      - name: Open the pull request with the guide's pictures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GUIDE_BRANCH: ${{ github.ref_name }}
+          GUIDE_HEAD: ${{ github.sha }}
+        run: node scripts/publish-guide-pictures.mjs
 
   required:
     name: CI required

@@ -122,6 +122,52 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   }
   check(ci?.permissions?.contents === 'read', 'CI: contents must be read-only');
   const quality = job('ci.yml', 'quality');
+
+  // The options of a run started by hand. A run started without any (a push has none, and the maintenance automation
+  // dispatches CI with a branch and nothing else) is taken for CI in full by the nightly and the merge gate. So an
+  // option is off, or at the number a push uses, until a person chooses it, and none can make a run check less.
+  const options = ci?.on?.workflow_dispatch?.inputs ?? {};
+  const condition = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  for (const name of ['guide_pictures', 'benchmark_kit', 'keep_going']) {
+    check(options[name]?.type === 'boolean' && options[name]?.default === false, `CI: option ${name} must be off until it is chosen`);
+  }
+  check(options.made_up_cases?.default === '1' && list(options.made_up_cases?.options).every(value => Number(value) >= 1),
+    'CI: option made_up_cases must default to 1, the number of a push, and offer no fewer');
+  check(options.crash_sweeps?.default === '3', 'CI: option crash_sweeps must default to 3, the number of a push');
+  check(list(options.crash_sweeps?.options).every(value => Number(value) >= 3), 'CI: a run started by hand may not make fewer crash sweeps than a push');
+  const testEnv = steps(quality).find(step => /^cargo test\b/.test(step.run ?? ''))?.env ?? {};
+  check(testEnv.SUMAFILE_CRASH_SWEEPS === "${{ inputs.crash_sweeps || '3' }}", 'CI: crash sweeps must fall back to 3 where a run has no options');
+  check(testEnv.SUMAFILE_FUZZ_CASES === "${{ inputs.made_up_cases || '1' }}", 'CI: the made-up-input cases must fall back to 1 where a run has no options');
+  // "Run every job even after an earlier one failed" changes when a job runs, never whether the run passed: the
+  // required gate below still needs every job to have succeeded.
+  check(condition(ci?.jobs?.winui?.if) === "${{ !cancelled() && (inputs.keep_going || needs.quality.result == 'success') }}",
+    'ci.yml/winui: runs after a failed Rust gate only when keep_going is chosen');
+  check(condition(ci?.jobs?.build?.if)
+    === "${{ !cancelled() && (inputs.keep_going || (needs.quality.result == 'success' && needs.repo-checks.result == 'success' && needs.security.result == 'success')) }}",
+  'ci.yml/build: runs after a failed gate only when keep_going is chosen');
+  const kit = ci?.jobs?.['benchmark-kit'];
+  check(kit?.uses === './.github/workflows/transfer-benchmark.yml'
+    && condition(kit?.if) === "${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_kit }}",
+  'ci.yml/benchmark-kit: runs only when it is chosen, and builds the kit with its own workflow');
+  check(Object.hasOwn(workflows['transfer-benchmark.yml']?.on ?? {}, 'workflow_call'), 'transfer-benchmark.yml must be callable from CI');
+  // The one job of CI that can write to the repository: it opens a pull request with the guide's pictures.
+  const pictures = ci?.jobs?.['guide-pictures'];
+  check(condition(pictures?.if) === "${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.guide_pictures && needs.winui.result == 'success' }}"
+    && list(pictures?.needs).length === 1 && list(pictures?.needs)[0] === 'winui',
+  'ci.yml/guide-pictures: runs only when it is chosen, by hand, after a passing smoke');
+  const granted = pictures?.permissions ?? {};
+  check(granted.contents === 'write' && granted['pull-requests'] === 'write' && granted.actions === 'read' && Object.keys(granted).length === 3,
+    'ci.yml/guide-pictures: may write contents and pull requests, read actions, and nothing else');
+  check(action(pictures, 'actions/checkout')?.with?.['persist-credentials'] === false, 'ci.yml/guide-pictures: the checkout must not keep the token');
+  const pictureRuns = runs(pictures);
+  const heldAt = pictureRuns.findIndex(line => /^node --test scripts\/tests\/transfer-guide\.test\.mjs$/.test(line));
+  check(heldAt >= 0 && pictureRuns.findIndex(line => /^node scripts\/publish-guide-pictures\.mjs$/.test(line)) > heldAt,
+    'ci.yml/guide-pictures: the guide is held to its pictures before they are published');
+  for (const [id, current] of Object.entries(ci?.jobs ?? {})) {
+    if (id === 'guide-pictures') continue;
+    check(!['contents', 'pull-requests'].some(scope => current?.permissions?.[scope] === 'write'), `ci.yml/${id}: only the pictures job may write to the repository`);
+  }
+  check(!list(ci?.jobs?.required?.needs).some(id => ['guide-pictures', 'benchmark-kit'].includes(id)), 'CI: the required gate does not wait for the optional jobs');
   check(String(quality?.['runs-on']).startsWith('windows-'), 'Rust quality gate must run on Windows');
   command('ci.yml', 'quality', /^cargo fmt\b.*--check/, 'format check');
   command('ci.yml', 'quality', /^cargo clippy\b.*--locked.*--all-targets.*--all-features.*-D warnings/, 'strict Clippy');

@@ -23,8 +23,39 @@ before it.
 | Build (Windows x64) | A locked release build of `simplefile-service` |
 | WinUI host | Builds the service, the Hello fixture plugin and the bundled plugins, tests plugin staging, then runs `npm run check:winui`, `npm run pack:sdk`, `npm run build:winui`, the release-hash check, the 10,000-entry UI smoke with the Hello fixture, the startup budget check, the same UI smoke with `-NoPlugins`, and the packaging check. It uploads the reports and screenshots as the `sumafile-winui-runtime` artifact |
 | Installer verification | Calls `installer-smoke.yml`. It runs only for a manual dispatch, a push to `WorkingBranch`, a Dependabot pull request, or a branch whose name starts with `connie/maintenance/` |
-| CI required | Always runs. It fails unless every job above succeeded; a skipped Installer verification is accepted only on a run that does not require it |
+| Transfer benchmark kit | Calls `transfer-benchmark.yml`. Only in a run started by hand with that option; see [Options of a run started by hand](#options-of-a-run-started-by-hand) |
+| Guide pictures as a pull request | Opens a pull request with the pictures this run's UI smoke took for the transfer guide. Only in a run started by hand with that option, after a passing WinUI host job. It is the one job of CI that can write to the repository |
+| CI required | Always runs. It fails unless each of the six jobs from Rust quality gate to Installer verification succeeded; a skipped Installer verification is accepted only on a run that does not require it. It does not wait for the two optional jobs, whose failure fails the run all the same |
 | Hand the run to the merge gate | Runs only for a dispatched run on a `connie/maintenance/` branch whose `CI required` succeeded; see [Merging](#merging) |
+
+### Options of a run started by hand
+
+A run started from Actions, **CI**, **Run workflow** has five options. Choose the branch under "Use workflow
+from" first: the form shows the options of that branch's `ci.yml`. A push has none of them, and neither has a
+run the maintenance automation starts. Such a run is taken for CI in full by the nightly build and by the merge
+gate, so every option adds to a run or changes when its jobs run, and none takes a check away;
+`scripts/tests/ci-options.test.mjs` and `npm run check:workflows` hold the workflow to that.
+
+| On the form | What it does | What it costs |
+| --- | --- | --- |
+| Open a pull request with new pictures for the transfer guide | After the WinUI host job passed, the job **Guide pictures as a pull request** downloads this run's `sumafile-winui-runtime` artifact, brings its pictures into `docs/assets/screenshots/transfer-guide/` with `scripts/update-transfer-guide-screenshots.ps1`, runs the guide's test, and opens a pull request into the branch the run is of with the pictures that changed and the guide's note of which run took them (`scripts/publish-guide-pictures.mjs`). No picture changed: no pull request | That job may write contents and pull requests. Nothing reaches the branch until the pull request is merged |
+| Build the transfer benchmark kit | The job **Transfer benchmark kit** builds the benchmark as a program and uploads it as the `sumafile-transfer-benchmark` artifact; see [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer) | One more job, which builds the file service's tests in release mode |
+| Run every job even after an earlier one failed | Build and WinUI host run although a job they wait for failed, and in WinUI host the steps after the tests run although a step before them failed. One run then shows every failure: without it, a failing Rust test hides what the app's tests and the UI smoke would have said. The Rust quality gate runs every step after a failure in every run | A failing run takes as long as a passing one. The run fails all the same: CI required is as it is |
+| Tests with made-up input | The tests that make their input from a case's number (saved scans, ownership records, frames, manifests) make 20 or 100 times their usual number of cases. Rust and C# read `SUMAFILE_FUZZ_CASES` | Longer test steps |
+| Crash tests | The crash tests make 10 sweeps over their crash points instead of 3 (`SUMAFILE_CRASH_SWEEPS`), which can show an order of the engine's threads that three sweeps missed | About a minute a sweep, going by the three minutes that three take |
+
+A pull request that a workflow opens starts no CI run of its own; merging it into the branch does. Look at every
+picture in it at full size first: under **Files changed** GitHub shows the old and the new side by side. The
+pictures job needs "Allow GitHub Actions to create and approve pull requests" in the repository's Actions
+settings, as the maintenance proposals do; without it the job fails after it has made the branch
+`guide-pictures/run-<run>`, and says so.
+
+A workflow file has a **Run workflow** button only once it is on the default branch. That is why these are
+options of CI, which is there, and why the benchmark kit is built through CI: `transfer-benchmark.yml` can be
+started by itself only after it has reached `main`.
+
+There is no option that turns a check off, and none that runs only the tests of the files that changed: a run
+that passed has to mean the same whoever started it.
 
 The Windows runners are Windows Server, where Media Foundation is an optional feature that is not installed. The
 video program (`sumafile-video`) cannot start without it, so the jobs that make video thumbnails (the Rust tests and
@@ -39,8 +70,9 @@ only when the runner does not have it. `npm run check:workflows` fails when one 
 
 The transfer engine's crash tests (`crates/simplefile-service/src/progress/crash.rs`) stop a transfer before each
 change it makes to the disk, run recovery and check what is left. Where the engine uses a second thread, one sweep
-is a sample of the orders its steps can take, so the test step sets `SUMAFILE_CRASH_SWEEPS: 3` and every sweep is
-made three times; they take about three minutes of the step. Run locally, a sweep is made once.
+is a sample of the orders its steps can take, so the test step sets `SUMAFILE_CRASH_SWEEPS` to 3 and every sweep is
+made three times; they take about three minutes of the step. A run started by hand can ask for ten. Run locally, a
+sweep is made once.
 
 Recovery tells files by their IDs, and FAT and exFAT give a file a new ID when it is renamed. Two more steps
 therefore run the recovery and crash tests with their folders on another file system:

@@ -114,7 +114,7 @@ whatever a scan says of it.
 
 Held by:
 
-- `crates/sumafile-transfer/src/saved_scan.rs` — `what_is_read_back_is_what_the_marks_say`, `a_file_cut_short_anywhere_says_what_its_whole_lines_say`, `a_damaged_file_is_read_without_a_panic`, `the_ledger_tells_whole_and_finished_by_the_rule`, `a_folder_with_nothing_missing_is_finished_for_skip_alone`
+- `crates/sumafile-transfer/src/saved_scan.rs` — `what_is_read_back_is_what_the_marks_say`, `a_file_cut_short_anywhere_says_what_its_whole_lines_say`, `a_damaged_file_is_read_without_a_panic`, `a_scan_that_says_it_began_at_no_time_is_not_used`, `the_ledger_tells_whole_and_finished_by_the_rule`, `a_folder_with_nothing_missing_is_finished_for_skip_alone`
 - `crates/simplefile-service/src/progress/scans.rs` — `a_scan_made_under_another_answer_is_not_gone_by`, `a_scan_of_a_folder_that_is_gone_is_not_gone_by`, `a_copy_of_what_is_missing_does_not_read_where_nothing_is_missing`
 
 ## 9. A cancelled transfer leaves nothing of its own behind
@@ -185,4 +185,8 @@ make it match its source, and a copy takes no access-control list.
 The tests with made-up input (rules 6, 8 and 13) make their inputs from a
 case's number, so every run makes the same ones. They are not coverage-guided
 fuzzing: they find what a few thousand cut-off, repeated and damaged inputs
-find, in a few seconds, on every push.
+find, in a few seconds, on every push. A run of CI started by hand can make
+20 or 100 times as many cases
+([CI maintenance](CI_MAINTENANCE.md#options-of-a-run-started-by-hand)); at
+twenty times, the saved scans' test found a first line that made the reader
+panic, which the usual 600 cases had not reached.

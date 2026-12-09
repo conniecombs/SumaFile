@@ -473,6 +473,18 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Transfers
 
+- **Checksum mode is held up less by the processor.** Checksum mode hashes
+  every byte twice, and on one core the hash is slower than a fast SSD reads.
+  A piece of 128 KiB or more is now hashed on several cores: at most four, and
+  one core is always left to everything else. The hash also uses the BLAKE3
+  crate's assembly, and AVX-512 on a processor that has it. The hashes are the
+  same ones. Measured on a 4-core Linux machine with AVX-512: the hash alone
+  went from 2.5 GiB/s to 4.8 on one core, 9.1 on two and 15.2 on four, and a
+  2 GiB file copied in Checksum mode on a RAM disk took 1.9 s instead of 2.5
+  (0.8 s without Checksum). Between drives slower than the hash, which is
+  every hard disk and network share, nothing changes. It has not been
+  measured on Windows; the benchmark has a case for that,
+  `one-large-file-checksum`.
 - **A guide to transfers.** [The transfer guide](TRANSFER_GUIDE.md) is a
   tutorial (a first copy, pausing, names that are taken, failures, running a
   copy again, moves, what happens after an interruption, a very large copy to
@@ -1096,6 +1108,22 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Other changes
 
+- A damaged saved scan can no longer make the file service's reader panic.
+  The first line of a scan says when its pass began, in seconds since 1970; a
+  line damaged so that the number is too large to be a time (thirteen digits
+  are enough on Windows) was added to a time all the same, which panics. Such
+  a file is now no scan, like any other with a first line that cannot be
+  read. The tests with made-up input found it when they were run at twenty
+  times their usual number of cases.
+- Comparing two large files that differ nearly everywhere is about twice as
+  fast (measured: 507 to 976 MiB/s on a RAM disk). Once the 128 rows that are
+  shown have been found, the rest of the differing bytes are counted many at
+  a time instead of one by one. The result is the same.
+- Searching for a name or in file contents without regard to case uses one
+  function, the core's, in place of a second one the file service had for
+  itself. It finds the same and was as fast or faster in everything measured:
+  300,000 names in 4 to 7 ms instead of 5 to 18, and 64 MiB of text in 26 to
+  45 ms instead of 52 to 67.
 - A damaged frame from the file service can no longer make the app set aside
   memory for entries that are not in it. A frame's lists begin with a count,
   and the count was taken at its word: fourteen bytes that claimed eight
@@ -1180,13 +1208,37 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   carries the identity of, and so on), each with the tests that hold it.
   `scripts/tests/integrity-rules.test.mjs` runs with the repo checks and
   fails when a test a rule names is renamed, removed or switched off.
+- **Release builds are optimized across crates.** The workspace has a release
+  profile with "thin" link-time optimization. Measured on the file service in
+  a Linux build: the program is 38% smaller (1.8 MB against 2.9), and a build
+  takes about a minute longer for each program on four cores. The transfer
+  benchmark showed no change in speed beyond its own noise, as a transfer is
+  held up by its drives; the full kind of optimization and a single codegen
+  unit cost two to four minutes a program and gained nothing more in speed.
+- **CI has options when it is started by hand.** Actions, **CI**, **Run
+  workflow** now offers five: open a pull request with the transfer guide's
+  new pictures, build the transfer benchmark kit, run every job even after an
+  earlier one failed, make 20 or 100 times the usual cases in the tests with
+  made-up input, and make ten sweeps of the crash tests instead of three. A
+  push has none of them, and none takes a check away: a run started without
+  options is the run a push makes, which the nightly and the merge gate rely
+  on. [CI maintenance](CI_MAINTENANCE.md#options-of-a-run-started-by-hand)
+  describes each. The pictures job is the one job of CI that can write to the
+  repository, and only to open that pull request.
+- **The transfer benchmark kit can be built again.** The documentation said
+  to start the "Transfer benchmark kit" workflow, which GitHub offers no
+  button for: a workflow file can be started by hand only once it is on the
+  default branch, and that one is not. The kit is now built through CI's
+  option, from any branch.
 - **Tests with made-up input for what is read back.** The files and frames
   SumaFile reads without having written them just now (a saved scan, the
   ownership records recovery goes by, frames from the file service's pipe,
   plugin manifests) are now also tested with thousands of cut-off, repeated
   and damaged inputs made from a case's number, so every run makes the same
   ones and a failure names its case. They use no new dependency and run with
-  the other tests on every push.
+  the other tests on every push. A run of CI started by hand can make 20 or
+  100 times as many cases (`SUMAFILE_FUZZ_CASES`); the first cases are the
+  usual ones either way.
 - Every file of a release is attested with GitHub's build provenance:
   `gh attestation verify <file> --repo conniecombs/SumaFile` checks that it
   was built by the release workflow from the tagged commit. A release also

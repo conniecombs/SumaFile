@@ -15,10 +15,13 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const read = relative => readFileSync(path.join(root, relative), 'utf8');
 const quality = () => parseWorkflow(read('.github/workflows/ci.yml')).jobs.quality;
 
-test('CI repeats the crash sweeps three times', () => {
+test('CI repeats the crash sweeps three times, and ten times when a run started by hand asks', () => {
   const step = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? ''));
   assert.ok(step, 'the Rust test step');
-  assert.equal(String(step.env?.SUMAFILE_CRASH_SWEEPS), '3');
+  // A push has no options: the number falls back to three. scripts/tests/ci-options.test.mjs has the rest.
+  assert.equal(String(step.env?.SUMAFILE_CRASH_SWEEPS), "${{ inputs.crash_sweeps || '3' }}");
+  const option = parseWorkflow(read('.github/workflows/ci.yml')).on.workflow_dispatch.inputs.crash_sweeps;
+  assert.deepEqual([option.default, option.options], ['3', ['3', '10']]);
 });
 
 test('CI runs the recovery and crash tests on an exFAT disk and on a FAT32 disk', () => {

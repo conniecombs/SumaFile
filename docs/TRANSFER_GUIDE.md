@@ -619,9 +619,10 @@ them into the guide's folder:
 pwsh scripts/update-transfer-guide-screenshots.ps1 -Smoke
 ```
 
-Every CI run takes them as well; [Windows runtime
+Every CI run takes them as well, and a run started by hand can open a pull
+request with them; [Windows runtime
 verification](WINUI_RUNTIME_VERIFICATION.md#refresh-the-transfer-guides-pictures)
-says how to bring those in, and what to look at before committing a picture.
+says how, and what to look at before a picture is committed.
 
 The pictures in the repository now were taken by CI run 48348296171, at commit
 `f7d4481`, in its smoke without plugins.

@@ -348,7 +348,15 @@ each picture the guide shows to `docs/assets/screenshots/transfer-guide/`,
 removes the pictures the guide no longer shows, and changes nothing when a
 picture is missing.
 
-To use the pictures of a CI run instead:
+To have a CI run put its pictures into a pull request, start the run by
+hand (Actions, **CI**, **Run workflow**, the branch) with "Open a pull
+request with new pictures for the transfer guide" chosen. When its smoke has
+passed, the run opens a pull request into that branch with the pictures that
+changed; [CI maintenance](CI_MAINTENANCE.md#options-of-a-run-started-by-hand)
+says what the job does and what it needs. Nothing has to be downloaded, and
+GitHub shows each old picture beside the new one.
+
+To bring the pictures of a CI run in by hand instead:
 
 1. Download the `sumafile-winui-runtime` artifact of a successful **WinUI
    host** job and unpack it.
