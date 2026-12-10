@@ -719,6 +719,33 @@ fn inspection_methods_use_core_logic() {
 
 /// Resolve a dispatch outcome to its JSON-RPC reply, running a deferred
 /// blocking job inline the way the session loop's scheduler would.
+/// Settings are a database, and the database can make its caller wait for
+/// another writer. The session loop that dispatches must not be that caller:
+/// while it waits, no cancel and no health check is read. So the three
+/// settings methods are handed to the lane that runs them one after another.
+#[test]
+fn settings_are_read_and_written_off_the_session_loop_and_in_order() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    for (method, params) in [
+        ("get_db_setting", json!({ "key": "winui.layout" })),
+        ("get_db_settings", json!({ "keys": ["winui.layout"] })),
+        (
+            "set_db_setting",
+            json!({ "key": "winui.layout", "value": "x" }),
+        ),
+    ] {
+        match dispatch(&mut state, &request(method, 1, params)) {
+            Dispatch::Blocking { job, .. } => {
+                assert_eq!(job.lane(), BlockingLane::InOrder, "{method}");
+            }
+            other => panic!("{method} ran on the session loop: {other:?}"),
+        }
+    }
+}
+
 fn reply(outcome: Dispatch) -> simplefile_ipc::rpc::JsonRpcResponse {
     match outcome {
         Dispatch::Reply(response) => response,

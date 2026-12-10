@@ -101,6 +101,45 @@ public class WorkspaceNavigationTests
         Assert.True(changes > 0);
     }
 
+    /// <summary>
+    /// A chunk of a folder arrives while a newer navigation takes the pane: the newer one has counted the
+    /// pane's token on and waits for nothing but the gate to clear the pane. The chunk must find that out under
+    /// the gate. Looking before it took the gate, it went on to write the old folder's path and rows into the
+    /// pane after the newer navigation had begun.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PaneNavigator_AChunkThatLostToANewerNavigationIsNotApplied(bool refresh)
+    {
+        var backend = FakeExplorerBackend.Typical();
+        backend.EmitChunks = true;
+        var gate = new object();
+        var pane = new ExplorerPane(PaneId.Primary) { Path = @"C:\Users\test" };
+        var navigator = new PaneNavigator(backend, gate, () => { });
+        var token = pane.NextNavigationToken();
+        Task<PaneNavigationResult> listing;
+
+        lock (gate)
+        {
+            // The chunk arrives on another thread and has to wait for the gate, which is held here.
+            listing = Task.Run(() => refresh
+                ? navigator.RefreshAsync(pane, @"C:\Users\test", token, CancellationToken.None)
+                : navigator.NavigateAsync(pane, @"C:\Users\test", token, CancellationToken.None));
+            Thread.Sleep(300);
+            // The newer navigation: the token first, then the pane under the gate.
+            pane.NextNavigationToken();
+            pane.Path = @"C:\Other";
+            pane.Entries = [];
+        }
+
+        var result = await listing;
+
+        Assert.True(result.IsAbandoned);
+        Assert.Equal(@"C:\Other", pane.Path);
+        Assert.Empty(pane.Entries);
+    }
+
     [Fact]
     public async Task PaneNavigator_RefreshAsyncIgnoresStaleFinalListing()
     {

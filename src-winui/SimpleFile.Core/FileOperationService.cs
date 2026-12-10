@@ -295,9 +295,16 @@ public sealed class FileOperationService : ISettingsBackend
             if (!changeChunks.TryGetValue(key, out var paths)) changeChunks.Add(key, paths = []);
             paths.AddRange(chunk.Paths);
         });
-        // Notifications and the terminal reply arrive in order on the same pipe.
-        void CompleteReceipts(TransferResult[] results)
+        // The receipts of a very large selection arrive in pieces ahead of the reply, which then holds none.
+        var streamedResults = new List<TransferResult>();
+        using var resultsSubscription = ipc.On<TransferResultChunk>(Protocol.TransferResultsEvent, chunk =>
         {
+            if (chunk.OperationId == operationId) streamedResults.AddRange(chunk.Results);
+        });
+        // Notifications and the terminal reply arrive in order on the same pipe.
+        TransferResult[] CompleteReceipts(TransferResult[] replied)
+        {
+            TransferResult[] results = streamedResults.Count == 0 ? replied : [.. streamedResults, .. replied];
             for (var i = 0; i < results.Length; i++)
             {
                 if (results[i].Changes is not { StreamedPaths: > 0 } changes) continue;
@@ -307,6 +314,8 @@ public sealed class FileOperationService : ISettingsBackend
                 if (changes.StreamedPaths != changes.Files.Length + changes.CreatedDirectories.Length + changes.RemovedSourceDirectories.Length)
                     throw new IOException("The folder transfer's Undo receipt was incomplete.");
             }
+
+            return results;
         }
         using var tuningSubscription = tuning is null ? null : ipc.On<TuningUpdate>(Protocol.TransferTuningEvent, update =>
         {
@@ -346,8 +355,7 @@ public sealed class FileOperationService : ISettingsBackend
             var transfer = invoke(ipc, operationId, CancellationToken.None);
             if (ct.CanBeCanceled)
                 cancelRegistration = ct.Register(() => _ = RequestBackendCancellationAsync());
-            var results = await transfer.ConfigureAwait(false);
-            CompleteReceipts(results);
+            var results = CompleteReceipts(await transfer.ConfigureAwait(false));
             if (ct.IsCancellationRequested)
             {
                 throw new TransferCanceledException(
@@ -377,7 +385,7 @@ public sealed class FileOperationService : ISettingsBackend
         }
         catch (IpcException exception) when (TryGetTransferOutcome(exception, out var outcome))
         {
-            CompleteReceipts(outcome.Committed);
+            outcome.Committed = CompleteReceipts(outcome.Committed);
             if (string.Equals(outcome.Status, "cancelled", StringComparison.Ordinal))
             {
                 _journal?.Cancelled(operationType, operationId, Summary(outcome.Committed, outcome.Skipped));

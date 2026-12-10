@@ -270,18 +270,26 @@ pub(super) fn compare_with_policy_blocking(
                     .lock()
                     .expect("report lock poisoned")
                     .add(Class::InTheWay, &source.to_string_lossy(), 0),
-                there => shared
-                    .queue
-                    .lock()
-                    .expect("queue lock poisoned")
-                    .folders
-                    .push_back(Folder {
-                        item,
-                        source: source.clone(),
-                        destination: into.join(name),
-                        there: there.is_some(),
-                        scan: scans.folder(item, None, ""),
-                    }),
+                there => {
+                    if there.is_none() {
+                        shared.reports[item]
+                            .lock()
+                            .expect("report lock poisoned")
+                            .missing_folders += 1;
+                    }
+                    shared
+                        .queue
+                        .lock()
+                        .expect("queue lock poisoned")
+                        .folders
+                        .push_back(Folder {
+                            item,
+                            source: source.clone(),
+                            destination: into.join(name),
+                            there: there.is_some(),
+                            scan: scans.folder(item, None, ""),
+                        });
+                }
             }
         } else {
             shared.reports[item]
@@ -540,6 +548,9 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
                             report.add(Class::InTheWay, &path.to_string_lossy(), 0);
                         }
                         there => {
+                            if there.is_none() {
+                                report.missing_folders += 1;
+                            }
                             let destination = folder.destination.join(&name);
                             let relative = destination
                                 .strip_prefix(shared.root_of(folder.item))
@@ -1198,6 +1209,33 @@ mod tests {
             assert_eq!(other.state("times"), State::Unknown, "{answer}");
             assert_eq!(other.state(&deep), State::Unknown, "{answer}");
         }
+    }
+
+    /// A folder the destination does not have is something a copy would
+    /// make, also when it holds no file. Only files were counted, so a
+    /// source whose one difference was an empty folder compared as "a copy
+    /// would have nothing to do".
+    #[test]
+    fn a_folder_the_destination_does_not_have_is_counted_as_missing() {
+        let pair = Pair::new("missing_folders");
+        for side in ["src", "out"] {
+            pair.file(&format!("{side}/album/top.jpg"), 10, at(0));
+            pair.folder(&format!("{side}/album/both"));
+        }
+        pair.folder("src/album/empty");
+        pair.folder("src/album/empty/deeper");
+        pair.file("src/album/new/a.jpg", 10, at(0));
+        // A selected folder that is not there at all.
+        pair.folder("src/whole");
+
+        let found = pair.compare(&["album", "whole"]).unwrap();
+
+        assert_eq!(found.total.missing.files, 1);
+        assert_eq!(
+            found.total.missing_folders, 4,
+            "empty, deeper, new and whole"
+        );
+        assert_eq!(found.total.folders_only_there, 0);
     }
 
     /// A file the destination has under another spelling counts as there

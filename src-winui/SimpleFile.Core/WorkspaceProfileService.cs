@@ -291,31 +291,42 @@ internal sealed class WorkspaceProfileService
             cancellationToken).ConfigureAwait(false);
     }
 
-    private static string UniqueName(
+    /// <summary>
+    /// A name for a new profile that no profile has, as names are stored: at most 80 characters, compared
+    /// without regard to case. A taken name gets a number, for which room is made in a name at the limit.
+    /// A profile whose name is taken is left out when the profiles are saved, so the name must be free.
+    /// </summary>
+    internal static string UniqueName(
         string? requested,
         IReadOnlyList<WorkspaceProfile> profiles)
     {
+        const int Longest = 80;
         var baseName = WorkspaceProfilesDocument.NormalizeName(requested);
         if (string.IsNullOrWhiteSpace(baseName))
         {
             baseName = "Profile";
         }
 
-        var used = profiles.Select(profile => profile.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var used = profiles
+            .Select(profile => WorkspaceProfilesDocument.NormalizeName(profile.Name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!used.Contains(baseName))
         {
             return baseName;
         }
 
-        for (var index = 2; index < 1000; index++)
+        for (var index = 2; index < 10_000; index++)
         {
-            var candidate = $"{baseName} {index}";
+            var suffix = $" {index}";
+            var room = Longest - suffix.Length;
+            var head = baseName.Length <= room ? baseName : baseName[..room].TrimEnd();
+            var candidate = WorkspaceProfilesDocument.NormalizeName(head + suffix);
             if (!used.Contains(candidate))
             {
                 return candidate;
             }
         }
 
-        return $"{baseName} copy";
+        throw new InvalidOperationException("No free name was found for the profile. Give it another name.");
     }
 }

@@ -6,6 +6,11 @@
       "source": "crates/simplefile-service/src/session/jobs.rs",
       "notes": "Reliable ordered merge Undo receipt chunks preceding the terminal transfer response. result_index indexes result or error.data.committed."
     },
+    "transfer-results": {
+      "params": "TransferResultChunk",
+      "source": "crates/simplefile-service/src/session/jobs.rs",
+      "notes": "The receipts of a transfer whose reply would be too large for a frame, in order, preceding the terminal transfer response. The response's result, or error.data.committed, is then empty: the receipts are these pieces put together, and a transfer-changes result_index counts among them."
+    },
     "transfer-tuning": {
       "params": "TuningUpdate",
       "source": "crates/simplefile-service/src/progress/parallel.rs"

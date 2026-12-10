@@ -263,4 +263,26 @@ public class TransferComparisonTextTests
         Assert.False(plugin.CanPause);
         hold.SetResult(TransferOperationStatus.Cancelled);
     }
+
+    /// <summary>
+    /// A folder that is missing at the destination is something a copy would make, also an empty one. With no
+    /// file missing the dialog still offers the copy, and does not say a copy would have nothing to do.
+    /// </summary>
+    [Fact]
+    public void AMissingFolder_IsShownAndCanBeCopied()
+    {
+        var onlyAFolder = new ComparisonCounts { Same = Class(5, 5), MissingFolders = 1 };
+
+        Assert.True(TransferComparisonText.CanCopyMissing(onlyAFolder));
+        Assert.True(TransferComparisonText.CanCopyDifferent(onlyAFolder));
+        Assert.Null(TransferComparisonText.NothingToCopy(onlyAFolder));
+        Assert.Equal("1 folder", TransferComparisonText.Rows(onlyAFolder)[0].Count);
+
+        var both = new ComparisonCounts { Missing = Class(3, 30), MissingFolders = 2 };
+        Assert.Equal("3 files and 2 folders", TransferComparisonText.Rows(both)[0].Count);
+
+        var none = new ComparisonCounts { Same = Class(5, 5) };
+        Assert.False(TransferComparisonText.CanCopyMissing(none));
+        Assert.Equal("None", TransferComparisonText.Rows(none)[0].Count);
+    }
 }

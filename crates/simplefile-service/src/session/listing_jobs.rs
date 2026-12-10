@@ -6,7 +6,7 @@ use super::io::{
 };
 use super::jobs::EventSink;
 use crate::dispatch::OpenListingViewParams;
-use crate::listing_views::{ListingViews, OpenTicket};
+use crate::listing_views::{ListingViews, OpenTicket, RefreshPoint, Refreshed};
 use crate::scheduler::BlockingScheduler;
 use crate::session_cache::{ListingFreshness, SessionCache};
 use serde_json::Value;
@@ -68,9 +68,16 @@ pub(super) fn spawn_open_listing_view(
     id: Option<Value>,
     params: OpenListingViewParams,
 ) {
+    // A navigation's place among the opens of its view is taken here, on the
+    // session loop and so in the order the requests arrived. Taken inside
+    // the task, two opens read back to back could swap, and the earlier
+    // navigation would win. Another order or filter of the shown folder is
+    // no navigation and takes none.
+    let ticket =
+        (!params.reuse.unwrap_or(false)).then(|| context.views.begin_open(&params.view_id));
     tokio::spawn(async move {
         let response_id = id.clone();
-        if let Err(message) = open_listing_view(&context, id, params).await {
+        if let Err(message) = open_listing_view(&context, id, params, ticket).await {
             let _ = write_json(
                 &context.writer,
                 &JsonRpcResponse::application_error(response_id, message),
@@ -84,6 +91,7 @@ async fn open_listing_view(
     context: &ListingContext,
     id: Option<Value>,
     params: OpenListingViewParams,
+    ticket: Option<OpenTicket>,
 ) -> Result<(), String> {
     let options = params.options().normalized();
     let page_rows = params.page_size.unwrap_or(0);
@@ -92,7 +100,7 @@ async fn open_listing_view(
     // The pane only wants another order or filter of the folder it shows.
     // That is not a navigation: it enumerates nothing and leaves an open
     // that is under way alone, and it fails if the view has moved on.
-    if params.reuse.unwrap_or(false) {
+    let Some(ticket) = ticket else {
         let page = context
             .views
             .reconfigure(&params.view_id, &params.path, options, page_rows)
@@ -103,12 +111,12 @@ async fn open_listing_view(
                 )
             })?;
         return write_page(context, id, &page).await;
-    }
+    };
 
     // A navigation. Every earlier open of this view that is still under way
-    // is superseded, whether this one enumerates or the view already shows
-    // the folder (the pane went back before a slower folder finished).
-    let ticket = context.views.begin_open(&params.view_id);
+    // was superseded when the ticket was taken, whether this one enumerates
+    // or the view already shows the folder (the pane went back before a
+    // slower folder finished).
     if !reload {
         if let Some(page) =
             context
@@ -236,7 +244,7 @@ async fn write_preview_chunk(
 ) -> Result<(), String> {
     if let Some(request_id) = binary_request_id {
         let payload = crate::binary::encode_directory_listing_chunk(request_id, chunk)?;
-        return queue_payload(&context.writer, &payload).await;
+        return queue_payload(&context.writer, payload).await;
     }
 
     let mut params = serde_json::to_value(chunk)
@@ -258,7 +266,7 @@ async fn write_page(
 ) -> Result<(), String> {
     if let Some(request_id) = binary_response_id(&context.binary_hot_frames, &id) {
         let payload = crate::binary::encode_listing_view_page(request_id, page)?;
-        return write_binary_response(&context.writer, id, &payload).await;
+        return write_binary_response(&context.writer, id, payload).await;
     }
     let result = serde_json::to_value(page)
         .map_err(|error| format!("failed to serialize listing view page: {error}"))?;
@@ -314,53 +322,96 @@ pub(super) fn spawn_refresh_listing_view(
     });
 }
 
+/// How often a folder is read again for one refresh when the watcher keeps
+/// changing its view meanwhile. The watcher's own changes keep such a view
+/// current, so giving up after this leaves it no worse than before.
+const REFRESH_READS: usize = 3;
+
 async fn refresh_view(context: &ListingContext, view_id: &str) -> Result<ListingViewDelta, String> {
-    let folder = context
-        .views
-        .path_of(view_id)
-        .ok_or_else(|| format!("Listing view is not open: {view_id}"))?;
-    let path = folder.clone();
-    let enumerated = context
-        .scheduler
-        .run_foreground(move || enumerate(path, |_| Ok(())))
-        .await??;
-    apply_enumeration(context, view_id, &folder, enumerated)
-        .ok_or_else(|| format!("Listing view no longer shows {folder}: {view_id}"))
+    for _ in 0..REFRESH_READS {
+        let read = context
+            .views
+            .refresh_point(view_id)
+            .ok_or_else(|| format!("Listing view is not open: {view_id}"))?;
+        let path = read.path.clone();
+        let enumerated = context
+            .scheduler
+            .run_foreground(move || enumerate(path, |_| Ok(())))
+            .await??;
+        match apply_enumeration(&context.views, &context.cache, view_id, &read, enumerated) {
+            Refreshed::Applied(delta) => return Ok(delta),
+            Refreshed::Changed => continue,
+            Refreshed::Gone => {
+                return Err(format!(
+                    "Listing view no longer shows {}: {view_id}",
+                    read.path
+                ))
+            }
+        }
+    }
+    Err(format!(
+        "The folder kept changing while it was read; refresh again: {view_id}"
+    ))
 }
 
-/// Caches a fresh enumeration and applies it to the view, which may have
-/// been closed or navigated since (then `None`).
+/// Applies an enumeration that began at `read` to the view, and caches it
+/// when the view took it. One the view did not take is older than what the
+/// watcher has reported since, and caching it would show it again as fresh.
 fn apply_enumeration(
-    context: &ListingContext,
+    views: &ListingViews,
+    cache: &SessionCache,
     view_id: &str,
-    folder: &str,
+    read: &RefreshPoint,
     enumerated: Enumerated,
-) -> Option<ListingViewDelta> {
-    if enumerated.is_cacheable() {
-        context
-            .cache
-            .put_directory_listing(&enumerated.listing.path, enumerated.listing.clone());
+) -> Refreshed {
+    let cacheable = enumerated.is_cacheable();
+    let listing = cacheable.then(|| enumerated.listing.clone());
+    let outcome = views.refresh(view_id, read, enumerated.listing.entries);
+    if let (Refreshed::Applied(_), Some(listing)) = (&outcome, listing) {
+        cache.put_directory_listing(&listing.path.clone(), listing);
     }
-    context
-        .views
-        .refresh(view_id, folder, enumerated.listing.entries)
+    outcome
+}
+
+/// Reads the view's folder on the general lane and applies it, reading again
+/// when the view changed meanwhile. `None` when nothing was applied.
+async fn refresh_in_background(
+    views: &ListingViews,
+    cache: &SessionCache,
+    scheduler: &BlockingScheduler,
+    view_id: &str,
+) -> Option<ListingViewDelta> {
+    for _ in 0..REFRESH_READS {
+        let read = views.refresh_point(view_id)?;
+        let path = read.path.clone();
+        // A folder that vanished or cannot be read: the next navigation or
+        // refresh reports it; the rows already shown stay.
+        let enumerated = scheduler
+            .run_general(move || enumerate(path, |_| Ok(())))
+            .await
+            .ok()?
+            .ok()?;
+        match apply_enumeration(views, cache, view_id, &read, enumerated) {
+            Refreshed::Applied(delta) => return Some(delta),
+            Refreshed::Changed => continue,
+            Refreshed::Gone => return None,
+        }
+    }
+    None
 }
 
 /// Enumerates a folder shown from an unverified cached listing and sends the
 /// view what differs. Background work: it never delays the page already sent.
 fn spawn_revalidate(context: ListingContext, view_id: String, folder: String) {
     tokio::spawn(async move {
-        let path = folder.clone();
-        let Ok(Ok(enumerated)) = context
-            .scheduler
-            .run_general(move || enumerate(path, |_| Ok(())))
-            .await
-        else {
-            // The folder vanished or cannot be read: the next navigation or
-            // refresh reports it; the page already shown stays.
+        // The view may have navigated before this ran.
+        if context.views.path_of(&view_id).as_deref() != Some(folder.as_str()) {
             return;
-        };
-        if let Some(delta) = apply_enumeration(&context, &view_id, &folder, enumerated) {
+        }
+        let delta =
+            refresh_in_background(&context.views, &context.cache, &context.scheduler, &view_id)
+                .await;
+        if let Some(delta) = delta {
             if !delta.changes.is_empty() || delta.reset {
                 context.events.emit_listing_view_delta_async(&delta).await;
             }
@@ -406,25 +457,13 @@ pub(super) fn apply_watch_change(
 
     // A storm of changes is reported as a change of the folder itself.
     for view_id in changes.refresh {
-        let Some(folder) = views.path_of(&view_id) else {
-            continue;
-        };
         let views = views.clone();
         let cache = cache.clone();
         let events = events.clone();
         let scheduler = scheduler.clone();
         runtime.spawn(async move {
-            let folder_for_enum = folder.clone();
-            let Ok(Ok(enumerated)) = scheduler
-                .run_general(move || enumerate(folder_for_enum, |_| Ok(())))
-                .await
-            else {
-                return;
-            };
-            if enumerated.is_cacheable() {
-                cache.put_directory_listing(&enumerated.listing.path, enumerated.listing.clone());
-            }
-            if let Some(delta) = views.refresh(&view_id, &folder, enumerated.listing.entries) {
+            let delta = refresh_in_background(&views, &cache, &scheduler, &view_id).await;
+            if let Some(delta) = delta {
                 if !delta.changes.is_empty() || delta.reset {
                     events.emit_listing_view_delta_async(&delta).await;
                 }

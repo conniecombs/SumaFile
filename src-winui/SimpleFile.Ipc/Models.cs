@@ -597,6 +597,14 @@ public sealed class TransferChanges
     public int StreamedPaths { get; set; }
 }
 
+public sealed class TransferResultChunk
+{
+    [JsonPropertyName("operation_id")]
+    public string OperationId { get; set; } = "";
+    [JsonPropertyName("results")]
+    public TransferResult[] Results { get; set; } = [];
+}
+
 public sealed class TransferChangeChunk
 {
     [JsonPropertyName("operation_id")]
@@ -986,6 +994,10 @@ public sealed class ComparisonCounts
     /// <summary>Files the source does not have.</summary>
     [JsonPropertyName("onlyThere")]
     public ComparisonClass OnlyThere { get; set; } = new();
+
+    /// <summary>Folders of the source the destination does not have, empty ones too. A copy would make them.</summary>
+    [JsonPropertyName("missingFolders")]
+    public ulong MissingFolders { get; set; }
 
     /// <summary>Folders the source does not have. They are counted, and not looked into.</summary>
     [JsonPropertyName("foldersOnlyThere")]

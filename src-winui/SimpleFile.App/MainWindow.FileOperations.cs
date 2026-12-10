@@ -163,6 +163,9 @@ public sealed partial class MainWindow
     {
         if (_workspace is null) return;
 
+        // Where the paste goes is the folder that was active when it was asked for. Reading the Windows
+        // clipboard takes a moment, and a pane switched or navigated meanwhile must not redirect the paste.
+        var destination = destinationOverride ?? _workspace.Active.Path;
         var clipboard = _workspace.Clipboard;
         clipboard.ReconcileWith(await TryReadWindowsClipboardStampAsync());
         var stamp = clipboard.Stamp;
@@ -175,7 +178,6 @@ public sealed partial class MainWindow
             return;
         }
 
-        var destination = destinationOverride ?? _workspace.Active.Path;
         if (!DropDestination.IsValidDrop(payload.SourcePaths, destination, move: payload.Operation == ClipboardOperation.Cut))
         {
             SetStatusText("Cannot paste into that location");

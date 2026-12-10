@@ -46,6 +46,9 @@ internal sealed partial class PreviewPresenter
     private int _previewToken;
     private int _videoFrameToken;
     private string? _previewPath;
+    // The previewed file as it was when it was loaded, and the wait before it is loaded again after a change.
+    private FileStampOnDisk? _previewStamp;
+    private CancellationTokenSource? _reloadCts;
     private FileRow? _previewRow;
     private FilePreview? _currentPreview;
     private CancellationTokenSource? _previewCts;
@@ -154,10 +157,62 @@ internal sealed partial class PreviewPresenter
 
         _previewPath = row.Path;
         _previewRow = row;
+        _previewStamp = null;
+        _reloadCts?.Cancel();
+        _ = RememberStampAsync(row.Path);
         _previewCts?.Cancel();
         var cts = new CancellationTokenSource();
         _previewCts = cts;
         _ = LoadAsync(row, cts);
+    }
+
+    /// <summary>Notes the file's size and time as it is loaded. Read off the UI thread: the disk may be a slow share.</summary>
+    private async Task RememberStampAsync(string path)
+    {
+        var stamp = await Task.Run(() => FileStampOnDisk.Of(path));
+        if (string.Equals(_previewPath, path, StringComparison.OrdinalIgnoreCase))
+        {
+            _previewStamp = stamp;
+        }
+    }
+
+    /// <summary>
+    /// The watcher reported a change of the file shown. The pane showed what it had loaded until another row
+    /// was selected; it now loads the file again once the file has been left alone for a moment.
+    /// </summary>
+    public void ReloadIfChanged()
+    {
+        if (_previewRow is not { IsDir: false } row || _previewPath is null)
+        {
+            return;
+        }
+
+        _reloadCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _reloadCts = cts;
+        _ = ReloadWhenQuietAsync(row, cts.Token);
+    }
+
+    private async Task ReloadWhenQuietAsync(FileRow row, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(PreviewReload.QuietFor, cancellationToken);
+            var now = await Task.Run(() => FileStampOnDisk.Of(row.Path), cancellationToken);
+            if (cancellationToken.IsCancellationRequested
+                || !string.Equals(_previewPath, row.Path, StringComparison.OrdinalIgnoreCase)
+                || !PreviewReload.Needed(_previewStamp, now))
+            {
+                return;
+            }
+
+            // Queue leaves a row alone that is already shown: this one is to be read again.
+            _previewPath = null;
+            Queue(row);
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     public void Clear()

@@ -317,6 +317,9 @@ pub struct Unreadable {
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub missing: Count,
+    /// Folders of the source the destination does not have, whether they
+    /// hold anything or not. A copy would make them.
+    pub missing_folders: u64,
     pub different_size: Count,
     pub other_time: Count,
     pub same: Count,
@@ -372,6 +375,7 @@ impl Report {
         self.in_the_way.merge(&other.in_the_way);
         self.only_there.merge(&other.only_there);
         self.folders_only_there += other.folders_only_there;
+        self.missing_folders += other.missing_folders;
         self.unreadable.folders += other.unreadable.folders;
         if self.unreadable.first.is_none() {
             self.unreadable.first.clone_from(&other.unreadable.first);

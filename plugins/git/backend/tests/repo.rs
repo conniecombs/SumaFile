@@ -141,6 +141,28 @@ fn decorations_outside_any_repository_spawn_no_git() {
     assert_eq!(git.spawn_count(), 0);
 }
 
+/// A repository git cannot read the status of (here its index is damaged)
+/// is not a clean one. The status used to come back without changes and
+/// without a word, and the workbench said "Working tree clean."
+#[test]
+fn a_status_git_could_not_read_says_so_and_is_not_a_clean_tree() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one");
+    repo.commit_all("first");
+    repo.write("a.txt", "two");
+    let clean = repo_status(&repo.git_under_test(), &cache(), &repo.root).unwrap();
+    assert_eq!(clean.error, None);
+    assert_eq!(clean.unstaged, 1);
+
+    std::fs::write(repo.root.join(".git").join("index"), b"not an index").unwrap();
+    let status = repo_status(&repo.git_under_test(), &cache(), &repo.root).unwrap();
+
+    assert!(status.is_repo);
+    assert!(status.changes.is_empty());
+    let error = status.error.expect("the failure is carried");
+    assert!(!error.trim().is_empty());
+}
+
 #[test]
 fn file_commands_treat_names_literally() {
     let repo = TestRepo::new();

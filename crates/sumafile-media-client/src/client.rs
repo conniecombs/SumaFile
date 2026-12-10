@@ -236,6 +236,19 @@ struct HelperShared {
     /// the requests still in flight are then nobody's fault.
     ended: AtomicBool,
     last_activity: Mutex<Instant>,
+    /// The requests being written to the process right now, each with the
+    /// time by which it should have been answered. A write waits for as long
+    /// as the process does not read, and the wait for the reply, which has
+    /// the time limit, begins only when the write returns. So the process's
+    /// watcher looks here too: see [`HelperShared::write_overdue`].
+    writing: Mutex<HashMap<u64, Instant>>,
+}
+
+impl HelperShared {
+    /// Whether a request has been stuck in its write past its time limit.
+    fn write_overdue(&self, now: Instant) -> bool {
+        lock(&self.writing).values().any(|limit| now >= *limit)
+    }
 }
 
 struct Waiting {
@@ -555,7 +568,7 @@ impl Inner {
         }
 
         let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
-        let (shared, replies) = match Self::send(inner, &request(id)) {
+        let (shared, replies) = match Self::send(inner, &request(id), timeout) {
             Ok(sent) => sent,
             Err(outcome) => return outcome,
         };
@@ -612,6 +625,7 @@ impl Inner {
     fn send(
         inner: &Arc<Self>,
         request: &Request,
+        timeout: Duration,
     ) -> Result<(Arc<HelperShared>, mpsc::Receiver<Reply>), Outcome> {
         let (sender, replies) = mpsc::channel();
         let (shared, stdin) = {
@@ -641,8 +655,13 @@ impl Inner {
             (Arc::clone(&helper.shared), Arc::clone(&helper.stdin))
         };
 
-        // The state is free again here: see `Helper::stdin`.
-        if write_message(&mut *lock(&stdin), request, &[]).is_err() {
+        // The state is free again here: see `Helper::stdin`. The time limit
+        // counts from now, not from the end of the write: a process that has
+        // stopped reading is ended by its watcher, which breaks the write.
+        lock(&shared.writing).insert(request.id, Instant::now() + timeout);
+        let written = write_message(&mut *lock(&stdin), request, &[]);
+        lock(&shared.writing).remove(&request.id);
+        if written.is_err() {
             // The process is going or gone. If its reader has not told this
             // request yet, take the request back.
             lock(&shared.waiting).replies.remove(&request.id);
@@ -686,6 +705,7 @@ impl Inner {
             started: Condvar::new(),
             ended: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
+            writing: Mutex::new(HashMap::new()),
         });
         let reader_shared = Arc::clone(&shared);
         let output = spawned.stdout;
@@ -820,6 +840,7 @@ fn watch_idle(client: &Weak<Inner>) {
                 Some(helper) => {
                     let waiting = lock(&helper.shared.waiting);
                     waiting.gone
+                        || helper.shared.write_overdue(Instant::now())
                         || (waiting.replies.is_empty()
                             && lock(&helper.shared.last_activity).elapsed()
                                 >= inner.config.idle_exit)
@@ -833,5 +854,43 @@ fn watch_idle(client: &Weak<Inner>) {
         }
         drop(inner);
         std::thread::sleep(pause);
+    }
+}
+
+#[cfg(test)]
+mod write_limit_tests {
+    use super::*;
+
+    fn shared() -> HelperShared {
+        HelperShared {
+            waiting: Mutex::new(Waiting {
+                replies: HashMap::new(),
+                ready: true,
+                gone: false,
+            }),
+            started: Condvar::new(),
+            ended: AtomicBool::new(false),
+            last_activity: Mutex::new(Instant::now()),
+            writing: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A request that is still being written when its time limit passes is
+    /// what tells the watcher to end the process: the wait for its reply,
+    /// which has the limit, has not begun. One written in time, or still
+    /// within its limit, tells it nothing.
+    #[test]
+    fn a_request_stuck_in_its_write_past_its_limit_is_overdue() {
+        let shared = shared();
+        let now = Instant::now();
+        assert!(!shared.write_overdue(now));
+
+        lock(&shared.writing).insert(1, now + Duration::from_secs(5));
+        assert!(!shared.write_overdue(now));
+        assert!(!shared.write_overdue(now + Duration::from_secs(4)));
+        assert!(shared.write_overdue(now + Duration::from_secs(5)));
+
+        lock(&shared.writing).remove(&1);
+        assert!(!shared.write_overdue(now + Duration::from_secs(60)));
     }
 }

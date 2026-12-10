@@ -120,6 +120,7 @@ public static partial class Protocol
     public const string GetFilesWithTagMethod = "get_files_with_tag";
 
     public const string TransferChangesEvent = "transfer-changes";
+    public const string TransferResultsEvent = "transfer-results";
     public const string TransferTuningEvent = "transfer-tuning";
     public const string FileChangeEvent = "file-change";
     public const string OperationProgressEvent = "operation-progress";

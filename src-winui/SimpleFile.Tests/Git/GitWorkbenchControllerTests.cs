@@ -174,11 +174,26 @@ public class GitWorkbenchControllerTests
         Assert.Empty(backend.CallsOf("unstage"));
         Assert.Equal(("Select one or more changed paths first.", false), host.Notifications[^1]);
 
-        // A shown workbench's own selection wins over the file list's.
+        // The workbench is shown with a row of its own selected. A command the host runs for the file list (its
+        // context menu) is for the file the host names, not for that row.
         host.PanelVisible = true;
         await controller.RefreshAsync(silent: true, CancellationToken.None);
         controller.OnPanelSelectionChanged([model.Changes.Single(row => row.Path == "other.txt")]);
         await controller.ExecuteAsync(Context(GitCommandIds.StageSelected, @"R:\repo\a.txt"), CancellationToken.None);
+        Assert.Equal(@"stage R:\repo [R:\repo\a.txt]", backend.CallsOf("stage")[^1]);
+
+        // The workbench's own button is for the workbench's rows, whatever the file list has selected. (A
+        // command refreshes the workbench, which starts its selection anew.)
+        controller.OnPanelSelectionChanged([model.Changes.Single(row => row.Path == "other.txt")]);
+        host.SelectedPaths = [@"R:\repo\a.txt"];
+        await controller.RunFromPanelAsync(GitCommandIds.StageSelected, CancellationToken.None);
+        Assert.Equal(@"stage R:\repo [R:\repo\other.txt]", backend.CallsOf("stage")[^1]);
+
+        // A command the host runs with nothing selected in the file list falls back on the workbench's rows.
+        controller.OnPanelSelectionChanged([model.Changes.Single(row => row.Path == "other.txt")]);
+        var staged = backend.CallsOf("stage").Count;
+        await controller.ExecuteAsync(Context(GitCommandIds.StageSelected), CancellationToken.None);
+        Assert.Equal(staged + 1, backend.CallsOf("stage").Count);
         Assert.Equal(@"stage R:\repo [R:\repo\other.txt]", backend.CallsOf("stage")[^1]);
     }
 

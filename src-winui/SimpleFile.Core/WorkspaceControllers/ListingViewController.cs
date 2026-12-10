@@ -348,7 +348,10 @@ internal sealed class ListingViewController
     /// <summary>The view could not be read: drop it and list the folder whole, as a pane without views does.</summary>
     private static async Task FallBackAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch)
     {
-        var pane = workspace.Pane(paneId);
+        // The pane the work was queued for, as everywhere here: its name stands for the first pane while the
+        // second is hidden, and the first pane would lose its view to the second pane's failure.
+        var pane = Bound(workspace, paneId);
+        bool hidden;
         lock (workspace.Gate)
         {
             if (pane.Listing is null || pane.ListingEpoch != epoch)
@@ -361,6 +364,14 @@ internal sealed class ListingViewController
             pane.ListingViewUnavailable = true;
             pane.PendingListingDeltas.Clear();
             pane.ListingInProgress = false;
+            // A refresh is by name too, so a hidden pane cannot be listed now. It is when it is shown again:
+            // showing the second pane always lists it anew.
+            hidden = !ReferenceEquals(workspace.Pane(paneId), pane);
+        }
+
+        if (hidden)
+        {
+            return;
         }
 
         try

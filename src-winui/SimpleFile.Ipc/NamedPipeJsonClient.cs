@@ -447,7 +447,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
                 Params = args,
             };
             var requestPayload = JsonSerializer.SerializeToUtf8Bytes(request, IpcJson.Options);
-            await WriteFrameAsync(requestPayload, _loopCts.Token).ConfigureAwait(false);
+            await WriteFrameAsync(requestPayload, _loopCts.Token, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -882,12 +882,34 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
         }
     }
 
-    private async Task WriteFrameAsync(byte[] payload, CancellationToken cancellationToken)
+    /// <summary>
+    /// Writes one frame. <paramref name="caller"/> ends the wait for a turn to write, and a frame whose
+    /// caller gave up while it waited is not sent. Once the write has begun only the session can stop it:
+    /// half a frame would leave the pipe unreadable for every call after it.
+    /// </summary>
+    private async Task WriteFrameAsync(byte[] payload, CancellationToken cancellationToken, CancellationToken caller = default)
     {
         var frame = FrameCodec.Encode(payload);
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (caller.CanBeCanceled)
+        {
+            using var either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, caller);
+            try
+            {
+                await _writeLock.WaitAsync(either.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (caller.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(caller);
+            }
+        }
+        else
+        {
+            await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         try
         {
+            caller.ThrowIfCancellationRequested();
             await _pipe.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
             await _pipe.FlushAsync(cancellationToken).ConfigureAwait(false);
         }

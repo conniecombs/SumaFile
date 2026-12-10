@@ -62,10 +62,18 @@ public class WindowsSearchServiceTests
             MaxResults = 10,
         };
 
-        var results = await WindowsSearchService.SearchIndexAsync(
-            "test", @"Z:\NonexistentPath_12345", options);
+        // Where the index cannot be asked at all (no Windows Search on the machine), that is said, and is not
+        // reported as a search that found nothing.
+        try
+        {
+            var results = await WindowsSearchService.SearchIndexAsync(
+                "test", @"Z:\NonexistentPath_12345", options);
 
-        Assert.Empty(results);
+            Assert.Empty(results);
+        }
+        catch (IndexSearchUnavailableException)
+        {
+        }
     }
 
     [Fact]
@@ -80,13 +88,18 @@ public class WindowsSearchServiceTests
             MaxResults = 5,
         };
 
-        // Should not throw.
-        var results = await WindowsSearchService.SearchIndexAsync(
-            "", @"C:\Windows", options);
-
         // May return empty or may return results depending on the query helper
-        // interpretation — but must not crash.
-        Assert.NotNull(results);
+        // interpretation, or say that the index cannot be asked: but must not crash.
+        try
+        {
+            var results = await WindowsSearchService.SearchIndexAsync(
+                "", @"C:\Windows", options);
+
+            Assert.NotNull(results);
+        }
+        catch (IndexSearchUnavailableException)
+        {
+        }
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -266,5 +279,38 @@ public class WindowsSearchServiceTests
         Assert.Equal(
             "AND System.Size >= 10 AND System.Size <= 20",
             WindowsSearchService.BuildWhereRestrictions(" ", new SearchOptions { MinSize = 10, MaxSize = 20 }));
+    }
+
+    /// <summary>
+    /// The index searches a folder with everything below it, to any depth, and the walk of a folder that is not
+    /// indexed stops at the depth asked for. A result is kept when the walk would have found it: the folder's
+    /// own entries are at depth 0, and the walk goes into a folder only while it is above the depth asked for.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\Work\a.txt", 0, true)]
+    [InlineData(@"C:\Work\one", 0, true)]
+    [InlineData(@"C:\Work\one\a.txt", 0, false)]
+    [InlineData(@"C:\Work\one\a.txt", 1, true)]
+    [InlineData(@"C:\Work\one\two\a.txt", 1, false)]
+    [InlineData(@"C:\Work\one\two\three\a.txt", 3, true)]
+    [InlineData(@"C:\Work\one\two\three\a.txt", null, true)]
+    [InlineData(@"c:\work\One\a.txt", 1, true)]
+    public void AResultDeeperThanTheWalkWouldGoIsNotKept(string path, int? maxDepth, bool kept) =>
+        Assert.Equal(kept, WindowsSearchService.WithinDepth(@"C:\Work\", path, maxDepth));
+
+    [Fact]
+    public void ADriveRootIsADepthLikeAnyOther()
+    {
+        Assert.True(WindowsSearchService.WithinDepth(@"C:\", @"C:\a.txt", 0));
+        Assert.False(WindowsSearchService.WithinDepth(@"C:\", @"C:\one\a.txt", 0));
+    }
+
+    /// <summary>Rows dropped for their depth do not count as results, so more rows are asked for.</summary>
+    [Fact]
+    public void WithADepthLimitMoreRowsAreAskedForThanResultsAreWanted()
+    {
+        Assert.Equal(1000, WindowsSearchService.QueryRows(new SearchOptions { MaxResults = 1000 }));
+        Assert.Equal(10_000, WindowsSearchService.QueryRows(new SearchOptions { MaxResults = 1000, MaxDepth = 10 }));
+        Assert.Equal(50_000, WindowsSearchService.QueryRows(new SearchOptions { MaxResults = 5000, MaxDepth = 2 }));
     }
 }

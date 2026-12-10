@@ -58,10 +58,26 @@ pub struct PathStamp {
 
 impl PathStamp {
     pub fn for_path(path: &Path) -> Option<Self> {
+        Self::of(path, false)
+    }
+
+    /// The stamp of what `path` holds: for a link, of the file it leads to.
+    /// What is made from a file's content (a thumbnail) is stamped with
+    /// this: a link does not change when its target does.
+    pub fn for_content(path: &Path) -> Option<Self> {
+        Self::of(path, true)
+    }
+
+    fn of(path: &Path, follow: bool) -> Option<Self> {
         if is_network_path(path) {
             return None;
         }
-        let metadata = fs::symlink_metadata(path).ok()?;
+        let metadata = if follow {
+            fs::metadata(path)
+        } else {
+            fs::symlink_metadata(path)
+        }
+        .ok()?;
         let modified_nanos = metadata
             .modified()
             .ok()
@@ -701,7 +717,7 @@ impl SessionCache {
         if norm_path.is_empty() {
             return None;
         }
-        let current_stamp = PathStamp::for_path(Path::new(path))?;
+        let current_stamp = PathStamp::for_content(Path::new(path))?;
         let key = Self::thumbnail_key(path, size, position);
         let cached = self.thumbnails.get(&key)?;
         if cached.stamp == current_stamp {
@@ -728,7 +744,7 @@ impl SessionCache {
         if norm_path.is_empty() {
             return;
         }
-        let Some(stamp) = PathStamp::for_path(Path::new(path)) else {
+        let Some(stamp) = PathStamp::for_content(Path::new(path)) else {
             return;
         };
         let key = Self::thumbnail_key(path, size, position);
@@ -960,6 +976,32 @@ fn estimate_folder_metrics_bytes(metrics: &FolderMetrics) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thumbnail shows what a file holds. For a link that is what its
+    /// target holds: the link itself does not change when the target does,
+    /// and stamped by the link, the old picture was served for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_thumbnail_of_a_link_is_not_served_after_its_target_changed() {
+        let dir = unique_temp_dir("thumbnail-link");
+        let target = dir.join("picture.jpg");
+        let link = dir.join("shortcut.jpg");
+        std::fs::write(&target, b"first picture").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let cache = SessionCache::default();
+        let path = link.to_string_lossy().to_string();
+
+        cache.put_thumbnail(&path, Some(256), b"thumbnail of the first".to_vec());
+        assert_eq!(
+            cache.get_thumbnail(&path, Some(256)).as_deref(),
+            Some(&b"thumbnail of the first"[..])
+        );
+
+        std::fs::write(&target, b"a second, longer picture").unwrap();
+
+        assert_eq!(cache.get_thumbnail(&path, Some(256)), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// The one-pass matcher must agree with the plain comparison it replaced,
     /// for every pairing of a cache key with a set of invalidated paths.

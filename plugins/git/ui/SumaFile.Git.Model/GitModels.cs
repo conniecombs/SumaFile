@@ -20,6 +20,12 @@ public sealed class GitRepositoryStatus
     [JsonPropertyName("untracked")] public int Untracked { get; set; }
     [JsonPropertyName("conflicted")] public int Conflicted { get; set; }
     [JsonPropertyName("changes")] public List<GitFileStatus> Changes { get; set; } = [];
+
+    /// <summary>
+    /// Why git could not tell the status, when it could not. The counts and changes are then empty because
+    /// nothing is known, not because the tree is clean.
+    /// </summary>
+    [JsonPropertyName("error")] public string? Error { get; set; }
 }
 
 /// <summary>One changed path of a <see cref="GitRepositoryStatus"/>; <see cref="AbsolutePath"/> uses native separators.</summary>

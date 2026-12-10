@@ -42,31 +42,28 @@ internal sealed class ClosedTabController
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(closed);
 
-        var tab = state.Tabs.FirstOrDefault(candidate =>
-            PathRules.PathsEqual(candidate.Path, closed.Tab.Path));
-        if (tab is null)
+        // The closed tab itself comes back, with the folders it had been through, also when another tab shows
+        // the same folder: two tabs of one folder are ordinary, and matching by folder dropped the closed one.
+        var tab = closed.Tab.Clone();
+        if (string.IsNullOrWhiteSpace(tab.Id)
+            || state.Tabs.Any(candidate => string.Equals(candidate.Id, tab.Id, StringComparison.Ordinal)))
         {
-            tab = closed.Tab.Clone();
-            if (string.IsNullOrWhiteSpace(tab.Id)
-                || state.Tabs.Any(candidate => string.Equals(candidate.Id, tab.Id, StringComparison.Ordinal)))
-            {
-                tab.Id = ExplorerPane.CreateTab(tab.Path).Id;
-            }
-
-            if (string.IsNullOrWhiteSpace(tab.Title))
-            {
-                tab.Title = PathRules.Basename(tab.Path);
-            }
-
-            if (tab.History.Count == 0)
-            {
-                tab.History = [tab.Path];
-                tab.HistoryIndex = 0;
-            }
-
-            var insertIndex = Math.Clamp(closed.Index, 0, state.Tabs.Count);
-            state.Tabs.Insert(insertIndex, tab);
+            tab.Id = ExplorerPane.CreateTab(tab.Path).Id;
         }
+
+        if (string.IsNullOrWhiteSpace(tab.Title))
+        {
+            tab.Title = PathRules.Basename(tab.Path);
+        }
+
+        if (tab.History.Count == 0)
+        {
+            tab.History = [tab.Path];
+            tab.HistoryIndex = 0;
+        }
+
+        var insertIndex = Math.Clamp(closed.Index, 0, state.Tabs.Count);
+        state.Tabs.Insert(insertIndex, tab);
 
         state.ApplyTabHistory(tab);
         return tab;

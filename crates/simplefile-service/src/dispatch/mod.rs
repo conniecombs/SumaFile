@@ -68,6 +68,9 @@ pub(crate) enum BlockingLane {
     /// Whole-file work that can run for minutes: copies and archives. Uses
     /// the transfer lane so it never starves listings.
     Transfer,
+    /// Calls that must take effect in the order they were sent, one at a
+    /// time: settings, where a read sent after a write has to see it.
+    InOrder,
 }
 
 /// A handler body that must not run on the session loop. The session spawns

@@ -811,6 +811,38 @@ public class NamedPipeJsonClientTests
         Assert.Equal("1.0.1", await next);
     }
 
+    /// <summary>
+    /// A call can be cancelled while it still waits for its turn to write, behind a large request the service
+    /// is slow to read. It ends then, and it is never sent: the service would run a request nobody waits for.
+    /// </summary>
+    [Fact]
+    public async Task ACallCancelledWhileItWaitsToWrite_EndsAtOnceAndIsNeverSent()
+    {
+        var (server, client) = await FakeIpcServer.ConnectAsync();
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        // Larger than the pipe holds: the write stays under way until the server reads.
+        var large = client.InvokeAsync<string>("copy_entry", new { blob = new string('x', 16 * 1024 * 1024) });
+        await Task.Delay(100);
+        using var cancelled = new CancellationTokenSource();
+        var waiting = client.GetHomeDirAsync(cancelled.Token);
+        await Task.Delay(100);
+
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var largeRequest = await server.ReadRequestAsync();
+        Assert.Equal("copy_entry", largeRequest.Method);
+        var next = client.GetAppVersionAsync();
+        var nextRequest = await server.ReadRequestAsync();
+        Assert.Equal(Protocol.GetAppVersionMethod, nextRequest.Method);
+        await server.SendResultAsync(nextRequest.Id, "1.0.1");
+        Assert.Equal("1.0.1", await next);
+        await server.SendResultAsync(largeRequest.Id, "done");
+        Assert.Equal("done", await large);
+    }
+
     [Fact]
     public async Task TypedErrors_PreserveCodeAndMessage()
     {

@@ -76,3 +76,34 @@ test('F57, F64: an import and its undo ask before unsaved changes go, and the Un
   assert.match(asking, /DefaultButton = ContentDialogButton\.Close/u);
   assert.match(read(`${app}/SettingsWindow.xaml`), /you are asked first/u);
 });
+
+test('F44: Paste settles its destination before it waits for the clipboard', () => {
+  const paste = method(read(`${app}/MainWindow.FileOperations.cs`), 'private async Task PasteFromClipboard(');
+  const destination = paste.indexOf('var destination = destinationOverride ?? _workspace.Active.Path;');
+  assert.ok(destination >= 0, 'the destination is read');
+  assert.ok(destination < paste.indexOf('await '), 'before the first await');
+});
+
+test('F58: a change of the previewed file loads the preview again, once the file is left alone', () => {
+  const window = read(`${app}/MainWindow.xaml.cs`);
+  assert.match(
+    window,
+    /string\.Equals\(change\.Path, _previewPresenter\.CurrentPath, StringComparison\.OrdinalIgnoreCase\)\)\s+\{\s+_previewPresenter\.ReloadIfChanged\(\);\s+return;/u,
+  );
+  const presenter = read(`${app}/PreviewPresenter.cs`);
+  const reload = method(presenter, 'private async Task ReloadWhenQuietAsync(');
+  assert.match(reload, /await Task\.Delay\(PreviewReload\.QuietFor, cancellationToken\);/u);
+  assert.match(reload, /PreviewReload\.Needed\(_previewStamp, now\)/u, 'only a file that is another one by size or time');
+  assert.ok(reload.indexOf('PreviewReload.Needed(') < reload.indexOf('Queue(row);'), 'decided before it is queued');
+  // The stamp is of the file as it was loaded, read off the UI thread.
+  assert.match(method(presenter, 'public void Queue(FileRow row)'), /_ = RememberStampAsync\(row\.Path\);/u);
+});
+
+test('F36: an open takes its place among the opens of its view before its task is spawned', () => {
+  const jobs = read('crates/simplefile-service/src/session/listing_jobs.rs');
+  const spawn = method(jobs, 'pub(super) fn spawn_open_listing_view(');
+  const ticket = spawn.indexOf('context.views.begin_open(&params.view_id)');
+  assert.ok(ticket >= 0, 'the ticket is taken in the function the session loop calls');
+  assert.ok(ticket < spawn.indexOf('tokio::spawn('), 'before the task is spawned');
+  assert.doesNotMatch(method(jobs, 'async fn open_listing_view('), /begin_open\(/u, 'and not inside the task');
+});

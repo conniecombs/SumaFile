@@ -96,48 +96,32 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             ),
             Err(response) => Dispatch::Reply(response),
         },
+        // The three settings methods wait on the database, which can wait for
+        // another writer. They leave the session loop, which goes on reading
+        // cancels and health checks, and run in the order they were sent.
         METHOD_GET_DB_SETTING => match parse_params::<SettingKeyParams>(request) {
-            Ok(p) => match simplefile_core::settings_store::get_db_setting(p.key) {
-                Ok(value) => {
-                    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), json!(value)))
-                }
-                Err(message) => Dispatch::Reply(JsonRpcResponse::application_error(
-                    request.id.clone(),
-                    message,
-                )),
-            },
+            Ok(p) => reply_blocking(request, BlockingLane::InOrder, move || {
+                simplefile_core::settings_store::get_db_setting(p.key)
+            }),
             Err(response) => Dispatch::Reply(response),
         },
         METHOD_GET_DB_SETTINGS => match parse_params::<SettingKeysParams>(request) {
-            Ok(p) => match simplefile_core::settings_store::get_db_settings(p.keys) {
-                Ok(values) => {
-                    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), json!(values)))
-                }
-                Err(message) => Dispatch::Reply(JsonRpcResponse::application_error(
-                    request.id.clone(),
-                    message,
-                )),
-            },
+            Ok(p) => reply_blocking(request, BlockingLane::InOrder, move || {
+                simplefile_core::settings_store::get_db_settings(p.keys)
+            }),
             Err(response) => Dispatch::Reply(response),
         },
         METHOD_SET_DB_SETTING => match parse_params::<SettingValueParams>(request) {
-            Ok(p) => {
+            Ok(p) => reply_blocking(request, BlockingLane::InOrder, move || {
                 // The one setting the service itself acts on when it is written: how much it logs.
                 let log_level =
                     (p.key == crate::logging::LEVEL_SETTING_KEY).then(|| p.value.clone());
-                match simplefile_core::settings_store::set_db_setting(p.key, p.value) {
-                    Ok(()) => {
-                        if let Some(level) = log_level {
-                            crate::logging::apply_setting(Some(&level));
-                        }
-                        Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null))
-                    }
-                    Err(message) => Dispatch::Reply(JsonRpcResponse::application_error(
-                        request.id.clone(),
-                        message,
-                    )),
+                simplefile_core::settings_store::set_db_setting(p.key, p.value)?;
+                if let Some(level) = log_level {
+                    crate::logging::apply_setting(Some(&level));
                 }
-            }
+                Ok::<(), String>(())
+            }),
             Err(response) => Dispatch::Reply(response),
         },
         METHOD_LIST_DIRECTORY => async_ops::list_directory(request),

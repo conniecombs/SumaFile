@@ -231,6 +231,7 @@ The WinUI CI job runs the `-PluginsDir` smoke, `npm run check:winui-startup-budg
 | `entry-facts` | Lazy column values of a pane's fact request | `BackendSession.EntryFactsReceived` → `LazyColumnController.OnBatch` | `LazyColumnWorkspaceTests` / service session tests | Show Dimensions in a photo folder; the cells fill in | `PASS` |
 | `operation-progress` | Copy/move/cleanup/dup | Progress panel | `FileOperationServiceTests` | Watch bar + cancel | `PASS` |
 | `transfer-changes` | Chunked Undo receipts for large folder merges | `FileOperationService` collects each operation's changes | `CopyAsync_ReassemblesLargeMergeReceiptsByOperationAndRoot` | Undo and redo a large merge | `MANUAL` |
+| `transfer-results` | The receipts of a selection too large for one reply, in pieces ahead of it | `FileOperationService` puts each operation's pieces together | `CopyAsync_PutsTogetherReceiptsThatArrivedInPieces` | Copy and undo several hundred thousand selected items | `MANUAL` |
 | `transfer-tuning` | Transfer policy and active files | Transfer options and active file list | `TransferPolicyTests`, parallel worker tests, adaptive UI smoke | Change policy while copying | `PASS` |
 | `search-results-batch` | Incremental search | Search box batches | Client | Search streams rows | `MANUAL` |
 | `search-complete` | Count notification | Status text | Client complete callback | Search finishes | `PASS` |

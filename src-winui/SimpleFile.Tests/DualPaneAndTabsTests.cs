@@ -1,4 +1,5 @@
 using SimpleFile.Core;
+using SimpleFile.Ipc;
 using Xunit;
 
 namespace SimpleFile.Tests;
@@ -175,6 +176,30 @@ public class DualPaneAndTabsTests
         Assert.Equal(@"C:\Users\test", workspace.Primary.Path);
     }
 
+    /// <summary>
+    /// Two tabs can show one folder. Closing one and reopening it brings that tab back, with the folders it
+    /// had been through: it used to be dropped when another tab showed the same folder, which was switched to
+    /// instead.
+    /// </summary>
+    [Fact]
+    public void ReopenClosedTab_BringsTheTabBackWhenAnotherTabShowsTheSameFolder()
+    {
+        var pane = new ExplorerPane(PaneId.Primary);
+        var stays = ExplorerPane.CreateTab(@"C:\Work");
+        pane.Tabs.Add(stays);
+        var closed = ExplorerPane.CreateTab(@"C:\Work");
+        closed.History = [@"C:\Start", @"C:\Work"];
+        closed.HistoryIndex = 1;
+
+        var restored = ClosedTabController.RestoreIntoPane(pane, new ClosedTabEntry(PaneId.Primary, closed, 1));
+
+        Assert.NotSame(stays, restored);
+        Assert.Equal(2, pane.Tabs.Count(tab => tab.Path == @"C:\Work"));
+        Assert.Equal([@"C:\Start", @"C:\Work"], restored.History);
+        Assert.Same(restored, pane.Tabs[^1]);
+        Assert.Equal(pane.Tabs.Count, pane.Tabs.Select(tab => tab.Id).Distinct().Count());
+    }
+
     [Fact]
     public async Task ReopenClosedTab_RestoresTabAndHistory()
     {
@@ -316,6 +341,32 @@ public class DualPaneAndTabsTests
         Assert.Equal(PaneId.Primary, workspace.ActivePane);
         await workspace.ToggleDualPaneAsync();
         Assert.Equal(@"C:\", workspace.Secondary.Path);
+    }
+
+    /// <summary>
+    /// A hidden pane's folder is not watched. Shown again, the pane is listed anew: it used to show the rows
+    /// it had when it was hidden, and what changed meanwhile stayed out of sight until a manual refresh.
+    /// </summary>
+    [Fact]
+    public async Task ShowingTheSecondPaneAgain_ListsItsFolderAnew()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        var workspace = new ExplorerWorkspace(backend);
+        await workspace.InitializeAsync();
+        await workspace.ToggleDualPaneAsync();
+        await workspace.NavigatePaneAsync(PaneId.Secondary, @"C:\");
+        await workspace.ToggleDualPaneAsync();
+        // The folder changes while the pane is hidden and unwatched.
+        backend.Listings[@"C:\"] = new DirectoryListing
+        {
+            Path = @"C:\",
+            Entries = [new FileEntry { Name = "arrived-while-hidden.txt", Path = @"C:\arrived-while-hidden.txt" }],
+        };
+
+        await workspace.ToggleDualPaneAsync();
+
+        Assert.Equal(@"C:\", workspace.Secondary.Path);
+        Assert.Equal(["arrived-while-hidden.txt"], workspace.Secondary.Entries.Select(entry => entry.Name));
     }
 
     [Fact]

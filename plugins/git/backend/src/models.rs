@@ -36,6 +36,11 @@ pub struct GitRepositoryStatus {
     pub untracked: u32,
     pub conflicted: u32,
     pub changes: Vec<GitFileStatus>,
+    /// Why git could not tell the status, when it could not. The counts
+    /// and changes are then empty because nothing is known, not because
+    /// the tree is clean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl GitRepositoryStatus {
@@ -54,6 +59,7 @@ impl GitRepositoryStatus {
             untracked: 0,
             conflicted: 0,
             changes: Vec::new(),
+            error: None,
         }
     }
 }

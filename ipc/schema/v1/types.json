@@ -200,8 +200,8 @@
     },
     "ComparisonCounts": {
       "source": "crates/sumafile-transfer/src/compare.rs",
-      "fields": ["missing", "differentSize", "otherTime", "same", "inTheWay", "onlyThere", "foldersOnlyThere", "unreadable"],
-      "notes": "The Rust struct is Report, written in camelCase. The classes are ComparisonClass; foldersOnlyThere is a number; unreadable is ComparisonUnreadable."
+      "fields": ["missing", "missingFolders", "differentSize", "otherTime", "same", "inTheWay", "onlyThere", "foldersOnlyThere", "unreadable"],
+      "notes": "The Rust struct is Report, written in camelCase. The classes are ComparisonClass; missingFolders and foldersOnlyThere are numbers; unreadable is ComparisonUnreadable."
     },
     "ComparisonClass": {
       "source": "crates/sumafile-transfer/src/compare.rs",
@@ -293,6 +293,11 @@
       "source": "crates/simplefile-service/src/session/jobs.rs",
       "fields": ["operation_id", "result_index", "field", "paths"],
       "notes": "Append paths in arrival order to the named TransferChanges field. The terminal receipt gives the expected total in streamed_paths."
+    },
+    "TransferResultChunk": {
+      "source": "crates/simplefile-service/src/session/jobs.rs",
+      "fields": ["operation_id", "results"],
+      "notes": "Append results in arrival order to the transfer's receipts."
     },
     "TransferFailure": {
       "source": "crates/simplefile-service/src/progress.rs",

@@ -3265,3 +3265,47 @@ fn zip_create_copy_and_move_through_the_public_api_do_not_rebuild() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+/// An archive may hold `A.txt` beside `a.txt`: made on a drive that tells
+/// them apart, they are two files. Listed by a name without its case, they
+/// were one row, with the first one's name and the last one's size.
+#[test]
+fn archive_members_that_differ_only_by_case_are_listed_apart() {
+    use std::io::Write;
+    let dir = unique_temp_dir("zip-case-twins");
+    let zip_path = dir.join("twins.zip");
+    {
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("A.txt", options).unwrap();
+        zip.write_all(b"1").unwrap();
+        zip.start_file("a.txt", options).unwrap();
+        zip.write_all(b"three").unwrap();
+        // A folder that is only implied by one member and named by another is one folder.
+        zip.start_file("docs/inner.txt", options).unwrap();
+        zip.write_all(b"x").unwrap();
+        zip.add_directory("docs/", options).unwrap();
+        zip.finish().unwrap();
+    }
+
+    let listing = list_archive_directory(zip_path.to_str().unwrap())
+        .unwrap()
+        .expect("an archive listing");
+
+    let mut rows: Vec<(String, bool, u64)> = listing
+        .entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.is_dir, entry.size))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            ("A.txt".to_string(), false, 1),
+            ("a.txt".to_string(), false, 5),
+            ("docs".to_string(), true, 0),
+        ]
+    );
+    let _ = fs::remove_dir_all(dir);
+}

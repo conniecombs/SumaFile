@@ -47,14 +47,18 @@ internal sealed class PaneNavigator
         var lastPublished = Stopwatch.GetTimestamp();
         void OnChunk(DirectoryListingChunk chunk)
         {
-            if (token != pane.NavigationToken)
-            {
-                return;
-            }
-
-            var publish = ShouldRaiseForChunk(chunk, ref lastPublished);
+            bool publish;
             lock (_gate)
             {
+                // Under the gate: a newer navigation counts the token on and then clears the pane under the
+                // gate. Looked at before the gate was taken, this chunk could pass, wait, and then write the
+                // old folder into the pane the newer navigation had just cleared.
+                if (token != pane.NavigationToken)
+                {
+                    return;
+                }
+
+                publish = ShouldRaiseForChunk(chunk, ref lastPublished);
                 WorkspaceNavigation.ApplyListingChunk(pane, chunk, progressive, publish);
             }
 
@@ -121,14 +125,16 @@ internal sealed class PaneNavigator
                 path,
                 chunk =>
                 {
-                    if (token != pane.NavigationToken || !PathRules.PathsEqual(pane.Path, path))
-                    {
-                        return;
-                    }
-
-                    var publish = ShouldRaiseForChunk(chunk, ref lastPublished);
+                    bool publish;
                     lock (_gate)
                     {
+                        // Under the gate, as in NavigateAsync.
+                        if (token != pane.NavigationToken || !PathRules.PathsEqual(pane.Path, path))
+                        {
+                            return;
+                        }
+
+                        publish = ShouldRaiseForChunk(chunk, ref lastPublished);
                         progressive.AddRange(chunk.Entries);
                         if (publish) pane.Entries = [.. progressive];
                     }

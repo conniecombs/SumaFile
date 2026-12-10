@@ -184,6 +184,104 @@ public class ViewModelCutoverTests
         Assert.False(viewModel.CanCancel);
     }
 
+    /// <summary>
+    /// The index cannot be asked (its service is stopped, or the query could not be made). That is no search
+    /// that found nothing: the folder is searched by walking it instead, as a folder that is not indexed is.
+    /// </summary>
+    [Fact]
+    public async Task SearchViewModel_WhenTheIndexCannotBeAsked_TheFolderIsWalkedInstead()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        var ipc = new ConfigurableIpc();
+        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
+        await workspace.InitializeAsync();
+        ipc.SearchFilesHandler = (options, onBatch, onComplete, ct) => Task.FromResult(new[]
+        {
+            new SearchResult { Name = "found.txt", Path = @"C:\Users\test\found.txt", MatchType = "name" },
+        });
+        var asked = 0;
+        var viewModel = new SearchViewModel(workspace)
+        {
+            Query = "found",
+            IsPathIndexedCheck = _ => true,
+            IndexSearch = (options, onBatch, onComplete, ct) =>
+            {
+                asked++;
+                throw new IndexSearchUnavailableException("The search service is stopped.", new InvalidOperationException());
+            },
+        };
+        var messages = new List<string>();
+        viewModel.MessageRequested += (_, args) => messages.Add(args.Message);
+
+        await viewModel.StartAsync(PaneId.Primary, action => action());
+
+        Assert.Equal(1, asked);
+        Assert.Equal(["found.txt"], viewModel.Results.Select(result => result.Name));
+        Assert.Equal("Search complete: 1 result(s)", viewModel.StatusText);
+        Assert.Empty(messages);
+    }
+
+    /// <summary>
+    /// Leaving a search (the pane navigated away) drops its results here. The file service must be told too:
+    /// untold, it went on walking the tree and held the search's place until it ended by itself.
+    /// </summary>
+    [Fact]
+    public async Task SearchViewModel_ClearingASearchThatRunsTellsTheServiceToStopIt()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        var ipc = new ConfigurableIpc();
+        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
+        await workspace.InitializeAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ipc.SearchFilesHandler = async (options, onBatch, onComplete, ct) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return [];
+        };
+        var cancelled = new List<string>();
+        ipc.CancelSearchHandler = (id, ct) =>
+        {
+            lock (cancelled) cancelled.Add(id);
+            // A service that has gone away must not turn leaving a search into an error.
+            throw new IpcException(Protocol.ErrApplication, "the service is gone");
+        };
+        var viewModel = new SearchViewModel(workspace) { Query = "first", IsPathIndexedCheck = _ => false };
+        var search = viewModel.StartAsync(PaneId.Primary, action => action());
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        viewModel.ClearState();
+        await search;
+
+        Assert.Single(cancelled);
+        Assert.False(string.IsNullOrEmpty(cancelled[0]));
+
+        // With no search running there is nothing to stop.
+        viewModel.ClearState();
+        Assert.Single(cancelled);
+    }
+
+    /// <summary>
+    /// "Save as smart folder" saves the query that was run. Once the search is left there is none: the query
+    /// of the search before was kept, and was saved for whatever folder was shown by then.
+    /// </summary>
+    [Fact]
+    public async Task SearchViewModel_ASearchThatWasLeftHasNoExecutedQuery()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        var ipc = new ConfigurableIpc();
+        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
+        await workspace.InitializeAsync();
+        ipc.SearchFilesHandler = (options, onBatch, onComplete, ct) => Task.FromResult(Array.Empty<SearchResult>());
+        var viewModel = new SearchViewModel(workspace) { Query = "old query", IsPathIndexedCheck = _ => false };
+        await viewModel.StartAsync(PaneId.Primary, action => action());
+        Assert.Equal("old query", viewModel.ExecutedQuery);
+
+        viewModel.ClearState();
+
+        Assert.Equal("", viewModel.ExecutedQuery);
+    }
+
     [Fact]
     public async Task ToolbarViewModel_OwnsNavigationAndStatusSnapshots()
     {

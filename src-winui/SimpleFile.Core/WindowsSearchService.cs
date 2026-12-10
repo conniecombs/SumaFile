@@ -249,7 +249,7 @@ public sealed class WindowsSearchService
                     continue;
                 }
 
-                if (!PassesClientFilters(result, options))
+                if (!PassesClientFilters(result, options) || !WithinDepth(folderScope, result.Path, options.MaxDepth))
                 {
                     continue;
                 }
@@ -298,7 +298,7 @@ public sealed class WindowsSearchService
             var helper = catalog.GetQueryHelper();
 
             helper.put_QuerySelectColumns(SelectColumns);
-            helper.put_QueryMaxResults(options.MaxResults ?? DefaultMaxResults);
+            helper.put_QueryMaxResults(QueryRows(options));
 
             // Build WHERE restrictions for folder scope and filters.
             var restrictions = BuildWhereRestrictions(folderScope, options);
@@ -321,9 +321,11 @@ public sealed class WindowsSearchService
 
             return (connectionString, sql);
         }
-        catch
+        catch (Exception exception)
         {
-            return (null, null);
+            // The index could not be asked at all: its service is stopped or missing, or it refused the
+            // query. That is not a search that found nothing, and the caller must be able to tell.
+            throw new IndexSearchUnavailableException("The Windows Search index could not be asked.", exception);
         }
     }
 
@@ -444,6 +446,40 @@ public sealed class WindowsSearchService
     }
 
     /// <summary>
+    /// How many rows the index is asked for. With a depth limit, rows below that depth are dropped here and do
+    /// not count toward the results asked for, so more rows are asked for than results are wanted.
+    /// </summary>
+    internal static int QueryRows(SearchOptions options)
+    {
+        var wanted = Math.Max(1, options.MaxResults ?? DefaultMaxResults);
+        return options.MaxDepth is null ? wanted : (int)Math.Min(int.MaxValue, Math.Max(10_000L, wanted * 10L));
+    }
+
+    /// <summary>
+    /// Whether the walk of a folder that is not indexed would have found <paramref name="path"/>: the index
+    /// searches <paramref name="folderScope"/> to any depth, and the walk stops at
+    /// <paramref name="maxDepth"/>. The folder's own entries are at depth 0; the walk goes into a folder only
+    /// while it is above that depth, so a result lies at most <paramref name="maxDepth"/> folders down.
+    /// </summary>
+    internal static bool WithinDepth(string folderScope, string path, int? maxDepth)
+    {
+        if (maxDepth is not { } depth || string.IsNullOrEmpty(folderScope) || string.IsNullOrEmpty(path))
+        {
+            return true;
+        }
+
+        var root = folderScope.TrimEnd('\\', '/');
+        if (path.Length <= root.Length || !path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        {
+            // Not below the folder as it is written here: the index chose it, and it is not for this to drop.
+            return true;
+        }
+
+        var below = path[root.Length..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        return below.Length - 1 <= Math.Max(0, depth);
+    }
+
+    /// <summary>
     /// Applies client-side filters that could not be pushed into the SQL query,
     /// such as case-sensitive name matching.
     /// </summary>
@@ -494,3 +530,9 @@ public sealed class WindowsSearchService
         }
     }
 }
+
+/// <summary>
+/// The Windows Search index could not be asked, so nothing is known about what it would have found. The
+/// folder can still be searched by walking it.
+/// </summary>
+public sealed class IndexSearchUnavailableException(string message, Exception inner) : Exception(message, inner);

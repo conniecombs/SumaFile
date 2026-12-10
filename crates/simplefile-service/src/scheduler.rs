@@ -35,7 +35,12 @@ pub(crate) struct BlockingScheduler {
     media_videos: Arc<Semaphore>,
     foreground_in_flight: Arc<AtomicUsize>,
     foreground_notify: Arc<Notify>,
+    /// The lane of [`Self::queue_in_order`]; its thread starts with the
+    /// first job and ends when the session's last scheduler is dropped.
+    in_order: Arc<std::sync::OnceLock<std::sync::mpsc::Sender<InOrderJob>>>,
 }
+
+type InOrderJob = Box<dyn FnOnce() + Send + 'static>;
 
 /// Work that waits on the media process (`sumafile-media`) or the video
 /// process (`sumafile-video`).
@@ -95,7 +100,40 @@ impl BlockingScheduler {
             media_videos: Arc::new(Semaphore::new(MEDIA_VIDEO_PERMITS)),
             foreground_in_flight: Arc::new(AtomicUsize::new(0)),
             foreground_notify: Arc::new(Notify::new()),
+            in_order: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    /// Queues `task` behind every task queued here before it and returns
+    /// where its result arrives. The tasks run one at a time on a thread of
+    /// their own, in the order of these calls: the place in the queue is
+    /// taken before this returns, not when the result is awaited. A task
+    /// that panics, or a lane that could not start, drops the sender.
+    pub(crate) fn queue_in_order<F, R>(&self, task: F) -> tokio::sync::oneshot::Receiver<R>
+    where
+        F: FnOnce() -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let queue = self.in_order.get_or_init(|| {
+            let (queue, jobs) = std::sync::mpsc::channel::<InOrderJob>();
+            let started = std::thread::Builder::new()
+                .name("sumafile-in-order".into())
+                .spawn(move || {
+                    for job in jobs {
+                        // One job's panic must not end the lane.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    }
+                });
+            if let Err(error) = started {
+                log::error!("the in-order lane could not start: {error}");
+            }
+            queue
+        });
+        let _ = queue.send(Box::new(move || {
+            let _ = reply.send(task());
+        }));
+        result
     }
 
     pub(crate) fn is_foreground_active(&self) -> bool {
@@ -602,6 +640,53 @@ mod tests {
         bg_handle.await.unwrap().unwrap();
         assert_eq!(bg_started.load(Ordering::SeqCst), 1);
         assert!(!scheduler.is_foreground_active());
+    }
+}
+
+#[cfg(test)]
+mod in_order_tests {
+    use super::BlockingScheduler;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// A read sent after a write must see it, so the jobs of this lane run
+    /// one at a time and in the order they were queued, however long each
+    /// takes. The order is fixed when a job is queued, without an await.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn jobs_queued_in_order_run_one_at_a_time_in_that_order() {
+        let scheduler = BlockingScheduler::new(4, 2);
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let busy = Arc::new(AtomicBool::new(false));
+        let mut replies = Vec::new();
+        for index in 0..200_u32 {
+            let ran = ran.clone();
+            let busy = busy.clone();
+            replies.push(scheduler.queue_in_order(move || {
+                assert!(!busy.swap(true, Ordering::SeqCst), "two jobs at once");
+                if index % 50 == 0 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                ran.lock().unwrap().push(index);
+                busy.store(false, Ordering::SeqCst);
+                index
+            }));
+        }
+        for (index, reply) in replies.into_iter().enumerate() {
+            assert_eq!(reply.await.unwrap(), index as u32);
+        }
+        assert_eq!(*ran.lock().unwrap(), (0..200).collect::<Vec<_>>());
+    }
+
+    /// A job that panics takes down neither the lane nor the jobs after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_that_panics_does_not_stop_the_lane() {
+        let scheduler = BlockingScheduler::new(2, 1);
+        let lost = scheduler.queue_in_order(|| -> u32 { panic!("a job failed") });
+        let next = scheduler.queue_in_order(|| 7_u32);
+
+        assert!(lost.await.is_err());
+        assert_eq!(next.await.unwrap(), 7);
     }
 }
 

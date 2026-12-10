@@ -197,6 +197,66 @@ public class FileOperationServiceTests
         Assert.Matches(@"^op_\d+_\d+$", capturedOpId);
     }
 
+    /// <summary>
+    /// A very large selection's receipts arrive in pieces ahead of the reply, which then holds none. They are put
+    /// together in order, so Undo has every item; pieces of another operation are not this one's.
+    /// </summary>
+    [Fact]
+    public async Task CopyAsync_PutsTogetherReceiptsThatArrivedInPieces()
+    {
+        var ipc = new ConfigurableIpc();
+        ipc.CopyWithProgressHandler = (_, _, id, _, _) =>
+        {
+            void Piece(string operation, params string[] sources) =>
+                ipc.Emit(Protocol.TransferResultsEvent, new TransferResultChunk
+                {
+                    OperationId = operation,
+                    Results = [.. sources.Select(source => new TransferResult { Source = source, Destination = "dst/" + source })],
+                });
+            Piece("another-copy", "unrelated");
+            Piece(id!, "a", "b");
+            Piece(id!, "c");
+            // The merge receipt of the second item names it by its place among all the receipts.
+            ipc.Emit(Protocol.TransferChangesEvent, new TransferChangeChunk
+            {
+                OperationId = id!, ResultIndex = 1, Field = "files", Paths = ["inner"],
+            });
+            return Task.FromResult(Array.Empty<TransferResult>());
+        };
+
+        var copied = await new FileOperationService(ipc).CopyAsync(["a", "b", "c"], "dst", "error");
+
+        Assert.Equal(["a", "b", "c"], copied.Select(result => result.Source));
+        Assert.Equal(0, ipc.SubscriptionCount(Protocol.TransferResultsEvent));
+    }
+
+    /// <summary>The same for a transfer that failed part-way: what it committed arrived in pieces.</summary>
+    [Fact]
+    public async Task CopyAsync_AFailedTransferKeepsTheCommittedReceiptsThatArrivedInPieces()
+    {
+        var ipc = new ConfigurableIpc();
+        ipc.CopyWithProgressHandler = (_, _, id, _, _) =>
+        {
+            ipc.Emit(Protocol.TransferResultsEvent, new TransferResultChunk
+            {
+                OperationId = id!,
+                Results = [new TransferResult { Source = "a", Destination = "dst/a" }],
+            });
+            var outcome = new TransferBatchOutcome
+            {
+                OperationId = id!, Status = "failed", Committed = [], Skipped = [], Pending = [],
+                Failed = [new TransferFailure { Source = "b", Error = "Access is denied" }],
+            };
+            throw new IpcException(Protocol.ErrApplication, "1 item could not be copied",
+                System.Text.Json.JsonSerializer.SerializeToElement(outcome));
+        };
+
+        var error = await Assert.ThrowsAsync<TransferOperationException>(
+            () => new FileOperationService(ipc).CopyAsync(["a", "b"], "dst", "error"));
+
+        Assert.Equal(["a"], error.Outcome.Committed.Select(result => result.Source));
+    }
+
     [Fact]
     public async Task CopyAsync_ReassemblesLargeMergeReceiptsByOperationAndRoot()
     {

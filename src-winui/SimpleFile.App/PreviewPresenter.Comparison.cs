@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using SimpleFile.Core;
 using SimpleFile.Ipc;
 using System.Globalization;
 
@@ -13,7 +14,7 @@ internal sealed partial class PreviewPresenter
         var isBinary = string.Equals(comparison.ComparisonType, "binary", StringComparison.OrdinalIgnoreCase);
         var summary = isBinary
             ? BinaryComparisonSummary(comparison)
-            : TextComparisonSummary(comparison);
+            : FileComparisonText.TextSummary(comparison);
         var rows = isBinary
             ? BinaryComparisonRows(comparison)
             : TextComparisonRows(comparison);
@@ -51,13 +52,6 @@ internal sealed partial class PreviewPresenter
         };
 
         await DialogHost.ShowAsync(dialog);
-    }
-
-    private static string TextComparisonSummary(FileComparison comparison)
-    {
-        return comparison.Identical
-            ? "Files are identical."
-            : $"{comparison.Added} added, {comparison.Removed} removed, {comparison.Changed} changed";
     }
 
     private static IEnumerable<string> TextComparisonRows(FileComparison comparison)

@@ -280,7 +280,12 @@ pub fn list_archive_directory(path: &str) -> Result<Option<DirectoryListing>, St
     let archive_path_string = parsed.archive_path.to_string_lossy().to_string();
     let archive_info = list_archive_of_kind(&archive_path_string, &parsed.kind)?;
     let current_parts = normal_components(&parsed.inner_path);
-    let mut entries: BTreeMap<String, FileEntry> = BTreeMap::new();
+    // By the name without its case first, so that the rows come in the order
+    // they always did, and then by the name as it is written: `A.txt` and
+    // `a.txt` are two members of an archive made where they are two files.
+    // Folded into one key they were one row, with the first one's name and
+    // the last one's size.
+    let mut entries: BTreeMap<(String, String), FileEntry> = BTreeMap::new();
 
     for entry in archive_info.entries {
         let Ok(relative_path) = listing_entry_relative_path(&parsed.kind, &entry.path) else {
@@ -297,7 +302,8 @@ pub fn list_archive_directory(path: &str) -> Result<Option<DirectoryListing>, St
         }
 
         let child_name = entry_parts[current_parts.len()].clone();
-        let key = child_name.to_string_lossy().to_lowercase();
+        let written = child_name.to_string_lossy().into_owned();
+        let key = (written.to_lowercase(), written);
         let mut child_relative = PathBuf::new();
         for part in current_parts.iter().chain(std::iter::once(&child_name)) {
             child_relative.push(part);

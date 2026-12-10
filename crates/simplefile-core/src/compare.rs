@@ -110,7 +110,14 @@ pub fn compare_files(path_a: String, path_b: String) -> Result<FileComparison, S
         right_name: file_name(&right_path),
         left_size: *left_size,
         right_size: *right_size,
-        identical: added == 0 && removed == 0 && changed == 0,
+        // Lines are compared without their endings. Files whose lines are the
+        // same can still differ, in their line endings, a final newline or
+        // their encoding: identical is for files that are the same.
+        identical: added == 0
+            && removed == 0
+            && changed == 0
+            && left_size == right_size
+            && left_text == right_text,
         added,
         removed,
         changed,
@@ -707,6 +714,61 @@ mod tests {
         assert_eq!(changed, 0);
         assert!(rows.iter().any(|row| row.kind == "removed"));
         assert!(rows.iter().any(|row| row.kind == "added"));
+    }
+
+    /// Lines are compared without their endings, so two files whose lines
+    /// are the same may still differ: in their line endings, or in a last
+    /// line that ends or does not. Such files were called identical.
+    #[test]
+    fn files_that_differ_only_in_line_endings_or_a_last_newline_are_not_identical() {
+        for (name, left_bytes, right_bytes) in [
+            (
+                "endings",
+                &b"alpha\r\nbravo\r\n"[..],
+                &b"alpha\nbravo\n"[..],
+            ),
+            ("last-newline", &b"alpha\nbravo"[..], &b"alpha\nbravo\n"[..]),
+        ] {
+            let left = unique_temp_path(&format!("left-{name}"));
+            let right = unique_temp_path(&format!("right-{name}"));
+            fs::write(&left, left_bytes).unwrap();
+            fs::write(&right, right_bytes).unwrap();
+
+            let comparison = compare_files(
+                left.to_string_lossy().to_string(),
+                right.to_string_lossy().to_string(),
+            )
+            .unwrap();
+
+            assert_eq!(comparison.comparison_type, "text", "{name}");
+            assert_eq!(
+                (comparison.added, comparison.removed, comparison.changed),
+                (0, 0, 0),
+                "{name}: the lines are the same"
+            );
+            assert!(!comparison.identical, "{name}");
+
+            let _ = fs::remove_file(left);
+            let _ = fs::remove_file(right);
+        }
+    }
+
+    #[test]
+    fn the_same_text_twice_is_identical() {
+        let left = unique_temp_path("left-same");
+        let right = unique_temp_path("right-same");
+        fs::write(&left, b"alpha\r\nbravo\n").unwrap();
+        fs::write(&right, b"alpha\r\nbravo\n").unwrap();
+
+        let comparison = compare_files(
+            left.to_string_lossy().to_string(),
+            right.to_string_lossy().to_string(),
+        )
+        .unwrap();
+
+        assert!(comparison.identical);
+        let _ = fs::remove_file(left);
+        let _ = fs::remove_file(right);
     }
 
     #[test]

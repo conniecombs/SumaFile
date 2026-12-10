@@ -41,6 +41,10 @@ internal sealed class DualPaneTabController
             {
                 workspace.Secondary.EnsureActiveTab(workspace.Primary.Path);
             }
+
+            // A hidden pane's folder is not watched, and work queued for it may have failed with nothing to
+            // list it again: its rows are those it had when it was hidden. It is listed anew, as F5 would.
+            await workspace.RefreshAsync(PaneId.Secondary, cancellationToken).ConfigureAwait(false);
         }
 
         workspace.SetActivePaneCore(PaneId.Primary);
@@ -333,6 +337,9 @@ internal sealed class DualPaneTabController
             }
         }
 
+        // Closing the last tab of the second pane hides the pane with no tab left. Showing it again gives it a
+        // tab to stand in; the closed tab takes that one's place instead of joining it.
+        var standIn = closed.Pane == PaneId.Secondary && !workspace.DualPaneEnabled && workspace.Secondary.Tabs.Count == 0;
         if (closed.Pane == PaneId.Secondary && !workspace.DualPaneEnabled)
         {
             await ToggleDualPaneAsync(workspace, cancellationToken).ConfigureAwait(false);
@@ -343,6 +350,11 @@ internal sealed class DualPaneTabController
         lock (workspace.Gate)
         {
             var state = workspace.Pane(target);
+            if (standIn && state.Tabs.Count == 1)
+            {
+                state.Tabs.Clear();
+            }
+
             var tab = ClosedTabController.RestoreIntoPane(state, closed);
             targetPath = tab.Path;
         }

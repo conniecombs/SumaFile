@@ -203,4 +203,20 @@ public class GitTextTests
         host.SettingsFailure = null;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => GitSettings.IsEnabledAsync(host.Settings, cancelled.Token));
     }
+
+    /// <summary>
+    /// A status git could not read has no counts, and is not a clean tree: the workbench says what git said,
+    /// its first line, where it used to say "Working tree clean."
+    /// </summary>
+    [Fact]
+    public void AStatusGitCouldNotRead_SaysSoInsteadOfClean()
+    {
+        var status = new GitRepositoryStatus
+        {
+            IsRepo = true,
+            Error = "error: bad signature 0x00000000\nfatal: index file corrupt",
+        };
+
+        Assert.Equal("Git could not read the status: error: bad signature 0x00000000", GitText.StatusSummary(status));
+    }
 }

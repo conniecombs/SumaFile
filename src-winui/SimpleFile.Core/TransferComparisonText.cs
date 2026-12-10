@@ -67,9 +67,17 @@ public static class TransferComparisonText
             (0, var folders) => Folders(folders),
             var (files, folders) => $"{Files(files)} and {Folders(folders)}",
         };
+        // A folder that is not there counts with the files that are not: a copy would make it, empty or not.
+        var missing = (counts.Missing.Files, counts.MissingFolders) switch
+        {
+            (_, 0) => Of("Missing at the destination", counts.Missing),
+            (0, var folders) => Of("Missing at the destination", counts.Missing) with { Count = Folders(folders) },
+            var (files, folders) => Of("Missing at the destination", counts.Missing)
+                with { Count = $"{Files(files)} and {Folders(folders)}" },
+        };
         return
         [
-            Of("Missing at the destination", counts.Missing),
+            missing,
             Of("Different size", counts.DifferentSize),
             Of("Same size, other time", counts.OtherTime),
             Of("The same", counts.Same),
@@ -135,10 +143,10 @@ public static class TransferComparisonText
             ? Math.Clamp(windowWidth - AroundTheContent, UsualContentWidth, ContentWidthForThreeButtons)
             : UsualContentWidth;
 
-    public static bool CanCopyMissing(ComparisonCounts total) => total.Missing.Files > 0;
+    public static bool CanCopyMissing(ComparisonCounts total) => total.Missing.Files > 0 || total.MissingFolders > 0;
 
     public static bool CanCopyDifferent(ComparisonCounts total) =>
-        total.Missing.Files + total.DifferentSize.Files + total.OtherTime.Files > 0;
+        CanCopyMissing(total) || total.DifferentSize.Files + total.OtherTime.Files > 0;
 
     /// <summary>
     /// What the dialog says when a copy would find nothing to do. Not when a folder could not be read, or

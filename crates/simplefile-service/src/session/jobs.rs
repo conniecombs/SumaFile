@@ -223,12 +223,30 @@ pub(super) fn spawn_blocking_reply(
     id: Option<Value>,
     job: crate::dispatch::BlockingJob,
 ) {
+    let lane = job.lane();
+    let task = move || job.run();
+    if lane == crate::dispatch::BlockingLane::InOrder {
+        // The place in the lane is taken here, on the session loop and so in
+        // the order the requests arrived; inside a task two requests read
+        // back to back could swap.
+        let queued = scheduler.queue_in_order(task);
+        tokio::spawn(async move {
+            let response = match queued.await {
+                Ok(Ok(value)) => JsonRpcResponse::result(id, value),
+                Ok(Err(message)) => JsonRpcResponse::application_error(id, message),
+                Err(_) => JsonRpcResponse::application_error(
+                    id,
+                    "the request was dropped before it ran".to_string(),
+                ),
+            };
+            let _ = write_json(&writer, &response).await;
+        });
+        return;
+    }
     tokio::spawn(async move {
-        let lane = job.lane();
-        let task = move || job.run();
         let result = match lane {
-            crate::dispatch::BlockingLane::General => scheduler.run_general(task).await,
             crate::dispatch::BlockingLane::Transfer => scheduler.run_transfer(task).await,
+            _ => scheduler.run_general(task).await,
         };
         let response = match result {
             Ok(Ok(value)) => JsonRpcResponse::result(id, value),
@@ -394,6 +412,76 @@ async fn stream_transfer_changes(
             paths.clear();
         }
     }
+    Ok(())
+}
+
+/// Receipts whose JSON may be larger than this leave the reply and go ahead
+/// of it in pieces of about this size. A frame may be ten times as large.
+pub(super) const RECEIPT_CHUNK_BYTES: usize = 8 * 1024 * 1024;
+
+/// No less than the receipt takes as JSON: every byte of a Windows path may
+/// be a backslash, which is written as two.
+fn receipt_bytes(result: &crate::progress::TransferResult) -> usize {
+    let changes = result.changes.as_ref().map_or(0, |changes| {
+        changes
+            .files
+            .iter()
+            .chain(&changes.created_dirs)
+            .chain(&changes.removed_source_dirs)
+            .map(|path| 2 * path.len() + 4)
+            .sum::<usize>()
+            + 96
+    });
+    2 * (result.source.len() + result.destination.len()) + 48 + changes
+}
+
+/// The receipts in pieces of at most about `limit` bytes each, in order;
+/// `None` when all of them fit in one piece, and so in the reply.
+pub(super) fn receipt_chunks(
+    results: &[crate::progress::TransferResult],
+    limit: usize,
+) -> Option<Vec<&[crate::progress::TransferResult]>> {
+    let sizes: Vec<usize> = results.iter().map(receipt_bytes).collect();
+    if sizes.iter().sum::<usize>() <= limit {
+        return None;
+    }
+    let mut chunks = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (index, size) in sizes.iter().enumerate() {
+        if index > start && bytes + size > limit {
+            chunks.push(&results[start..index]);
+            start = index;
+            bytes = 0;
+        }
+        bytes += size;
+    }
+    chunks.push(&results[start..]);
+    Some(chunks)
+}
+
+/// Keep the receipts of a very large selection below the pipe frame limit:
+/// they go ahead of the reply in pieces, and the reply then holds none. A
+/// reply too large for a frame is replaced by an error, after the files
+/// were transferred, and the host would have nothing to undo them with.
+async fn stream_transfer_results(
+    writer: &OutboundSink,
+    operation_id: &str,
+    results: &mut Vec<crate::progress::TransferResult>,
+) -> Result<(), String> {
+    {
+        let Some(chunks) = receipt_chunks(results, RECEIPT_CHUNK_BYTES) else {
+            return Ok(());
+        };
+        for chunk in chunks {
+            let params = json!({"operation_id": operation_id, "results": chunk});
+            write_json(
+                writer,
+                &JsonRpcNotification::new(simplefile_ipc::TRANSFER_RESULTS, params),
+            )
+            .await?;
+        }
+    }
+    results.clear();
     Ok(())
 }
 
@@ -636,7 +724,7 @@ pub(super) async fn list_directory_and_reply(
             if chunk.chunk_index % 4 == 0 || chunk.done {
                 writer.write_payload(payload).await?;
             } else {
-                queue_payload(writer, &payload).await?;
+                queue_payload(writer, payload).await?;
             }
         } else {
             let mut params = serde_json::to_value(&chunk)
@@ -669,7 +757,7 @@ pub(super) async fn list_directory_and_reply(
                     run_ms,
                     encode_ms
                 );
-                write_binary_response(writer, id, &payload).await
+                write_binary_response(writer, id, payload).await
             } else {
                 let result = serde_json::to_value(&listing)
                     .map_err(|error| format!("failed to serialize listing: {error}"))?;
@@ -811,7 +899,7 @@ pub(super) async fn generate_thumbnail_and_reply(
                     run_ms,
                     encode_ms
                 );
-                write_binary_response(writer, id, &payload).await
+                write_binary_response(writer, id, payload).await
             } else {
                 use base64::{engine::general_purpose, Engine as _};
                 let b64 = general_purpose::STANDARD.encode(&result);
@@ -883,7 +971,7 @@ pub(super) fn spawn_render_image_preview(
             Ok(Ok(preview)) => {
                 if let Some(request_id) = binary_response_id(&binary_hot_frames, &id) {
                     match crate::binary::encode_image_preview_result(request_id, &preview) {
-                        Ok(payload) => write_binary_response(&writer, id, &payload).await,
+                        Ok(payload) => write_binary_response(&writer, id, payload).await,
                         Err(message) => {
                             write_json(&writer, &JsonRpcResponse::application_error(id, message))
                                 .await
@@ -981,7 +1069,7 @@ pub(super) async fn generate_thumbnails_and_reply(
                     run_ms,
                     encode_ms
                 );
-                write_binary_response(writer, id, &payload).await
+                write_binary_response(writer, id, payload).await
             } else {
                 use base64::{engine::general_purpose, Engine as _};
                 let mut json_results = Vec::new();
@@ -1142,7 +1230,13 @@ pub(super) fn spawn_copy_move_with_progress(
                     .await;
                 }
             }
-            if let Err(error) = stream_transfer_changes(&writer, &op_id, committed).await {
+            // The merge receipts first: they name their item by its place
+            // among the receipts, which the pieces below keep.
+            let streamed = match stream_transfer_changes(&writer, &op_id, committed).await {
+                Ok(()) => stream_transfer_results(&writer, &op_id, committed).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = streamed {
                 result = Err(error);
             }
         }
@@ -1245,7 +1339,7 @@ pub(super) fn spawn_search_files(
                 if let Some(request_id) = binary_request_id {
                     match crate::binary::encode_search_results_result(request_id, &results) {
                         Ok(payload) => {
-                            let _ = write_binary_response(&writer, id.clone(), &payload).await;
+                            let _ = write_binary_response(&writer, id.clone(), payload).await;
                             registry.remove_token(&registry_id, &cancel).await;
                             return;
                         }
@@ -1496,5 +1590,62 @@ mod moved_from_tests {
             super::moved_from(&["/from/b".to_string()], [].iter()),
             ["/from/b"]
         );
+    }
+}
+
+#[cfg(test)]
+mod receipt_chunk_tests {
+    use super::{receipt_chunks, RECEIPT_CHUNK_BYTES};
+    use crate::progress::TransferResult;
+
+    fn receipts(count: usize, path_bytes: usize) -> Vec<TransferResult> {
+        (0..count)
+            .map(|index| TransferResult {
+                source: format!("{index:0path_bytes$}"),
+                destination: format!("{index:0path_bytes$}"),
+                changes: None,
+            })
+            .collect()
+    }
+
+    /// One selection of several hundred thousand items makes a reply larger
+    /// than a frame may be. The reply was then replaced by an error after
+    /// every file had been copied, and the host had nothing to undo with.
+    /// Such receipts go ahead of the reply in pieces, all of them, in order.
+    #[test]
+    fn receipts_too_large_for_one_reply_are_cut_into_pieces_that_fit() {
+        let results = receipts(2_000, 200);
+        let limit = 64 * 1024;
+
+        let chunks = receipt_chunks(&results, limit).expect("too large for one reply");
+
+        assert!(chunks.len() > 1);
+        assert!(chunks.iter().all(|chunk| !chunk.is_empty()));
+        for chunk in &chunks {
+            let bytes = serde_json::to_vec(chunk).unwrap().len();
+            assert!(bytes <= limit + 1024, "a piece of {bytes} bytes");
+        }
+        let rejoined: Vec<&str> = chunks
+            .iter()
+            .flat_map(|chunk| chunk.iter().map(|result| result.source.as_str()))
+            .collect();
+        let sent: Vec<&str> = results
+            .iter()
+            .map(|result| result.source.as_str())
+            .collect();
+        assert_eq!(rejoined, sent);
+    }
+
+    /// An ordinary copy is answered as before, in its reply.
+    #[test]
+    fn receipts_that_fit_stay_in_the_reply() {
+        assert!(receipt_chunks(&receipts(100, 100), RECEIPT_CHUNK_BYTES).is_none());
+        assert!(receipt_chunks(&[], RECEIPT_CHUNK_BYTES).is_none());
+    }
+
+    /// The piece size leaves a frame far below the 80 MiB a frame may be.
+    #[test]
+    fn a_piece_is_far_below_the_frame_limit() {
+        assert!(RECEIPT_CHUNK_BYTES * 8 <= simplefile_ipc::MAX_FRAME_BYTES as usize);
     }
 }

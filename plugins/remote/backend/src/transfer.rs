@@ -1187,17 +1187,23 @@ fn transfer_entry(
     if !upload {
         sumafile_transfer::journal::recover_directory(Path::new(destination))?;
     }
-    let children: Vec<(String, String, u64, Option<FileEntry>)> = if upload {
+    // Name, path, size, the remote entry of a download, and whether it is a
+    // folder. A folder is not a file to send and has no bytes of its own:
+    // counted as one, a tree that went up whole ended short of its total.
+    let children: Vec<(String, String, u64, Option<FileEntry>, bool)> = if upload {
         fs::read_dir(source)
             .map_err(|e| e.to_string())?
             .map(|entry| {
                 let entry = entry.map_err(|e| e.to_string())?;
-                let size = entry.metadata().ok().map(|m| m.len()).unwrap_or(0);
+                let metadata = entry.metadata().ok();
+                let is_dir = metadata.as_ref().is_some_and(fs::Metadata::is_dir);
+                let size = metadata.filter(|_| !is_dir).map_or(0, |m| m.len());
                 Ok((
                     entry.file_name().to_string_lossy().into_owned(),
                     entry.path().to_string_lossy().into_owned(),
                     size,
                     None,
+                    is_dir,
                 ))
             })
             .collect::<Result<_, String>>()?
@@ -1209,11 +1215,13 @@ fn transfer_entry(
             .filter(|entry| entry.name != "." && entry.name != "..")
             .map(|entry| {
                 let size = entry.size;
+                let is_dir = entry.is_dir;
                 (
                     entry.name.clone(),
                     join_remote_path(source, &entry.name),
                     size,
                     Some(entry),
+                    is_dir,
                 )
             })
             .collect()
@@ -1222,13 +1230,10 @@ fn transfer_entry(
     progress.discovered(
         children
             .iter()
-            .filter(|(_, _, _, entry)| entry.as_ref().is_none_or(|e| !e.is_dir))
-            .map(|(_, _, size, _)| *size)
+            .filter(|child| !child.4)
+            .map(|child| child.2)
             .sum(),
-        children
-            .iter()
-            .filter(|(_, _, _, entry)| entry.as_ref().is_none_or(|e| !e.is_dir))
-            .count() as u64,
+        children.iter().filter(|child| !child.4).count() as u64,
     );
     match progress.policy.order_by {
         OrderBy::Default => {}
@@ -1237,7 +1242,7 @@ fn transfer_entry(
         OrderBy::Name => children.sort_by(|a, b| a.0.cmp(&b.0)),
     }
     let mut failed = false;
-    for (name, child, _size, entry) in children {
+    for (name, child, _size, entry, _is_dir) in children {
         check_cancel(progress.cancel)?;
         let result = validate_name(&name).and_then(|()| {
             let target = if upload {
@@ -2597,5 +2602,50 @@ mod tests {
         assert_eq!(completed.total, 1500);
         assert_eq!(completed.current_files, 2);
         assert_eq!(completed.total_files, 2);
+    }
+
+    /// An upload of a folder with folders in it counted each subfolder as a
+    /// file and its directory entry's size as bytes to send, so a tree that
+    /// went up whole ended at fewer files than its total.
+    #[test]
+    fn an_uploaded_tree_ends_with_every_file_counted_and_no_folder() {
+        struct Capture(std::sync::Mutex<Vec<TransferProgress>>);
+        impl TransferObserver for Capture {
+            fn progress(&self, update: &TransferProgress) {
+                self.0.lock().unwrap().push(update.clone());
+            }
+            fn tuning(&self, _: &TransferTuning) {}
+        }
+
+        let fixture = Fixture::new();
+        let mut provider = fixture.provider();
+        let local = Path::new(&fixture.local()).join("site");
+        fs::create_dir_all(local.join("css").join("deep")).unwrap();
+        fs::create_dir(local.join("empty")).unwrap();
+        fs::write(local.join("index.html"), vec![1u8; 100]).unwrap();
+        fs::write(local.join("css").join("a.css"), vec![2u8; 200]).unwrap();
+        fs::write(local.join("css").join("deep").join("b.css"), vec![3u8; 300]).unwrap();
+        let request = fixture.request("upload", vec![local.to_string_lossy().into_owned()]);
+
+        let capture = Capture(std::sync::Mutex::new(Vec::new()));
+        let outcome = transfer_entries(
+            &mut provider,
+            &request,
+            &AtomicBool::new(false),
+            &capture,
+            &Policy::default,
+        )
+        .expect("the upload succeeds");
+
+        assert!(outcome.retry_sources.is_empty(), "{:?}", outcome.items);
+        let updates = capture.0.into_inner().unwrap();
+        let completed = updates
+            .iter()
+            .find(|update| update.status == "completed")
+            .expect("a completed update");
+        assert_eq!(completed.current_files, 3);
+        assert_eq!(completed.total_files, 3);
+        assert_eq!(completed.current, 600);
+        assert_eq!(completed.total, 600);
     }
 }

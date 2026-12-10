@@ -128,8 +128,15 @@ public sealed class GitWorkbenchController : IDisposable
         }
     }
 
-    /// <summary>Runs one of the nine commands the plugin handles; never throws.</summary>
-    public async Task ExecuteAsync(PluginCommandContext context, CancellationToken ct)
+    /// <summary>
+    /// Runs one of the nine commands the plugin handles, as the host asked for it; never throws. A path command
+    /// is then for the files the host names (its file list's selection), and for the workbench's own rows only
+    /// when the host names none.
+    /// </summary>
+    public Task ExecuteAsync(PluginCommandContext context, CancellationToken ct) =>
+        ExecuteAsync(context, fromPanel: false, ct);
+
+    private async Task ExecuteAsync(PluginCommandContext context, bool fromPanel, CancellationToken ct)
     {
         var command = context is null ? null : Describe(context.CommandId);
         if (command is null || context is null)
@@ -179,10 +186,10 @@ public sealed class GitWorkbenchController : IDisposable
                     await CommitAsync(command, path, token);
                     break;
                 case CommandKind.Paths:
-                    await RunPathsCommandAsync(command, path, context.SelectedPaths, token);
+                    await RunPathsCommandAsync(command, path, PanelFirst(context, fromPanel), context.SelectedPaths, token);
                     break;
                 case CommandKind.Diff:
-                    await DiffSelectedAsync(path, context.SelectedPaths, token);
+                    await DiffSelectedAsync(path, PanelFirst(context, fromPanel), context.SelectedPaths, token);
                     break;
             }
         }
@@ -255,9 +262,23 @@ public sealed class GitWorkbenchController : IDisposable
         }
     }
 
-    /// <summary>Runs a command from the workbench's own buttons, on the workspace's active folder and selection.</summary>
+    /// <summary>
+    /// Runs a command from the workbench's own buttons: on the workbench's selected rows, and on the workspace's
+    /// selection when it has none.
+    /// </summary>
     public Task RunFromPanelAsync(string commandId, CancellationToken ct) =>
-        ExecuteAsync(new PluginCommandContext(commandId, _host.Workspace.ActivePath, _host.Workspace.SelectedPaths), ct);
+        ExecuteAsync(
+            new PluginCommandContext(commandId, _host.Workspace.ActivePath, _host.Workspace.SelectedPaths),
+            fromPanel: true,
+            ct);
+
+    /// <summary>
+    /// Whether the workbench's selected rows come before the files the command names. They do for the
+    /// workbench's own buttons, and for a host command that names no file. A host command that names files was
+    /// asked for on those files, in the file list: it used to act on the workbench's rows instead.
+    /// </summary>
+    private static bool PanelFirst(PluginCommandContext context, bool fromPanel) =>
+        fromPanel || context.SelectedPaths is not { Count: > 0 };
 
     /// <summary>Cancels everything running and waits at most <paramref name="timeout"/> for it to end.</summary>
     public async Task StopAsync(TimeSpan timeout)
@@ -420,10 +441,11 @@ public sealed class GitWorkbenchController : IDisposable
             ct);
     }
 
-    private async Task RunPathsCommandAsync(Command command, string path, IReadOnlyList<string> fileSelection, CancellationToken ct)
+    private async Task RunPathsCommandAsync(
+        Command command, string path, bool panelFirst, IReadOnlyList<string> fileSelection, CancellationToken ct)
     {
-        var (selected, _) = await ResolveSelectionAsync(path, fileSelection, ct);
-        var panelRows = PanelSelection(path);
+        var (selected, _) = await ResolveSelectionAsync(path, panelFirst, fileSelection, ct);
+        IReadOnlyList<GitChangeRow> panelRows = panelFirst ? PanelSelection(path) : [];
         if (panelRows.Count > 0 && !panelRows.Any(command.Applies!))
         {
             Notify(UnsupportedSelectionMessage, isError: false);
@@ -452,9 +474,9 @@ public sealed class GitWorkbenchController : IDisposable
         await RunCommandAsync(command, path, (backend, repo, _, token) => command.RunPaths!(backend, repo, paths, token), ct);
     }
 
-    private async Task DiffSelectedAsync(string path, IReadOnlyList<string> fileSelection, CancellationToken ct)
+    private async Task DiffSelectedAsync(string path, bool panelFirst, IReadOnlyList<string> fileSelection, CancellationToken ct)
     {
-        var (_, paths) = await ResolveSelectionAsync(path, fileSelection, ct);
+        var (_, paths) = await ResolveSelectionAsync(path, panelFirst, fileSelection, ct);
         if (paths.Count != 1)
         {
             Notify(SelectOneChangedPathMessage, isError: false);
@@ -625,16 +647,18 @@ public sealed class GitWorkbenchController : IDisposable
     }
 
     /// <summary>
-    /// The rows and paths a path command runs on: the workbench's selected rows, or else the file list's selection
-    /// filtered by a status of <paramref name="path"/> asked for now. The last status can be stale (the repository
+    /// The rows and paths a path command runs on: the workbench's selected rows when they come first (see
+    /// <see cref="PanelFirst"/>), or else the file list's selection filtered by a status of
+    /// <paramref name="path"/> asked for now. The last status can be stale (the repository
     /// changed while the workbench was hidden), and the backend caches status for 1.5 s, so asking again is cheap.
     /// </summary>
     private async Task<(IReadOnlyList<GitChangeRow> Rows, IReadOnlyList<string> Paths)> ResolveSelectionAsync(
         string path,
+        bool panelFirst,
         IReadOnlyList<string> fileSelection,
         CancellationToken ct)
     {
-        var panelRows = PanelSelection(path);
+        IReadOnlyList<GitChangeRow> panelRows = panelFirst ? PanelSelection(path) : [];
         if (panelRows.Count > 0)
         {
             return (panelRows, SelectedPaths(panelRows, []));

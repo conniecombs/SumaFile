@@ -1478,11 +1478,13 @@ public sealed partial class MainWindow : Window
             var affectedPaths = FileChangeAffectedPaths(change.Path);
             FileListThumbnailHost.InvalidatePaths(affectedPaths);
             ShellIconLoader.InvalidatePath(change.Path);
-            // The file in the preview pane: its thumbnail and icon are made again, and nothing else is refreshed
+            // The file in the preview pane: its thumbnail and icon are made again, and the pane loads it again
+            // once it has been left alone, if it is another file by size or time. Nothing else is refreshed
             // for it.
             if (!string.IsNullOrEmpty(_previewPresenter.CurrentPath)
                 && string.Equals(change.Path, _previewPresenter.CurrentPath, StringComparison.OrdinalIgnoreCase))
             {
+                _previewPresenter.ReloadIfChanged();
                 return;
             }
 

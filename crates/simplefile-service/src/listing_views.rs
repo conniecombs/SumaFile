@@ -35,6 +35,37 @@ struct Registry {
     /// made anew under the same path: they are neither shown again without
     /// an enumeration nor handed to the cache.
     gone: std::collections::HashSet<String>,
+    /// How often each view's rows were set from the disk: by an open, a
+    /// refresh, or a change the watcher reported. A folder read for a
+    /// refresh is applied only while this still is what it was when the
+    /// read began; a view never opened counts from nothing.
+    edits: HashMap<String, u64>,
+}
+
+impl Registry {
+    fn edited(&mut self, view_id: &str) {
+        *self.edits.entry(view_id.to_string()).or_default() += 1;
+    }
+}
+
+/// Where a view stood when its folder began to be read for a refresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshPoint {
+    /// The folder the view showed.
+    pub path: String,
+    edits: u64,
+}
+
+/// What became of a folder read for a refresh.
+#[derive(Debug)]
+pub enum Refreshed {
+    /// The view took the rows; this is what changed.
+    Applied(ListingViewDelta),
+    /// The view's rows were set from the disk after the read began, so the
+    /// read is the older of the two and was dropped. Read the folder again.
+    Changed,
+    /// The view is closed or shows another folder.
+    Gone,
 }
 
 /// Marks one open of a view. A pane that navigates twice in quick succession
@@ -98,6 +129,7 @@ impl ListingViews {
             return None;
         }
         registry.opening.remove(view_id);
+        registry.edited(view_id);
         let was_gone = registry.gone.remove(view_id);
         let replaced = registry.views.insert(view_id.to_string(), view);
         let left_behind = replaced
@@ -170,30 +202,53 @@ impl ListingViews {
             .map(|view| view.path().to_string())
     }
 
-    /// Replaces the view's entries with a fresh enumeration of its folder and
-    /// returns what changed. `None` when the view is gone or shows another
-    /// folder by now (the host navigated while the folder was enumerated).
+    /// Where the view stands now. Taken before its folder is read for a
+    /// refresh and handed back to [`Self::refresh`] with what was read.
+    pub fn refresh_point(&self, view_id: &str) -> Option<RefreshPoint> {
+        let registry = self.lock();
+        let view = registry.views.get(view_id)?;
+        Some(RefreshPoint {
+            path: view.path().to_string(),
+            edits: registry.edits.get(view_id).copied().unwrap_or(0),
+        })
+    }
+
+    /// Replaces the view's entries with an enumeration of its folder that
+    /// began at `read`, and returns what changed. The folder is read with
+    /// the views free, so the view may have moved on meanwhile: see
+    /// [`Refreshed`].
     pub fn refresh(
         &self,
         view_id: &str,
-        path: &str,
+        read: &RefreshPoint,
         entries: Vec<FileEntry>,
-    ) -> Option<ListingViewDelta> {
+    ) -> Refreshed {
         let mut registry = self.lock();
-        let view = registry.views.get_mut(view_id)?;
-        if !same_folder(view.path(), path) {
-            return None;
+        let now = registry.edits.get(view_id).copied().unwrap_or(0);
+        let Some(view) = registry.views.get_mut(view_id) else {
+            return Refreshed::Gone;
+        };
+        if !same_folder(view.path(), &read.path) {
+            return Refreshed::Gone;
+        }
+        if now != read.edits {
+            return Refreshed::Changed;
         }
         let delta = view.replace_entries(entries);
+        registry.edited(view_id);
         // Enumerated again: the rows are those of the folder that is there now.
         registry.gone.remove(view_id);
-        Some(delta)
+        Refreshed::Applied(delta)
     }
 
     /// Closes the view. The entries it held come back when the cache may
     /// keep them (an ordinary local folder).
     pub fn close(&self, view_id: &str) -> Option<DirectoryListing> {
         let mut registry = self.lock();
+        // An open still reading its folder is revoked: it would open the
+        // view again after the pane closed it.
+        registry.opening.remove(view_id);
+        registry.edits.remove(view_id);
         let was_gone = registry.gone.remove(view_id);
         registry
             .views
@@ -208,6 +263,7 @@ impl ListingViews {
         registry.views.clear();
         registry.opening.clear();
         registry.gone.clear();
+        registry.edits.clear();
     }
 
     /// Applies a change of `path` to the views of its folder. `lookup` reads
@@ -238,6 +294,7 @@ impl ListingViews {
         });
         let current: Option<Option<FileEntry>> = wanted.then(|| lookup(path));
         let mut registry = self.lock();
+        let mut edited = Vec::new();
         for (view_id, view) in registry.views.iter_mut() {
             if same_folder(view.path(), path) {
                 changes.refresh.push(view_id.clone());
@@ -256,11 +313,15 @@ impl ListingViews {
                         continue;
                     };
                     let delta = view.apply_entry(name, entry);
+                    edited.push(view_id.clone());
                     if !delta.changes.is_empty() || delta.reset {
                         changes.deltas.push(delta);
                     }
                 }
             }
+        }
+        for view_id in edited {
+            registry.edited(&view_id);
         }
         changes
     }
@@ -303,6 +364,7 @@ impl ListingViews {
         });
         let current: Option<Option<FileEntry>> = wanted.then(|| lookup(to));
         let mut registry = self.lock();
+        let mut edited = Vec::new();
         for (view_id, view) in registry.views.iter_mut() {
             if same_folder(view.path(), to) || same_folder(view.path(), from) {
                 changes.refresh.push(view_id.clone());
@@ -316,10 +378,14 @@ impl ListingViews {
                     continue;
                 };
                 let delta = view.apply_rename(&from_name, &to_name, entry);
+                edited.push(view_id.clone());
                 if !delta.changes.is_empty() || delta.reset {
                     changes.deltas.push(delta);
                 }
             }
+        }
+        for view_id in edited {
+            registry.edited(&view_id);
         }
         changes
     }
@@ -480,6 +546,162 @@ mod tests {
 
         assert_eq!(vec!["primary".to_string()], changes.refresh);
         assert!(changes.deltas.is_empty());
+    }
+
+    fn work() -> (&'static str, &'static str) {
+        if cfg!(windows) {
+            (r"C:\work", r"C:\work\b.txt")
+        } else {
+            ("/work", "/work/b.txt")
+        }
+    }
+
+    fn shown(views: &ListingViews, view_id: &str) -> Vec<String> {
+        views
+            .range(view_id, 0, 100)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect()
+    }
+
+    /// A folder is enumerated with the views free, and the watcher may add
+    /// a row meanwhile. The enumeration is then older than the view: applied,
+    /// it removed the row again and nothing brought it back.
+    #[test]
+    fn a_folder_read_before_the_watcher_changed_the_view_does_not_replace_it() {
+        let (folder, file) = work();
+        let views = ListingViews::default();
+        open_now(
+            &views,
+            "primary",
+            listing(folder, &["a.txt"]),
+            true,
+            ListingViewOptions::default(),
+            0,
+        );
+
+        let read = views.refresh_point("primary").unwrap();
+        // The folder is read here and holds a.txt alone; then b.txt arrives.
+        views.apply_path_change(file, |_| Some(entry("b.txt", 1)));
+
+        assert!(matches!(
+            views.refresh("primary", &read, vec![entry("a.txt", 1)]),
+            Refreshed::Changed
+        ));
+        assert_eq!(shown(&views, "primary"), ["a.txt", "b.txt"]);
+
+        // Read again after the change, it is applied.
+        let read = views.refresh_point("primary").unwrap();
+        let entries = vec![entry("a.txt", 1), entry("b.txt", 1), entry("c.txt", 1)];
+        assert!(matches!(
+            views.refresh("primary", &read, entries),
+            Refreshed::Applied(_)
+        ));
+        assert_eq!(shown(&views, "primary"), ["a.txt", "b.txt", "c.txt"]);
+    }
+
+    /// Two refreshes of one view run at once: the folder read first must
+    /// not replace the one read later.
+    #[test]
+    fn of_two_refreshes_the_folder_read_first_does_not_replace_the_one_read_later() {
+        let (folder, _) = work();
+        let views = ListingViews::default();
+        open_now(
+            &views,
+            "primary",
+            listing(folder, &["a.txt"]),
+            true,
+            ListingViewOptions::default(),
+            0,
+        );
+        let first = views.refresh_point("primary").unwrap();
+        let second = views.refresh_point("primary").unwrap();
+
+        let later = vec![entry("a.txt", 1), entry("b.txt", 1)];
+        assert!(matches!(
+            views.refresh("primary", &second, later),
+            Refreshed::Applied(_)
+        ));
+        assert!(matches!(
+            views.refresh("primary", &first, vec![entry("a.txt", 1)]),
+            Refreshed::Changed
+        ));
+        assert_eq!(shown(&views, "primary"), ["a.txt", "b.txt"]);
+    }
+
+    /// Another order or filter of the same rows is no change of the folder:
+    /// a refresh read before it still applies.
+    #[test]
+    fn a_refresh_survives_a_change_of_order() {
+        let (folder, _) = work();
+        let views = ListingViews::default();
+        open_now(
+            &views,
+            "primary",
+            listing(folder, &["a.txt"]),
+            true,
+            ListingViewOptions::default(),
+            0,
+        );
+        let read = views.refresh_point("primary").unwrap();
+        let options = ListingViewOptions {
+            sort_ascending: false,
+            ..ListingViewOptions::default()
+        };
+        views.reconfigure("primary", folder, options, 0).unwrap();
+
+        assert!(matches!(
+            views.refresh("primary", &read, vec![entry("a.txt", 1)]),
+            Refreshed::Applied(_)
+        ));
+    }
+
+    #[test]
+    fn a_refresh_of_a_view_that_is_closed_or_elsewhere_is_gone() {
+        let (folder, _) = work();
+        let views = ListingViews::default();
+        open_now(
+            &views,
+            "primary",
+            listing(folder, &["a.txt"]),
+            true,
+            ListingViewOptions::default(),
+            0,
+        );
+        let read = views.refresh_point("primary").unwrap();
+        views.close("primary");
+
+        assert!(matches!(
+            views.refresh("primary", &read, vec![]),
+            Refreshed::Gone
+        ));
+        assert!(views.refresh_point("primary").is_none());
+    }
+
+    /// The pane closed the view while its folder was still being read. The
+    /// read finishes afterwards and used to open the view again, with
+    /// nobody left to close it.
+    #[test]
+    fn a_close_revokes_an_open_that_is_under_way() {
+        let (folder, _) = work();
+        let views = ListingViews::default();
+        let ticket = views.begin_open("primary");
+
+        views.close("primary");
+
+        assert!(views
+            .open(
+                "primary",
+                ticket,
+                listing(folder, &["a.txt"]),
+                true,
+                ListingViewOptions::default(),
+                0,
+            )
+            .is_none());
+        assert!(views.range("primary", 0, 10).is_err());
     }
 
     #[test]
@@ -793,9 +1015,11 @@ mod tests {
             .reconfigure("primary", r"C:\work", ListingViewOptions::default(), 0)
             .is_some());
 
-        views
-            .refresh("secondary", r"C:\work\out", vec![entry("new.txt", 1)])
-            .unwrap();
+        let read = views.refresh_point("secondary").unwrap();
+        assert!(matches!(
+            views.refresh("secondary", &read, vec![entry("new.txt", 1)]),
+            Refreshed::Applied(_)
+        ));
         let page = views
             .reconfigure(
                 "secondary",
@@ -826,13 +1050,20 @@ mod tests {
         assert_eq!(vec!["primary".to_string()], storm.refresh);
         assert!(storm.deltas.is_empty());
 
-        let delta = views
-            .refresh("primary", r"C:\work", vec![entry("z.txt", 1)])
-            .expect("the view still shows the folder");
+        let read = views.refresh_point("primary").unwrap();
+        let Refreshed::Applied(delta) = views.refresh("primary", &read, vec![entry("z.txt", 1)])
+        else {
+            panic!("the view still shows the folder");
+        };
         assert_eq!(1, delta.total);
-        assert!(views
-            .refresh("primary", r"C:\moved-on", Vec::new())
-            .is_none());
+        let elsewhere = RefreshPoint {
+            path: r"C:\moved-on".to_string(),
+            ..views.refresh_point("primary").unwrap()
+        };
+        assert!(matches!(
+            views.refresh("primary", &elsewhere, Vec::new()),
+            Refreshed::Gone
+        ));
     }
 
     #[test]
