@@ -18,6 +18,29 @@ function New-Tree([string]$Name, [string]$Root, [byte[]]$Block) {
         }
     }
     switch ($Name) {
+        'empty-files' {
+            for ($i = 0; $i -lt $SmallFiles; $i++) { & $write (Join-Path $tree "empty-$i") 0 $i }
+        }
+        'deep-tree' {
+            $folder = $tree
+            for ($depth = 0; $depth -lt 32; $depth++) {
+                $folder = Join-Path $folder 'd'
+                New-Item -ItemType Directory -Path $folder | Out-Null
+                & $write (Join-Path $folder "leaf.bin") 4096 $depth
+            }
+        }
+        'mixed-files' {
+            $sizes = @(0,4096,65536,524288,3145728)
+            for ($i = 0; $i -lt $MediumFiles; $i++) {
+                & $write (Join-Path $tree "file-$i.bin") $sizes[$i % $sizes.Count] $i
+            }
+        }
+        'named-streams' {
+            $file = Join-Path $tree 'download.bin'
+            & $write $file 8192 1
+            [IO.File]::WriteAllBytes($file + ':Zone.Identifier', [Text.Encoding]::ASCII.GetBytes("[ZoneTransfer]`r`nZoneId=3`r`n"))
+            [IO.File]::WriteAllBytes($file + ':attachment', [byte[]](1,3,5,7))
+        }
         'small-one-folder' {
             for ($index = 0; $index -lt $SmallFiles; $index++) { & $write (Join-Path $tree "file-$index.bin") 4096 $index }
         }

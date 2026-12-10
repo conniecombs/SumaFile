@@ -1926,9 +1926,8 @@ a time and each in one stream, and holds it to a budget:
 * the reads, writes, flushes, renames, deletes, folders created and listings,
   exactly;
 * the other calls (looking a file up, asking a handle, opening, setting times
-  and attributes, locking a record) together, exactly. Windows makes one
-  more of them for each file (it looks for alternate data streams), so on
-  Windows up to one more per file is allowed, except where the numbers were
+  and attributes, locking a record) together, exactly. Windows also queries the source for extended attributes and alternate streams.
+  The Windows budget allows two additional queries per copied file, except where the numbers were
   measured on Windows: a move that merges into folders that are there
   removes each emptied source folder through a handle there, two opens, two
   queries and a delete per folder;
@@ -2183,3 +2182,5 @@ For a local or Synology concurrency sweep, add `-FilesAtOnce 1,4,8,16 -BufferKiB
 | Replacement through the Windows Recycle Bin | Journal the intent. A refusal stops replacement. A successful recycle can temporarily free the original name. | Check a full bin, a competing name, and Undo. The native ReplaceFileW fixture also checks merging of pre-existing streams. |
 
 The paired reports distinguish process wall time from cumulative instrumented service time. Buffered reads and writes can overlap on different threads. The service also times final flush, read-back, publication and source retirement at the instrumented points. A zero counter can mean that a provider used a different data path. Run seven or more paired samples; investigate a repeatable 5% median regression on either priority route before promoting a change, and look for a repeatable 10% gain or a material reduction in latency, CPU or network traffic. A speed improvement cannot compensate for a failed safety case.
+
+The paired kit accepts additional cases via `-Cases empty-files,deep-tree,mixed-files,named-streams`. The named-stream case compares the list and SHA-256 of every file stream independently. The report includes confirmed SMB offload bytes, reused contiguous prefix bytes, and the Windows Shell's per-item result count. Unsupported metadata or a failed Shell item fails that run.

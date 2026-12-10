@@ -1245,6 +1245,8 @@ pub(crate) fn copy_file_attempt_versioned(
     // itself. What it does not take (it refused, or stopped part-way) is
     // copied the ordinary way below, from where the server stopped. Not in
     // Checksum mode, which promises that this PC saw the bytes.
+    #[cfg(test)]
+    let checkpoint_end = resume_from;
     let resume_from = match (!need_hash
         && ctx.policy.server_side_copy
         && !ctx.policy.inplace
@@ -1284,6 +1286,8 @@ pub(crate) fn copy_file_attempt_versioned(
         }
         None => resume_from,
     };
+    #[cfg(test)]
+    super::bench::count_reuse(checkpoint_end, resume_from.saturating_sub(checkpoint_end));
     if let Some(checkpoints) = checkpoints.as_deref_mut() {
         checkpoints.writes_to(&dst_file, resume_from);
     }

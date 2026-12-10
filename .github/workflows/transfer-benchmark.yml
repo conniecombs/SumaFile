@@ -53,7 +53,7 @@ jobs:
           & ./dist/transfer-benchmark/sumafile-transfer-benchmark.exe --ignored --nocapture benchmark_size_order_queue | Tee-Object -FilePath dist/transfer-benchmark/hosted-queue.txt
           if ($LASTEXITCODE -ne 0) { throw "Queue benchmark validation failed" }
           foreach ($op in 'copy','move') {
-            ./dist/transfer-benchmark/measure-paired-transfers.ps1 -Source $env:RUNNER_TEMP -Destination $env:RUNNER_TEMP -Operation $op -NativeTrials -Runs 1 -SmallFiles 4 -MediumFiles 1 -LargeMiB 5 -Report "dist/transfer-benchmark/hosted-$op.json"
+            ./dist/transfer-benchmark/measure-paired-transfers.ps1 -Source $env:RUNNER_TEMP -Destination $env:RUNNER_TEMP -Operation $op -Cases small-one-folder,small-300-folders,medium-files,one-large-file,empty-files,deep-tree,mixed-files,named-streams -NativeTrials -Runs 1 -SmallFiles 4 -MediumFiles 1 -LargeMiB 5 -Report "dist/transfer-benchmark/hosted-$op.json"
           }
 
       - name: Upload the kit

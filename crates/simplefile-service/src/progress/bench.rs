@@ -34,6 +34,17 @@ static MEASURING: AtomicBool = AtomicBool::new(false);
 static PHASE_NS: [std::sync::atomic::AtomicU64; 6] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
+// Aggregate across workers without a line of log output for each small file.
+static OFFLOADED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REUSED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn count_reuse(resumed: u64, offloaded: u64) {
+    if MEASURING.load(std::sync::atomic::Ordering::Relaxed) {
+        REUSED_BYTES.fetch_add(resumed, std::sync::atomic::Ordering::Relaxed);
+        OFFLOADED_BYTES.fetch_add(offloaded, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub(super) struct Clock(Phase, Instant);
 impl Drop for Clock {
     fn drop(&mut self) {
@@ -703,9 +714,7 @@ struct Budget {
     /// every platform, and exact.
     structural: [u64; 7],
     /// Stat, Query, Open, Set and Lock together: exact where they were
-    /// measured. Windows makes one more call per file (it looks for alternate
-    /// data streams, and gives a file its name through the handle it was
-    /// written through), and may make up to that many more.
+    /// measured. Windows also queries the source for extended attributes and named streams.
     metadata: u64,
     /// What Windows does instead, where that was measured on Windows (CI run
     /// 47202436574): the structural calls and the others, exactly.
@@ -911,7 +920,7 @@ fn every_benchmark_case_stays_within_its_budget() {
             None if own_routine => (structural[3..] == budget.structural[3..], true),
             None if cfg!(windows) => (
                 structural == budget.structural,
-                metadata <= budget.metadata + files,
+                metadata <= budget.metadata + 2 * files,
             ),
             None => (structural == budget.structural, metadata == budget.metadata),
         };
@@ -997,6 +1006,14 @@ fn paired_hardware_copy() {
         "Explorer" => shell_copy(&src, &dst, moving).expect("Shell operation"),
         _ => panic!("unknown writer {strategy}"),
     }
+    println!(
+        "SUMAFILE_SERVER_BYTES {}",
+        OFFLOADED_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+    );
+    println!(
+        "SUMAFILE_RESUMED_BYTES {}",
+        REUSED_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+    );
     println!("SUMAFILE_PAIR_SECONDS {:.9}", start.elapsed().as_secs_f64());
     for (name, total) in ["read", "write", "flush", "verify", "publish", "retire"]
         .iter()

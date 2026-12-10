@@ -10,7 +10,7 @@ param(
     [ValidateRange(1,100000)][int]$MediumFiles = 300,
     [ValidateRange(1,65536)][int]$LargeMiB = 1024,
     [switch]$NativeTrials,
-    [ValidateSet('small-one-folder','small-300-folders','medium-files','one-large-file','sparse-file')]
+    [ValidateSet('small-one-folder','small-300-folders','medium-files','one-large-file','sparse-file','empty-files','deep-tree','mixed-files','named-streams')]
     [string[]]$Cases = @('small-one-folder','small-300-folders','medium-files','one-large-file'),
     [ValidateRange(1,32)][int[]]$FilesAtOnce = @(),
     [ValidateRange(64,65536)][int[]]$BufferKiB = @(4096),
@@ -32,7 +32,18 @@ function Get-Manifest([string]$Root) {
     @(Get-ChildItem -LiteralPath $Root -Force -Recurse | ForEach-Object {
         $name = $_.FullName.Substring($Root.Length + 1)
         if ($_.PSIsContainer) { "D|$name" }
-        else { "F|$name|$($_.Length)|$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }
+        else {
+            $path = $_.FullName
+            "F|$name|$($_.Length)|$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)"
+            if ((Split-Path -Leaf $Root) -eq 'named-streams') {
+                foreach ($stream in @(Get-Item -LiteralPath $path -Stream * -ErrorAction Stop)) {
+                    if ($stream.Stream -eq ':$DATA') { continue }
+                    $handle = [IO.File]::OpenRead($path + ':' + $stream.Stream)
+                    try { "S|$name|$($stream.Stream)|$((Get-FileHash -InputStream $handle -Algorithm SHA256).Hash)" }
+                    finally { $handle.Dispose() }
+                }
+            }
+        }
     } | Sort-Object)
 }
 Add-Type -TypeDefinition @'
@@ -94,6 +105,8 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
         $first = $null
         $phaseNs = [ordered]@{}
         $shellItems = $null
+        $serverBytes = $null
+        $resumedBytes = $null
         $route = $null
         if ($Writer -ne 'Robocopy') {
             if ($log -notmatch 'SUMAFILE_PAIR_SECONDS ([\d.]+)') { throw "Missing completed transfer measurement: $log" }
@@ -101,11 +114,15 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
             foreach ($entry in [regex]::Matches($log, '(?m)^SUMAFILE_PHASE_NS ([a-z]+) (\d+)')) {
                 $phaseNs[$entry.Groups[1].Value] = [long]$entry.Groups[2].Value
             }
+            if ($Writer.StartsWith('SumaFile')) {
+                if ($log -match '(?m)^SUMAFILE_SERVER_BYTES (\d+)') { $serverBytes = [long]$Matches[1] }
+                if ($log -match '(?m)^SUMAFILE_RESUMED_BYTES (\d+)') { $resumedBytes = [long]$Matches[1] }
+            }
             if ($log -match '(?m)^SUMAFILE_SHELL_ITEMS (\d+)') { $shellItems = [long]$Matches[1] }
             if ($log -match '(?m)^SUMAFILE_NATIVE_(ROUTE|FALLBACK) ([^\r\n]+)') { $route = $Matches[1] + ' ' + $Matches[2] }
             if ($log -match 'SUMAFILE_FIRST_COMMIT_SECONDS ([\d.]+)') { $first = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
         }
-        [ordered]@{ writer=$Writer; shellCompletedItems=$shellItems; nativeRoute=$route; measuredPhaseNanoseconds=$phaseNs; commandSeconds=$time.Elapsed.TotalSeconds; engineSeconds=$engineSeconds
+        [ordered]@{ writer=$Writer; shellCompletedItems=$shellItems; serverCopyBytes=$serverBytes; checkpointPrefixBytes=$resumedBytes; nativeRoute=$route; measuredPhaseNanoseconds=$phaseNs; commandSeconds=$time.Elapsed.TotalSeconds; engineSeconds=$engineSeconds
             firstReportedCommitSeconds=$first; cpuSeconds=$child.TotalProcessorTime.TotalSeconds; peakWorkingSetBytes=$child.PeakWorkingSet64
             machineNetworkBytes=$(if ($null -ne $netBefore -and $null -ne $netAfter) { $netAfter - $netBefore }) }
     } finally { $child.Dispose() }
