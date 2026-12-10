@@ -154,6 +154,10 @@ public sealed partial class MainWindow
             await CheckpointAsync("compare-to-pane");
             await SmokeCompareToPaneAsync(workspace, root, results);
 
+            // Links: Paste as, the Link column, Go to link target, the Create link dialog, and Undo.
+            await CheckpointAsync("links");
+            await SmokeLinksAsync(workspace, root, results);
+
             await CheckpointAsync("typing-and-columns");
             await SmokeTypingAndColumnsAsync(results, root);
 

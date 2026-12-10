@@ -353,6 +353,7 @@ cloud drive or a share to a NAS:
 | **Copy** | `Ctrl+C` | Context menu, command palette |
 | **Cut** | `Ctrl+X` | Context menu, command palette |
 | **Paste** | `Ctrl+V` | Context menu, command palette. On a selected folder it reads "Paste into folder" |
+| **Paste as** | | Context menu, right after Paste: **Hard link**, **Symbolic link** or **Junction** to each copied item; command palette. Makes links, copies nothing |
 | **Copy to other pane** | `Ctrl+Alt+C` | Toolbar (as "Copy to right pane" or "Copy to left pane"); **Send to** in the context menu (as "Copy to right pane: *folder*"); command palette |
 | **Move to other pane** | `Ctrl+Alt+M` | Toolbar (as "Move to right pane" or "Move to left pane"); **Send to** in the context menu (as "Move to right pane: *folder*"); command palette |
 | **Compare with other pane…** | | **Send to** in the context menu (as "Compare with right pane: *folder*…"); command palette |

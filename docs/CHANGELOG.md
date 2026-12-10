@@ -43,8 +43,22 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
     copied. A temporary or replaced folder link left by a copy is now removed
     as a folder link; before, Windows refused the removal and the temporary
     name stayed behind.
+  - *Paste as.* After a Copy, "Paste as" (right after Paste) makes a hard
+    link, a symbolic link or a junction to each copied item, named after it.
+    An item that fits none of the copied items is dimmed, and its tooltip and
+    the status bar say why. A taken name is asked about with Skip and Keep
+    both, and what was not made is listed after. The clipboard stays.
+  - *Create link.* New > Link... and the palette open a dialog with the kind,
+    the target, the name, the folder and, for a symbolic link, a relative or
+    absolute target; it shows the kind's rules and why Create is off.
+  - *Undo.* The links of one paste or one dialog are one Undo step: each name
+    is checked to be the link that was made, then sent to the Recycle Bin,
+    which removes the link and never what it points to.
+  - *Symbolic links* need Developer Mode on the PC; without it the link is
+    not made and the message says how to turn it on.
   - *For other builds.* Binary listing frames are version 4: each entry
-    carries its link in four bits.
+    carries its link in four bits. Two new file-service methods,
+    get_link_info and create_link, and a new error prefix, NEEDS_ELEVATION.
 
 ### Fixed after the code audit of 2026-12-09
 

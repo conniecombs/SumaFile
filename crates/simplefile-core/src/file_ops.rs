@@ -1012,7 +1012,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert!(recycled.is_ok(), "{recycled:?}");
         assert!(link_gone, "the link went to the Recycle Bin");
-        assert_eq!(kept.as_deref(), Some(&b"kept"[..]), "its folder and files stay");
+        assert_eq!(
+            kept.as_deref(),
+            Some(&b"kept"[..]),
+            "its folder and files stay"
+        );
     }
 
     /// Deleting a folder junction removes the link and leaves its folder. Taken

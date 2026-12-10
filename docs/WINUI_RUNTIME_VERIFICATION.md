@@ -43,7 +43,7 @@ rendering performance measurement.
 
 The plugin switches select one of three modes. Every mode runs the common
 scenarios: `large-folder` and `navigate-during-loading` for each folder size,
-`interrupted-transfer`, `transfer-preflight`, `compare-to-pane`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
+`interrupted-transfer`, `transfer-preflight`, `compare-to-pane`, `links`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
@@ -226,6 +226,16 @@ run folder by hand.
   answer must bring the two missing files and leave the file of another
   size as it is; a second comparison then finds nothing missing. The command
   itself, which needs a second pane, is not pressed.
+- Links (the `links` scenario): a file and a folder are copied to SumaFile's
+  own clipboard. Paste as hard link links the file and reports the folder
+  ("1 link was not made"); Paste as junction links the folder and reports the
+  file; the clipboard stays. The pane lists the junction as `junction`, `ok`,
+  with "Junction to …" in the Link column, and the hard link as no link; the
+  file has two names. Go to link target opens the junction's folder. The
+  Create link dialog opens and closes through its Cancel button. Two Undo
+  steps remove both links, and the folder and file they point to stay as they
+  were. The scenario removes any junction it left before it ends, and captures
+  `links-polish.png`.
 - No dialog cuts a control off (the `dialog-visibility` scenario, which is
   the report of a check that runs through all the others). A dialog cuts off
   what does not fit without a scroll bar or any other sign of it: a check box

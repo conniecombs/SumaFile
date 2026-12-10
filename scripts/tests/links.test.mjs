@@ -89,3 +89,22 @@ test('the Create link dialog is a ContentDialog shown through DialogHost, and Ne
   assert.ok(run.indexOf('id == "new:link"') >= 0 && run.indexOf('id == "new:link"') < run.indexOf('id.StartsWith("new:"'), 'new:link is routed before the new-item templates');
   assert.match(read(`${app}/MainWindow.CommandRouting.cs`), /\["create-link"\] = PromptAndCreateLink,/u);
 });
+
+test('the links smoke scenario runs, and the verification document describes it', () => {
+  const smoke = read(`${app}/MainWindow.UiSmoke.cs`);
+  assert.match(smoke, /await CheckpointAsync\("links"\);\s*await SmokeLinksAsync\(workspace, root, results\);/u);
+  const scenario = read(`${app}/MainWindow.UiSmoke.Links.cs`);
+  assert.match(scenario, /^#if DEBUG/u);
+  assert.match(scenario, /scenario = "links"/u);
+  assert.match(scenario, /SmokeOpenDialogAsync\(Content\.XamlRoot!, "Create link"\)/u);
+  assert.match(scenario, /SmokeOpenDialogAsync\(Content\.XamlRoot!, "1 link was not made"\)/u);
+  assert.match(scenario, /PasteAsLinksFromClipboard\("hard", into\)/u);
+  assert.match(scenario, /PasteAsLinksFromClipboard\("junction", into\)/u);
+  assert.match(scenario, /workspace\.GoToLinkTargetAsync\(/u);
+  assert.match(scenario, /Undo\.UndoAsync\(/u);
+  assert.match(scenario, /SmokeCaptureAsync\(RootGrid, Path\.Combine\(root, "links-polish\.png"\)\)/u);
+  assert.match(scenario, /finally[\s\S]*Directory\.Delete\(junction\)/u, 'no junction is left in the run folder');
+  const doc = read('docs/WINUI_RUNTIME_VERIFICATION.md');
+  assert.match(doc, /`compare-to-pane`, `links`, `unpack-folders`/u);
+  assert.match(doc, /\(the `links` scenario\)/u);
+});

@@ -246,6 +246,9 @@ uninstalling, or remove those entries in Credential Manager. Settings in
 - Create file and folder
 - Rename and Advanced Rename
 - Copy, cut, paste, drag, drop, copy to other pane, and move to other pane
+- Links: Paste as hard link, symbolic link or junction after a Copy, and a
+  Create link dialog (New > Link...), each undone with Undo; Go to link
+  target. A symbolic link needs Developer Mode on the PC
 - A Transfers window with a row per task: bytes, totals, rate, ETA, Cancel,
   and per-task Options. A row names a file being copied and counts the others
   running beside it; its Details section lists them all under their source
