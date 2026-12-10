@@ -26,6 +26,7 @@ pub mod entry_facts;
 pub mod fact_cache;
 pub mod file_attributes;
 pub mod file_ops;
+pub mod links;
 pub mod listing_view;
 #[cfg(test)]
 pub(crate) mod made_up;
