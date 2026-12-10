@@ -3,6 +3,13 @@
 //! Everything here reads. Making links lives in `make.rs`, which the
 //! crash-point coverage check scans.
 
+mod make;
+
+pub use make::{
+    junction_refusal, make_junction, mount_point_reparse_buffer, JUNCTION_ON_A_SHARE,
+    MOUNTED_DRIVE_NOT_COPIED,
+};
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};

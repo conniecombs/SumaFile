@@ -1269,6 +1269,24 @@ fn clear_readonly_for_delete(path: &Path) {
 #[cfg(not(windows))]
 fn clear_readonly_for_delete(_path: &Path) {}
 
+/// Whether a link is a folder's (a junction, a folder symbolic link), by the
+/// link's own type: on Windows `is_dir` is false for every link, and a folder
+/// link is removed with `remove_dir`, never `remove_file`. A POSIX link is
+/// removed as a file whatever it points to.
+fn link_is_a_folders(file_type: &fs::FileType) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        // crash-point: asks what kind of link this is; changes nothing.
+        file_type.is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file_type;
+        false
+    }
+}
+
 pub fn remove_path(path: &Path, label: &str) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     if in_use::is(path) {
@@ -1282,7 +1300,7 @@ pub fn remove_path(path: &Path, label: &str) -> Result<(), String> {
     crate::ops::record(crate::ops::Op::Delete, path);
     crate::ops::crash_point(crate::ops::Op::Delete, path);
     if meta.file_type().is_symlink() {
-        if meta.is_dir() {
+        if link_is_a_folders(&meta.file_type()) {
             fs::remove_dir(path)
                 .map_err(|error| format!("Failed to delete {label} symlink: {error}"))
         } else {
@@ -2123,6 +2141,43 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// A staged or replaced folder link (a junction, a folder symbolic link)
+    /// is removed as a link: on Windows its type says file, and remove_file
+    /// refused it, so the temporary name stayed behind.
+    #[cfg(windows)]
+    #[test]
+    fn removing_a_folder_link_removes_the_link_and_keeps_its_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile-staging-folder-link-{}",
+            crate::ids::generate_transfer_operation_id()
+        ));
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("kept.txt"), b"kept").unwrap();
+        let link = root.join("link.sumafile-partial");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .expect("run mklink");
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+
+        let removed = super::remove_path(&link, "temporary link");
+
+        let link_gone = fs::symlink_metadata(&link).is_err();
+        let kept = fs::read(target.join("kept.txt")).ok();
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(removed, Ok(()));
+        assert!(link_gone);
+        assert_eq!(kept.as_deref(), Some(&b"kept"[..]));
+    }
 
     #[test]
     fn a_backup_failure_names_the_rename_refusal_that_came_first() {

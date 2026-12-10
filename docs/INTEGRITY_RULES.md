@@ -214,6 +214,20 @@ Held by:
 - `src-winui/SimpleFile.Tests/DiagnosticsTests.cs` — `TheReportHoldsNoFolderOfTheUsersAndNoSettingOfAPlugin`, `TheUsersNameAndProfileFolderAreTakenOutOfTheLogs`
 - UI smoke — `settings-pages`
 
+## 16. Deleting a link never deletes its target
+
+A link (a junction, a symbolic link to a folder or to a file) is removed as a
+link, wherever SumaFile removes one: a delete, a temporary link a copy left
+behind, the link a Replace moved aside, a link inside a folder being removed,
+and a link sent to the Recycle Bin by Undo. The folder or file it points to,
+and everything in that folder, stays as it was.
+
+Held by:
+
+- `crates/simplefile-core/src/file_ops.rs` — `deleting_a_folder_junction_removes_the_link_and_keeps_its_folder`
+- `crates/simplefile-core/src/archive/tests.rs` — `a_folder_junction_is_removed_as_a_link`, `staging_drop_removes_a_junction_without_touching_its_target`
+- `crates/sumafile-transfer/src/staging.rs` — `removing_a_folder_link_removes_the_link_and_keeps_its_folder`
+
 ## What is not on this list
 
 Rules that hold by there being no code for the opposite are not listed,

@@ -569,8 +569,10 @@ PC for something else.
 - **Permissions are not copied.** As in Explorer, a copy gets the permissions
   of the folder it lands in. Content, alternate data streams, times and the
   read-only, hidden and system attributes are copied.
-- **Links.** A symbolic link is recreated as a link; what it points to is not
-  copied.
+- **Links.** A symbolic link is made again as a symbolic link and a junction as
+  a junction, pointing where the first one points; what they point to is not
+  copied. No junction is made on a network share: that item fails and the
+  rest is copied. A drive mounted into a folder is not copied.
 
 [Limits](TRANSFER_TUNING.md#limits) has the full list.
 

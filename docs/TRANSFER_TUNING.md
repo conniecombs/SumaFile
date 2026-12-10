@@ -470,8 +470,13 @@ system and not-indexed attributes, in one call; folders that existed before
 are left as they were, and a cancelled task skips this step. A folder's
 alternate data streams are not copied.
 
-A symbolic link is recreated as a link, through the same partial name and
-rename; what it points to is not copied.
+A link is made again as the kind of link it is, through the same partial
+name and rename: a symbolic link as a symbolic link, a junction as a junction
+pointing where the first one points. What a link points to is not copied. A
+junction is not made on a network share, where the server would read its
+target on its own drives: that item fails with "A junction cannot be made on a
+network share." and the rest is copied. A drive mounted into a folder is not
+copied ("A mounted drive is not copied.").
 
 ### When the destination exists
 

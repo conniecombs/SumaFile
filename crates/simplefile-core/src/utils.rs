@@ -728,7 +728,24 @@ fn classify_symlink_target(
     })
 }
 
+/// Makes `dst_path` again as the link `source_path` is: a junction as a
+/// junction, pointing where the source points, and a symbolic link as a
+/// symbolic link. A drive mounted into a folder is not made again, and no
+/// junction is made on a network share.
 pub fn recreate_symlink(source_path: &Path, dst_path: &Path) -> Result<(), String> {
+    use crate::links::LinkKind;
+    let kind = crate::links::link_kind_of(source_path);
+    match kind {
+        Some(LinkKind::MountPoint) => {
+            return Err(crate::links::MOUNTED_DRIVE_NOT_COPIED.to_string());
+        }
+        Some(LinkKind::Junction) => {
+            if let Some(refusal) = crate::links::junction_refusal(dst_path) {
+                return Err(refusal.to_string());
+            }
+        }
+        _ => {}
+    }
     if let Some(parent) = dst_path.parent() {
         sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, parent);
         fs::create_dir_all(parent)
@@ -748,10 +765,18 @@ pub fn recreate_symlink(source_path: &Path, dst_path: &Path) -> Result<(), Strin
 
     let link_target =
         fs::read_link(source_path).map_err(|e| format!("Failed to read symlink target: {e}"))?;
+    if kind == Some(LinkKind::Junction) {
+        return crate::links::make_junction(dst_path, &link_target);
+    }
     let target_kind = classify_symlink_target(source_path, &link_target)?;
     sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Open, dst_path);
     let result = match target_kind {
+        #[cfg(not(windows))]
+        _ => std::os::unix::fs::symlink(&link_target, dst_path),
+        #[cfg(windows)]
         SymlinkTargetKind::Directory => std::os::windows::fs::symlink_dir(&link_target, dst_path),
+        // crash-point: the one above the match covers each of its arms.
+        #[cfg(windows)]
         SymlinkTargetKind::File => std::os::windows::fs::symlink_file(&link_target, dst_path),
     };
 
@@ -852,6 +877,27 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A copied junction is a junction again, pointing where the first one
+    /// points: as a folder symbolic link it would need Developer Mode.
+    #[cfg(windows)]
+    #[test]
+    fn recreate_symlink_makes_a_junction_from_a_junction() {
+        let dir = scratch("junction-recreated");
+        let link = junction(&dir);
+        let copy = dir.join("copy");
+        super::recreate_symlink(&link, &copy).unwrap();
+        let kind = crate::links::link_kind_of(&copy);
+        let copied_target = std::fs::read_link(&copy).map(|t| crate::links::plain_target(&t));
+        let first_target = std::fs::read_link(&link).map(|t| crate::links::plain_target(&t));
+        let _ = std::fs::remove_dir(&copy);
+        let _ = std::fs::remove_dir(&link);
+        let target_kept = dir.join("target").is_dir();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kind, Some(crate::links::LinkKind::Junction));
+        assert_eq!(copied_target.unwrap(), first_target.unwrap());
+        assert!(target_kept);
     }
 
     /// An entry that is not a link says nothing about links on the wire.

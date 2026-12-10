@@ -427,3 +427,126 @@ fn a_replace_move_onto_a_volume_taken_for_the_same_one_is_copied() {
     outcome.unwrap();
     assert_eq!(copied.unwrap(), b"new");
 }
+
+/// Links in a copied folder.
+#[cfg(windows)]
+mod links {
+    use super::{copy, transfer_with, unique_root, without_retries};
+    use simplefile_core::links::{link_kind_of, plain_target, LinkKind, JUNCTION_ON_A_SHARE};
+    use std::fs;
+    use std::path::Path;
+
+    fn junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("run mklink");
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+    }
+
+    fn target_of(link: &Path) -> std::path::PathBuf {
+        plain_target(&fs::read_link(link).unwrap())
+    }
+
+    #[test]
+    fn a_copied_folder_keeps_its_junction_as_a_junction() {
+        let root = unique_root("junction_copied");
+        let source = root.join("source");
+        fs::create_dir_all(source.join("data")).unwrap();
+        fs::write(source.join("data").join("a.txt"), b"a").unwrap();
+        junction(&source.join("link"), &source.join("data"));
+        let destination = root.join("destination");
+        fs::create_dir_all(&destination).unwrap();
+
+        copy("copy", &source, &destination);
+
+        let copied = destination.join("source").join("link");
+        let kind = link_kind_of(&copied);
+        let copied_target = target_of(&copied);
+        let first_target = target_of(&source.join("link"));
+        let _ = fs::remove_dir(&copied);
+        let _ = fs::remove_dir(source.join("link"));
+        let data_copied = destination
+            .join("source")
+            .join("data")
+            .join("a.txt")
+            .is_file();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(kind, Some(LinkKind::Junction));
+        assert_eq!(
+            copied_target, first_target,
+            "it points where the first one points"
+        );
+        assert!(data_copied);
+    }
+
+    #[test]
+    fn a_dangling_junction_is_copied_as_a_dangling_junction() {
+        let root = unique_root("junction_dangling");
+        let source = root.join("source");
+        fs::create_dir_all(source.join("gone")).unwrap();
+        fs::write(source.join("b.txt"), b"b").unwrap();
+        junction(&source.join("link"), &source.join("gone"));
+        fs::remove_dir(source.join("gone")).unwrap();
+        let destination = root.join("destination");
+        fs::create_dir_all(&destination).unwrap();
+
+        copy("copy", &source, &destination);
+
+        let copied = destination.join("source").join("link");
+        let kind = link_kind_of(&copied);
+        let copied_target = target_of(&copied);
+        let _ = fs::remove_dir(&copied);
+        let _ = fs::remove_dir(source.join("link"));
+        let file_copied = destination.join("source").join("b.txt").is_file();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(kind, Some(LinkKind::Junction));
+        assert_eq!(copied_target, plain_target(&source.join("gone")));
+        assert!(file_copied);
+    }
+
+    /// A junction on a share would be read by the server on its own drives:
+    /// that item fails, and the rest of the folder is copied. Run where
+    /// `SUMAFILE_SMB_SHARE` names a share.
+    #[test]
+    fn on_a_real_share_a_junction_fails_its_item_and_the_rest_is_copied() {
+        let Some(share) = sumafile_transfer::server_copy::seam::share() else {
+            return;
+        };
+        let root = unique_root("junction_on_share");
+        let source = root.join("source");
+        fs::create_dir_all(source.join("data")).unwrap();
+        fs::write(source.join("c.txt"), b"c").unwrap();
+        junction(&source.join("link"), &source.join("data"));
+        let destination = share.join(format!(
+            "junction-{}",
+            super::super::generate_transfer_operation_id()
+        ));
+        fs::create_dir_all(&destination).unwrap();
+
+        let result = transfer_with("copy", &source, &destination, "error", without_retries());
+
+        let file_copied = destination.join("source").join("c.txt").is_file();
+        let link_made = fs::symlink_metadata(destination.join("source").join("link")).is_ok();
+        let _ = fs::remove_dir(source.join("link"));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&destination);
+        let error = result.expect_err("the junction's item fails");
+        let failures: Vec<_> = error
+            .outcome
+            .failed
+            .iter()
+            .map(|f| f.error.clone())
+            .collect();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains(JUNCTION_ON_A_SHARE), "{failures:?}");
+        assert!(file_copied, "the rest of the folder is copied");
+        assert!(!link_made);
+    }
+}

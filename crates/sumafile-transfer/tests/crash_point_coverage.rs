@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// The engine's files, from this crate's folder.
-const FILES: [&str; 9] = [
+const FILES: [&str; 10] = [
     "src/journal.rs",
     "src/open_list.rs",
     "src/interrupted.rs",
@@ -22,6 +22,7 @@ const FILES: [&str; 9] = [
     "../simplefile-service/src/progress/parallel.rs",
     "../simplefile-core/src/file_ops/metadata_preserve.rs",
     "../simplefile-core/src/utils.rs",
+    "../simplefile-core/src/links/make.rs",
 ];
 
 /// Calls that change the file system. `rename_exclusive` and

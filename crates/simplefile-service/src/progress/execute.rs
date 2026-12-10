@@ -3656,6 +3656,15 @@ pub(crate) fn copy_symlink_with_progress(
     completed_bytes: u64,
     conflict: ConflictAction,
 ) -> Result<FileOutcome, Failure> {
+    // A drive mounted into a folder is not copied: say so before anyone is
+    // asked about a name it would take, and before anything is staged.
+    if simplefile_core::links::link_kind_of(src_path)
+        == Some(simplefile_core::links::LinkKind::MountPoint)
+    {
+        return Err(Failure::from(
+            simplefile_core::links::MOUNTED_DRIVE_NOT_COPIED.to_string(),
+        ));
+    }
     let Some((dst_path, replace_existing)) = resolve_file_conflict(planned_dst, conflict)? else {
         return Ok(FileOutcome::Skipped);
     };
