@@ -181,6 +181,21 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             }
             Err(r) => Dispatch::Reply(r),
         },
+        METHOD_CREATE_LINK => match parse_params::<super::params::CreateLinkParams>(request) {
+            Ok(p) => {
+                let cache = state.cache.clone();
+                reply_blocking(request, BlockingLane::General, move || {
+                    let created = create_link_reply(p)?;
+                    let folder = std::path::Path::new(&created.path)
+                        .parent()
+                        .map(|folder| folder.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    cache.invalidate_paths([folder.as_str(), created.path.as_str()]);
+                    Ok::<_, String>(created)
+                })
+            }
+            Err(r) => Dispatch::Reply(r),
+        },
         METHOD_DELETE_ENTRY => match parse_params::<PathParams>(request) {
             Ok(p) => {
                 let cache = state.cache.clone();
@@ -971,9 +986,83 @@ fn file_identity_token(path: &std::path::Path) -> Option<String> {
     Some(format!("{volume:x}-{file:x}"))
 }
 
+/// Makes the link and answers its path and its own identity.
+fn create_link_reply(
+    p: super::params::CreateLinkParams,
+) -> Result<simplefile_core::models::CreatedLink, String> {
+    let kind = simplefile_core::links::NewLink::from_wire(&p.kind)
+        .ok_or_else(|| format!("Unknown kind of link: {}", p.kind))?;
+    let made = simplefile_core::links::create_link(kind, &p.target, &p.link_path)?;
+    Ok(simplefile_core::models::CreatedLink {
+        identity: file_identity_token(&made),
+        path: made.to_string_lossy().into_owned(),
+    })
+}
+
 #[cfg(test)]
 mod file_identity_tests {
     use super::file_identity_token;
+
+    fn scratch(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sumafile_create_link_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("a.txt"), b"a").unwrap();
+        dir
+    }
+
+    fn params(
+        kind: &str,
+        target: &std::path::Path,
+        link: &std::path::Path,
+    ) -> super::super::params::CreateLinkParams {
+        serde_json::from_value(serde_json::json!({
+            "kind": kind,
+            "target": target.to_string_lossy(),
+            "linkPath": link.to_string_lossy(),
+        }))
+        .unwrap()
+    }
+
+    /// A junction's identity is its own, not its folder's: Undo checks it
+    /// before the link goes to the Recycle Bin.
+    #[cfg(windows)]
+    #[test]
+    fn create_link_answers_the_path_and_the_links_own_identity() {
+        let dir = scratch("junction");
+        let link = dir.join("link");
+        let made = super::create_link_reply(params("junction", &dir.join("data"), &link)).unwrap();
+        let folder_identity = file_identity_token(&dir.join("data"));
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(made.path, link.to_string_lossy());
+        assert!(made.identity.is_some());
+        assert_ne!(made.identity, folder_identity);
+    }
+
+    #[test]
+    fn create_link_answers_a_conflict_for_a_taken_name() {
+        let dir = scratch("taken");
+        std::fs::write(dir.join("b.txt"), b"b").unwrap();
+        let error =
+            super::create_link_reply(params("hard", &dir.join("a.txt"), &dir.join("b.txt")))
+                .unwrap_err();
+        let unknown =
+            super::create_link_reply(params("shortcut", &dir.join("a.txt"), &dir.join("c.txt")))
+                .unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            error.starts_with(simplefile_ipc::PREFIX_CONFLICT),
+            "{error}"
+        );
+        assert!(unknown.contains("shortcut"), "{unknown}");
+    }
 
     #[test]
     fn a_token_stays_with_the_file_and_changes_when_another_file_takes_its_name() {

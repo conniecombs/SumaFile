@@ -58,6 +58,9 @@ public sealed class IpcException : Exception
 
     public bool IsResultTooLarge => HasPrefix(Protocol.PrefixResultTooLarge);
 
+    /// <summary>A symbolic link could not be made for want of the right (Developer Mode off, not elevated).</summary>
+    public bool IsNeedsElevation => HasPrefix(Protocol.PrefixNeedsElevation);
+
     public bool IsHostOwned =>
         Code == Protocol.ErrHostOwned || HasPrefix(Protocol.PrefixHostOwned);
 

@@ -85,6 +85,7 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `list_subdirectories` | Sidebar tree children | `LoadTreeChildrenAsync` + Folders list | `FolderTreeTests` tree flatten | Expand a tree node | `PASS` |
 | `create_directory` | New folder | New menu template + rename + IPC | `ExplorerWorkspaceTests` / `FileOperationServiceTests` | Ctrl+Shift+N | `PASS` |
 | `create_file` | New text/blank file | New menu template + selection + IPC | `ExplorerWorkspaceTests` / `FileOperationServiceTests` | New > Text document | `PASS` |
+| `create_link` | Make a hard link, symbolic link or junction | Paste as + Create link dialog + Undo | Rust `links` tests + `UndoCreateLinkTests` + `LinkPasteTests` | Paste as junction, Undo | `MANUAL` |
 | `create_shortcut` | New shortcut | New menu shortcut dialog + ShellLink IPC | `ExplorerWorkspaceTests` / `FileOperationServiceTests` / core shortcut tests | New > Shortcut | `PASS` |
 | `delete_entry` | Permanent delete | Shift+Delete confirm | Core `file_ops.rs` tests (`delete_entry_removes_readonly_directory_tree`); no C# test calls `DeleteAsync` | Shift+Delete | `PASS` |
 | `move_to_trash` | Recycle Bin | Delete; the prompt follows the `ConfirmDelete` setting | `FileOperationServiceTests` trash prefix | Delete; network `TRASH_UNAVAILABLE:` | `PASS` |

@@ -17,6 +17,7 @@ internal sealed class ConfigurableIpc : NullIpc
     public Func<string, string, CancellationToken, Task<string>>? CreateFileHandler { get; set; }
     public Func<string, CancellationToken, Task<string?>>? FileIdentityHandler { get; set; }
     public Func<string, CancellationToken, Task<LinkInfo>>? LinkInfoHandler { get; set; }
+    public Func<string, string, string, CancellationToken, Task<CreatedLink>>? CreateLinkHandler { get; set; }
     public Func<string, string, string, string?, string?, string?, CancellationToken, Task<string>>? CreateShortcutHandler { get; set; }
     public Func<string, string, CancellationToken, Task<string>>? RenameEntryHandler { get; set; }
     public Func<RenameRequest[], CancellationToken, Task<string[]>>? BatchRenameHandler { get; set; }
@@ -167,6 +168,9 @@ internal sealed class ConfigurableIpc : NullIpc
 
     public override Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default)
         => LinkInfoHandler?.Invoke(path, ct) ?? throw NotConfigured();
+
+    public override Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default)
+        => CreateLinkHandler?.Invoke(kind, target, linkPath, ct) ?? throw NotConfigured();
 
     public override Task<string> CreateShortcutAsync(
         string path,

@@ -993,6 +993,14 @@ public sealed class FileOperationService : ISettingsBackend
     }
 
     /// <summary>
+    /// Makes a link of <paramref name="kind"/> (<c>hard</c>, <c>symbolic</c>, <c>junction</c>) at
+    /// <paramref name="linkPath"/>. Errors reach the caller: a taken name is a conflict, a missing right for a
+    /// symbolic link is <see cref="IsNeedsElevation"/>.
+    /// </summary>
+    public Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default)
+        => _ipc.CreateLinkAsync(kind, target, linkPath, ct);
+
+    /// <summary>
     /// What Properties shows about a link or about a file's names, or null when the file service cannot be asked:
     /// Properties then goes without those rows.
     /// </summary>
@@ -1226,6 +1234,10 @@ public sealed class FileOperationService : ISettingsBackend
             || (ex is TransferOperationException transfer
                 && transfer.Outcome.Failed.Length > 0
                 && transfer.Outcome.Failed.All(failure => failure.IsConflict));
+
+    /// <summary>Whether a symbolic link failed for want of the right to make one.</summary>
+    public static bool IsNeedsElevation(IpcException ex)
+        => ex.Message.StartsWith(Protocol.PrefixNeedsElevation, StringComparison.Ordinal);
 
     // Check if an IpcException represents a trash unavailable error.
     public static bool IsTrashUnavailable(IpcException ex)

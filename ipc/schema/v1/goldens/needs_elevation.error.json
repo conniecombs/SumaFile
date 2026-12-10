@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": 23,
+  "error": {
+    "code": -32000,
+    "message": "NEEDS_ELEVATION: Symbolic links need Developer Mode on this PC (Settings > System > For developers)."
+  }
+}

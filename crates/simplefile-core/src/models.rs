@@ -53,6 +53,14 @@ pub struct FileEntry {
     pub link_state: Option<String>,
 }
 
+/// A link `create_link` made: its path and its own identity.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct CreatedLink {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+}
+
 /// What Properties says about a link, or about the names of a file.
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 pub struct LinkInfo {

@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 97,
+  "domainMethodCount": 98,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -92,6 +92,11 @@
         "iconPath": "string?"
       },
       "result": "string"
+    },
+    "create_link": {
+      "params": { "kind": "string", "target": "string", "linkPath": "string" },
+      "result": "CreatedLink",
+      "notes": "Makes a hard link (kind hard), a symbolic link (symbolic, target kept as written) or a junction (junction, target a folder by its full path on a local drive) at linkPath. Each rule is refused in words before anything is made; a taken name is CONFLICT:, and a symbolic link that needs a right this PC has not given is NEEDS_ELEVATION:. Returns the link's path and its own identity, as file_identity gives it."
     },
     "delete_entry": { "params": { "path": "string" }, "result": "null" },
     "move_to_trash": { "params": { "paths": "string[]" }, "result": "string[]" },

@@ -7,7 +7,7 @@ namespace SimpleFile.Ipc;
 
 public static partial class Protocol
 {
-    public const int DomainMethodCount = 97;
+    public const int DomainMethodCount = 98;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -37,6 +37,7 @@ public static partial class Protocol
     public const string CreateDirectoryMethod = "create_directory";
     public const string CreateFileMethod = "create_file";
     public const string CreateShortcutMethod = "create_shortcut";
+    public const string CreateLinkMethod = "create_link";
     public const string DeleteEntryMethod = "delete_entry";
     public const string MoveToTrashMethod = "move_to_trash";
     public const string RestoreRecycleBinMethod = "restore_recycle_bin";
@@ -149,6 +150,7 @@ public static partial class Protocol
         "create_directory",
         "create_file",
         "create_shortcut",
+        "create_link",
         "delete_entry",
         "move_to_trash",
         "restore_recycle_bin",

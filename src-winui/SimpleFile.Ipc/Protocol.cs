@@ -21,6 +21,9 @@ public static partial class Protocol
     public const string PrefixResultTooLarge = "RESULT_TOO_LARGE:";
     public const string PrefixHostOwned = "HOST_OWNED:";
 
+    /// <summary>A symbolic link could not be made for want of the right; the app can offer the admin prompt.</summary>
+    public const string PrefixNeedsElevation = "NEEDS_ELEVATION:";
+
     public const string ClientName = "SumaFile.App";
     public const string Identifier = "com.simplefile.desktop";
 

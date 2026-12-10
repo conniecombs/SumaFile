@@ -153,6 +153,14 @@ pub(super) struct ListingViewRangeParams {
 }
 
 #[derive(Debug, Deserialize)]
+pub(super) struct CreateLinkParams {
+    pub(super) kind: String,
+    pub(super) target: String,
+    #[serde(rename = "linkPath")]
+    pub(super) link_path: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub(super) struct NameParams {
     pub(super) path: String,
     pub(super) name: String,

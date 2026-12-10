@@ -97,11 +97,11 @@ const schemaMethods = new Set(
   Object.keys(commands.methods || {}).filter((name) => !name.startsWith('ipc.')),
 );
 
-if (handlers.size !== 97) {
-  fail(`expected 97 domain handlers, found ${handlers.size}`);
+if (handlers.size !== 98) {
+  fail(`expected 98 domain handlers, found ${handlers.size}`);
 }
-if (commands.domainMethodCount !== 97) {
-  fail(`commands.json domainMethodCount must be 97, found ${commands.domainMethodCount}`);
+if (commands.domainMethodCount !== 98) {
+  fail(`commands.json domainMethodCount must be 98, found ${commands.domainMethodCount}`);
 }
 if (protocol.protocolVersion !== 1 || commands.protocolVersion !== 1) {
   fail('schema protocolVersion must be 1');
@@ -244,6 +244,7 @@ const rustCheckedTypes = [
   'TransferComparison',
   'ComparedItem',
   'LinkInfo',
+  'CreatedLink',
 ];
 for (const typeName of rustCheckedTypes) {
   const schemaFields = types.types?.[typeName]?.fields;
@@ -268,6 +269,7 @@ const requiredGoldens = [
   'conflict.error.json',
   'trash_unavailable.error.json',
   'host_owned.error.json',
+  'needs_elevation.error.json',
   'operation-progress.event.json',
   'list_directory.chunk.event.json',
   'update-chunk.event.json',

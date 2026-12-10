@@ -150,6 +150,13 @@ public class FileOperationServiceTests
     }
 
     [Fact]
+    public void FileOperationService_IsNeedsElevation()
+    {
+        Assert.True(FileOperationService.IsNeedsElevation(new IpcException(Protocol.ErrApplication, "NEEDS_ELEVATION: turn on Developer Mode")));
+        Assert.False(FileOperationService.IsNeedsElevation(new IpcException(Protocol.ErrApplication, "Access is denied. (os error 5)")));
+    }
+
+    [Fact]
     public void IsTrashUnavailable_CorrectlyDetectsTrashUnavailablePrefix()
     {
         var trashEx = new IpcException(Protocol.ErrApplication, "TRASH_UNAVAILABLE: no trash on this drive");

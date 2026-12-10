@@ -47,7 +47,7 @@
       "code": -32000,
       "mapsFrom": "Err(String)",
       "preserveMessageExactly": true,
-      "knownPrefixes": ["CONFLICT:", "TRASH_UNAVAILABLE:", "RESULT_TOO_LARGE:", "HOST_OWNED:"]
+      "knownPrefixes": ["CONFLICT:", "TRASH_UNAVAILABLE:", "RESULT_TOO_LARGE:", "HOST_OWNED:", "NEEDS_ELEVATION:"]
     },
     "hostOwned": {
       "code": -32001,

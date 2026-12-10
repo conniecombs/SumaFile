@@ -1458,6 +1458,13 @@ public sealed class DuplicateGroupCheck
     [JsonPropertyName("reason")] public string? Reason { get; set; }
 }
 
+/// <summary>A link the file service made: its path, and its own identity for Undo.</summary>
+public sealed class CreatedLink
+{
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("identity")] public string? Identity { get; set; }
+}
+
 /// <summary>What Properties says about a link (kind, targets, state) or about a file's names.</summary>
 public sealed class LinkInfo
 {

@@ -175,6 +175,13 @@ fn error_and_progress_goldens_preserve_ids_and_prefixes() {
         .unwrap()
         .starts_with(simplefile_ipc::PREFIX_TRASH_UNAVAILABLE));
 
+    let elevation = read_json("goldens/needs_elevation.error.json");
+    assert_eq!(elevation["error"]["code"], simplefile_ipc::ERR_APPLICATION);
+    assert!(elevation["error"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with(simplefile_ipc::PREFIX_NEEDS_ELEVATION));
+
     let host_owned = read_json("goldens/host_owned.error.json");
     assert_eq!(host_owned["error"]["code"], simplefile_ipc::ERR_HOST_OWNED);
 

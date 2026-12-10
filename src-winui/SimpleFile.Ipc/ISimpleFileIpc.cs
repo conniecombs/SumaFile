@@ -150,6 +150,9 @@ public interface ISimpleFileIpc : IAsyncDisposable
     /// number of names and its other names. Read each time.
     /// </summary>
     Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default);
+
+    /// <summary>Makes a hard link, a symbolic link or a junction; returns its path and its own identity.</summary>
+    Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default);
     Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default);
     Task<ImageMetadata> GetImageMetadataAsync(string path, CancellationToken ct = default);
     Task<FileMetadata> GetFileMetadataAsync(string path, CancellationToken ct = default);

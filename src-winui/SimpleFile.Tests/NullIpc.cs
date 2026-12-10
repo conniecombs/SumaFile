@@ -160,6 +160,8 @@ internal abstract class NullIpc : ISimpleFileIpc
 
     public virtual Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default) => throw NotConfigured();
 
+    public virtual Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default) => throw NotConfigured();
+
     public virtual Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<ImageMetadata> GetImageMetadataAsync(string path, CancellationToken ct = default) => throw NotConfigured();

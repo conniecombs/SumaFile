@@ -159,6 +159,12 @@
       "source": "crates/simplefile-core/src/duplicates/act.rs",
       "fields": ["ok", "reason"]
     },
+    "CreatedLink": {
+      "source": "crates/simplefile-core/src/models.rs",
+      "fields": ["path", "identity"],
+      "optional": ["identity"],
+      "notes": "identity is the link's own (a hard link's is its file's), absent where the drive has no file IDs."
+    },
     "LinkInfo": {
       "source": "crates/simplefile-core/src/models.rs",
       "fields": ["kind", "target", "resolved_target", "state", "name_count", "other_names"],

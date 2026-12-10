@@ -1261,6 +1261,10 @@ fn filesystem_and_shell_calls_leave_the_session_loop() {
         ("create_file", json!({ "path": folder, "name": "n.txt" })),
         ("get_link_info", json!({ "path": file })),
         (
+            "create_link",
+            json!({ "kind": "hard", "target": file, "linkPath": format!("{folder}/b.txt") }),
+        ),
+        (
             "create_shortcut",
             json!({ "path": folder, "name": "s.lnk", "targetPath": file }),
         ),

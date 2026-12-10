@@ -22,6 +22,9 @@ pub const PREFIX_CONFLICT: &str = "CONFLICT:";
 pub const PREFIX_TRASH_UNAVAILABLE: &str = "TRASH_UNAVAILABLE:";
 pub const PREFIX_RESULT_TOO_LARGE: &str = "RESULT_TOO_LARGE:";
 pub const PREFIX_HOST_OWNED: &str = "HOST_OWNED:";
+/// A symbolic link could not be made for want of the right (Developer Mode
+/// off, not elevated): the app can offer the admin prompt.
+pub const PREFIX_NEEDS_ELEVATION: &str = "NEEDS_ELEVATION:";
 
 pub const APP_IDENTIFIER: &str = "com.simplefile.desktop";
 
