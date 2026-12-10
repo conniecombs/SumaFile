@@ -14,7 +14,7 @@ public class ImagePreviewIpcTests
     /// of five bytes.
     /// </summary>
     private const string GoldenImagePreview =
-        "53464231030A0700000003000000706E6780020000E0010000050000000102030405";
+        "53464231040A0700000003000000706E6780020000E0010000050000000102030405";
 
     [Fact]
     public void BinaryPreview_DecodesTheServicesGoldenFrame()

@@ -180,7 +180,8 @@ public static class BinaryFrameCodec
                 (entry.IsDir ? EntryIsDir : 0)
                 | (entry.IsSymlink ? EntryIsSymlink : 0)
                 | (entry.IsHidden ? EntryIsHidden : 0)
-                | (entry.IsSystem ? EntryIsSystem : 0)));
+                | (entry.IsSystem ? EntryIsSystem : 0)
+                | (LinkByte(entry) << 4)));
             writer.WriteUInt64(entry.Size);
             writer.WriteString(entry.Modified);
             writer.WriteString(entry.Extension);
@@ -198,6 +199,46 @@ public static class BinaryFrameCodec
     private const byte EntryIsSymlink = 2;
     private const byte EntryIsHidden = 4;
     private const byte EntryIsSystem = 8;
+
+    /// <summary>
+    /// An entry's link in four bits (frame version 4): bits 0-1 the kind (0 none, 1 symbolic, 2 junction,
+    /// 3 a drive mounted into the folder; a symbolic link's file or folder follows <see cref="FileEntry.IsDir"/>),
+    /// bits 2-3 the state (0 none, 1 ok, 2 broken, 3 not checked).
+    /// </summary>
+    private static int LinkByte(FileEntry entry)
+    {
+        var kind = entry.LinkKind switch
+        {
+            "symbolic-file" or "symbolic-folder" => 1,
+            "junction" => 2,
+            "mount-point" => 3,
+            _ => 0,
+        };
+        var state = entry.LinkState switch
+        {
+            "ok" => 1,
+            "broken" => 2,
+            "not-checked" => 3,
+            _ => 0,
+        };
+        return kind | (state << 2);
+    }
+
+    private static (string? Kind, string? State) LinkFields(int link, bool isDir) => (
+        (link & 3) switch
+        {
+            1 => isDir ? "symbolic-folder" : "symbolic-file",
+            2 => "junction",
+            3 => "mount-point",
+            _ => null,
+        },
+        ((link >> 2) & 3) switch
+        {
+            1 => "ok",
+            2 => "broken",
+            3 => "not-checked",
+            _ => null,
+        });
 
     private static ListingViewPage ReadListingViewPage(ref BinaryPayloadReader reader)
     {
@@ -218,11 +259,13 @@ public static class BinaryFrameCodec
             var name = reader.ReadString();
             var path = reader.ReadString();
             var flags = reader.ReadByte();
+            var isDir = (flags & EntryIsDir) != 0;
+            var (linkKind, linkState) = LinkFields(flags >> 4, isDir);
             entries.Add(new FileEntry
             {
                 Name = name,
                 Path = path,
-                IsDir = (flags & EntryIsDir) != 0,
+                IsDir = isDir,
                 IsSymlink = (flags & EntryIsSymlink) != 0,
                 IsHidden = (flags & EntryIsHidden) != 0,
                 IsSystem = (flags & EntryIsSystem) != 0,
@@ -234,6 +277,8 @@ public static class BinaryFrameCodec
                 Created = reader.ReadString(),
                 Accessed = reader.ReadString(),
                 Attributes = reader.ReadString(),
+                LinkKind = linkKind,
+                LinkState = linkState,
             });
         }
 
@@ -288,7 +333,7 @@ public static class BinaryFrameCodec
         var entries = new List<FileEntry>(count);
         for (var i = 0; i < count; i++)
         {
-            entries.Add(new FileEntry
+            var entry = new FileEntry
             {
                 Name = reader.ReadString(),
                 Path = reader.ReadString(),
@@ -303,7 +348,9 @@ public static class BinaryFrameCodec
                 Created = reader.ReadString(),
                 Accessed = reader.ReadString(),
                 Attributes = reader.ReadString(),
-            });
+            };
+            (entry.LinkKind, entry.LinkState) = LinkFields(reader.ReadByte(), entry.IsDir);
+            entries.Add(entry);
         }
 
         return entries;
@@ -420,6 +467,7 @@ public static class BinaryFrameCodec
             writer.WriteString(entry.Created);
             writer.WriteString(entry.Accessed);
             writer.WriteString(entry.Attributes);
+            writer.WriteByte((byte)LinkByte(entry));
         }
     }
 

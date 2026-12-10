@@ -76,6 +76,25 @@ public class ModelsTests
     }
 
     [Fact]
+    public void FileEntry_DeserializesLinkFields_AndDefaultsThemNull()
+    {
+        const string json = """
+            {
+              "name": "link", "path": "C:\\link", "is_dir": true, "is_symlink": true, "size": 0,
+              "modified": "", "extension": "", "symlink_target": "C:\\data",
+              "link_kind": "junction", "link_state": "broken"
+            }
+            """;
+
+        var entry = JsonSerializer.Deserialize<FileEntry>(json, IpcJson.Options)!;
+        Assert.Equal(("junction", "broken"), (entry.LinkKind, entry.LinkState));
+
+        // The service leaves both out for anything that is not a link.
+        var bare = JsonSerializer.Deserialize<FileEntry>("""{ "name": "b", "path": "C:\\b", "is_dir": true, "is_symlink": false, "size": 0, "modified": "", "extension": "" }""", IpcJson.Options)!;
+        Assert.Equal(((string?)null, (string?)null), (bare.LinkKind, bare.LinkState));
+    }
+
+    [Fact]
     public void EntryFactsBatch_DeserializesFactsWithAndWithoutValues()
     {
         const string json = """

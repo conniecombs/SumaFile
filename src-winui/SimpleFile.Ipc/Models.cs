@@ -61,6 +61,17 @@ public sealed class FileEntry
     public string Attributes { get; set; } = "";
 
     /// <summary>
+    /// What kind of link the entry is: <c>symbolic-file</c>, <c>symbolic-folder</c>, <c>junction</c> or
+    /// <c>mount-point</c> (a drive mounted into the folder); null for anything that is not a link.
+    /// </summary>
+    [JsonPropertyName("link_kind")]
+    public string? LinkKind { get; set; }
+
+    /// <summary>Whether a link's target is there: <c>ok</c>, <c>broken</c> or <c>not-checked</c>; null for anything that is not a link.</summary>
+    [JsonPropertyName("link_state")]
+    public string? LinkState { get; set; }
+
+    /// <summary>
     /// The lazy column values read for this entry so far, by fact kind (see <c>get_entry_facts</c>); null until one
     /// arrives. Replaced whole on every write, so a reader never sees a dictionary being changed.
     /// </summary>
