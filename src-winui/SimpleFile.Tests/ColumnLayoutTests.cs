@@ -119,6 +119,44 @@ public class ColumnLayoutTests
     }
 
     [Fact]
+    public void Names_IsForFilesThatAreNotLinks()
+    {
+        Assert.True(LazyColumns.CanHaveValue(LazyColumns.Names, new FileEntry { Name = "a.txt", Extension = "txt" }));
+        Assert.True(LazyColumns.CanHaveValue(LazyColumns.Names, new FileEntry { Name = "noextension" }));
+        Assert.False(LazyColumns.CanHaveValue(LazyColumns.Names, new FileEntry { Name = "src", IsDir = true }));
+        Assert.False(LazyColumns.CanHaveValue(LazyColumns.Names, new FileEntry { Name = "a.lnk.txt", IsSymlink = true, LinkKind = "symbolic-file" }));
+        Assert.Contains(LazyColumns.Names, LazyColumns.Kinds);
+        Assert.Equal(LazyColumns.Automatic, LazyColumns.DefaultMode(LazyColumns.Names));
+    }
+
+    [Fact]
+    public void ColumnLayout_HasANamesColumnOffByDefault()
+    {
+        var columns = new ColumnLayout();
+        var names = columns.Find("names");
+        Assert.NotNull(names);
+        Assert.Equal(("Names", LazyColumns.Names), (names!.Label, names.FactKind));
+        Assert.DoesNotContain("names", ColumnLayout.DefaultVisible);
+    }
+
+    [Fact]
+    public void Names_ShowsTheCountAndSortsByIt()
+    {
+        static FileEntry With(string name, string count) => new()
+        {
+            Name = name,
+            Facts = new Dictionary<string, EntryFact>(StringComparer.Ordinal)
+            {
+                [LazyColumns.Names] = new EntryFact { Path = name, Kind = LazyColumns.Names, State = EntryFact.Ready, Text = count, Sort = double.Parse(count, System.Globalization.CultureInfo.InvariantCulture) },
+            },
+        };
+        var two = With("b.txt", "2");
+        var ten = With("a.txt", "10");
+        Assert.Equal("2", EntryPresentation.ColumnText(two, LazyColumns.Names));
+        Assert.Equal(["b.txt", "a.txt"], EntryPresentation.SortEntries([ten, two], LazyColumns.Names).Select(entry => entry.Name));
+    }
+
+    [Fact]
     public void LazyColumns_FolderSizeIsOnRequestAndTheRestAutomatic()
     {
         Assert.Equal(LazyColumns.OnRequest, LazyColumns.DefaultMode(LazyColumns.FolderSize));

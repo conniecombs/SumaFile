@@ -1045,6 +1045,49 @@ async fn entry_facts_stream_for_files_and_folders_and_the_reply_counts_them() {
     );
 }
 
+/// The number of names is read each time: a second name made between two
+/// requests is counted at once, though the file's size and time are the same.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_name_is_counted_at_once() {
+    let _db = facts_scratch_db();
+    let (mut client, _server) = serve_test_session().await;
+    let dir = scratch_dir("facts-names");
+    let file = dir.join("a.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let file_path = file.to_string_lossy().to_string();
+
+    let (before, _) = entry_facts_round_trip(
+        &mut client,
+        2,
+        json!({ "requestId": "p", "paths": [file_path], "kinds": ["names"] }),
+    )
+    .await;
+    std::fs::hard_link(&file, dir.join("b.txt")).unwrap();
+    let (after, _) = entry_facts_round_trip(
+        &mut client,
+        3,
+        json!({ "requestId": "p", "paths": [file_path], "kinds": ["names"] }),
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        ("ready", "1"),
+        (
+            before[0]["state"].as_str().unwrap(),
+            before[0]["text"].as_str().unwrap()
+        )
+    );
+    assert_eq!(
+        ("ready", "2"),
+        (
+            after[0]["state"].as_str().unwrap(),
+            after[0]["text"].as_str().unwrap()
+        )
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn put_entry_facts_is_served_from_the_cache_next_time() {
     let _db = facts_scratch_db();

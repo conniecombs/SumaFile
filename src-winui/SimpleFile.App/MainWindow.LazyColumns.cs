@@ -110,6 +110,7 @@ public sealed partial class MainWindow
         LazyColumns.DateTaken => "dates taken",
         LazyColumns.Camera => "cameras",
         LazyColumns.Pages => "page counts",
+        LazyColumns.Names => "numbers of names",
         _ => kind,
     };
 

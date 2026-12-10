@@ -74,6 +74,7 @@ public sealed class ColumnLayout
             new("date_taken", "Date taken", "date_taken", 160, 36, UnboundedMaxWidth) { FactKind = LazyColumns.DateTaken },
             new("camera", "Camera", "camera", 140, 36, UnboundedMaxWidth) { FactKind = LazyColumns.Camera },
             new("pages", "Pages", "pages", 70, 36, UnboundedMaxWidth) { FactKind = LazyColumns.Pages },
+            new("names", "Names", "names", 70, 36, UnboundedMaxWidth) { FactKind = LazyColumns.Names },
         ];
         VisibleIds = [.. DefaultVisible];
     }

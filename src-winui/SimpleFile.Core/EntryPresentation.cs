@@ -160,7 +160,7 @@ public static class EntryPresentation
             "path" => entry.Path,
             "parent" => PathRules.GetParentPath(entry.Path) ?? "",
             LazyColumns.DateTaken => entry.FactFor(LazyColumns.DateTaken) is { State: EntryFact.Ready } taken ? FormatModified(taken.Text) : "",
-            LazyColumns.Dimensions or LazyColumns.Duration or LazyColumns.Camera or LazyColumns.Pages =>
+            LazyColumns.Dimensions or LazyColumns.Duration or LazyColumns.Camera or LazyColumns.Pages or LazyColumns.Names =>
                 entry.FactFor(columnId) is { State: EntryFact.Ready } fact ? fact.Text : "",
             _ => "",
         };
@@ -474,6 +474,7 @@ public static class EntryPresentation
             case LazyColumns.Duration:
             case LazyColumns.DateTaken:
             case LazyColumns.Pages:
+            case LazyColumns.Names:
                 // Unknown and valueless rows sort before every value; equal values fall back to the name.
                 return FactSort(left, normalizedSortBy).CompareTo(FactSort(right, normalizedSortBy));
             case ColumnLayout.DecorationColumnId:

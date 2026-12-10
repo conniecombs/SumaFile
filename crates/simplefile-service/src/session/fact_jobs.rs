@@ -118,7 +118,9 @@ pub(super) fn spawn_put_entry_facts(
             .run_general(move || {
                 let mut staged = Vec::with_capacity(facts.len());
                 for fact in facts {
-                    if FactKind::from_wire(&fact.kind).is_none_or(|kind| kind.is_folder_kind()) {
+                    if FactKind::from_wire(&fact.kind)
+                        .is_none_or(|kind| kind.is_folder_kind() || !kind.is_cached())
+                    {
                         continue;
                     }
                     if let Some((size, modified)) = file_state(Path::new(&fact.path)) {
@@ -274,12 +276,17 @@ async fn file_facts_for_path(
                 .map(format_system_time)
                 .unwrap_or_default();
 
-            let cached = fact_cache::get_cached_facts_for_path(
-                &path_for_read,
-                &kinds_for_read,
-                size,
-                &modified,
-            );
+            // The number of names is read each time: a new name changes
+            // neither the size nor the time the cache is keyed by.
+            let (cacheable, uncached): (Vec<FactKind>, Vec<FactKind>) = kinds_for_read
+                .iter()
+                .copied()
+                .partition(|kind| kind.is_cached());
+            let cached = if cacheable.is_empty() {
+                Vec::new()
+            } else {
+                fact_cache::get_cached_facts_for_path(&path_for_read, &cacheable, size, &modified)
+            };
             let mut results = Vec::with_capacity(kinds_for_read.len());
             let mut to_store = Vec::new();
             for (kind, entry) in cached {
@@ -293,6 +300,12 @@ async fn file_facts_for_path(
                     to_store.push((computed.clone(), size, modified.clone()));
                     results.push(computed);
                 }
+            }
+            for kind in uncached {
+                if cancel_for_read.load(Ordering::Relaxed) {
+                    break;
+                }
+                results.push(entry_facts::read_file_fact(file, kind));
             }
             if !to_store.is_empty() {
                 let _ = fact_cache::put_cached_facts_batch(&to_store);

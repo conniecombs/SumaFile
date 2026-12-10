@@ -16,7 +16,10 @@ public static class LazyColumns
     public const string Camera = "camera";
     public const string Pages = "pages";
 
-    public static readonly IReadOnlyList<string> Kinds = [FolderSize, ItemCount, Dimensions, Duration, DateTaken, Camera, Pages];
+    /// <summary>How many names a file has (hard links); read from the file each time, never from the cache.</summary>
+    public const string Names = "names";
+
+    public static readonly IReadOnlyList<string> Kinds = [FolderSize, ItemCount, Dimensions, Duration, DateTaken, Camera, Pages, Names];
 
     /// <summary>Values are read for the rows on screen as they come into view.</summary>
     public const string Automatic = "automatic";
@@ -43,6 +46,7 @@ public static class LazyColumns
             Duration => !entry.IsDir && MediaExtensions.Contains(extension),
             DateTaken or Camera => !entry.IsDir && PhotoExtensions.Contains(extension),
             Pages => !entry.IsDir && string.Equals(extension, "pdf", StringComparison.OrdinalIgnoreCase),
+            Names => !entry.IsDir && !entry.IsSymlink,
             _ => false,
         };
     }
