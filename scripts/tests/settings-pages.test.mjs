@@ -35,7 +35,7 @@ test('every page of Settings is in the menu, can be shown, hidden and searched',
 test('the Transfers page shows the form of the Transfer defaults dialog and saves with Save', () => {
   const dialog = read(`${app}/TransferOptionsDialog.cs`);
   assert.match(dialog, /internal sealed class TransferOptionsForm/u);
-  assert.match(dialog, /var form = new TransferOptionsForm\(policy, backend, forOneTask: operation is not null\);/u);
+  assert.match(dialog, /var form = new TransferOptionsForm\(policy, backend, forOneTask: operation is not null, copyTask: operation\?\.Move == false\);/u);
   assert.match(pages, /_transferForm = new TransferOptionsForm\(policy, _fileOps, forOneTask: false\);/u);
   assert.match(pages, /TransferOptionsHost\.Children\.Add\(_transferForm\.Content\);/u);
   // What Save writes is what differs from the saved defaults, not from what the form was last filled with: a

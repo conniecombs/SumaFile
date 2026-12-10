@@ -9,6 +9,7 @@ param(
     [ValidateRange(1,100000)][int]$SmallFiles = 3000,
     [ValidateRange(1,100000)][int]$MediumFiles = 300,
     [ValidateRange(1,65536)][int]$LargeMiB = 1024,
+    [switch]$NativeTrials,
     [int]$Seed = 20261210,
     [string]$NasDescription = '',
     [string]$Benchmark = (Join-Path $PSScriptRoot 'sumafile-transfer-benchmark.exe'),
@@ -69,12 +70,14 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
         if ($child.ExitCode -gt $(if ($Writer -eq 'Robocopy') { 7 } else { 0 })) { throw "$Writer failed ($($child.ExitCode)): $log" }
         $engineSeconds = $null
         $first = $null
+        $route = $null
         if ($Writer -ne 'Robocopy') {
             if ($log -notmatch 'SUMAFILE_PAIR_SECONDS ([\d.]+)') { throw "Missing completed transfer measurement: $log" }
             $engineSeconds = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+            if ($log -match '(?m)^SUMAFILE_NATIVE_(ROUTE|FALLBACK) ([^\r\n]+)') { $route = $Matches[1] + ' ' + $Matches[2] }
             if ($log -match 'SUMAFILE_FIRST_COMMIT_SECONDS ([\d.]+)') { $first = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
         }
-        [ordered]@{ writer=$Writer; commandSeconds=$time.Elapsed.TotalSeconds; engineSeconds=$engineSeconds
+        [ordered]@{ writer=$Writer; nativeRoute=$route; commandSeconds=$time.Elapsed.TotalSeconds; engineSeconds=$engineSeconds
             firstReportedCommitSeconds=$first; cpuSeconds=$child.TotalProcessorTime.TotalSeconds; peakWorkingSetBytes=$child.PeakWorkingSet64
             machineNetworkBytes=$(if ($null -ne $netBefore -and $null -ne $netAfter) { $netAfter - $netBefore }) }
     } finally { $child.Dispose() }
@@ -92,11 +95,17 @@ try {
         New-Item -ItemType Directory -Path $folder -ErrorAction Stop | Out-Null
         [void]$created.Add($folder)
     }
-    foreach ($case in 'small-one-folder','small-300-folders','medium-files','one-large-file') {
+    $cases = @('small-one-folder','small-300-folders','medium-files','one-large-file')
+    if ($NativeTrials -and $Operation -eq 'copy') { $cases += 'sparse-file' }
+    foreach ($case in $cases) {
         $tree = New-Tree $case $work $block
         $expected = Get-Manifest $tree.Path
         for ($pair=1; $pair -le $Runs; $pair++) {
             $writers = @('SumaFile','Explorer','Robocopy')
+            if ($NativeTrials -and $Operation -eq 'copy') {
+                if ($case -eq 'one-large-file') { $writers += 'SumaFile clone','CopyFile2' }
+                if ($case -eq 'sparse-file') { $writers += 'SumaFile sparse','CopyFile2' }
+            }
             for ($i=$writers.Count-1; $i -gt 0; $i--) {
                 $j=$random.Next($i+1)
                 $writers[$i],$writers[$j]=$writers[$j],$writers[$i]

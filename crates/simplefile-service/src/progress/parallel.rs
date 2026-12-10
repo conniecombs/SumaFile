@@ -1984,6 +1984,8 @@ fn copy_files_using(
                 #[cfg(windows)]
                 last_write_time: 0,
                 #[cfg(windows)]
+                change_time: None,
+                #[cfg(windows)]
                 file_id: None,
                 content_hash: None,
             },

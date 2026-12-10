@@ -117,14 +117,17 @@ public sealed partial class MainWindow
         {
             dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(view.XamlRoot).Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
             return dialog is { IsLoaded: true }
-                && SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, "Mode"))
+                && SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, "Transfer speed"))
                 && SmokeDescendants<Button>(dialog).Any(b => b.Name == "PrimaryButton");
         }, "transfer options dialog controls");
+        var speed = SmokeDescendants<ComboBox>(dialog!).Single(c => Equals(c.Header, "Transfer speed"));
+        speed.SelectedIndex = 1;
+        SmokeDescendants<NumberBox>(dialog!).Single(n => Equals(n.Header, "Bandwidth limit (MiB/s)")).Value = 4;
+        SmokeInvoke(SmokeDescendants<Button>(dialog!).Single(button => Equals(button.Content, "Advanced options…")));
+        await SmokeWaitAsync(() => SmokeDescendants<ComboBox>(dialog!).Any(c => Equals(c.Header, "Mode") && c.ActualHeight > 0), "advanced performance options");
         var mode = SmokeDescendants<ComboBox>(dialog!).Single(c => Equals(c.Header, "Mode"));
-        var numbers = SmokeDescendants<NumberBox>(dialog!).ToArray();
         mode.SelectedIndex = 3;
-        numbers.Single(n => Equals(n.Header, "Files at once")).Value = 4;
-        numbers.Single(n => Equals(n.Header, "Bandwidth limit (MB/s, 0 = unlimited)")).Value = 4;
+        SmokeDescendants<NumberBox>(dialog!).Single(n => Equals(n.Header, "Files at once")).Value = 4;
         var apply = SmokeDescendants<Button>(dialog!).Single(b => b.Name == "PrimaryButton");
         ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)).Invoke();
         await optionsTask;

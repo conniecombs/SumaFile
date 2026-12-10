@@ -285,6 +285,9 @@ pub struct SourceVersion {
     #[cfg(windows)]
     pub last_write_time: u64,
     #[cfg(windows)]
+    #[serde(default)]
+    pub change_time: Option<i64>,
+    #[cfg(windows)]
     pub file_id: Option<FileIdentity>,
     pub content_hash: Option<[u8; 32]>,
 }
@@ -304,6 +307,8 @@ impl SourceVersion {
             creation_time: 0,
             #[cfg(windows)]
             last_write_time: 0,
+            #[cfg(windows)]
+            change_time: None,
             #[cfg(windows)]
             file_id: None,
             content_hash: None,
@@ -704,6 +709,25 @@ fn modified_timestamp(meta: &fs::Metadata) -> Option<i128> {
         })
 }
 
+/// A provider's change timestamp also detects in-place edits that restore the last-write time.
+#[cfg(windows)]
+pub fn file_change_time(file: &fs::File) -> Option<i64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    let mut info = FILE_BASIC_INFO::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    (ok != 0 && info.ChangeTime != 0).then_some(info.ChangeTime)
+}
+
 pub fn capture_source_version_from_open_file(
     // Only Windows reads the file identity from the handle.
     #[cfg_attr(not(windows), allow(unused_variables))] file: &fs::File,
@@ -722,6 +746,8 @@ pub fn capture_source_version_from_open_file(
         creation_time: meta.creation_time(),
         #[cfg(windows)]
         last_write_time: meta.last_write_time(),
+        #[cfg(windows)]
+        change_time: file_change_time(file),
         #[cfg(windows)]
         file_id: file_id_from_handle(file),
         content_hash,
@@ -747,6 +773,8 @@ pub fn source_version_from_metadata(
         #[cfg(windows)]
         last_write_time: meta.last_write_time(),
         #[cfg(windows)]
+        change_time: None,
+        #[cfg(windows)]
         file_id: None,
         content_hash,
     }
@@ -769,6 +797,8 @@ pub fn capture_source_version_for_path(path: &Path) -> Result<SourceVersion, Str
             creation_time: meta.creation_time(),
             #[cfg(windows)]
             last_write_time: meta.last_write_time(),
+            #[cfg(windows)]
+            change_time: None,
             #[cfg(windows)]
             file_id: open_source_for_verification(path)
                 .ok()
@@ -881,7 +911,12 @@ pub fn verify_source_unchanged(path: &Path, expected: &SourceVersion) -> Result<
     #[cfg(windows)]
     {
         crate::ops::record(crate::ops::Op::Query, path);
-        if expected.file_id.is_none() || expected.file_id != file_id_from_handle(&file) {
+        if expected.file_id.is_none()
+            || expected.file_id != file_id_from_handle(&file)
+            || expected
+                .change_time
+                .is_some_and(|stamp| Some(stamp) != file_change_time(&file))
+        {
             return Err(format!(
                 "Source identity changed before move completion and was retained: {}",
                 path.display()
@@ -1114,7 +1149,12 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     #[cfg(windows)]
     {
         crate::ops::record(crate::ops::Op::Query, path);
-        if expected.file_id.is_none() || expected.file_id != file_id_from_handle(&file) {
+        if expected.file_id.is_none()
+            || expected.file_id != file_id_from_handle(&file)
+            || expected
+                .change_time
+                .is_some_and(|stamp| Some(stamp) != file_change_time(&file))
+        {
             return Err(format!(
                 "Source identity changed before move completion and was retained: {}",
                 path.display()
@@ -2063,6 +2103,16 @@ fn compare_move_destination(
             dst.display()
         )
     })?;
+    #[cfg(windows)]
+    if finalize
+        && file_id_from_handle(&source)
+            .is_some_and(|id| Some(id) == file_id_from_handle(&destination))
+    {
+        return Err(format!(
+            "Source and destination name the same file; source retained [{}]",
+            src.display()
+        ));
+    }
     if !destination
         .metadata()
         .map_err(|error| error.to_string())?

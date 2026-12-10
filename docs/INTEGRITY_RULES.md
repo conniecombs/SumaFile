@@ -54,7 +54,7 @@ Held by:
 - `crates/simplefile-service/src/progress/parallel.rs` — `a_retried_move_keeps_its_source_when_a_different_file_is_at_the_destination`
 - `crates/simplefile-service/src/progress/rules.rs` — `a_move_keeps_the_source_of_a_file_its_rule_did_not_take`
 
-## 4. A name that held a file before a Replace holds the old file or the new one
+## 4. A replacement keeps the old file recoverable until the new file is ready
 
 An existing file is not touched until its replacement is complete, and a
 Replace that cannot finish puts the old file back

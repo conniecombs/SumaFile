@@ -269,6 +269,25 @@ pub fn copy_alternate_streams(
     destination_path: &Path,
     sync: bool,
 ) -> Result<usize, StreamsNotCopied> {
+    copy_alternate_streams_checked(
+        source,
+        source_path,
+        destination,
+        destination_path,
+        sync,
+        false,
+    )
+}
+
+#[cfg(windows)]
+pub fn copy_alternate_streams_checked(
+    source: &fs::File,
+    source_path: &Path,
+    destination: &fs::File,
+    destination_path: &Path,
+    sync: bool,
+    verify: bool,
+) -> Result<usize, StreamsNotCopied> {
     for batch in extended_attributes(source)
         .map_err(|e| StreamsNotCopied::Failed(format!("Read extended attributes: {e}")))?
     {
@@ -286,7 +305,7 @@ pub fn copy_alternate_streams(
     }
     let mut failures = Vec::new();
     for name in &names {
-        match copy_stream(source_path, destination_path, name, sync) {
+        match copy_stream(source_path, destination_path, name, sync, verify) {
             Ok(()) => {}
             Err(StreamFailure::Unsupported) => return Err(StreamsNotCopied::Unsupported),
             Err(StreamFailure::Io(error)) => {
@@ -357,7 +376,7 @@ pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Resu
         ));
     }
     for name in names {
-        copy_stream(src, dst, &name, true).map_err(|_| {
+        copy_stream(src, dst, &name, true, true).map_err(|_| {
             format!(
                 "Could not copy the folder stream {} [{}]",
                 name.to_string_lossy(),
@@ -603,6 +622,7 @@ fn copy_stream(
     destination: &Path,
     name: &std::ffi::OsStr,
     sync: bool,
+    verify: bool,
 ) -> Result<(), StreamFailure> {
     // What a file system without named streams answers for a name with one.
     const ERROR_INVALID_FUNCTION: i32 = 1;
@@ -615,6 +635,7 @@ fn copy_stream(
     // file the stream belongs to can be a hidden partial file.
     sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Open, destination);
     let mut output = fs::OpenOptions::new()
+        .read(verify)
         .write(true)
         .create(true)
         .truncate(false)
@@ -635,6 +656,18 @@ fn copy_stream(
     if sync {
         sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Flush, destination);
         output.sync_all().map_err(StreamFailure::Io)?;
+    }
+    if verify {
+        use sumafile_transfer::staging::hash_file_contents;
+        let hash = |file: &mut fs::File| {
+            hash_file_contents(file).map_err(|e| StreamFailure::Io(std::io::Error::other(e)))
+        };
+        if hash(&mut input)? != hash(&mut output)? {
+            return Err(StreamFailure::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Named stream verification failed",
+            )));
+        }
     }
     Ok(())
 }

@@ -895,6 +895,10 @@ pub(crate) fn copy_file_attempt_versioned(
     };
     let source_modified = source_initial.modified().ok();
     #[cfg(windows)]
+    let initial_change = (ctx.progress.operation_type == "move")
+        .then(|| sumafile_transfer::staging::file_change_time(&src_file))
+        .flatten();
+    #[cfg(windows)]
     let source_times = (
         source_initial.creation_time(),
         source_initial.last_write_time(),
@@ -929,7 +933,24 @@ pub(crate) fn copy_file_attempt_versioned(
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED
             == 0
         {
-            return Err(Failure::new(format!("The destination would store an encrypted file as plaintext. Choose an encrypted destination. Source retained [{}]", src.display()), false));
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::Storage::FileSystem::{EncryptFileW, FILE_ATTRIBUTE_ENCRYPTED};
+            let wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+            // Only protect a newly created, still-empty staging file. Confirm the attribute on
+            // the owned handle before any payload or alternate stream can be written.
+            let protected = first_open.as_ref().is_ok_and(|file| {
+                if attributes.len() != 0 {
+                    return false;
+                }
+                crash_point(Op::Set, dst);
+                (unsafe { EncryptFileW(wide.as_ptr()) != 0 })
+                    && file
+                        .metadata()
+                        .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0)
+            });
+            if !protected {
+                return Err(Failure::new(format!("The destination would store an encrypted file as plaintext. Choose an encrypted destination. Source retained [{}]", src.display()), false));
+            }
         }
     }
     // For a file that goes on from a checkpoint, with copies verified: from
@@ -955,9 +976,21 @@ pub(crate) fn copy_file_attempt_versioned(
     };
     // The ranges a kept file's record noted, when the file goes on with them.
     let mut ranged: Option<Vec<[u64; 3]>> = None;
+    // Experimental writers are available only to the benchmark/test program.
+    #[cfg(all(test, windows))]
+    let native = (first_open.is_ok()
+        && ctx.progress.operation_type == "copy"
+        && !ctx.network
+        && !ctx.policy.verifies_contents()
+        && !ctx.policy.inplace
+        && partial != Partial::Discard)
+        .then(|| super::native_trials::selected(&src_file))
+        .flatten();
+    #[cfg(not(all(test, windows)))]
+    let native: Option<String> = None;
     let (resume_from, mut dst_file) = match first_open {
         Ok(file) => {
-            if ctx.policy.preallocates(ctx.network, file_len) {
+            if native.is_none() && ctx.policy.preallocates(ctx.network, file_len) {
                 count(Op::Set, dst);
                 crash_point(Op::Set, dst);
                 preallocate_file(&file, file_len);
@@ -1264,7 +1297,56 @@ pub(crate) fn copy_file_attempt_versioned(
     // Not after a try that left the file's bytes in doubt (`Discard`): a
     // write the drive refused past the cache would be refused again, and
     // the ordinary copy is what is left to try.
-    let past_the_cache = if ctx.policy.direct_io
+    #[cfg(all(test, windows))]
+    let trial = if let Some(mode) = native.as_deref() {
+        let written = super::native_trials::write(
+            mode,
+            &mut src_file,
+            &mut dst_file,
+            dst,
+            file_len,
+            buffer_size,
+            |_, bytes| {
+                ctx.progress.task.wait_while_paused(ctx.progress.cancel);
+                ctx.progress
+                    .check_cancelled()
+                    .map_err(std::io::Error::other)?;
+                if let Some(limiter) = ctx.progress.rate_limit {
+                    limiter
+                        .wait(bytes, ctx.progress.cancel)
+                        .map_err(std::io::Error::other)?;
+                }
+                Ok(())
+            },
+        );
+        match written {
+            Ok(bytes) => {
+                ctx.progress.wrote(bytes);
+                println!("SUMAFILE_NATIVE_ROUTE {mode}");
+                Some(bytes)
+            }
+            Err(error) => {
+                ctx.progress.check_cancelled()?;
+                println!("SUMAFILE_NATIVE_FALLBACK {mode}: {error}");
+                crash_point(Op::Set, dst);
+                dst_file
+                    .set_len(0)
+                    .and_then(|()| dst_file.seek(SeekFrom::Start(0)))
+                    .and_then(|_| src_file.seek(SeekFrom::Start(0)))
+                    .map_err(|e| {
+                        Failure::io("Reset native trial staging", dst, e).restart_file()
+                    })?;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(all(test, windows)))]
+    let trial: Option<u64> = None;
+    let past_the_cache = if trial.is_some() {
+        trial
+    } else if ctx.policy.direct_io
         && resume_from == 0
         && partial != Partial::Discard
         && file_len >= past_the_cache_from(dst)
@@ -1343,8 +1425,11 @@ pub(crate) fn copy_file_attempt_versioned(
         .metadata()
         .map_err(|e| Failure::io("Recheck source", src, e))?;
     #[cfg(windows)]
-    let times_changed =
-        (source_after.creation_time(), source_after.last_write_time()) != source_times;
+    let times_changed = (source_after.creation_time(), source_after.last_write_time())
+        != source_times
+        || initial_change.is_some_and(|stamp| {
+            Some(stamp) != sumafile_transfer::staging::file_change_time(&src_file)
+        });
     #[cfg(not(windows))]
     let times_changed = false;
     if source_after.len() != file_len
@@ -1357,7 +1442,14 @@ pub(crate) fn copy_file_attempt_versioned(
         ));
     }
     #[cfg(windows)]
-    copy_alternate_streams(&src_file, src, &dst_file, dst, must_sync || verify_checksum)?;
+    copy_alternate_streams(
+        &src_file,
+        src,
+        &dst_file,
+        dst,
+        must_sync || verify_checksum,
+        verify_checksum,
+    )?;
     // A file that went on from a checkpoint is verified by its blocks: each
     // is read back from the drive and compared with the fingerprint taken
     // when it was read from the source. That needs no hash of the whole
@@ -1382,7 +1474,15 @@ pub(crate) fn copy_file_attempt_versioned(
     // Only the deletion of a moved source compares the file ID.
     let version = if ctx.progress.operation_type == "move" {
         count(Op::Query, src);
-        capture_source_version_from_open_file(&src_file, &source_after, content_hash)
+        let version = capture_source_version_from_open_file(&src_file, &source_after, content_hash);
+        #[cfg(windows)]
+        if initial_change.is_some() && version.change_time != initial_change {
+            return Err(Failure::from(format!(
+                "Source changed while finishing the copy [{}]",
+                src.display()
+            )));
+        }
+        version
     } else {
         source_version_from_metadata(&source_after, content_hash)
     };
@@ -1515,10 +1615,18 @@ fn copy_alternate_streams(
     destination: &fs::File,
     dst: &Path,
     sync: bool,
+    verify: bool,
 ) -> Result<(), Failure> {
     use simplefile_core::file_ops::StreamsNotCopied;
     count(Op::Query, src);
-    match simplefile_core::file_ops::copy_alternate_streams(source, src, destination, dst, sync) {
+    match simplefile_core::file_ops::copy_alternate_streams_checked(
+        source,
+        src,
+        destination,
+        dst,
+        sync,
+        verify,
+    ) {
         Ok(streams) => {
             for _ in 0..streams {
                 // Each stream is opened on both sides, read to its end (the
@@ -3631,7 +3739,7 @@ pub(super) fn finish_reused_move(
                 false,
             ));
         }
-        copy_alternate_streams(&source, src, destination, dst, true)?;
+        copy_alternate_streams(&source, src, destination, dst, true, true)?;
     }
     #[cfg(not(windows))]
     let _ = src;

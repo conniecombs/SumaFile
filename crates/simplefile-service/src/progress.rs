@@ -19,6 +19,8 @@ mod fidelity;
 mod kept;
 #[cfg(test)]
 mod listed;
+#[cfg(all(test, windows))]
+mod native_trials;
 #[cfg(test)]
 mod on_server;
 mod parallel;
@@ -636,6 +638,7 @@ enum RenameOutcome {
     Done(PathBuf),
     Conflict(String),
     Fallback,
+    Refused,
 }
 
 /// A whole selected directory moves by one rename when its destination is free.
@@ -668,7 +671,7 @@ fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) ->
                     Err(error) => return RenameOutcome::Conflict(error),
                 }
             }
-            Err(_) => return RenameOutcome::Fallback,
+            Err(_) => return RenameOutcome::Refused,
         }
     }
     RenameOutcome::Fallback
@@ -918,6 +921,19 @@ fn transfer_with_policy_blocking(
                             &Failure::conflict(message),
                         ));
                         continue;
+                    }
+                    RenameOutcome::Refused => {
+                        if let Some(message) = crate::preflight::after_refused_rename(
+                            &plan.source_path,
+                            &plan.final_dest,
+                        ) {
+                            failed.push(TransferFailure::new(
+                                &plan.source_path,
+                                &plan.final_dest,
+                                &Failure::from(message),
+                            ));
+                            continue;
+                        }
                     }
                     RenameOutcome::Fallback => {}
                 }

@@ -90,11 +90,11 @@ public class DialogsAndTransfersUxTests
         Assert.DoesNotContain("(--", options);
         // Settings shows the same form on its Transfers page, so there is one set of labels.
         Assert.Contains("internal sealed class TransferOptionsForm", options);
-        Assert.Contains("new TransferOptionsForm(policy, backend, forOneTask: operation is not null)", options);
+        Assert.Contains("new TransferOptionsForm(policy, backend, forOneTask: operation is not null, copyTask: operation?.Move == false)", options);
         Assert.DoesNotContain("ShowDefaultsAsync", options);
-        Assert.Contains("Header = \"Advanced\"", options);
-        Assert.Contains("Bandwidth limit (MB/s, 0 = unlimited)", options);
-        Assert.Contains("Verify copies with a checksum (slower)", options);
+        Assert.Contains("Content = \"Advanced options…\"", options);
+        Assert.Contains("Bandwidth limit (MiB/s)", options);
+        Assert.Contains("Verify copied contents before finishing", options);
         Assert.Contains("Wait before retrying (seconds)", options);
     }
 

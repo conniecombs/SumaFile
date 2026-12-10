@@ -916,7 +916,10 @@ fn paired_hardware_copy() {
     let operation = if moving { "move" } else { "copy" };
     let start = Instant::now();
     match strategy.as_str() {
-        "SumaFile" => {
+        "SumaFile" | "SumaFile sparse" | "SumaFile clone" => {
+            if let Some(route) = strategy.strip_prefix("SumaFile ") {
+                std::env::set_var("SUMAFILE_NATIVE_TRIAL", route);
+            }
             super::adaptive::schedule_by_the_drives_of_this_machine();
             let sources = vec![src.to_string_lossy().into_owned()];
             let target = dst.to_string_lossy().into_owned();
@@ -945,6 +948,7 @@ fn paired_hardware_copy() {
                 println!("SUMAFILE_FIRST_COMMIT_SECONDS {:.9}", elapsed.as_secs_f64());
             }
         }
+        "CopyFile2" if !moving => native_path_trial(&src, &dst).expect("native staged copy trial"),
         "Explorer" => shell_copy(&src, &dst, moving).expect("Shell operation"),
         _ => panic!("unknown writer {strategy}"),
     }
@@ -988,4 +992,48 @@ fn shell_copy(src: &Path, dst: &Path, moving: bool) -> windows::core::Result<()>
         CoUninitialize();
         result
     }
+}
+
+#[cfg(windows)]
+fn native_path_trial(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CopyFile2, COPYFILE2_EXTENDED_PARAMETERS, COPY_FILE_FAIL_IF_EXISTS,
+    };
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    // CopyFile2 creates its own destination. The experiment runs in a newly-created
+    // private work directory, then publishes by exclusive rename. Never feed it a live lease.
+    let stage = dst.join(format!(
+        "native-trial-{}",
+        super::generate_transfer_operation_id()
+    ));
+    fs::create_dir(&stage)?;
+    let child = dst.join(src.file_name().ok_or(std::io::ErrorKind::InvalidInput)?);
+    let entries = fs::read_dir(src)?.collect::<Result<Vec<_>, _>>()?;
+    if entries.len() != 1 || !entries[0].file_type()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let source = entries[0].path();
+    let staged = stage.join(entries[0].file_name());
+    let params = COPYFILE2_EXTENDED_PARAMETERS {
+        dwSize: std::mem::size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
+        dwCopyFlags: COPY_FILE_FAIL_IF_EXISTS,
+        ..Default::default()
+    };
+    let status = unsafe { CopyFile2(wide(&source).as_ptr(), wide(&staged).as_ptr(), &params) };
+    if status < 0 {
+        return Err(std::io::Error::other(format!(
+            "CopyFile2 HRESULT {status:#010x}"
+        )));
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&staged)?
+        .sync_all()?;
+    simplefile_core::path_conflict::rename_exclusive(&stage, &child)
 }

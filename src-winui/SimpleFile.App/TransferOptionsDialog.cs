@@ -29,7 +29,7 @@ internal sealed class TransferOptionsForm
     /// <param name="policy">The values the controls start from.</param>
     /// <param name="backend">Where "Forget learned settings" clears what was learned; without it the button is left out.</param>
     /// <param name="forOneTask">True for the options of one task: no defaults are changed, and nothing learned is cleared.</param>
-    public TransferOptionsForm(TransferPolicy policy, ISettingsBackend? backend, bool forOneTask)
+    public TransferOptionsForm(TransferPolicy policy, ISettingsBackend? backend, bool forOneTask, bool copyTask = true)
     {
         policy = policy.Normalize();
         Seed = policy;
@@ -260,7 +260,7 @@ internal sealed class TransferOptionsForm
         more.Click += (_, _) => ShowAdvanced(true);
         back.Click += (_, _) => ShowAdvanced(false);
         advanced.Children.Add(new TextBlock { Text = "Recovery and compatibility", FontSize = 18 });
-        if (forOneTask)
+        if (forOneTask && copyTask)
         {
             advanced.Children.Add(inplace);
             advanced.Children.Add(inplaceNote);
@@ -357,7 +357,7 @@ internal static class TransferOptionsDialog
         {
             // Seed from the real current values; only fields the user changes are written back.
             var policy = (operation?.PolicyOverride ?? ((await TransferPolicyStore.LoadAsync(backend)) with { Inplace = false })).Normalize();
-            var form = new TransferOptionsForm(policy, backend, forOneTask: operation is not null);
+            var form = new TransferOptionsForm(policy, backend, forOneTask: operation is not null, copyTask: operation?.Move == false);
 
             var scroll = new ScrollViewer
             {

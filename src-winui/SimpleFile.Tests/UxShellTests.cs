@@ -235,7 +235,7 @@ public class UxShellTests
         }
 
         var options = Read("TransferOptionsDialog.cs");
-        foreach (var header in new[] { "\"Files at once\"", "\"Bandwidth limit (MB/s, 0 = unlimited)\"" })
+        foreach (var header in new[] { "\"Files at once\"", "\"Bandwidth limit (MiB/s)\"" })
         {
             Assert.Contains(header, options);
             Assert.Contains(header, smoke);
@@ -257,7 +257,7 @@ public class UxShellTests
         var wait = Slice(Read("MainWindow.UiSmoke.Transfers.cs"),
             "var optionsTask = TransferOptionsDialog.ShowAsync(", "\"transfer options dialog controls\");");
         Assert.Contains("dialog is { IsLoaded: true }", wait);
-        Assert.Contains("SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, \"Mode\"))", wait);
+        Assert.Contains("SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, \"Transfer speed\"))", wait);
         Assert.Contains("SmokeDescendants<Button>(dialog).Any(b => b.Name == \"PrimaryButton\")", wait);
     }
 

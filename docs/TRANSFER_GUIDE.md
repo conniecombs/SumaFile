@@ -487,7 +487,7 @@ that starts refusing work is not pushed harder.
 | --- | --- | --- | --- |
 | **Mode** | Automatic | | Chooses how many files to copy concurrently. |
 | **Files at once** | 4 | 1–32 | Fixed concurrency in Custom mode. |
-| **Verify copied contents before finishing** | Off | | Reads back the unnamed data stream and compares it with the source. Existing-file comparison is a separate choice. |
+| **Verify copied contents before finishing** | Off | | Reads back the file data and named data streams and compares them with the source. Existing-file comparison is a separate choice. |
 | **Most files at once in automatic modes** | 16 | 1–32 | The ceiling for Automatic and Maximum throughput. It also caps Custom. Conservative never passes 4. |
 | **Transfer order** | As found | | The order in which found files start: **As found**, **Smallest first**, **Largest first** or **Alphabetical**. Any choice but As found puts small and large files in one queue. |
 | **Decide a file is already up to date by** | Size and modification time | | How a file that is already there is recognized as the same. See [How a file counts as up to date](#how-a-file-counts-as-up-to-date). |

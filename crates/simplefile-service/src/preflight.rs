@@ -220,6 +220,35 @@ fn refusal_to_create_in(folder: &Path) -> Option<String> {
     }
 }
 
+/// A free-name rename was refused. Recheck the bounded payload requirements against the
+/// actual target volume before starting the staged directory copy.
+pub(crate) fn after_refused_rename(source: &Path, target: &Path) -> Option<String> {
+    let facts = simplefile_core::utils::volume_facts(target.parent()?);
+    let max_file = facts
+        .file_system
+        .as_deref()
+        .and_then(sumafile_transfer::task::max_file_size_on);
+    let contents = walk(
+        &[source.to_path_buf()],
+        max_file,
+        &|_| false,
+        Instant::now() + BUDGET,
+    );
+    if contents.too_large.count > 0 {
+        return Some(format!(
+            "The destination cannot hold a file in this folder [{}]",
+            source.display()
+        ));
+    }
+    if facts
+        .free_bytes
+        .is_some_and(|free| free < contents.needed_bytes)
+    {
+        return Some(format!("Insufficient space after the folder rename was refused: at least {} bytes are needed [{}]", contents.needed_bytes, target.display()));
+    }
+    None
+}
+
 /// The check the service makes for `preflight_transfer`.
 pub fn check(sources: &[String], destination: &str, operation: &str) -> TransferPreflight {
     let destination = PathBuf::from(destination);

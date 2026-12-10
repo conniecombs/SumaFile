@@ -594,8 +594,7 @@ reuses the answer for subsequent conflicts in the same transfer.
     file is reported as failed. If
     another program put a file under the name in between, that file is left
     alone, and the error says that the earlier file is in the Recycle Bin. A
-    file the bin does not take (one too large for it, for example) is
-    replaced the other way, and `service.log` says so. Recycling takes a few
+    file the available bin refuses causes replacement to stop. Recycling takes a few
     milliseconds for each replaced file, so replacing tens of thousands of
     files takes minutes longer than with the setting off.
   * *Off, or a drive without a Recycle Bin that keeps files* (a network
@@ -2176,3 +2175,5 @@ The transfer benchmark kit includes `measure-paired-transfers.ps1`. It runs Suma
 ```
 
 Use `-Learning retained` for a second series that keeps SumaFile scheduling history. Cold learning resets the application's history, while Windows and NAS filesystem caches follow their normal behavior. Each report records individual command times, median, p95, process CPU, peak working set, logical bytes, and system-wide adapter traffic where available. SumaFile also reports its first completed-file event when one is emitted. Shell and robocopy can use processes outside the measured client. Filesystem-specific stress and crash tests run separately from throughput measurements.
+
+Pass `-NativeTrials` on a copy to include the staged CopyFile2 comparator, a handle-based clone attempt on the large file, and a sparse-file corpus. Use a local NTFS or ReFS source for sparse creation. Clone and sparse experiments operate on the empty staging handle and take the normal metadata, flush and publication path. The JSON records a native success or its fallback. The path-based CopyFile2 comparator uses an exclusively created directory and a new file name. These experiments are available in the benchmark executable. Promotion to automatic application settings depends on paired local and Synology measurements and equivalent recovery results.

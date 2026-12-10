@@ -103,8 +103,9 @@ test('it says what the drives are, checks the space first, and takes away what i
 test('a workflow builds the benchmark as a program, with the script beside it', () => {
   const workflow = parseWorkflow(read('.github/workflows/transfer-benchmark.yml'));
   // Started by hand, or called by a run of CI that was started by hand with "Build the transfer benchmark kit";
-  // never by a push.
-  assert.deepEqual(Object.keys(workflow.on), ['workflow_call', 'workflow_dispatch']);
+  // The rebuild branch also packages and exercises its hardware kit on push.
+  assert.deepEqual(Object.keys(workflow.on).sort(), ['push', 'workflow_call', 'workflow_dispatch']);
+  assert.deepEqual(workflow.on.push.branches, ['EngineRebuild']);
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   const steps = workflow.jobs.kit.steps;
   assert.ok(steps.some(step => /scripts\/build-transfer-benchmark-kit\.ps1/u.test(step.run ?? '')));
