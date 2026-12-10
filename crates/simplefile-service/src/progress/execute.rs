@@ -4,7 +4,6 @@ use super::checkpoint::Checkpointer;
 use super::parallel::ConflictAction;
 use super::reporting::{CopyContext, PROGRESS_BYTE_STEP, PROGRESS_TIME_STEP};
 use super::resources::PooledBuffer;
-use super::tuning::CheckMode;
 use crate::transfer_reliability::{Failure, FailureKind, Retry};
 use crate::transfer_staging::{
     capture_source_version_for_path, capture_source_version_from_open_file, cleanup_owned_path,
@@ -940,7 +939,7 @@ pub(crate) fn copy_file_attempt_versioned(
     // Whether the settings and the drives let this file be copied in
     // several streams, each writing its own range of it.
     let in_streams = || {
-        ctx.policy.check_mode != CheckMode::Checksum
+        !ctx.policy.verifies_contents()
             && !ctx.network
             && ctx.policy.budgeted_streams(ctx.network) >= 2
             && file_len >= ctx.policy.multi_thread_cutoff_bytes()
@@ -1203,7 +1202,7 @@ pub(crate) fn copy_file_attempt_versioned(
         }
     };
 
-    let verify_checksum = ctx.policy.check_mode == CheckMode::Checksum;
+    let verify_checksum = ctx.policy.verifies_contents();
     // Size, timestamps and file identity guard the default modes; hashing every
     // byte (and re-reading the source to check it before a move deletes it) is
     // what the explicit checksum mode asks for.
@@ -3222,7 +3221,7 @@ fn copy_file_once(
             // wrong. Without, the checkpoint's word is taken, as it is for
             // the tries of the pass that wrote the file.
             let taken = taken_over.take();
-            let verified = ctx.policy.check_mode == CheckMode::Checksum;
+            let verified = ctx.policy.verifies_contents();
             let fingerprinted = lease
                 .as_ref()
                 .and_then(|owner| owner.kept())
@@ -3262,7 +3261,7 @@ fn copy_file_once(
                     &staged_path,
                     file_len,
                     checkpoint_every(dst),
-                    ctx.policy.check_mode == CheckMode::Checksum,
+                    ctx.policy.verifies_contents(),
                 )
             });
         if let Some(checkpoints) = checkpoints.as_mut().filter(|_| unproven) {
@@ -3536,7 +3535,7 @@ fn keep_or_clean_up(
             .is_some_and(|kept| kept.at < file_len && kept.ranges.is_empty())
         && !failure.restart
         && !failure.is_cancelled()
-        && ctx.policy.check_mode != CheckMode::Checksum
+        && !ctx.policy.verifies_contents()
         && {
             count(Op::Stat, staged);
             fs::symlink_metadata(staged).is_ok_and(|meta| meta.len() == file_len)

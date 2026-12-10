@@ -171,6 +171,10 @@ public sealed partial class MainWindow
             await SmokeWaitAsync(() => ruleConflict.IsLoaded || ruleTask.IsCompleted, "the conflict dialog to open for a rule");
             if (ruleTask.IsFaulted) await ruleTask;
             var ruleChoices = SmokeDescendants<RadioButtons>(ruleConflict).Single(group => group.Name == "ChoiceButtons");
+            var moreRules = SmokeDescendants<Button>(ruleConflict).Single(button => button.Name == "MoreRules");
+            SmokeAssert(ruleChoices.Items.OfType<RadioButton>().Last().Visibility == Visibility.Collapsed, "Conditional rules should start hidden");
+            SmokeInvoke(moreRules);
+            await SmokeWaitAsync(() => ruleChoices.Items.OfType<RadioButton>().Last().Visibility == Visibility.Visible, "the conditional replacement rules");
             var rules = ruleChoices.Items.OfType<RadioButton>().Select(item => item.Name).ToArray();
             SmokeAssert(ruleChoices.Items.Count == 5 && rules.SequenceEqual(["ReplaceChoice", "ReplaceIfNewerChoice", "ReplaceIfDifferentChoice"]),
                 "The conflict prompt does not offer its five choices: " + string.Join(", ", rules));

@@ -3866,7 +3866,7 @@ mod tests {
         let modified = Arc::new(AtomicBool::new(false));
         let modified_for_emit = modified.clone();
 
-        // A verbatim destination prefix forces streaming (copy + verified delete).
+        super::crash::declare_other_volume(&dst_dir);
         let results = super::transfer_with_policy_blocking(
             "move",
             super::Request::Selection {
@@ -3876,7 +3876,7 @@ mod tests {
                 ],
                 conflict_action: "error".to_string(),
             },
-            format!(r"\\?\{}", dst_dir.to_string_lossy()),
+            dst_dir.to_string_lossy().into_owned(),
             "op_move_modified_source".to_string(),
             Arc::new(AtomicBool::new(false)),
             &|update| {
@@ -4004,9 +4004,8 @@ mod tests {
 
         let new_file = source_folder.join("added_after_enum.txt");
         let new_file_for_emit = new_file.clone();
-        // A verbatim destination prefix forces a staged tree copy + verified
-        // tree deletion instead of a same-volume rename.
-        let verbatim_root = format!(r"\\?\{}", dst_root.to_string_lossy());
+        super::crash::declare_other_volume(&dst_root);
+        let verbatim_root = dst_root.to_string_lossy().into_owned();
         let final_dest_text = format!(r"{verbatim_root}\Project");
         let injected = Arc::new(AtomicBool::new(false));
         let injected_for_emit = injected.clone();

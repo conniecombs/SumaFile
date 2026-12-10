@@ -11,7 +11,6 @@ namespace SimpleFile.App;
 internal sealed class TransferOptionsForm
 {
     private const string ChecksumMode = "checksum";
-    private const string DefaultCheckMode = "size_and_mod_time";
 
     private readonly Func<TransferPolicy> _read;
 
@@ -36,7 +35,7 @@ internal sealed class TransferOptionsForm
         Seed = policy;
         string[] modes = ["automatic", "conservative", "maximum", "manual"];
         string[] orders = ["default", "size_asc", "size_desc", "name"];
-        string[] checkModes = ["size_and_mod_time", "size_only", "checksum", "ignore_times"];
+        string[] checkModes = ["size_and_mod_time", "size_only", "ignore_times"];
 
         var mode = new ComboBox
         {
@@ -46,11 +45,20 @@ internal sealed class TransferOptionsForm
             SelectedIndex = Math.Max(0, Array.IndexOf(modes, policy.Mode)),
         };
         var filesAtOnce = Number("Files at once", policy.ManualConcurrency, 1, 32);
-        var bandwidth = Number("Bandwidth limit (MB/s, 0 = unlimited)", policy.BandwidthMib, 0, 1_048_576);
+        var speed = new ComboBox
+        {
+            Header = "Transfer speed",
+            ItemsSource = new[] { "Automatic", "Limit bandwidth" },
+            SelectedIndex = policy.BandwidthMib > 0 ? 1 : 0,
+        };
+        var bandwidth = Number("Bandwidth limit (MiB/s)", Math.Max(1, policy.BandwidthMib), 1, 1_048_576);
+        bandwidth.Visibility = speed.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+        speed.SelectionChanged += (_, _) =>
+            bandwidth.Visibility = speed.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         var verify = new CheckBox
         {
-            Content = "Verify copies with a checksum (slower)",
-            IsChecked = policy.CheckMode == ChecksumMode,
+            Content = "Verify copied contents before finishing",
+            IsChecked = policy.VerifiesContents,
         };
 
         var recycleReplaced = new CheckBox
@@ -113,13 +121,9 @@ internal sealed class TransferOptionsForm
             {
                 "Size and modification time",
                 "Size only",
-                "Checksum",
-                // The stored value is "ignore_times". It compares the two files in full, as Checksum
-                // does, and does not verify each new copy. Its earlier name said that it always copies,
-                // which it never did.
                 "Contents, read in full",
             },
-            SelectedIndex = Math.Max(0, Array.IndexOf(checkModes, policy.CheckMode)),
+            SelectedIndex = Math.Max(0, Array.IndexOf(checkModes, policy.CheckMode == ChecksumMode ? "ignore_times" : policy.CheckMode)),
         };
         var inplace = new CheckBox
         {
@@ -180,18 +184,6 @@ internal sealed class TransferOptionsForm
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
         };
 
-        // The checkbox and the advanced picker describe the same setting; keep them in step.
-        verify.Checked += (_, _) => compareBy.SelectedIndex = Array.IndexOf(checkModes, ChecksumMode);
-        verify.Unchecked += (_, _) =>
-        {
-            if (compareBy.SelectedIndex == Array.IndexOf(checkModes, ChecksumMode))
-            {
-                compareBy.SelectedIndex = 0;
-            }
-        };
-        compareBy.SelectionChanged += (_, _) =>
-            verify.IsChecked = compareBy.SelectedIndex == Array.IndexOf(checkModes, ChecksumMode);
-
         var status = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
@@ -201,22 +193,25 @@ internal sealed class TransferOptionsForm
 
         // What changes how a transfer behaves.
         var advanced = new StackPanel { Spacing = 12 };
-        advanced.Children.Add(maxConcurrency);
-        advanced.Children.Add(orderBy);
+        var back = new Button { Content = "Back" };
+        advanced.Children.Add(back);
+        advanced.Children.Add(new TextBlock { Text = "Verification and comparison", FontSize = 18 });
+        advanced.Children.Add(verify);
         advanced.Children.Add(compareBy);
-        advanced.Children.Add(inplace);
-        advanced.Children.Add(inplaceNote);
-        advanced.Children.Add(preallocate);
-        advanced.Children.Add(flushOnClose);
-        advanced.Children.Add(directIo);
-        advanced.Children.Add(directIoNote);
-        advanced.Children.Add(lowLevelRetries);
         advanced.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Text = "Only files that fail are retried, each time waiting a little longer.",
+            Text = "Full verification reads back the copied file data. A move that reuses a previous copy first compares its contents.",
         });
+        advanced.Children.Add(new TextBlock { Text = "Performance", FontSize = 18 });
+        advanced.Children.Add(mode);
+        advanced.Children.Add(status);
+        advanced.Children.Add(filesAtOnce);
+        advanced.Children.Add(maxConcurrency);
+        advanced.Children.Add(orderBy);
+        advanced.Children.Add(preallocate);
+        advanced.Children.Add(directIo);
+        advanced.Children.Add(directIoNote);
 
         // The numbers that only tune the engine: one level further down, and closed.
         var tuning = new StackPanel { Spacing = 12 };
@@ -234,8 +229,6 @@ internal sealed class TransferOptionsForm
         tuning.Children.Add(memory);
         tuning.Children.Add(multiThreadCutoff);
         tuning.Children.Add(multiThreadStreams);
-        tuning.Children.Add(highLevelRetries);
-        tuning.Children.Add(retryWait);
         tuning.Children.Add(serverSideCopy);
         tuning.Children.Add(serverSideCopyNote);
         advanced.Children.Add(new Expander
@@ -248,29 +241,34 @@ internal sealed class TransferOptionsForm
         });
 
         var content = new StackPanel { Spacing = 12, MinWidth = 420, MaxWidth = 520, Padding = new Thickness(0, 0, 12, 0) };
-        content.Children.Add(mode);
-        content.Children.Add(filesAtOnce);
-        content.Children.Add(bandwidth);
-        content.Children.Add(verify);
-        content.Children.Add(recycleReplaced);
-        content.Children.Add(recycleNote);
-        content.Children.Add(status);
-        content.Children.Add(new TextBlock
+        var basic = new StackPanel { Spacing = 12 };
+        basic.Children.Add(speed);
+        basic.Children.Add(bandwidth);
+        basic.Children.Add(recycleReplaced);
+        basic.Children.Add(recycleNote);
+        var more = new Button { Content = "Advanced options…" };
+        basic.Children.Add(more);
+        content.Children.Add(basic);
+        content.Children.Add(advanced);
+        advanced.Visibility = Visibility.Collapsed;
+        void ShowAdvanced(bool show)
         {
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Text = forOneTask
-                ? "These settings apply to this transfer only, and files already in progress finish with their current settings."
-                : "Defaults apply to new transfers, and speed limits also update running ones within a few seconds.",
-        });
-        content.Children.Add(new Expander
+            basic.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+            advanced.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            (show ? back : more).Focus(FocusState.Programmatic);
+        }
+        more.Click += (_, _) => ShowAdvanced(true);
+        back.Click += (_, _) => ShowAdvanced(false);
+        advanced.Children.Add(new TextBlock { Text = "Recovery and compatibility", FontSize = 18 });
+        if (forOneTask)
         {
-            Header = "Advanced",
-            IsExpanded = false,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Content = advanced,
-        });
+            advanced.Children.Add(inplace);
+            advanced.Children.Add(inplaceNote);
+        }
+        advanced.Children.Add(flushOnClose);
+        advanced.Children.Add(lowLevelRetries);
+        advanced.Children.Add(highLevelRetries);
+        advanced.Children.Add(retryWait);
 
         if (!forOneTask && backend is not null)
         {
@@ -292,7 +290,7 @@ internal sealed class TransferOptionsForm
                     forget.IsEnabled = true;
                 }
             };
-            content.Children.Add(forget);
+            advanced.Children.Add(forget);
         }
 
         Content = content;
@@ -302,7 +300,8 @@ internal sealed class TransferOptionsForm
             var nextMode = modes[Math.Clamp(mode.SelectedIndex, 0, modes.Length - 1)];
             if (nextMode != policy.Mode) next = next with { Mode = nextMode };
             if (Changed(filesAtOnce, policy.ManualConcurrency, out var manual)) next = next with { ManualConcurrency = manual };
-            if (Changed(bandwidth, policy.BandwidthMib, out var limit)) next = next with { BandwidthMib = limit };
+            var limit = speed.SelectedIndex == 0 ? 0 : double.IsFinite(bandwidth.Value) ? (int)bandwidth.Value : Math.Max(1, policy.BandwidthMib);
+            if (limit != policy.BandwidthMib) next = next with { BandwidthMib = limit };
             if (Changed(maxConcurrency, policy.MaxConcurrency, out var most)) next = next with { MaxConcurrency = most };
             if (Changed(checkers, policy.Checkers, out var scanners)) next = next with { Checkers = scanners };
             if (Changed(checkersSource, policy.CheckersSource, out var atSource)) next = next with { CheckersSource = atSource };
@@ -314,10 +313,11 @@ internal sealed class TransferOptionsForm
             if (Changed(memory, policy.MemoryBudgetMb, out var budget)) next = next with { MemoryBudgetMb = budget };
             if (Changed(multiThreadCutoff, policy.MultiThreadCutoffMib, out var cutoff)) next = next with { MultiThreadCutoffMib = cutoff };
             if (Changed(multiThreadStreams, policy.MultiThreadStreams, out var streams)) next = next with { MultiThreadStreams = streams };
-            var nextCheckMode = compareBy.SelectedIndex >= 0
-                ? checkModes[Math.Clamp(compareBy.SelectedIndex, 0, checkModes.Length - 1)]
-                : verify.IsChecked == true ? ChecksumMode : DefaultCheckMode;
-            if (nextCheckMode != policy.CheckMode) next = next with { CheckMode = nextCheckMode };
+            var nextCheckMode = checkModes[Math.Clamp(compareBy.SelectedIndex, 0, checkModes.Length - 1)];
+            var originalComparison = policy.CheckMode == ChecksumMode ? "ignore_times" : policy.CheckMode;
+            var verifyContents = verify.IsChecked == true;
+            if (nextCheckMode != originalComparison || verifyContents != policy.VerifiesContents)
+                next = next with { CheckMode = nextCheckMode, VerifyContents = verifyContents };
             if ((inplace.IsChecked == true) != policy.Inplace) next = next with { Inplace = inplace.IsChecked == true };
             if ((preallocate.IsChecked != false) != policy.Preallocate) next = next with { Preallocate = preallocate.IsChecked != false };
             if ((flushOnClose.IsChecked != false) != policy.FlushOnClose) next = next with { FlushOnClose = flushOnClose.IsChecked != false };
@@ -356,7 +356,7 @@ internal static class TransferOptionsDialog
         try
         {
             // Seed from the real current values; only fields the user changes are written back.
-            var policy = (operation?.PolicyOverride ?? await TransferPolicyStore.LoadAsync(backend)).Normalize();
+            var policy = (operation?.PolicyOverride ?? ((await TransferPolicyStore.LoadAsync(backend)) with { Inplace = false })).Normalize();
             var form = new TransferOptionsForm(policy, backend, forOneTask: operation is not null);
 
             var scroll = new ScrollViewer

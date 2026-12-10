@@ -131,6 +131,8 @@ at the source.
 
 ### 3. When a name is taken
 
+Choose **More rules…** to see the conditional replacement choices.
+
 Copying a folder into a folder of the same name merges the two. Files with
 different names simply end up side by side. A file that is already there and
 is the same as the incoming one (by default: the same size, and a modification
@@ -447,10 +449,7 @@ the other pages, and **Reset this page** puts them back to their defaults.
 
 ![The Transfer defaults dialog as it opens: Mode, the bandwidth limit, the two check boxes for checksums and the Recycle Bin, the closed Advanced section, and the buttons Forget learned settings, Apply and Cancel](assets/screenshots/transfer-guide/defaults.png)
 
-The dialog shows four controls at once, and a fifth in Custom mode. Everything
-else is under **Advanced**, which is closed when the dialog opens. The numbers
-that only tune the engine are one level further down, under
-**Engine tuning**.
+Choose **Transfer speed** and whether to keep replaced files recoverable. **Advanced options…** opens the second page. **Back** returns to the first page and keeps your edits until you apply or cancel. Performance limits are under **Engine tuning**.
 
 **Apply** saves the settings, and **Cancel** closes the dialog without saving.
 Defaults apply to new transfers. Mode, the file limits, the bandwidth limit
@@ -461,10 +460,8 @@ other settings are taken by each file when it starts.
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
-| **Mode** | Automatic | | How the number of files copied at once is chosen. See [Modes](#modes). |
-| **Files at once** | 4 | 1–32 | Shown only in Custom mode: the fixed number of files copied at once. |
-| **Bandwidth limit (MB/s, 0 = unlimited)** | 0 | 0–1,048,576 | A speed limit for one task. Tasks that run together share it. 0 means no limit, in every mode. |
-| **Verify copies with a checksum (slower)** | Off | | Every copy is read back from the destination and compared with what was read from the source. The same setting as **Checksum** under "Decide a file is already up to date by". |
+| **Transfer speed** | Automatic | | Choose **Automatic** for unlimited speed or **Limit bandwidth** to enter a limit. |
+| **Bandwidth limit (MiB/s)** | Unlimited | 1–1,048,576 | Running tasks share the available bandwidth. |
 | **Send files that are replaced to the Recycle Bin** | On | | A file that Replace replaces can be restored. A drive without a Recycle Bin (a network share, a memory stick) and a file too large for the bin are replaced as before: the old file is deleted. |
 
 ![The Transfer defaults dialog with Mode set to Custom, which adds the field "Files at once" below it](assets/screenshots/transfer-guide/defaults-custom.png)
@@ -488,12 +485,15 @@ that starts refusing work is not pushed harder.
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
+| **Mode** | Automatic | | Chooses how many files to copy concurrently. |
+| **Files at once** | 4 | 1–32 | Fixed concurrency in Custom mode. |
+| **Verify copied contents before finishing** | Off | | Reads back the unnamed data stream and compares it with the source. Existing-file comparison is a separate choice. |
 | **Most files at once in automatic modes** | 16 | 1–32 | The ceiling for Automatic and Maximum throughput. It also caps Custom. Conservative never passes 4. |
 | **Transfer order** | As found | | The order in which found files start: **As found**, **Smallest first**, **Largest first** or **Alphabetical**. Any choice but As found puts small and large files in one queue. |
 | **Decide a file is already up to date by** | Size and modification time | | How a file that is already there is recognized as the same. See [How a file counts as up to date](#how-a-file-counts-as-up-to-date). |
-| **Write directly to the destination instead of a temporary file** | Off | | New files appear under their final names while they copy. A file that replaces an existing one is still written under a temporary name first. Large files written this way cannot be continued after an interruption. |
+| **Write directly to the destination instead of a temporary file** | Off | | Available for individual copy tasks. New files appear under their final names while they copy. A file that replaces an existing one is still written under a temporary name first. Large files written this way cannot be continued after an interruption. |
 | **Pre-allocate disk space** | On | | Reserves a file's size at the destination before writing it, for files larger than one copy buffer. It is not a check for free space. |
-| **Flush to disk before finishing each file** | On | | Asks Windows to put the file's data on the disk before the file gets its final name. A move and Checksum mode always do this. With it off, no record of finished folders is kept. |
+| **Flush to disk before finishing each file** | On | | Asks Windows to put the file's data on the disk before the file gets its final name. Moves and verified copies always flush. With it off, no record of finished folders is kept. |
 | **Bypass the Windows cache for large files** | Off | | A file of 64 MiB or more is read and written without the Windows cache, so a big copy does not fill memory and slow other programs. Whether the copy itself gets faster depends on the drives: measure before you leave it on. |
 | **Retry a failing file up to** | 10 | 1–50 | Tries one file gets in one round, the first included. Only files that fail are retried, each time waiting a little longer. |
 
@@ -503,8 +503,7 @@ that starts refusing work is not pushed harder.
 | --- | --- | --- |
 | **Size and modification time** | it has the source's size and modification time (within two seconds). | None: both folders are listed, no file is opened. |
 | **Size only** | it has the source's size. | None. Use it where the destination does not keep a file's time. A different file of the same size counts as the same. |
-| **Checksum** | both files, read in full, are identical. It also verifies every new copy by reading it back. | Every file is read at both ends. |
-| **Contents, read in full** | both files, read in full, are identical. New copies are not verified. | Every existing file is read at both ends. |
+| **Contents, read in full** | both files, read in full, are identical. Verification of new copies is controlled separately. | Every existing file is read at both ends. |
 
 A move compares the contents in every mode before it deletes a source whose
 copy was already there.

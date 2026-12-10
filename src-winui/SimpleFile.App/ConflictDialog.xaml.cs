@@ -84,8 +84,18 @@ public sealed partial class ConflictDialog : ContentDialog
         ReplaceChoice.IsEnabled = true;
         ReplaceIfNewerChoice.IsEnabled = ReplaceChoice.IsEnabled;
         ReplaceIfDifferentChoice.IsEnabled = ReplaceChoice.IsEnabled;
+        MoreRules.Content = "More rules…";
+        ReplaceIfNewerChoice.Visibility = ReplaceIfDifferentChoice.Visibility = Visibility.Collapsed;
         ChoiceButtons.SelectedIndex = SkipIndex;
         Result = ConflictResolution.Cancel;
+    }
+
+    private void MoreRules_Click(object sender, RoutedEventArgs args)
+    {
+        var show = ReplaceIfNewerChoice.Visibility == Visibility.Collapsed;
+        MoreRules.Content = show ? "Fewer rules" : "More rules…";
+        if (!show && ChoiceButtons.SelectedIndex > 2) ChoiceButtons.SelectedIndex = SkipIndex;
+        ReplaceIfNewerChoice.Visibility = ReplaceIfDifferentChoice.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public void SetComparisons(IReadOnlyList<TransferConflictComparison> comparisons, bool allowReplace = true)

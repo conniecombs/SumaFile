@@ -39,6 +39,11 @@ public sealed record TransferPolicy
     public int MultiThreadStreams { get; init; }
     [JsonPropertyName("checkMode")]
     public string CheckMode { get; init; } = "size_and_mod_time";
+    [JsonPropertyName("verifyContents")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? VerifyContents { get; init; }
+    [JsonIgnore]
+    public bool VerifiesContents => VerifyContents ?? (CheckMode == "checksum");
     [JsonPropertyName("inplace")]
     public bool Inplace { get; init; }
     [JsonPropertyName("preallocate")]

@@ -42,11 +42,11 @@ test('every setting of the transfer options dialog is described', () => {
 
   assert.equal(numbers.length, 13, `the dialog has ${numbers.length} number boxes: ${numbers.join(' | ')}`);
   assert.deepEqual(headers.sort(), [
-    'Advanced', 'Decide a file is already up to date by', 'Engine tuning', 'Mode', 'Transfer order',
+    'Decide a file is already up to date by', 'Engine tuning', 'Mode', 'Transfer order', 'Transfer speed',
     'Wait before retrying (seconds)',
   ]);
-  assert.equal(contents.length, 8, `seven check boxes and one button: ${contents.join(' | ')}`);
-  assert.equal(choices.length, 12, `four modes, four orders, four checks: ${choices.join(' | ')}`);
+  assert.equal(contents.length, 10, `seven check boxes and three buttons: ${contents.join(' | ')}`);
+  assert.equal(choices.length, 13, `two speed choices, four modes, four orders, three comparisons: ${choices.join(' | ')}`);
   assert.deepEqual(buttons.sort(), ['Apply', 'Use defaults']);
   assert.deepEqual(titles.sort(), ['Task transfer options', 'Transfer defaults']);
 

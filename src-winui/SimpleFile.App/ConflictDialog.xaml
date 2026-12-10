@@ -48,7 +48,7 @@
                 <TextBlock x:Name="KeepBothOption" Text="Keep both" TextWrapping="Wrap" />
                 <!-- Two rules, which the file service settles file by file. After the three choices that were
                      here, so that those keep their places. -->
-                <RadioButton x:Name="ReplaceIfNewerChoice">
+                <RadioButton x:Name="ReplaceIfNewerChoice" Visibility="Collapsed">
                     <StackPanel Spacing="2">
                         <TextBlock Text="Replace if the copied file is newer" />
                         <TextBlock
@@ -58,7 +58,7 @@
                             TextWrapping="Wrap" />
                     </StackPanel>
                 </RadioButton>
-                <RadioButton x:Name="ReplaceIfDifferentChoice">
+                <RadioButton x:Name="ReplaceIfDifferentChoice" Visibility="Collapsed">
                     <StackPanel Spacing="2">
                         <TextBlock Text="Replace if the files are different" />
                         <TextBlock
@@ -69,6 +69,7 @@
                     </StackPanel>
                 </RadioButton>
             </RadioButtons>
+            <Button x:Name="MoreRules" Content="More rules…" Click="MoreRules_Click" />
             <TextBlock
                 x:Name="ChoiceHint"
                 FontSize="12"

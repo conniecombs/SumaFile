@@ -126,8 +126,7 @@ fn a_copied_tree_keeps_hidden_and_system_on_its_files_and_folders() {
 }
 
 /// A copied download keeps the mark that makes Windows ask before it is run,
-/// in a copy and in a move that copies (here forced by a verbatim
-/// destination, which the service treats as another drive). The mark is an
+/// in a copy and in a cross-volume move. The mark is an
 /// alternate data stream, and the copy used to carry only the file's bytes.
 #[cfg(windows)]
 #[test]
@@ -147,11 +146,7 @@ fn a_copied_or_moved_download_keeps_its_mark_and_its_other_streams() {
         fs::write(source.join("folder").join("setup.exe:notes"), b"kept").unwrap();
         let destination = root.join("destination");
         fs::create_dir_all(&destination).unwrap();
-        let destination = if operation == "move" {
-            PathBuf::from(format!(r"\\?\{}", destination.display()))
-        } else {
-            destination
-        };
+        super::crash::declare_other_volume(&destination);
 
         copy(operation, &source.join("folder"), &destination);
 
@@ -357,9 +352,7 @@ fn a_move_whose_streams_cannot_be_copied_fails_and_keeps_its_source() {
     fs::write(&mark, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
     let destination = root.join("destination");
     fs::create_dir_all(&destination).unwrap();
-    // A verbatim destination is another drive to the service: a copy and a
-    // delete, not a rename.
-    let destination = PathBuf::from(format!(r"\\?\{}", destination.display()));
+    super::crash::declare_other_volume(&destination);
     // Nobody else may read the stream, as while an antivirus scans it.
     let holder = fs::OpenOptions::new()
         .read(true)

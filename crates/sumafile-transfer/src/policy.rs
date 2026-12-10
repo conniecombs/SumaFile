@@ -55,6 +55,9 @@ pub struct Policy {
     pub multi_thread_cutoff_mib: usize,
     pub multi_thread_streams: usize,
     pub check_mode: CheckMode,
+    /// Absent in older journals, where checksum requested comparison and read-back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify_contents: Option<bool>,
     pub inplace: bool,
     pub preallocate: bool,
     pub flush_on_close: bool,
@@ -97,6 +100,7 @@ impl Default for Policy {
             // that a single stream cannot saturate.
             multi_thread_streams: 0,
             check_mode: CheckMode::SizeAndModTime,
+            verify_contents: None,
             inplace: false,
             preallocate: true,
             flush_on_close: true,
@@ -112,6 +116,11 @@ impl Default for Policy {
 }
 
 impl Policy {
+    pub fn verifies_contents(&self) -> bool {
+        self.verify_contents
+            .unwrap_or(self.check_mode == CheckMode::Checksum)
+    }
+
     pub fn normalized(mut self) -> Self {
         self.max_concurrency = self.max_concurrency.clamp(1, 32);
         self.manual_concurrency = self.manual_concurrency.clamp(1, 32);
@@ -169,7 +178,7 @@ impl Policy {
         let buffer = self.buffer_bytes(network) as u64;
         cfg!(windows)
             && !network
-            && self.check_mode != CheckMode::Checksum
+            && !self.verifies_contents()
             && self.budgeted_streams(network) >= 2
             && file_len >= self.multi_thread_cutoff_bytes()
             && file_len >= buffer * 2
@@ -459,5 +468,30 @@ mod budget_tests {
         };
         let reserved = tight.buffer_count(false, 1 << 30, true);
         assert!(reserved * tight.buffer_bytes(false) + 128 * 1024 <= tight.memory_bytes());
+    }
+}
+
+#[cfg(test)]
+mod verification_tests {
+    use super::*;
+
+    #[test]
+    fn old_and_independent_settings_round_trip() {
+        for (mode, explicit, expected) in [
+            (CheckMode::Checksum, None, true),
+            (CheckMode::IgnoreTimes, None, false),
+            (CheckMode::SizeOnly, Some(true), true),
+            (CheckMode::Checksum, Some(false), false),
+        ] {
+            let policy = Policy {
+                check_mode: mode,
+                verify_contents: explicit,
+                ..Policy::default()
+            };
+            let json = serde_json::to_string(&policy).unwrap();
+            let restored: Policy = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.check_mode, mode);
+            assert_eq!(restored.verifies_contents(), expected);
+        }
     }
 }

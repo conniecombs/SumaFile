@@ -124,6 +124,8 @@ fn walk(
             }
         };
         match fs::symlink_metadata(source) {
+            // A free-name directory rename neither reads nor allocates its descendants.
+            Ok(meta) if meta.is_dir() && !needs_room => continue,
             Ok(meta) if meta.is_dir() => folders.push(source.clone()),
             Ok(meta) if meta.is_file() => file(&mut walk, source, meta.len()),
             // A link, or a source that is gone: the transfer says what it
@@ -228,8 +230,15 @@ pub fn check(sources: &[String], destination: &str, operation: &str) -> Transfer
         .and_then(sumafile_transfer::task::max_file_size_on);
     let moving = operation == "move";
     let sources: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
-    let renamed =
-        |source: &Path| moving && crate::progress::same_volume_for_move(source, &destination);
+    let renamed = |source: &Path| {
+        moving
+            && source.file_name().is_some_and(|name| {
+                let target = destination.join(name);
+                fs::symlink_metadata(&target)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                    && crate::progress::same_volume_for_move(source, &destination)
+            })
+    };
     let walk = walk(&sources, max_file_bytes, &renamed, Instant::now() + BUDGET);
     let mut found = assess(
         walk,
@@ -408,7 +417,11 @@ mod tests {
             later(),
         );
 
-        assert_eq!((walk.files, walk.bytes), (3, 2350));
+        assert_eq!(
+            (walk.files, walk.bytes),
+            (1, 50),
+            "rename did not enumerate the album"
+        );
         assert_eq!(walk.needed_bytes, 50, "only the file from elsewhere");
         assert_eq!(walk.too_large.count, 0);
         fs::remove_dir_all(root).unwrap();
