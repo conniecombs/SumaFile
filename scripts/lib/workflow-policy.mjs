@@ -140,8 +140,8 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   check(testEnv.SUMAFILE_FUZZ_CASES === "${{ inputs.made_up_cases || '1' }}", 'CI: the made-up-input cases must fall back to 1 where a run has no options');
   // "Run every job even after an earlier one failed" changes when a job runs, never whether the run passed: the
   // required gate below still needs every job to have succeeded.
-  check(condition(ci?.jobs?.winui?.if) === "${{ !cancelled() && (inputs.keep_going || needs.quality.result == 'success') }}",
-    'ci.yml/winui: runs after a failed Rust gate only when keep_going is chosen');
+  check(condition(ci?.jobs?.winui?.if) === "${{ !cancelled() && (inputs.keep_going || (github.event_name == 'push' && github.ref_name == 'EngineRebuild') || needs.quality.result == 'success') }}",
+    'ci.yml/winui: must collect independent UI evidence for EngineRebuild or keep_going');
   check(condition(ci?.jobs?.build?.if)
     === "${{ !cancelled() && (inputs.keep_going || (needs.quality.result == 'success' && needs.repo-checks.result == 'success' && needs.security.result == 'success')) }}",
   'ci.yml/build: runs after a failed gate only when keep_going is chosen');

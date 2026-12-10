@@ -85,7 +85,7 @@ test('the number of cases the form asks for reaches every test with made-up inpu
 test('with "run every job" a failure no longer hides the jobs after it, and still fails the run', () => {
   const ci = source().workflows['ci.yml'];
   // Without the option each job waits for the ones before it to pass, as it did when it had no condition.
-  assert.equal(flat(ci.jobs.winui.if), "${{ !cancelled() && (inputs.keep_going || needs.quality.result == 'success') }}");
+  assert.equal(flat(ci.jobs.winui.if), "${{ !cancelled() && (inputs.keep_going || (github.event_name == 'push' && github.ref_name == 'EngineRebuild') || needs.quality.result == 'success') }}");
   assert.equal(flat(ci.jobs.build.if),
     "${{ !cancelled() && (inputs.keep_going || (needs.quality.result == 'success' && needs.repo-checks.result == 'success' && needs.security.result == 'success')) }}");
   // Within the WinUI job, the steps after the tests run after a failed step too; the two that read what the first
@@ -107,7 +107,7 @@ test('with "run every job" a failure no longer hides the jobs after it, and stil
   assert.ok(!flat(ci.jobs.required.steps[0].run).includes('keep_going'));
   assert.ok(!JSON.stringify(ci.jobs.installer).includes('keep_going'), 'the installer verification still needs everything before it');
 
-  assert.ok(findings(ci => { ci.jobs.winui.if = '${{ always() }}'; }).some(error => error.includes('ci.yml/winui: runs after a failed Rust gate only when keep_going is chosen')));
+  assert.ok(findings(ci => { ci.jobs.winui.if = '${{ always() }}'; }).some(error => error.includes('ci.yml/winui: must collect independent UI evidence for EngineRebuild or keep_going')));
   assert.ok(findings(ci => { delete ci.jobs.build.if; }).some(error => error.includes('ci.yml/build')));
   assert.ok(findings(ci => { ci.jobs.required.needs = ['quality']; }).length > 0);
 });

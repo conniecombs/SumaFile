@@ -215,9 +215,9 @@ jobs:
     name: WinUI host
     runs-on: windows-2025
     needs: [quality]
-    # After the Rust gate has passed, as before; after it failed only when "Run every job even after an earlier one
-    # failed" was chosen: a Rust failure then no longer hides what the app's tests and the UI smoke would have said.
-    if: ${{ !cancelled() && (inputs.keep_going || needs.quality.result == 'success') }}
+    # Run independent UI checks on each EngineRebuild phase, including after a failed Rust check.
+    # The required gate still needs both jobs to pass.
+    if: ${{ !cancelled() && (inputs.keep_going || (github.event_name == 'push' && github.ref_name == 'EngineRebuild') || needs.quality.result == 'success') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

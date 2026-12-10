@@ -502,12 +502,12 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
         $sid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-546')
         $src = Join-Path $env:SUMAFILE_ACL_FIXTURE 'payload'
         $dst = Join-Path $env:SUMAFILE_ACL_FIXTURE 'copies'
-        $source = Get-Acl -LiteralPath $src
+        $source = [IO.File]::GetAccessControl($src)
         $source.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAttributes', 'Allow'))
-        Set-Acl -LiteralPath $src -AclObject $source
-        $folder = Get-Acl -LiteralPath $dst
+        [IO.File]::SetAccessControl($src, $source)
+        $folder = [IO.Directory]::GetAccessControl($dst)
         $folder.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadExtendedAttributes', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-        Set-Acl -LiteralPath $dst -AclObject $folder
+        [IO.Directory]::SetAccessControl($dst, $folder)
     "#);
     transfer_with("copy", &source, &copy_dir, "error", Default::default()).unwrap();
     transfer_with("move", &source, &move_dir, "error", Default::default()).unwrap();
@@ -515,7 +515,7 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
         $ErrorActionPreference = 'Stop'
         $sid = 'S-1-5-32-546'
         function Rules($folder) {
-            (Get-Acl -LiteralPath (Join-Path $env:SUMAFILE_ACL_FIXTURE "$folder/payload")).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+            ([IO.File]::GetAccessControl((Join-Path $env:SUMAFILE_ACL_FIXTURE "$folder/payload"))).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
                 Where-Object { $_.IdentityReference.Value -eq $sid }
         }
         $copy = @(Rules 'copies')
