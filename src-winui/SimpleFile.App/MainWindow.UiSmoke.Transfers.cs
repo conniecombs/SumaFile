@@ -217,7 +217,9 @@ public sealed partial class MainWindow
                     new Progress<SimpleFile.Ipc.TuningUpdate>(op.ApplyTuning));
                 return TransferOperationStatus.Completed;
             });
-            await SmokeWaitAsync(() => pressureOperation.TuningText.Contains("Retrying failed I/O", StringComparison.Ordinal), "storage pressure wait");
+            bool IsRetrying() => pressureOperation.TuningText.Contains("Retrying failed I/O", StringComparison.Ordinal);
+            await SmokeWaitAsync(() => pressureOperation.IsTerminal || IsRetrying(), "storage pressure wait");
+            SmokeAssert(IsRetrying(), $"Locked replacement ended before a visible retry: {pressureOperation.Status}, {pressureOperation.ErrorMessage}, {pressureOperation.TuningText}");
             await SmokeExpandTransferDetailsAsync(view);
             SmokeAssert(SmokeDescendants<TextBlock>(view).Any(t => t.Text.Contains("Retrying failed I/O", StringComparison.Ordinal)),
                 "Storage wait did not render in the transfer window");

@@ -367,6 +367,66 @@ impl Drop for Replacing {
 
 /// Replace used to delete the file it replaced. It goes to the Recycle Bin
 /// under its own name, where the user can get it back.
+#[cfg(windows)]
+#[test]
+fn a_locked_recycle_is_retryable_and_keeps_the_original() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let case = Replacing::new("locked-recycle");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&case.destination)
+        .unwrap();
+    let result = crate::transfer_staging::recycle_replacement(case.bin.as_ref(), &case.destination);
+    assert_eq!(
+        result.unwrap_err().kind,
+        crate::transfer_reliability::FailureKind::Busy
+    );
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the old report"[..])
+    );
+    assert!(case.in_the_bin().is_empty());
+    let lock = std::sync::Mutex::new(Some(held));
+    super::transfer_with_policy_blocking(
+        "copy",
+        super::Request::Selection {
+            sources: vec![case.source.to_string_lossy().into_owned()],
+            conflict_action: "replace".into(),
+        },
+        case.destination
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        super::generate_transfer_operation_id(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &|_| {},
+        &|update| {
+            if update.explanation.contains("Retrying failed I/O") {
+                lock.lock().unwrap().take();
+            }
+        },
+        &|| Policy {
+            low_level_retries: 3,
+            high_level_retries: 1,
+            retry_sleep_ms: 200,
+            ..one_at_a_time()
+        },
+    )
+    .unwrap();
+    assert!(
+        lock.into_inner().unwrap().is_none(),
+        "the transfer reported the retry before the file was released"
+    );
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the new report"[..])
+    );
+    assert_eq!(case.in_the_bin(), [b"the old report".to_vec()]);
+}
+
 #[test]
 fn a_replaced_file_goes_to_the_bin() {
     let case = Replacing::new("bin_copy");

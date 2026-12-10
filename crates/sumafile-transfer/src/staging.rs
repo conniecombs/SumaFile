@@ -1784,6 +1784,40 @@ enum ThroughTheBin {
     Failed(Failure),
 }
 
+/// The Shell reports a failed recycle as text and can collapse a sharing
+/// violation into a generic refusal. Probe the right the operation needs so
+/// the ordinary busy-file retry can wait without altering either file.
+pub fn recycle_replacement(bin: &dyn crate::task::Recycler, path: &Path) -> Result<(), Failure> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        if let Err(error) = fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            if matches!(error.raw_os_error(), Some(32 | 33)) {
+                return Err(Failure::io(
+                    "Send existing file to the Recycle Bin",
+                    path,
+                    error,
+                ));
+            }
+        }
+    }
+    bin.recycle(path).map_err(|error| {
+        Failure::from(format!(
+            "Could not send the existing file to the Recycle Bin [{}]: {error}",
+            path.display()
+        ))
+    })
+}
+
 /// Replaces the file at `final_path` with the complete partial file by
 /// sending the old one to the Recycle Bin, under its own name, and then
 /// giving the new one the name.
@@ -1814,11 +1848,8 @@ fn replace_through_the_bin(
     }
     crate::ops::record(crate::ops::Op::Delete, final_path);
     crate::ops::crash_point(crate::ops::Op::Delete, final_path);
-    if let Err(error) = bin.recycle(final_path) {
-        return ThroughTheBin::Failed(Failure::from(format!(
-            "Could not send the existing file to the Recycle Bin [{}]: {error}",
-            final_path.display()
-        )));
+    if let Err(error) = recycle_replacement(bin, final_path) {
+        return ThroughTheBin::Failed(error);
     }
     let error = match rename_exclusive(staged_path, final_path) {
         Ok(()) => return ThroughTheBin::Replaced,

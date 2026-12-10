@@ -58,6 +58,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "EFS move validation failed" }
           & ./dist/transfer-benchmark/sumafile-transfer-benchmark.exe --nocapture a_new_copy_inherits_destination_permissions | Tee-Object -FilePath dist/transfer-benchmark/hosted-acl.txt
           if ($LASTEXITCODE -ne 0) { throw "Windows permission inheritance validation failed" }
+          & ./dist/transfer-benchmark/sumafile-transfer-benchmark.exe a_locked_recycle_is_retryable_and_keeps_the_original
+          if ($LASTEXITCODE -ne 0) { throw "Locked replacement validation failed" }
           foreach ($op in 'copy','move') {
             ./dist/transfer-benchmark/measure-paired-transfers.ps1 -Source $env:RUNNER_TEMP -Destination $env:RUNNER_TEMP -Operation $op -Cases small-one-folder,small-300-folders,medium-files,one-large-file,empty-files,deep-tree,mixed-files,named-streams -NativeTrials -Runs 1 -SmallFiles 4 -MediumFiles 1 -LargeMiB 5 -Report "dist/transfer-benchmark/hosted-$op.json"
           }

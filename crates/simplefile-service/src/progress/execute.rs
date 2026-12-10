@@ -4095,12 +4095,9 @@ fn swap_through_the_bin(
     }
     count(Op::Delete, dst);
     crash_point(Op::Delete, dst);
-    if let Err(error) = bin.recycle(dst) {
+    if let Err(error) = crate::transfer_staging::recycle_replacement(bin, dst) {
         record.finish();
-        return Some(Err(Failure::from(format!(
-            "Could not send the existing file to the Recycle Bin [{}]: {error}",
-            dst.display()
-        ))));
+        return Some(Err(error));
     }
     let error = match rename_exclusive(source, dst) {
         Ok(()) => {
