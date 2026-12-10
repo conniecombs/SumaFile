@@ -183,6 +183,36 @@ fn one_look_per_drive_in_a_listing() {
     );
 }
 
+#[test]
+fn link_info_of_a_plain_file_has_no_link_fields() {
+    let root = std::env::temp_dir().join(format!(
+        "sumafile-links-info-plain-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("plain.txt"), b"x").unwrap();
+    let info = link_info(&root.join("plain.txt"));
+    let folder = link_info(&root);
+    let missing = link_info(&root.join("missing.txt"));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        (info.kind, info.target, info.resolved_target, info.state),
+        (None, None, None, None)
+    );
+    assert_eq!(
+        folder,
+        crate::models::LinkInfo::default(),
+        "a folder has nothing to say"
+    );
+    assert_eq!(missing, crate::models::LinkInfo::default());
+    let json = serde_json::to_string(&crate::models::LinkInfo::default()).unwrap();
+    assert_eq!(json, "{}", "nothing known, nothing sent");
+}
+
 #[cfg(windows)]
 mod on_windows {
     use super::super::*;
@@ -289,5 +319,44 @@ mod on_windows {
         assert!(other.ends_with("\\b.txt"), "{other}");
         assert!(Path::new(&others[0]).exists(), "{other} is a full path");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn link_info_names_a_junctions_kind_and_target() {
+        let dir = scratch("info-junction");
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        let link = dir.join("link");
+        mklink_junction(&link, &dir.join("target"));
+        let ok = link_info(&link);
+        std::fs::remove_dir(dir.join("target")).unwrap();
+        let broken = link_info(&link);
+        std::fs::remove_dir(&link).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ok.kind.as_deref(), Some("junction"));
+        assert_eq!(ok.state.as_deref(), Some("ok"));
+        assert_eq!(
+            ok.resolved_target.as_deref().map(PathBuf::from),
+            Some(plain_target(&dir.join("target")))
+        );
+        assert!(ok.target.is_some());
+        assert_eq!(ok.name_count, None, "a link's own names are not counted");
+        assert_eq!(broken.state.as_deref(), Some("broken"));
+    }
+
+    #[test]
+    fn link_info_lists_the_other_name_of_a_file() {
+        let dir = scratch("info-names");
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        std::fs::hard_link(dir.join("a.txt"), dir.join("b.txt")).unwrap();
+        let info = link_info(&dir.join("a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(info.kind, None);
+        assert_eq!(info.name_count, Some(2));
+        let others = info.other_names.expect("listed on a local NTFS drive");
+        assert_eq!(others.len(), 1);
+        assert!(
+            others[0].to_ascii_lowercase().ends_with("\\b.txt"),
+            "{others:?}"
+        );
     }
 }

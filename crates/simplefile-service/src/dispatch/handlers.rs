@@ -569,6 +569,16 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             }),
             Err(r) => Dispatch::Reply(r),
         },
+        // Never cached: whether a link's target is there changes without the
+        // link changing, and so does the number of a file's names.
+        METHOD_GET_LINK_INFO => match parse_params::<PathParams>(request) {
+            Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                Ok::<_, String>(simplefile_core::links::link_info(std::path::Path::new(
+                    &p.path,
+                )))
+            }),
+            Err(r) => Dispatch::Reply(r),
+        },
         METHOD_COMPUTE_CHECKSUM => match parse_params::<PathParams>(request) {
             Ok(p) => reply_blocking(request, BlockingLane::General, move || {
                 simplefile_core::checksum::compute_checksum(p.path)

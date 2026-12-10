@@ -134,6 +134,7 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `open_file_with` | Named app | Open With dialog | IPC | Open With notepad | `MANUAL` |
 | `compare_files` | Two-file diff | Compare dialog | IPC | Select two files → Compare | `MANUAL` |
 | `file_identity` | Whether a path still names the same file | Undo of New file, New folder, New shortcut | IPC + `UndoCreateTests` | Create a file, replace it, Undo | `MANUAL` |
+| `get_link_info` | A link's kind, target and whether it is broken; a file's number of names and other names | Properties: the Link and Names sections | Rust `links` tests + `InspectionDetailsTests` | Properties of a junction, of a broken junction, of a file with two names | `MANUAL` |
 | `compute_checksum` | MD5/SHA1/SHA256 | Preview checksums | IPC | Checksums button | `MANUAL` |
 | `get_image_metadata` | EXIF | Preview metadata | IPC + preview metadata source-shape guard | JPEG with EXIF | `PASS` |
 | `get_file_metadata` | Unified metadata | Preview metadata | Rust generated media/document/data/archive/font/ebook/message fixtures + grouped metadata tests | PDF / audio / MP4 / data / archive / font / ebook / message | `PASS` |

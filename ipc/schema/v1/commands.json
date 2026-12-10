@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 96,
+  "domainMethodCount": 97,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -301,6 +301,11 @@
       "params": { "path": "string" },
       "result": "string nullable",
       "notes": "A token that is the same for as long as the path names the same file or folder, and another once something else has the name: the volume and the file's ID on it. Null where the drive has no such ID. Undo of a create goes by it."
+    },
+    "get_link_info": {
+      "params": { "path": "string" },
+      "result": "LinkInfo",
+      "notes": "For Properties: a link's kind, its target as written and as a full path, and whether the target is there; a file's number of names and its other names (on a local NTFS drive). Read each time, never cached."
     },
     "compute_checksum": { "params": { "path": "string" }, "result": "Checksums" },
     "get_image_metadata": { "params": { "path": "string" }, "result": "ImageMetadata" },

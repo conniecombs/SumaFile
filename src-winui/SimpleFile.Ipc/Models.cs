@@ -1458,6 +1458,17 @@ public sealed class DuplicateGroupCheck
     [JsonPropertyName("reason")] public string? Reason { get; set; }
 }
 
+/// <summary>What Properties says about a link (kind, targets, state) or about a file's names.</summary>
+public sealed class LinkInfo
+{
+    [JsonPropertyName("kind")] public string? Kind { get; set; }
+    [JsonPropertyName("target")] public string? Target { get; set; }
+    [JsonPropertyName("resolved_target")] public string? ResolvedTarget { get; set; }
+    [JsonPropertyName("state")] public string? State { get; set; }
+    [JsonPropertyName("name_count")] public uint? NameCount { get; set; }
+    [JsonPropertyName("other_names")] public List<string>? OtherNames { get; set; }
+}
+
 public sealed class HardLinkOutcome
 {
     [JsonPropertyName("path")] public string Path { get; set; } = "";

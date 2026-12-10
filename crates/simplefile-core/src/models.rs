@@ -53,6 +53,31 @@ pub struct FileEntry {
     pub link_state: Option<String>,
 }
 
+/// What Properties says about a link, or about the names of a file.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+pub struct LinkInfo {
+    /// The link's kind (`symbolic-file`, `symbolic-folder`, `junction`,
+    /// `mount-point`); absent for anything that is not a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The target as the link holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The target as a full path, a relative one read from the link's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target: Option<String>,
+    /// `ok` or `broken`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// How many names a file that is not a link has; absent where the drive
+    /// does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_count: Option<u32>,
+    /// The file's other names as full paths, on a local NTFS drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_names: Option<Vec<String>>,
+}
+
 /// Represents the result of a directory listing
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectoryListing {

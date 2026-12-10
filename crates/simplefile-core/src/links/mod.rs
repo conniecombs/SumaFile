@@ -367,6 +367,44 @@ pub fn link_state_of(
     }
 }
 
+/// What Properties shows for `path`: for a link its kind, its target as
+/// written and as a full path, and whether the target is there (looked at
+/// wherever it is: Properties asks about one item); for a file that is not a
+/// link its number of names and its other names. Nothing for a folder, or for
+/// a path that is gone.
+pub fn link_info(path: &Path) -> crate::models::LinkInfo {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return crate::models::LinkInfo::default();
+    };
+    if let Some(kind) = link_kind_of(path) {
+        let target = fs::read_link(path).ok();
+        let resolved = target.as_deref().map(|target| resolve_target(path, target));
+        let state = resolved.as_deref().map(|resolved| {
+            if fs::symlink_metadata(resolved).is_ok() {
+                LinkState::Ok
+            } else {
+                LinkState::Broken
+            }
+        });
+        return crate::models::LinkInfo {
+            kind: Some(kind.as_wire().to_string()),
+            target: target.map(|t| t.to_string_lossy().into_owned()),
+            resolved_target: resolved.map(|r| r.to_string_lossy().into_owned()),
+            state: state.map(|state| state.as_wire().to_string()),
+            ..Default::default()
+        };
+    }
+    if metadata.is_dir() || metadata.file_type().is_symlink() {
+        return crate::models::LinkInfo::default();
+    }
+    let names = link_names(path);
+    crate::models::LinkInfo {
+        name_count: names.count,
+        other_names: names.others.filter(|others| !others.is_empty()),
+        ..Default::default()
+    }
+}
+
 /// How many names a file has, and its other names where the drive lists them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkNames {

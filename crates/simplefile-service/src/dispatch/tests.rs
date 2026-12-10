@@ -1259,6 +1259,7 @@ fn filesystem_and_shell_calls_leave_the_session_loop() {
         ("open_powershell_admin", json!({ "path": folder })),
         ("create_directory", json!({ "path": folder, "name": "new" })),
         ("create_file", json!({ "path": folder, "name": "n.txt" })),
+        ("get_link_info", json!({ "path": file })),
         (
             "create_shortcut",
             json!({ "path": folder, "name": "s.lnk", "targetPath": file }),

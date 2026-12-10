@@ -158,6 +158,8 @@ internal abstract class NullIpc : ISimpleFileIpc
     // A double that says nothing about identity is a drive that cannot tell files apart.
     public virtual Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default) => Task.FromResult<string?>(null);
 
+    public virtual Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default) => throw NotConfigured();
+
     public virtual Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<ImageMetadata> GetImageMetadataAsync(string path, CancellationToken ct = default) => throw NotConfigured();

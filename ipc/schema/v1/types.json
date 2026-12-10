@@ -159,6 +159,12 @@
       "source": "crates/simplefile-core/src/duplicates/act.rs",
       "fields": ["ok", "reason"]
     },
+    "LinkInfo": {
+      "source": "crates/simplefile-core/src/models.rs",
+      "fields": ["kind", "target", "resolved_target", "state", "name_count", "other_names"],
+      "optional": ["kind", "target", "resolved_target", "state", "name_count", "other_names"],
+      "notes": "kind is a LinkKind and state ok or broken, for links only; name_count and other_names are for a file that is not a link, and absent where the drive does not say."
+    },
     "HardLinkOutcome": {
       "source": "crates/simplefile-core/src/duplicates/act.rs",
       "fields": ["path", "error"]

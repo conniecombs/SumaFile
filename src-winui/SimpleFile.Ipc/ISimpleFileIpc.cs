@@ -144,6 +144,12 @@ public interface ISimpleFileIpc : IAsyncDisposable
     /// drive cannot tell files apart.
     /// </summary>
     Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default);
+
+    /// <summary>
+    /// For Properties: a link's kind, its target as written and resolved, and whether the target is there; a file's
+    /// number of names and its other names. Read each time.
+    /// </summary>
+    Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default);
     Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default);
     Task<ImageMetadata> GetImageMetadataAsync(string path, CancellationToken ct = default);
     Task<FileMetadata> GetFileMetadataAsync(string path, CancellationToken ct = default);

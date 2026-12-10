@@ -992,6 +992,22 @@ public sealed class FileOperationService : ISettingsBackend
         }
     }
 
+    /// <summary>
+    /// What Properties shows about a link or about a file's names, or null when the file service cannot be asked:
+    /// Properties then goes without those rows.
+    /// </summary>
+    public async Task<LinkInfo?> GetLinkInfoAsync(string path, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _ipc.GetLinkInfoAsync(path, ct).ConfigureAwait(false);
+        }
+        catch (IpcException)
+        {
+            return null;
+        }
+    }
+
     public Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default)
     {
         return _ipc.ComputeChecksumAsync(path, ct);

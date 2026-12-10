@@ -152,6 +152,9 @@ public sealed partial class NamedPipeJsonClient
     public Task<FileComparison> CompareFilesAsync(string pathA, string pathB, CancellationToken ct = default)
         => InvokeAsync<FileComparison>(Protocol.CompareFilesMethod, new { pathA, pathB }, ct);
 
+    public Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default)
+        => InvokeAsync<LinkInfo>(Protocol.GetLinkInfoMethod, new { path }, ct);
+
     public Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default)
         => InvokeAsync<string?>(Protocol.FileIdentityMethod, new { path }, ct);
 

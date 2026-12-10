@@ -7,7 +7,7 @@ namespace SimpleFile.Ipc;
 
 public static partial class Protocol
 {
-    public const int DomainMethodCount = 96;
+    public const int DomainMethodCount = 97;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -102,6 +102,7 @@ public static partial class Protocol
     public const string DuplicateVerifyMethod = "duplicate_verify";
     public const string DuplicateHardLinkMethod = "duplicate_hard_link";
     public const string FileIdentityMethod = "file_identity";
+    public const string GetLinkInfoMethod = "get_link_info";
     public const string ComputeChecksumMethod = "compute_checksum";
     public const string GetImageMetadataMethod = "get_image_metadata";
     public const string GetFileMetadataMethod = "get_file_metadata";
@@ -213,6 +214,7 @@ public static partial class Protocol
         "duplicate_verify",
         "duplicate_hard_link",
         "file_identity",
+        "get_link_info",
         "compute_checksum",
         "get_image_metadata",
         "get_file_metadata",

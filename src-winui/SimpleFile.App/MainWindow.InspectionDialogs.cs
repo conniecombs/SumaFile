@@ -521,6 +521,7 @@ public sealed partial class MainWindow
 
         FileEntry? info = null;
         FileMetadata? metadata = null;
+        LinkInfo? link = null;
         string? lookupError = null;
         var utilityCts = BeginUtilityOperation("Properties");
         try
@@ -539,6 +540,9 @@ public sealed partial class MainWindow
             {
                 // Metadata is optional; core properties still show.
             }
+
+            // A link's kind and target, or a file's names: null when the service cannot say.
+            link = await fileOps.GetLinkInfoAsync(row.Path, utilityCts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -553,7 +557,7 @@ public sealed partial class MainWindow
             FinishUtilityOperation(utilityCts);
         }
 
-        foreach (var section in InspectionDetails.PropertiesSections(row, workspace.Active.Path, info, metadata))
+        foreach (var section in InspectionDetails.PropertiesSections(row, workspace.Active.Path, info, metadata, link))
         {
             PropertiesTable(PropertiesSection(rows, section.Title), section.Rows);
         }
