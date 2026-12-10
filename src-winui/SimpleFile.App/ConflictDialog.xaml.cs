@@ -40,9 +40,13 @@ public sealed partial class ConflictDialog : ContentDialog
     // Ends the picture reads of the comparisons shown before, when new ones are set or the dialog closes.
     private CancellationTokenSource? _thumbnails;
 
+    private readonly RadioButton[] _conditionalRules;
+
     public ConflictDialog()
     {
         InitializeComponent();
+        _conditionalRules = [ReplaceIfNewerChoice, ReplaceIfDifferentChoice];
+        ShowConditionalRules(false);
         // Enter = Continue with the selected choice; Close / Escape stops the transfer.
         PrimaryButtonClick += (_, _) => Result = ChoiceButtons.SelectedIndex switch
         {
@@ -85,8 +89,7 @@ public sealed partial class ConflictDialog : ContentDialog
         ReplaceChoice.IsEnabled = true;
         ReplaceIfNewerChoice.IsEnabled = ReplaceChoice.IsEnabled;
         ReplaceIfDifferentChoice.IsEnabled = ReplaceChoice.IsEnabled;
-        MoreRules.Content = "More rules…";
-        ReplaceIfNewerChoice.Visibility = ReplaceIfDifferentChoice.Visibility = Visibility.Collapsed;
+        ShowConditionalRules(false);
         ChoiceButtons.SelectedIndex = SkipIndex;
         Result = ConflictResolution.Cancel;
     }
@@ -103,12 +106,22 @@ public sealed partial class ConflictDialog : ContentDialog
         return "Undo cannot restore a replaced file. Recovery depends on this drive's Recycle Bin and your transfer settings.";
     }
 
-    private void MoreRules_Click(object sender, RoutedEventArgs args)
+    private void MoreRules_Click(object sender, RoutedEventArgs args) =>
+        ShowConditionalRules(ChoiceButtons.Items.Count == ReplaceIfNewerIndex);
+
+    private void ShowConditionalRules(bool show)
     {
-        var show = ReplaceIfNewerChoice.Visibility == Visibility.Collapsed;
+        // RadioButtons realizes item containers from Items. Inserting and removing
+        // the optional choices keeps both layout and keyboard navigation in sync.
         MoreRules.Content = show ? "Fewer rules" : "More rules…";
-        if (!show && ChoiceButtons.SelectedIndex > 2) ChoiceButtons.SelectedIndex = SkipIndex;
-        ReplaceIfNewerChoice.Visibility = ReplaceIfDifferentChoice.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show && ChoiceButtons.SelectedIndex >= ReplaceIfNewerIndex)
+            ChoiceButtons.SelectedIndex = SkipIndex;
+        foreach (var rule in _conditionalRules)
+        {
+            if (ChoiceButtons.Items.Contains(rule) == show) continue;
+            if (show) ChoiceButtons.Items.Add(rule);
+            else ChoiceButtons.Items.Remove(rule);
+        }
     }
 
     public void SetComparisons(IReadOnlyList<TransferConflictComparison> comparisons, bool allowReplace = true)

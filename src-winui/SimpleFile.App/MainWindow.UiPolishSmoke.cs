@@ -172,15 +172,20 @@ public sealed partial class MainWindow
             if (ruleTask.IsFaulted) await ruleTask;
             var ruleChoices = SmokeDescendants<RadioButtons>(ruleConflict).Single(group => group.Name == "ChoiceButtons");
             var moreRules = SmokeDescendants<Button>(ruleConflict).Single(button => button.Name == "MoreRules");
-            SmokeAssert(ruleChoices.Items.OfType<RadioButton>().Last().Visibility == Visibility.Collapsed, "Conditional rules should start hidden");
+            SmokeAssert(ruleChoices.Items.Count == 3, "The initial prompt should offer Replace, Skip and Keep both");
             SmokeInvoke(moreRules);
-            await SmokeWaitAsync(() => ruleChoices.Items.OfType<RadioButton>().Last().Visibility == Visibility.Visible, "the conditional replacement rules");
+            await SmokeWaitAsync(() => ruleChoices.Items.Count == 5, "the conditional replacement rules");
             var rules = ruleChoices.Items.OfType<RadioButton>().Select(item => item.Name).ToArray();
             SmokeAssert(ruleChoices.Items.Count == 5 && rules.SequenceEqual(["ReplaceChoice", "ReplaceIfNewerChoice", "ReplaceIfDifferentChoice"]),
                 "The conflict prompt does not offer its five choices: " + string.Join(", ", rules));
-            var shown = SmokeDescendants<TextBlock>(ruleConflict).Select(text => text.Text).ToArray();
-            SmokeAssert(shown.Contains("Replace if the copied file is newer") && shown.Contains("Replace if the files are different"),
-                "The two rules are not named in the conflict prompt");
+            await SmokeWaitAsync(() =>
+            {
+                ruleConflict.UpdateLayout();
+                var shown = SmokeDescendants<TextBlock>(ruleChoices)
+                    .Where(text => text.IsLoaded && text.ActualHeight > 0)
+                    .Select(text => text.Text).ToArray();
+                return shown.Contains("Replace if the copied file is newer") && shown.Contains("Replace if the files are different");
+            }, "both conditional rule labels to render after expanding More rules");
             SmokeAssert(ruleChoices.SelectedIndex == 1, "Skip is no longer the default conflict choice");
             ruleChoices.SelectedIndex = 3;
             SmokeInvoke(SmokeDescendants<Button>(ruleConflict).Single(button => button.Name == "PrimaryButton"));
