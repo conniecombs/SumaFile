@@ -4,7 +4,7 @@ on:
   push:
     # WorkingBranch is tested in full on every push, with the installer verification: the nightly takes a passing
     # push run as its gate (scripts/lib/nightly.mjs, FULLY_TESTED_ON_PUSH). A newer push cancels the run before it.
-    branches: [main, 'C#', WorkingBranch]
+    branches: [main, 'C#', WorkingBranch, EngineRebuild]
   pull_request:
     branches: [main, 'C#']
   # A run started by hand has options. A push has none, and neither has a run the maintenance automation starts
