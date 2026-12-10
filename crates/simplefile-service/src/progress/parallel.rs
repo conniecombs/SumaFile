@@ -1109,6 +1109,11 @@ pub(crate) fn copy_selection(
                         };
                         let (created_here, mut there, comparing) = if finished_before {
                             sides.not_read.fetch_add(1, Ordering::Relaxed);
+                            #[cfg(windows)]
+                            simplefile_core::file_ops::preserve_directory_streams(
+                                &src_dir, &dst_dir, created,
+                            )
+                            .map_err(|error| Failure::new(error, false))?;
                             if depth == 0 {
                                 merged_roots[root_index].store(true, Ordering::Release);
                             }
@@ -1203,6 +1208,11 @@ pub(crate) fn copy_selection(
                                 }
                                 Err(error) => return Err(error),
                             };
+                            #[cfg(windows)]
+                            simplefile_core::file_ops::preserve_directory_streams(
+                                &src_dir, &dst_dir, created,
+                            )
+                            .map_err(|error| Failure::new(error, false))?;
                             if depth == 0 {
                                 merged_roots[root_index].store(
                                     !created
@@ -1852,8 +1862,7 @@ fn copy_task_as(
     // is deleted is then the file whose bytes are at the destination, and a
     // file saved under the source's name meanwhile is kept.
     let moved_already = if retried && task.delete_source {
-        crate::transfer_staging::source_already_moved(&task.source, &task.destination)
-            .unwrap_or(None)
+        crate::transfer_staging::matched_move_destination(&task.source, &task.destination)?
     } else {
         None
     };
@@ -1882,12 +1891,14 @@ fn copy_task_as(
             return Ok(outcome);
         }
     }
+    let mut matched_destination = None;
     let outcome = if already_copied {
         let version = match moved_already {
-            Some(version) => {
+            Some((version, destination)) => {
                 // What a first pass does between the copy and the delete,
                 // and the pass that failed may not have done.
-                super::execute::finish_reused_move(&task.source, &task.destination)?;
+                super::execute::finish_reused_move(&task.source, &task.destination, &destination)?;
+                matched_destination = Some(destination);
                 version
             }
             None => crate::transfer_staging::capture_source_version_for_path(&task.source)?,
@@ -1925,6 +1936,7 @@ fn copy_task_as(
             )?;
         }
     }
+    drop(matched_destination);
     Ok(outcome)
 }
 

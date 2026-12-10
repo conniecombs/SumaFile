@@ -916,6 +916,23 @@ pub(crate) fn copy_file_attempt_versioned(
             Err(error) => Err(error),
         },
     };
+    #[cfg(windows)]
+    if source_initial.file_attributes()
+        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED
+        != 0
+    {
+        let attributes = match &first_open {
+            Ok(file) => file.metadata(),
+            Err(_) => fs::symlink_metadata(dst),
+        }
+        .map_err(|error| Failure::io("Inspect destination encryption", dst, error))?;
+        if attributes.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED
+            == 0
+        {
+            return Err(Failure::new(format!("The destination would store an encrypted file as plaintext. Choose an encrypted destination. Source retained [{}]", src.display()), false));
+        }
+    }
     // For a file that goes on from a checkpoint, with copies verified: from
     // which byte on its blocks are still to be read back and compared at the
     // end. The blocks before were compared when the file was taken up.
@@ -1334,14 +1351,7 @@ pub(crate) fn copy_file_attempt_versioned(
         ));
     }
     #[cfg(windows)]
-    copy_alternate_streams(
-        &src_file,
-        src,
-        &dst_file,
-        dst,
-        must_sync || verify_checksum,
-        ctx.progress.operation_type == "move",
-    )?;
+    copy_alternate_streams(&src_file, src, &dst_file, dst, must_sync || verify_checksum)?;
     // A file that went on from a checkpoint is verified by its blocks: each
     // is read back from the drive and compared with the fingerprint taken
     // when it was read from the source. That needs no hash of the whole
@@ -1491,11 +1501,7 @@ pub(crate) fn copy_file_attempt_versioned(
 /// on a downloaded file, which makes Windows ask before the file is run, and
 /// whatever else programs keep beside a file's bytes.
 ///
-/// A destination that cannot hold them (FAT, some shares) gets the file
-/// without them, and the service log says so, where Explorer would ask. Any
-/// other failure (a stream another program holds, a full disk) fails a move,
-/// so that its source, which would be deleted with its streams, is kept; the
-/// failure is retried. A copy keeps its source and only logs it.
+/// Refusal is reported before publication so a move retains the source and its streams.
 #[cfg(windows)]
 fn copy_alternate_streams(
     source: &fs::File,
@@ -1503,7 +1509,6 @@ fn copy_alternate_streams(
     destination: &fs::File,
     dst: &Path,
     sync: bool,
-    moving: bool,
 ) -> Result<(), Failure> {
     use simplefile_core::file_ops::StreamsNotCopied;
     count(Op::Query, src);
@@ -1525,27 +1530,20 @@ fn copy_alternate_streams(
             }
             Ok(())
         }
-        Err(StreamsNotCopied::Unsupported) => {
-            log::warn!(
-                "{} was copied without its alternate data streams: the destination cannot hold them",
+        Err(StreamsNotCopied::Unsupported) => Err(Failure::new(
+            format!(
+                "The destination cannot preserve alternate data streams; source retained [{}]",
                 src.display()
-            );
-            Ok(())
-        }
-        Err(StreamsNotCopied::Failed(error)) if moving => Err(Failure::new(
+            ),
+            false,
+        )),
+        Err(StreamsNotCopied::Failed(error)) => Err(Failure::new(
             format!(
                 "Copy the alternate data streams of [{}]: {error}",
                 src.display()
             ),
             true,
         )),
-        Err(StreamsNotCopied::Failed(error)) => {
-            log::warn!(
-                "{} was copied without some of its alternate data streams: {error}",
-                src.display()
-            );
-            Ok(())
-        }
     }
 }
 
@@ -3035,7 +3033,7 @@ fn copy_file_once(
     // is always copied under a temporary name first: written directly, the
     // existing file would be emptied before the first byte was copied, and a
     // failed or cancelled copy would leave neither the old file nor the new.
-    let use_inplace = ctx.policy.inplace && !exists;
+    let use_inplace = ctx.policy.inplace && !exists && ctx.progress.operation_type == "copy";
     // Written directly, the file is under its name from its first byte.
     *named = use_inplace;
     if exists && is_real_directory(dst) {
@@ -3229,7 +3227,11 @@ fn copy_file_once(
                 .as_ref()
                 .and_then(|owner| owner.kept())
                 .is_some_and(|kept| kept.fingerprinted());
-            let proof = if verified && (taken.is_some() || distrusted) {
+            let proof = if moving && !verified {
+                // Each retry reopens the source. Size and timestamps cannot prove that
+                // ranges kept by a previous handle still hold the current source bytes.
+                Proof::Source
+            } else if verified && (taken.is_some() || distrusted) {
                 if fingerprinted {
                     Proof::Fingerprints
                 } else {
@@ -3246,7 +3248,7 @@ fn copy_file_once(
             }
         } else if distrusted {
             Partial::Discard
-        } else if retry.failures > 0 {
+        } else if retry.failures > 0 && !moving {
             Partial::Continue
         } else {
             Partial::Compare
@@ -3577,76 +3579,78 @@ fn keep_or_clean_up(
 /// `renamed` is the handle the file was renamed through, when it was. A file
 /// renamed by path (every Replace, and wherever the rename through the
 /// handle is refused) is opened again. A file that cannot be opened, or a
-/// flush that is refused, keeps the source: only a read-only file, which
-/// Windows lets nobody open to write and so nobody flush, goes without the
-/// flush, with a warning.
+/// flush that is refused, keeps the source.
 pub(super) fn flush_under_final_name(renamed: Option<fs::File>, dst: &Path) -> Result<(), Failure> {
     let file = match renamed {
         Some(file) => file,
-        None => match open_to_flush(dst)? {
-            Some(file) => file,
-            None => return Ok(()),
-        },
+        None => open_to_flush(dst)?,
     };
+    flush_moved_file(&file, dst)
+}
+
+fn flush_moved_file(file: &fs::File, dst: &Path) -> Result<(), Failure> {
     count(Op::Flush, dst);
     crash_point(Op::Flush, dst);
     file.sync_all()
         .map_err(|error| Failure::io("Force the moved file to disk", dst, error))
 }
 
-/// What a move still owes a destination that a retry found complete, before
-/// the source is deleted: the source's alternate data streams, which the
-/// comparison of the two files does not see, and the flush under the final
-/// name. The pass that failed may have ended before either, or because the
-/// flush was refused; a failure here keeps the source, as it does there.
-///
-/// A read-only destination cannot be opened to write, so it gets neither,
-/// with a warning in the log, as a first pass leaves its flush out.
-pub(super) fn finish_reused_move(src: &Path, dst: &Path) -> Result<(), Failure> {
-    let Some(destination) = open_to_flush(dst)? else {
-        return Ok(());
-    };
+pub(super) fn finish_reused_move(
+    src: &Path,
+    dst: &Path,
+    destination: &fs::File,
+) -> Result<(), Failure> {
     #[cfg(windows)]
     {
         count(Op::Open, src);
         let source = fs::File::open(src).map_err(|error| {
             Failure::io("Open the source for its alternate data streams", src, error)
         })?;
-        copy_alternate_streams(&source, src, &destination, dst, true, true)?;
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
+        let source_attributes = source
+            .metadata()
+            .map_err(|e| Failure::io("Inspect source encryption", src, e))?
+            .file_attributes();
+        let destination_attributes = destination
+            .metadata()
+            .map_err(|e| Failure::io("Inspect destination encryption", dst, e))?
+            .file_attributes();
+        if source_attributes & FILE_ATTRIBUTE_ENCRYPTED != 0
+            && destination_attributes & FILE_ATTRIBUTE_ENCRYPTED == 0
+        {
+            return Err(Failure::new(
+                "The existing destination is unencrypted; source retained",
+                false,
+            ));
+        }
+        copy_alternate_streams(&source, src, destination, dst, true)?;
     }
     #[cfg(not(windows))]
     let _ = src;
-    flush_under_final_name(Some(destination), dst)
+    flush_moved_file(destination, dst)
 }
 
-/// Opens a moved file to flush it. `None` for a read-only file. A file that
-/// another program holds for a moment (a scanner, the indexer) is tried five
-/// times in about 0.4 seconds.
-fn open_to_flush(dst: &Path) -> Result<Option<fs::File>, Failure> {
+fn open_to_flush(dst: &Path) -> Result<fs::File, Failure> {
     const TRIES: u32 = 5;
-    let mut tried = 0;
-    loop {
-        tried += 1;
+    for attempt in 1..=TRIES {
         count(Op::Open, dst);
-        let error = match fs::OpenOptions::new().write(true).open(dst) {
-            Ok(file) => return Ok(Some(file)),
-            Err(error) => error,
-        };
-        let read_only = fs::symlink_metadata(dst)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().readonly());
-        if read_only {
-            log::warn!(
-                "A read-only moved file cannot be opened to force its name to disk [{}]: {error}",
-                dst.display()
-            );
-            return Ok(None);
+        match fs::OpenOptions::new().write(true).open(dst) {
+            Ok(file) => return Ok(file),
+            Err(error) => {
+                let failure = Failure::io(
+                    "Open the moved file to force it to disk; source retained",
+                    dst,
+                    error,
+                );
+                if failure.kind != FailureKind::Busy || attempt == TRIES {
+                    return Err(failure);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
-        let failure = Failure::io("Open the moved file to force it to disk", dst, error);
-        if failure.kind != FailureKind::Busy || tried == TRIES {
-            return Err(failure);
-        }
-        std::thread::sleep(Duration::from_millis(100));
     }
+    unreachable!("a final attempt always returns")
 }
 
 pub(crate) fn copy_symlink_with_progress(

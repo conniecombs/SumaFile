@@ -1494,8 +1494,7 @@ fn a_swap_moves_the_original_aside_only_after_its_folder_is_in_the_list_on_disk(
 /// The last flush of a moved file is what lets its source go. A file that
 /// was renamed by path is opened again for it, and a file that cannot be
 /// opened used to lose its source all the same, with a line in the log: a
-/// file that is gone, a file another program holds. Only a read-only file,
-/// which Windows lets nobody flush, goes without.
+/// file that is gone, read-only or held by another program.
 #[test]
 fn a_moved_file_that_cannot_be_opened_for_its_last_flush_keeps_its_source() {
     let root = test_root("flush_refused");
@@ -1517,7 +1516,8 @@ fn a_moved_file_that_cannot_be_opened_for_its_last_flush_keeps_its_source() {
     let mut permissions = fs::metadata(&read_only).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&read_only, permissions.clone()).unwrap();
-    assert!(super::execute::flush_under_final_name(None, &read_only).is_ok());
+    #[cfg(windows)]
+    assert!(super::execute::flush_under_final_name(None, &read_only).is_err());
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     fs::set_permissions(&read_only, permissions).unwrap();

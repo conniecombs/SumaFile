@@ -298,6 +298,47 @@ pub fn copy_alternate_streams(
     }
 }
 
+/// Copy named directory data before any child of a moved directory can be retired.
+/// Merging into an existing directory must never overwrite its streams without a decision.
+#[cfg(windows)]
+pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    let directory = |path: &Path| {
+        fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    };
+    let source = directory(src).map_err(|e| e.to_string())?;
+    let names = alternate_stream_names(&source).map_err(|e| e.to_string())?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    if !created {
+        return Err(format!("The source folder contains named streams. Use a new destination folder to preserve them [{}]", src.display()));
+    }
+    let dest = directory(dst).map_err(|e| e.to_string())?;
+    if holds_no_streams(&dest) {
+        return Err(format!(
+            "The destination cannot preserve the folder's named streams [{}]",
+            dst.display()
+        ));
+    }
+    for name in names {
+        copy_stream(src, dst, &name, true).map_err(|_| {
+            format!(
+                "Could not copy the folder stream {} [{}]",
+                name.to_string_lossy(),
+                dst.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Whether the volume of `file` says it holds no named streams. A volume
 /// that does not answer is taken to hold them; creating a stream then tells.
 #[cfg(windows)]

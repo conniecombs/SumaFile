@@ -1069,17 +1069,26 @@ fn a_replacing_move_whose_old_file_cannot_be_cleared_away_is_a_move_that_was_mad
 /// deleted.
 #[test]
 fn a_continued_move_never_deletes_a_source_the_destination_does_not_hold() {
+    check_changed_prefix(Copying::verified(), "kept-changed.bin");
+}
+
+#[test]
+fn an_ordinary_move_checks_retained_bytes_before_deleting_its_source() {
+    check_changed_prefix(Copying::policy(), "kept-ordinary-changed.bin");
+}
+
+fn check_changed_prefix(policy: Policy, name: &str) {
     let copying = Copying::new("moved-changed");
     super::crash::declare_other_volume(&copying.out());
-    let source = copying.source("kept-changed.bin", 4 * MIB);
-    test_faults::at_offset("kept-changed.bin", 5 * MIB / 2, 1, At::fail_for_good());
+    let source = copying.source(name, 4 * MIB);
+    test_faults::at_offset(name, 5 * MIB / 2, 1, At::fail_for_good());
     let selection = || Request::Selection {
         sources: vec![source.to_string_lossy().into_owned()],
         conflict_action: "error".into(),
     };
-    let (outcome, _) = copying.pass("move", selection(), Copying::verified());
+    let (outcome, _) = copying.pass("move", selection(), policy.clone());
     assert_eq!(failed_sources(&outcome).len(), 1);
-    assert_eq!(copying.kept("kept-changed.bin"), Some(5 * MIB / 2));
+    assert_eq!(copying.kept(name), Some(5 * MIB / 2));
     {
         use std::io::{Seek, SeekFrom, Write};
         let modified = fs::metadata(&source).unwrap().modified().unwrap();
@@ -1092,7 +1101,7 @@ fn a_continued_move_never_deletes_a_source_the_destination_does_not_hold() {
     now[100] = b'!';
     assert_eq!(fs::read(&source).unwrap(), now);
 
-    let (outcome, _) = copying.pass("move", selection(), Copying::verified());
+    let (outcome, _) = copying.pass("move", selection(), policy.clone());
 
     // Either the move was refused and the source is still there, or the
     // destination holds what the source held when it was deleted.
@@ -1101,7 +1110,7 @@ fn a_continued_move_never_deletes_a_source_the_destination_does_not_hold() {
         assert_eq!(failed_sources(&outcome).len(), 1);
     } else {
         outcome.unwrap();
-        assert_same(copying.there("kept-changed.bin"), &now);
+        assert_same(copying.there(name), &now);
     }
 }
 

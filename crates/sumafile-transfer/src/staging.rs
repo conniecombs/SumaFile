@@ -2018,6 +2018,15 @@ pub fn retried_file_already_transferred(
 /// left the caller to open the path again for the version, and what it
 /// found there, compared with nothing, was what it then deleted.
 pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersion>, String> {
+    Ok(matched_move_destination(src, dst)?.map(|(version, _)| version))
+}
+
+/// Keeps the compared destination open through finalization and retirement of the source.
+/// On Windows the sharing mode prevents replacement or writes to the compared data stream.
+pub fn matched_move_destination(
+    src: &Path,
+    dst: &Path,
+) -> Result<Option<(SourceVersion, fs::File)>, String> {
     let source = fs::symlink_metadata(src)
         .map_err(|error| format!("Failed to stat source [{}]: {error}", src.display()))?;
     let destination = fs::symlink_metadata(dst)
@@ -2032,8 +2041,31 @@ pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersi
         .metadata()
         .map_err(|error| format!("Failed to stat opened source [{}]: {error}", src.display()))?;
     crate::ops::record(crate::ops::Op::Open, dst);
-    let mut destination =
-        fs::File::open(dst).map_err(|error| format!("Failed to open destination file: {error}"))?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut destination = options.open(dst).map_err(|error| {
+        format!(
+            "Could not secure the destination for a move; source retained [{}]: {error}",
+            dst.display()
+        )
+    })?;
+    if !destination
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Ok(None);
+    }
     let mut source_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
     let mut destination_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
     let mut hasher = ContentHasher::new();
@@ -2056,11 +2088,8 @@ pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersi
         }
         hasher.update(&source_buffer[..source_read]);
     }
-    Ok(Some(capture_source_version_from_open_file(
-        &source,
-        &opened,
-        Some(hasher.finish()),
-    )))
+    let version = capture_source_version_from_open_file(&source, &opened, Some(hasher.finish()));
+    Ok(Some((version, destination)))
 }
 
 fn files_have_same_contents(left: &Path, right: &Path) -> Result<bool, String> {
