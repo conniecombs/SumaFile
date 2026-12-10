@@ -87,22 +87,33 @@ pub struct Task {
 
 #[derive(Default)]
 pub struct ServerCopyRoute {
-    refused: AtomicBool,
+    refused_until: AtomicU64,
     one_range: AtomicBool,
     range_limit: AtomicU64,
 }
 
 impl ServerCopyRoute {
-    /// Whether a file server refused to copy for this task: none is asked
-    /// again, so that a server that does not copy is asked once and not
-    /// once for every file.
-    pub fn server_copy_refused(&self) -> bool {
-        self.refused.load(Ordering::Relaxed)
+    fn elapsed_millis() -> u64 {
+        static EPOCH: OnceLock<Instant> = OnceLock::new();
+        EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
     }
 
-    /// A file server refused to copy, or stopped in the middle of a file.
+    fn refused_at(&self, now_ms: u64) -> bool {
+        self.refused_until.load(Ordering::Relaxed) > now_ms
+    }
+
+    /// Remember a refusal only for this route. A long-lived transfer can
+    /// probe again after a reconnect or a change in server capabilities.
+    pub fn server_copy_refused(&self) -> bool {
+        self.refused_until.load(Ordering::Relaxed) != 0 && self.refused_at(Self::elapsed_millis())
+    }
+
     pub fn refuse_server_copy(&self) {
-        self.refused.store(true, Ordering::Relaxed);
+        const RETRY_AFTER_MS: u64 = 5 * 60 * 1000;
+        self.refused_until.fetch_max(
+            Self::elapsed_millis().saturating_add(RETRY_AFTER_MS),
+            Ordering::Relaxed,
+        );
     }
 
     /// How many ranges a request to the task's server names:
@@ -810,6 +821,17 @@ mod tests {
     /// What a task learns of its file server it keeps for its other files:
     /// that the server does not copy, that it takes one range a request,
     /// and which server a drive is on.
+    #[test]
+    fn a_share_can_be_probed_again_when_its_refusal_expires() {
+        let route = super::ServerCopyRoute::default();
+        route.refuse_server_copy();
+        let deadline = route
+            .refused_until
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert!(route.refused_at(deadline - 1));
+        assert!(!route.refused_at(deadline));
+    }
+
     #[test]
     fn a_task_remembers_what_its_server_said() {
         let task = fast();
