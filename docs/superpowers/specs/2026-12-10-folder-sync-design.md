@@ -27,6 +27,12 @@ The owner decided:
   dated versions folder at that side's root.
 * **Two-way conflicts** are asked about, with an option to use the same answer for the rest.
 * **Scheduled and automatic syncing** is not in scope: a sync runs when the user starts it.
+* **On a pair's first sync, files of the same size but another time count as the same.** The
+  comparison of 9 December found nearly every image of the owner's tree "same size, other time",
+  because one side does not keep files' times; taken as different, the first run would copy about
+  two million images again. They are listed in the preview as a group of their own that can be
+  switched to "copy". The owner accepts that a file edited before the first sync without changing
+  its size is missed.
 
 ## How it works today
 
@@ -128,15 +134,21 @@ SumaFile's own data folder, one database per pair. JSON was rejected for two mil
   * the deletion warning threshold (default 20 percent of the files on the side that loses them);
   * what to do with links: keep them as links or leave them out (following links is not offered
     in a sync: it could lead outside the pair).
-* **The record of a pair** (two-way only) is not exported: it describes these two folders on this
-  PC.
+* **The record of a pair**, kept for both modes, holds each side's own size and time of every
+  path as they were when the last run ended. It is not exported: it describes these two folders
+  on this PC.
 
 ### The plan
 
 A plan is made each time the user previews or runs a pair. It is written to
 `%LOCALAPPDATA%\SumaFile\sync\<pair ID>\plan.db` and holds one row per path: the relative path,
-the kind (file, folder, link), the size and time on each side, the action, and for two-way the
-recorded state.
+the kind (file, folder, link), the size and time on each side, the action, and the recorded
+state.
+
+**Changed** means, in both modes, that a side's size or time differs from that side's own size and
+time in the record (by the pair's compare mode, times within two seconds). The two sides' times are
+never compared with each other once a pair has a record, so a side that does not keep files' times
+does not make every file look different.
 
 **Reading the two sides** uses the comparison's engine: one listing per folder per side, the same
 scanners, retries and limits. Two things are added for sync:
@@ -147,22 +159,27 @@ scanners, retries and limits. Two things are added for sync:
 
 **Mirroring.** For mirroring left to right (the other way is the same with the sides swapped):
 
-| Left | Right | Action |
-| --- | --- | --- |
-| There | Missing | Copy to the right |
-| There | Different by the compare mode | Replace on the right (the old one is kept as a deleted file is) |
-| There | The same | None |
-| Missing | There | Delete on the right |
-| A file | A folder, or the other way | Delete on the right, then copy |
+| Record | Left | Right | Action |
+| --- | --- | --- | --- |
+| Any | There | Missing | Copy to the right |
+| There | Unchanged | Unchanged | None |
+| There | Changed | Any | Replace on the right (the old one is kept as a deleted file is) |
+| There | Unchanged | Changed | Replace on the right: a mirror undoes changes made on its copy side (the changed one is kept as a deleted file is) |
+| None (first run) | There | There, another size | Replace on the right |
+| None | There | There, same size and another time | None; recorded. Listed in the group "Same size, other time", which can be switched to "Replace" |
+| None | There | There, same size and time | None; recorded |
+| Any | Missing | There | Delete on the right |
+| Any | A file | A folder, or the other way | Delete on the right, then copy |
 
-**Two-way.** "Changed" means different from the record by the compare mode.
+**Two-way.**
 
 | Record | Left | Right | Action |
 | --- | --- | --- | --- |
 | None (first time) | There | Missing | Copy to the right |
 | None | Missing | There | Copy to the left |
-| None | There | There, the same | None; recorded |
-| None | There | There, different | Conflict |
+| None | There | There, same size and time | None; recorded |
+| None | There | There, same size and another time | None; recorded. Listed in the group "Same size, other time", which can be switched to "Conflict" |
+| None | There | There, another size | Conflict |
 | There | Unchanged | Unchanged | None |
 | There | Changed | Unchanged | Copy to the right |
 | There | Unchanged | Changed | Copy to the left |
@@ -206,8 +223,9 @@ A window like the comparison's result, for one plan:
 * **A summary:** how many files and bytes go each way, how many are deleted on each side, how many
   conflicts, how many folders could not be read.
 * **Lists** of every action, searchable and paged from the plan database, one tab each: copies to
-  the right, copies to the left, deletions on each side, conflicts. Each row can be left out of
-  the run.
+  the right, copies to the left, deletions on each side, conflicts, and on a first run "Same size,
+  other time". Each row can be left out of the run, and the "Same size, other time" group can be
+  switched as a whole or row by row.
 * **Conflicts**, two-way only: each row shows both versions (size, time) and has the answers
   **Keep left**, **Keep right**, **Keep both** (the right one is renamed
   `name (conflict YYYY-MM-DD).ext` and both names go to both sides) and **Skip**. Answering one
@@ -229,8 +247,8 @@ instead, with Run in it.
   the user starts the run again, a new plan is made.
 * **When the Recycle Bin refuses a file** (too large for it, or full), it goes to the versions
   folder instead.
-* **Changing a pair's folders, filters or mode** clears its record; the next two-way run is a first
-  run again.
+* **Changing a pair's folders, filters or mode** clears its record; the next run is a first run
+  again.
 * **Deleted and replaced files**, by the pair's option:
   * `auto`: to the Recycle Bin where `keeps_files` says that side's drive keeps files; otherwise
     moved to `<side root>\.sumafile-versions\<YYYY-MM-DD HHMM>\<relative path>` (a rename on the
@@ -238,7 +256,7 @@ instead, with Run in it.
   * `permanent`: deleted, after the preview said so in red.
 * **Versions older than the pair's days** are removed at the start of each run of that pair, only
   dated run folders inside `.sumafile-versions`, never anything else.
-* **The record** (two-way) is updated row by row as each action is done, in the same database, so
+* **The record** is updated row by row as each action is done, in the same database, so
   an interrupted run leaves the record true for what was done and unchanged for the rest; the
   next plan finds the rest again. Rows with no action are refreshed when the run ends.
 * **A conflict that appears during the run** (a file changed after the plan, on both sides) is
@@ -260,8 +278,9 @@ instead, with Run in it.
 
 ### Stages
 
-1. Pairs, mirroring (plan, safeguards, preview, run, Recycle Bin and versions folder).
-2. Two-way sync (record, the two-way table, conflicts).
+1. Pairs, the record, mirroring (plan, safeguards, preview, run, Recycle Bin and versions
+   folder).
+2. Two-way sync (the two-way table, conflicts).
 3. The entry points from the comparison's result and Send to, and the history.
 
 ## Tests
@@ -294,6 +313,8 @@ Decided by the author, not by the owner:
 * Replaced files are kept like deleted files, not only deleted ones.
 * Following links is not offered in a sync.
 * The deletion warning's default is 20 percent, and versions are kept 30 days by default.
+* Mirroring keeps a record too, so that after the first run a file counts as changed only when it
+  changed on its own side.
 * Plans and records are SQLite databases in SumaFile's data folder, one per pair; records are not
   exported.
 * "Keep both" renames the right side's version.
