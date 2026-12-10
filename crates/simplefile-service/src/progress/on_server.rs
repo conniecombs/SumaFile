@@ -405,6 +405,7 @@ fn a_server_that_reports_a_copy_it_did_not_make_is_not_believed() {
         shares.file("film.bin", 3 * MIB + 9);
         shares.file("next.bin", 2 * MIB);
         let fast_retry = Policy {
+            low_level_retries: 1,
             retry_sleep_ms: 10,
             ..one_at_a_time()
         };

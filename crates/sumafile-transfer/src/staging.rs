@@ -1099,6 +1099,14 @@ fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
 }
 
 pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(), String> {
+    delete_source_after(path, expected, |_| Ok(None))
+}
+
+fn delete_source_after(
+    path: &Path,
+    expected: &SourceVersion,
+    verify: impl FnOnce(&fs::File) -> Result<Option<fs::File>, String>,
+) -> Result<(), String> {
     crate::ops::record(crate::ops::Op::Stat, path);
     let lstat = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed to stat source [{}]: {e}", path.display()))?;
@@ -1172,6 +1180,7 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     }
 
     crate::ops::record(crate::ops::Op::Delete, path);
+    let _destination = verify(&file)?;
     #[cfg(windows)]
     {
         delete_open_source(&file, path)
@@ -1199,6 +1208,16 @@ pub fn delete_verified_source_tree_recording(
     root: &Path,
     manifest: &TreeCopyManifest,
     failed_sources: &[PathBuf],
+    removed: impl FnMut(&Path),
+) -> Result<(), String> {
+    delete_verified_tree_with_destination(root, manifest, failed_sources, |_, _| Ok(None), removed)
+}
+
+pub fn delete_verified_tree_with_destination(
+    root: &Path,
+    manifest: &TreeCopyManifest,
+    failed_sources: &[PathBuf],
+    verify_dir: impl Fn(&Path, &fs::File) -> Result<Option<fs::File>, String>,
     mut removed: impl FnMut(&Path),
 ) -> Result<(), String> {
     let mut errors = Vec::new();
@@ -1215,7 +1234,9 @@ pub fn delete_verified_source_tree_recording(
     }
     let explained_dirs = ancestors_within(root, failed_sources);
     for (dir_path, version) in manifest.source_dirs.iter().rev() {
-        if let Err(error) = delete_verified_source(dir_path, version) {
+        if let Err(error) =
+            delete_source_after(dir_path, version, |source| verify_dir(dir_path, source))
+        {
             if explained_dirs.contains(dir_path.as_path()) {
                 continue;
             }
@@ -2055,6 +2076,37 @@ pub fn retried_file_already_transferred(
 /// found there, compared with nothing, was what it then deleted.
 pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersion>, String> {
     Ok(compare_move_destination(src, dst, false)?.map(|(version, _)| version))
+}
+
+/// Lock the committed directory entry through deletion of the source, including a copied reparse point.
+#[cfg(windows)]
+pub fn guard_published_destination(
+    path: &Path,
+    expected: FileIdentity,
+) -> Result<fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ,
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(|e| {
+            format!(
+                "Copied, source retained: could not lock the destination [{}]: {e}",
+                path.display()
+            )
+        })?;
+    if file_id_from_handle(&file) != Some(expected) {
+        return Err(format!(
+            "Copied, source retained: the published destination changed [{}]",
+            path.display()
+        ));
+    }
+    Ok(file)
 }
 
 /// Keeps the compared destination open through finalization and retirement of the source.

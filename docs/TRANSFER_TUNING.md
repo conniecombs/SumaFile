@@ -810,17 +810,8 @@ server's disks.
   readout moves, and Pause and Cancel take effect between two requests. The
   bandwidth limit counts those bytes although they do not pass through this
   PC: a limit is a limit on what the task moves.
-* **A server that does not do it.** A server that refuses the first request
-  gets the ordinary copy, and is not asked again in that task; `service.log`
-  says so once. A server that takes fewer bytes in a request than usual is
-  asked for a megabyte at a time.
-* **A server that stops in the middle of a file.** The file is not finished
-  from where the server stopped: the attempt fails, and the next one writes
-  the file from its first byte, the ordinary way, as after any failed
-  write. A file is copied by its server or written by this PC, never both
-  in one go: for some seconds Windows may not know the length of what a
-  server wrote on its own, and a write after it would be a write past the
-  end of the file as this PC knows it. The task asks no server again.
+* **Offload refused.** A clean refusal before any server writes falls back to client streaming. The task remembers the refusal for the source and destination share pair. A server that rejects multiple ranges is retried with a single range.
+* **Unconfirmed writes.** A short reply, ambiguous failure, or wrong final length after an offload request invalidates the staging object. The client starts again from byte zero in a freshly owned staging file. This fallback does not consume a configured file retry.
 * **A server's word is checked by the file's length.** After a server
   reported a complete copy, a file that has not the length of its source is
   written again through this PC, and the task asks no server again. For a

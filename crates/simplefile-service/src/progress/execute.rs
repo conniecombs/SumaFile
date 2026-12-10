@@ -1247,6 +1247,7 @@ pub(crate) fn copy_file_attempt_versioned(
     // Checksum mode, which promises that this PC saw the bytes.
     let resume_from = match (!need_hash
         && ctx.policy.server_side_copy
+        && !ctx.policy.inplace
         && file_len.saturating_sub(resume_from) >= ON_ITS_SERVER_FROM)
         .then(|| server_of_both(src, dst, ctx))
         .flatten()
@@ -1935,7 +1936,7 @@ fn copy_file_on_its_server(
                     ),
                     true,
                 )
-                .restart_file());
+                .through_client());
             }
         }
         if at >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
@@ -1966,7 +1967,7 @@ fn copy_file_on_its_server(
             ),
             true,
         )
-        .restart_file());
+        .through_client());
     }
     Ok(at)
 }
@@ -2864,8 +2865,14 @@ fn copy_file_stream_with_hash(
 
 /// What happened to one file after its copy attempt(s).
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Successful files carry both identities inline to avoid an allocation per file in the worker queue"
+)]
 pub(crate) enum FileOutcome {
     Copied {
+        #[cfg(windows)]
+        published_id: Option<sumafile_transfer::staging::FileIdentity>,
         reused: bool,
         version: SourceVersion,
         /// Where the file was published; differs from the plan after keep-both.
@@ -3203,6 +3210,7 @@ fn copy_file_once(
     if needed > known {
         ctx.progress.total_bytes.store(needed, Ordering::Relaxed);
     }
+    let resumable = resume_header(ctx, dst, file_len, &source_file, source_modified);
     let mut opened_source = Some((source_file, source_metadata));
 
     // A move deletes this file's source once the file has its final name. Its
@@ -3229,7 +3237,7 @@ fn copy_file_once(
             moving.then_some(file_len),
         )?
         .in_list(ctx.records.list())
-    } else if let Some(header) = resume_header(ctx, dst, file_len, source_modified) {
+    } else if let Some(header) = resumable.clone() {
         // A large file keeps a record of its own, which gains a line for
         // every checkpoint: stopped, it is continued and not copied again.
         if let Some(folder) = staged_path.parent() {
@@ -3407,6 +3415,37 @@ fn copy_file_once(
             }
         }
         drop(checkpoints);
+        if attempt
+            .as_ref()
+            .is_err_and(|failure| failure.switch_to_client)
+        {
+            // A server can have written despite its reply. Abort the object named in its
+            // request and acquire a fresh identity before any client write or checkpoint.
+            lease.take().expect("offload has an owner").abort()?;
+            staged_path = staging_path_for(dst, &format!("{}-client", ctx.operation_id))?;
+            let fresh = if let Some(header) = resumable.clone() {
+                crate::transfer_journal::StagingLease::begin_resumable(
+                    &src.to_string_lossy(),
+                    dst,
+                    &staged_path,
+                    moving.then_some(file_len),
+                    header,
+                )?
+                .in_list(ctx.records.list())
+            } else {
+                ctx.records.begin(
+                    &src.to_string_lossy(),
+                    dst,
+                    &staged_path,
+                    moving.then_some(file_len),
+                )?
+            };
+            lease = Some(fresh);
+            taken_over = None;
+            distrusted = false;
+            unproven = false;
+            continue;
+        }
         match attempt {
             Ok(copied) => break Ok(copied),
             Err(error) if error.is_cancelled() => break Err(error),
@@ -3423,6 +3462,8 @@ fn copy_file_once(
         Ok((written, version, written_file)) => {
             // Kept open until the file has its name: it is renamed through
             // this handle. Closed before anything removes the partial file.
+            #[cfg(windows)]
+            let published_id = lease.as_ref().map(|owner| owner.staged_identity());
             let mut written_file = Some(written_file);
             ctx.progress.finalizing(
                 completed_bytes.saturating_add(written),
@@ -3535,6 +3576,8 @@ fn copy_file_once(
             ctx.progress
                 .complete_file(*completed_bytes, src.to_string_lossy().to_string());
             Ok(FileOutcome::Copied {
+                #[cfg(windows)]
+                published_id,
                 reused: false,
                 version,
                 destination: dst.to_path_buf(),
@@ -3589,12 +3632,18 @@ fn resume_header(
     ctx: &CopyContext,
     dst: &Path,
     file_len: u64,
+    source: &fs::File,
     source_modified: Option<std::time::SystemTime>,
 ) -> Option<sumafile_transfer::resume::Header> {
     (file_len >= resumable_from(dst)).then_some(())?;
     Some(sumafile_transfer::resume::Header {
         pass: ctx.operation_id.to_string(),
         source_len: file_len,
+        source_id: sumafile_transfer::staging::open_file_identity(source),
+        #[cfg(windows)]
+        source_change: sumafile_transfer::staging::file_change_time(source),
+        #[cfg(not(windows))]
+        source_change: None,
         source_modified: sumafile_transfer::resume::modified_nanos(source_modified?),
     })
 }
@@ -3846,12 +3895,16 @@ pub(crate) fn copy_symlink_with_progress(
     }
     // A link's record names a partial name that is gone by now: `finish`
     // cannot fail for it.
+    #[cfg(windows)]
+    let published_id = Some(lease.staged_identity());
     if let Err(error) = lease.finish() {
         log::warn!("{error}");
     }
     ctx.progress
         .complete_file(completed_bytes, src_path.to_string_lossy().to_string());
     Ok(FileOutcome::Copied {
+        #[cfg(windows)]
+        published_id,
         reused: false,
         version,
         destination: dst_path.to_path_buf(),
@@ -4198,6 +4251,8 @@ fn swap_source_into_place(
 /// readable by this user) was reported as failed after it had been moved.
 fn renamed_outcome(dst: &Path) -> FileOutcome {
     FileOutcome::Copied {
+        #[cfg(windows)]
+        published_id: None,
         reused: false,
         version: SourceVersion::renamed(),
         destination: dst.to_path_buf(),

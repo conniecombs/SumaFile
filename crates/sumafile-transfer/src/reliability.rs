@@ -45,6 +45,8 @@ pub struct Failure {
     /// attempt at this file must write it again from its first byte instead
     /// of continuing where the failed attempt stopped.
     pub restart: bool,
+    /// An ambiguous offload reply requires a different staging object before client I/O.
+    pub switch_to_client: bool,
     /// The file was kept to be continued ([`crate::resume`]): for which
     /// destination, under which name, and how many of its bytes are on the
     /// drive.
@@ -70,6 +72,7 @@ impl Failure {
                 message: rest.trim().to_string(),
                 kind: FailureKind::Retryable,
                 restart: false,
+                switch_to_client: false,
                 kept: None,
             };
         }
@@ -84,6 +87,7 @@ impl Failure {
             message,
             kind,
             restart: false,
+            switch_to_client: false,
             kept: None,
         }
     }
@@ -96,6 +100,12 @@ impl Failure {
 
     /// Marks the failure as one that leaves the destination's bytes in
     /// doubt; see [`Self::restart`].
+    pub fn through_client(mut self) -> Self {
+        self.restart = true;
+        self.switch_to_client = true;
+        self
+    }
+
     pub fn restart_file(mut self) -> Self {
         self.restart = true;
         self

@@ -518,3 +518,42 @@ fn a_name_taken_meanwhile_leaves_the_original_in_the_bin_and_says_so() {
         error.outcome.failed[0].error
     );
 }
+
+/// Windows may merge streams from the overwritten file. Keep this behavior visible when
+/// evaluating whether native replacement can implement an exact-content transfer.
+#[cfg(windows)]
+#[test]
+fn native_replacement_preserves_backup_and_inherits_unmatched_streams() {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let root = super::bench::unique_root("replacefile_trial");
+    fs::create_dir(&root).unwrap();
+    let old = root.join("target");
+    let incoming = root.join("incoming");
+    let backup = root.join("backup");
+    fs::write(&old, b"old").unwrap();
+    fs::write(root.join("target:prior"), b"old stream").unwrap();
+    fs::write(&incoming, b"new").unwrap();
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let result = unsafe {
+        ReplaceFileW(
+            wide(&old).as_ptr(),
+            wide(&incoming).as_ptr(),
+            wide(&backup).as_ptr(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_ne!(result, 0, "{}", std::io::Error::last_os_error());
+    assert_eq!(fs::read(&old).unwrap(), b"new");
+    assert_eq!(fs::read(&backup).unwrap(), b"old");
+    assert_eq!(fs::read(root.join("target:prior")).unwrap(), b"old stream");
+    fs::remove_dir_all(root).unwrap();
+}

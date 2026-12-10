@@ -1122,10 +1122,28 @@ fn transfer_with_policy_blocking(
                 None => {
                     if is_move {
                         if let Err(error) =
-                            crate::transfer_staging::delete_verified_source_tree_recording(
+                            crate::transfer_staging::delete_verified_tree_with_destination(
                                 &root.source,
                                 &outcome.manifest,
                                 &failed_paths,
+                                |path, source| {
+                                    #[cfg(windows)]
+                                    {
+                                        let relative = path
+                                            .strip_prefix(&root.source)
+                                            .map_err(|e| e.to_string())?;
+                                        simplefile_core::file_ops::guard_folder_metadata(
+                                            source,
+                                            path,
+                                            &root.destination.join(relative),
+                                        )
+                                    }
+                                    #[cfg(not(windows))]
+                                    {
+                                        let _ = (path, source);
+                                        Ok(None)
+                                    }
+                                },
                                 |path| {
                                     if let Some(changes) = &mut outcome.changes {
                                         changes.removed_source_dirs.push(

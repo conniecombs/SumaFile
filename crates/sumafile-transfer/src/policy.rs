@@ -40,6 +40,7 @@ pub enum CheckMode {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Policy {
+    pub policy_version: u32,
     pub mode: Mode,
     pub max_concurrency: usize,
     pub manual_concurrency: usize,
@@ -84,6 +85,7 @@ pub const SCANNERS_AT_MOST: usize = 32;
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            policy_version: 2,
             mode: Mode::Automatic,
             max_concurrency: 16,
             manual_concurrency: 4,
@@ -122,6 +124,7 @@ impl Policy {
     }
 
     pub fn normalized(mut self) -> Self {
+        self.policy_version = 2;
         self.max_concurrency = self.max_concurrency.clamp(1, 32);
         self.manual_concurrency = self.manual_concurrency.clamp(1, 32);
         self.checkers = self.checkers.clamp(1, 64);

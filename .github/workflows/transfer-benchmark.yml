@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: transfer-benchmark-${{ github.ref }}
+  group: transfer-benchmark-${{ github.ref }}-${{ github.ref_name == 'EngineRebuild' && github.sha || 'latest' }}
   cancel-in-progress: true
 
 env:

@@ -5,6 +5,8 @@ namespace SimpleFile.Core;
 
 public sealed record TransferPolicy
 {
+    [JsonPropertyName("policyVersion")]
+    public int PolicyVersion { get; init; } = 2;
     [JsonPropertyName("mode")]
     public string Mode { get; init; } = "automatic";
     [JsonPropertyName("maxConcurrency")]
@@ -79,6 +81,7 @@ public sealed record TransferPolicy
 
     public TransferPolicy Normalize() => this with
     {
+        PolicyVersion = 2,
         Mode = Mode is "automatic" or "conservative" or "maximum" or "manual" ? Mode : "automatic",
         MaxConcurrency = Math.Clamp(MaxConcurrency, 1, 32),
         ManualConcurrency = Math.Clamp(ManualConcurrency, 1, 32),

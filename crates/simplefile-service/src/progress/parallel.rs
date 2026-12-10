@@ -1903,6 +1903,8 @@ fn copy_task_as(
             .progress
             .complete_file(*copied, task.source.to_string_lossy().into());
         FileOutcome::Copied {
+            #[cfg(windows)]
+            published_id: None,
             reused: true,
             version,
             destination: task.destination.clone(),
@@ -1921,6 +1923,24 @@ fn copy_task_as(
     };
     if task.delete_source {
         if let FileOutcome::Copied { version, .. } = &outcome {
+            #[cfg(windows)]
+            if matched_destination.is_none() {
+                if let FileOutcome::Copied {
+                    published_id,
+                    destination,
+                    ..
+                } = &outcome
+                {
+                    let id = published_id.ok_or_else(|| {
+                        Failure::from(
+                            "Copied, source retained: missing destination identity".to_string(),
+                        )
+                    })?;
+                    matched_destination = Some(
+                        crate::transfer_staging::guard_published_destination(destination, id)?,
+                    );
+                }
+            }
             crate::transfer_staging::delete_verified_source(&task.source, version).map_err(
                 |error| {
                     Failure::with_kind(
@@ -1973,6 +1993,8 @@ fn copy_files_using(
     let wrapped = |task: &FileTask, context: &CopyContext<'_>, copied: &mut u64| {
         copy(task, context, copied).map_err(Failure::from)?;
         Ok(FileOutcome::Copied {
+            #[cfg(windows)]
+            published_id: None,
             reused: false,
             version: SourceVersion {
                 is_symlink: task.symlink,
@@ -2463,6 +2485,7 @@ fn copy_files_streaming_with_sink(
                             reused,
                             version,
                             destination,
+                            ..
                         }) => {
                             result.bytes = result.bytes.saturating_add(bytes);
                             if let Some(lane) = lane {
@@ -3169,6 +3192,8 @@ mod tests {
                 // would have taken the next file.
                 std::thread::sleep(Duration::from_millis(1));
                 Ok(FileOutcome::Copied {
+                    #[cfg(windows)]
+                    published_id: None,
                     reused: false,
                     version: version.clone(),
                     destination: task.destination.clone(),
@@ -3274,6 +3299,8 @@ mod tests {
             context.progress.emit(0, item.clone(), "running", None);
             context.progress.finalizing(1, item);
             Ok(FileOutcome::Copied {
+                #[cfg(windows)]
+                published_id: None,
                 reused: false,
                 version: version.clone(),
                 destination: task.destination.clone(),
@@ -3389,6 +3416,8 @@ mod tests {
                 counts.files.fetch_add(1, Ordering::Relaxed);
             }
             Ok(FileOutcome::Copied {
+                #[cfg(windows)]
+                published_id: None,
                 reused: false,
                 version: version.clone(),
                 destination: task.destination.clone(),
@@ -3857,6 +3886,8 @@ mod tests {
                 }
             }
             Ok(FileOutcome::Copied {
+                #[cfg(windows)]
+                published_id: None,
                 reused: false,
                 version: snapshot.clone(),
                 destination: task.destination.clone(),
@@ -4339,6 +4370,28 @@ mod tests {
         assert_eq!(fs::read(&different.source).unwrap(), b"NEW");
         assert_eq!(fs::read(&different.destination).unwrap(), b"OLD");
 
+        #[cfg(windows)]
+        {
+            let readonly = task("readonly.txt");
+            fs::write(&readonly.source, b"NEW").unwrap();
+            fs::write(
+                readonly.source.with_file_name("readonly.txt:notes"),
+                b"only copy",
+            )
+            .unwrap();
+            fs::write(&readonly.destination, b"NEW").unwrap();
+            let original = fs::metadata(&readonly.destination).unwrap().permissions();
+            let mut protected = original.clone();
+            protected.set_readonly(true);
+            fs::set_permissions(&readonly.destination, protected).unwrap();
+            assert!(copy_task(&readonly, &ctx, &mut bytes).is_err());
+            assert_eq!(
+                fs::read(readonly.source.with_file_name("readonly.txt:notes")).unwrap(),
+                b"only copy"
+            );
+            fs::set_permissions(&readonly.destination, original).unwrap();
+        }
+
         // The same bytes: the earlier pass copied it, and only the source is left to delete.
         let same = task("same.txt");
         fs::write(&same.source, b"NEW").unwrap();
@@ -4666,6 +4719,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
                 *copied = SIZE;
                 Ok(FileOutcome::Copied {
+                    #[cfg(windows)]
+                    published_id: None,
                     reused: false,
                     version: version.clone(),
                     destination: task.destination.clone(),

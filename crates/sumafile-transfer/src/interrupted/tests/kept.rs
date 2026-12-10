@@ -25,6 +25,8 @@ fn kept_file(root: &Path, name: &str, pass: &str, bytes: usize) -> KeptFile {
         Header {
             pass: pass.to_string(),
             source_len: meta.len(),
+            source_id: None,
+            source_change: None,
             source_modified: modified_nanos(meta.modified().unwrap()),
         },
     )

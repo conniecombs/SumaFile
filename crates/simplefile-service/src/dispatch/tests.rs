@@ -909,6 +909,8 @@ fn discard_kept_files_deletes_what_is_kept_for_the_destinations() {
             Header {
                 pass: "op_1700000000_1".into(),
                 source_len: meta.len(),
+                source_id: None,
+                source_change: None,
                 source_modified: modified_nanos(meta.modified().unwrap()),
             },
         )

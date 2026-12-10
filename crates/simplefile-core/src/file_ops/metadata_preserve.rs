@@ -387,6 +387,48 @@ pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Resu
     Ok(())
 }
 
+/// Recheck folder streams and EAs that could have been changed since enumeration.
+#[cfg(windows)]
+pub fn guard_folder_metadata(
+    source: &fs::File,
+    src: &Path,
+    dst: &Path,
+) -> Result<Option<fs::File>, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    let names = alternate_stream_names(source).map_err(|e| e.to_string())?;
+    let attributes = extended_attributes(source).map_err(|e| e.to_string())?;
+    if names.is_empty() && attributes.is_empty() {
+        return Ok(None);
+    }
+    let guard = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dst)
+        .map_err(|e| e.to_string())?;
+    if !attributes.is_empty()
+        && attributes != extended_attributes(&guard).map_err(|e| e.to_string())?
+    {
+        return Err(format!(
+            "Folder extended attributes differ [{}]",
+            dst.display()
+        ));
+    }
+    for name in names {
+        let hash = |p: &Path| {
+            let mut stream = fs::File::open(stream_path(p, &name)).map_err(|e| e.to_string())?;
+            sumafile_transfer::staging::hash_file_contents(&mut stream)
+        };
+        if hash(src)? != hash(dst)? {
+            return Err(format!("Folder data stream differs [{}]", dst.display()));
+        }
+    }
+    Ok(Some(guard))
+}
+
 /// Enumerate EA batches on the already-open object. The common empty case allocates nothing.
 /// NT can return a partial list on overflow. Restart with a larger buffer so no entry is lost.
 #[cfg(windows)]

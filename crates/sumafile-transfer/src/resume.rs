@@ -34,6 +34,10 @@ pub struct Header {
     pub source_len: u64,
     /// The source's modification time, in nanoseconds since 1970.
     pub source_modified: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<crate::staging::FileIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_change: Option<i64>,
 }
 
 /// A line of the record: the first `at` bytes are on the drive.
