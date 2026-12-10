@@ -444,8 +444,9 @@ pub(super) struct DuplicateVerifyParams {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct DuplicateHardLinkParams {
-    pub(super) keep: String,
-    pub(super) replace: Vec<String>,
+    /// The group as the scan found it: the service checks it again itself,
+    /// at the moment it links.
+    pub(super) group: simplefile_core::duplicates::act::DuplicateGroupToCheck,
 }
 
 #[derive(Debug, Deserialize)]

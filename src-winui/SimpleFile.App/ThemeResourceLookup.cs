@@ -6,7 +6,9 @@ namespace SimpleFile.App;
 
 internal static class ThemeResourceLookup
 {
-    private static long _highContrastCheckedAt = long.MinValue;
+    // Null until Windows was asked once. It used to start at the smallest number there is, and "now minus then"
+    // overflowed into a negative number: Windows was never asked, and no contrast theme was ever seen.
+    private static long? _highContrastCheckedAt;
     private static bool _highContrast;
 
     /// <summary>
@@ -21,7 +23,7 @@ internal static class ThemeResourceLookup
     internal static bool IsHighContrast()
     {
         var now = Environment.TickCount64;
-        if (now - _highContrastCheckedAt > 1000 || now < _highContrastCheckedAt)
+        if (SimpleFile.Core.OncePerInterval.IsDue(now, _highContrastCheckedAt, 1000))
         {
             _highContrastCheckedAt = now;
             _highContrast = ReadHighContrast();

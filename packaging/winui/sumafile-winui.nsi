@@ -49,25 +49,6 @@ VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "CompanyName" "SumaFile Team"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "SumaFile Team"
 
-Function .onInit
-  nsExec::ExecToLog 'taskkill /F /IM SumaFile.exe'
-  nsExec::ExecToLog 'taskkill /F /IM SimpleFile.exe'
-  nsExec::ExecToLog 'taskkill /F /IM SimpleFile.App.exe'
-  nsExec::ExecToLog 'taskkill /F /IM simplefile-service.exe'
-  ; The service's media and video processes. They end with the service; this is for one that outlived it.
-  nsExec::ExecToLog 'taskkill /F /IM sumafile-media.exe'
-  nsExec::ExecToLog 'taskkill /F /IM sumafile-video.exe'
-  nsExec::ExecToLog 'taskkill /F /IM simplefile.exe'
-  ; The bundled 7-Zip plugin's backend. Never kill 7za.exe: it could be the user's own job.
-  nsExec::ExecToLog 'taskkill /F /IM sumafile-sevenzip-backend.exe'
-  ; The bundled FTP/SFTP plugin's backend. Its profiles live in $INSTDIR\plugins-data\com.sumafile.remote, which a
-  ; reinstall keeps, and its saved passwords in Windows Credential Manager.
-  nsExec::ExecToLog 'taskkill /F /IM sumafile-remote-backend.exe'
-  ; The bundled Git plugin's backend. Never kill git.exe: it could be the user's own.
-  nsExec::ExecToLog 'taskkill /F /IM sumafile-git-backend.exe'
-  Pop $0
-FunctionEnd
-
 ; Deletes a shortcut, trying for five seconds. A shortcut the shell or a virus scanner still has open cannot be
 ; deleted, and Delete says nothing: it stayed on the desktop, pointing at a folder that is gone.
 !macro DeleteShortcut PATH
@@ -86,6 +67,37 @@ FunctionEnd
 !macroend
 
 Section "Install"
+  ; The uninstaller removes $INSTDIR whole, with the user's plugins and their data in it. That is only right for a
+  ; folder that is SumaFile's alone, so SumaFile is never installed into a folder that already holds files and is
+  ; not an install of SumaFile: a folder typed on the directory page or given with /D= can be the user's own.
+  ${DirState} "$INSTDIR" $0
+  ${If} $0 == 1
+  ${AndIfNot} ${FileExists} "$INSTDIR\SumaFile.exe"
+  ${AndIfNot} ${FileExists} "$INSTDIR\SimpleFile.exe"
+    MessageBox MB_OK|MB_ICONSTOP "$INSTDIR already holds files that are not SumaFile's.$\r$\n$\r$\nSumaFile needs a folder of its own: uninstalling it removes the whole folder. Choose an empty folder, or a new one." /SD IDOK
+    SetErrorLevel 2
+    Abort "SumaFile was not installed: $INSTDIR holds other files."
+  ${EndIf}
+
+  ; Ended here, once the install has begun, and not when the setup opens: a user who only looks at the setup and
+  ; closes it loses no running copy, and no transfer in it.
+  nsExec::ExecToLog 'taskkill /F /IM SumaFile.exe'
+  nsExec::ExecToLog 'taskkill /F /IM SimpleFile.exe'
+  nsExec::ExecToLog 'taskkill /F /IM SimpleFile.App.exe'
+  nsExec::ExecToLog 'taskkill /F /IM simplefile-service.exe'
+  ; The service's media and video processes. They end with the service; this is for one that outlived it.
+  nsExec::ExecToLog 'taskkill /F /IM sumafile-media.exe'
+  nsExec::ExecToLog 'taskkill /F /IM sumafile-video.exe'
+  nsExec::ExecToLog 'taskkill /F /IM simplefile.exe'
+  ; The bundled 7-Zip plugin's backend. Never kill 7za.exe: it could be the user's own job.
+  nsExec::ExecToLog 'taskkill /F /IM sumafile-sevenzip-backend.exe'
+  ; The bundled FTP/SFTP plugin's backend. Its profiles live in $INSTDIR\plugins-data\com.sumafile.remote, which a
+  ; reinstall keeps, and its saved passwords in Windows Credential Manager.
+  nsExec::ExecToLog 'taskkill /F /IM sumafile-remote-backend.exe'
+  ; The bundled Git plugin's backend. Never kill git.exe: it could be the user's own.
+  nsExec::ExecToLog 'taskkill /F /IM sumafile-git-backend.exe'
+  Pop $0
+
   ; 1.0.4 shipped 7-Zip in tools\7zip; it now ships as the bundled plugin. Replace each bundled plugin folder
   ; whole so no file from an older plugin stays behind. Only those folders: the user's plugins in $INSTDIR\plugins,
   ; $INSTDIR\plugins-data, plugin-approvals.json and plugins.log are the app's own files and survive a reinstall or

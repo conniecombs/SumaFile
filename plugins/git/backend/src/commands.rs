@@ -84,8 +84,29 @@ pub fn unstage(
     paths: &[String],
 ) -> Result<GitCommandResult, String> {
     let root = repository_root(git, path)?;
-    let pathspecs = pathspecs_under_root(&root, paths)?;
+    let mut pathspecs = pathspecs_under_root(&root, paths)?;
     let _mutation = Mutation::begin(cache, &root);
+    // A staged rename is two entries of the index: the new name, added, and
+    // the old name, deleted. The selection names the new one; the old one
+    // goes with it, or it stays staged for deletion and the next commit
+    // deletes the file from the repository. A status that cannot be read
+    // leaves the selection as it is: git then unstages what it was given.
+    if let Ok(status) = repo_status(git, cache, &root) {
+        let originals: Vec<String> = status
+            .changes
+            .iter()
+            .filter(|change| change.index_status == "R")
+            .filter(|change| {
+                pathspecs
+                    .iter()
+                    .any(|pathspec| path_is_within(&change.path, pathspec))
+            })
+            .filter_map(|change| change.original_path.clone())
+            .collect();
+        for original in originals {
+            push_unique_pathspec(&mut pathspecs, original);
+        }
+    }
     run_path_command(
         git,
         &root,
@@ -107,7 +128,10 @@ fn unstage_args(git: &Git, root: &Path) -> &'static [&'static str] {
     {
         &["restore", "--staged", "--"]
     } else {
-        &["rm", "--cached", "-r", "--quiet", "--"]
+        // `-f`: an entry that differs from its file (added, then edited
+        // again) is taken away as well. With `--cached` only the index
+        // changes; the file is never touched.
+        &["rm", "--cached", "-r", "-f", "--quiet", "--"]
     }
 }
 

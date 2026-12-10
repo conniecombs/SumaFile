@@ -1027,6 +1027,52 @@ fn a_continued_move_still_knows_its_source_by_its_hash() {
     assert_eq!(written(&updates), 3 * MIB / 2);
 }
 
+/// F02 of the audit of 2026-12-09. A move stops and its large file is kept.
+/// Before it is continued, the part of the source that was already copied
+/// changes, to the same length and with the same time, so the kept file is
+/// still taken for this source's. The kept part holds the old bytes, and its
+/// blocks say it is good: they say what was read then, not what the source
+/// holds now. The move used to end well, with the old bytes at the
+/// destination and the source, which held the only copy of the new ones,
+/// deleted.
+#[test]
+fn a_continued_move_never_deletes_a_source_the_destination_does_not_hold() {
+    let copying = Copying::new("moved-changed");
+    super::crash::declare_other_volume(&copying.out());
+    let source = copying.source("kept-changed.bin", 4 * MIB);
+    test_faults::at_offset("kept-changed.bin", 5 * MIB / 2, 1, At::fail_for_good());
+    let selection = || Request::Selection {
+        sources: vec![source.to_string_lossy().into_owned()],
+        conflict_action: "error".into(),
+    };
+    let (outcome, _) = copying.pass("move", selection(), Copying::verified());
+    assert_eq!(failed_sources(&outcome).len(), 1);
+    assert_eq!(copying.kept("kept-changed.bin"), Some(5 * MIB / 2));
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let modified = fs::metadata(&source).unwrap().modified().unwrap();
+        let mut file = fs::OpenOptions::new().write(true).open(&source).unwrap();
+        file.seek(SeekFrom::Start(100)).unwrap();
+        file.write_all(b"!").unwrap();
+        file.set_modified(modified).unwrap();
+    }
+    let mut now = bytes_of(4 * MIB);
+    now[100] = b'!';
+    assert_eq!(fs::read(&source).unwrap(), now);
+
+    let (outcome, _) = copying.pass("move", selection(), Copying::verified());
+
+    // Either the move was refused and the source is still there, or the
+    // destination holds what the source held when it was deleted.
+    if source.exists() {
+        assert_eq!(fs::read(&source).unwrap(), now);
+        assert_eq!(failed_sources(&outcome).len(), 1);
+    } else {
+        outcome.unwrap();
+        assert_same(copying.there("kept-changed.bin"), &now);
+    }
+}
+
 /// A try that goes on after the source failed takes the checkpoint's word
 /// for what the try before wrote. With copies verified, the check at the
 /// end still reads all of it back.

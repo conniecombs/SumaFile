@@ -72,6 +72,25 @@ $passed = $false
 try {
     New-Item -ItemType Directory -Force -Path $smokeRoot | Out-Null
 
+    # 2a. A folder that holds somebody's file is refused: the uninstaller removes its folder whole, so SumaFile
+    # is never put into a folder that is not its own.
+    $foreignDir = Join-Path $smokeRoot "my-files"
+    $foreignFile = Join-Path $foreignDir "keep.txt"
+    New-Item -ItemType Directory -Force -Path $foreignDir | Out-Null
+    Set-Content -LiteralPath $foreignFile -Value "mine" -NoNewline
+    Write-Host "Trying to install into $foreignDir, which holds a file."
+    $refused = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$foreignDir" -Wait -PassThru
+    if ($refused.ExitCode -eq 0) {
+        throw "The NSIS installer reported success for a folder that holds other files ($foreignDir)."
+    }
+    if ((Test-Path -LiteralPath (Join-Path $foreignDir "SumaFile.exe")) -or (Get-WinUIInstall)) {
+        throw "The NSIS installer installed SumaFile into a folder that holds other files ($foreignDir)."
+    }
+    if ((Get-Content -LiteralPath $foreignFile -Raw) -ne "mine" -or @(Get-ChildItem -LiteralPath $foreignDir -Force).Count -ne 1) {
+        throw "The refused install changed $foreignDir."
+    }
+    Write-Host "The installer refused $foreignDir (exit code $($refused.ExitCode)) and left it as it was."
+
     # 2. Install into the disposable folder. /D= must come last and unquoted, in one argument string.
     Write-Host "Installing $($installer.FullName) into $installDir."
     $install = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru

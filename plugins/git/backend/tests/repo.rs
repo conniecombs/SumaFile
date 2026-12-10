@@ -221,6 +221,63 @@ fn discard_removes_only_the_selected_untracked_paths() {
     assert_eq!(status.changes[0].path, "keep.txt");
 }
 
+/// F46 of the audit of 2026-12-09. A staged rename is two index entries: the
+/// new name added and the old name deleted. Unstage was given the new name
+/// alone, so the old name stayed staged for deletion, and a commit made next
+/// deleted the file from the repository.
+#[test]
+fn unstaging_a_rename_takes_back_both_of_its_names() {
+    let repo = TestRepo::new();
+    repo.write(
+        "old-name.txt",
+        "the same text, long enough to be found again\n",
+    );
+    repo.commit_all("first");
+    repo.git(&["mv", "old-name.txt", "new-name.txt"]);
+    assert!(repo
+        .git(&["status", "--porcelain"])
+        .contains("R  old-name.txt -> new-name.txt"));
+    let git = repo.git_under_test();
+    let cache = cache();
+    let root = text(&repo.root);
+
+    unstage(&git, &cache, &root, &[text(&repo.path("new-name.txt"))]).expect("unstaged");
+
+    let staged = repo.git(&["diff", "--cached", "--name-status"]);
+    assert_eq!(staged.trim(), "", "nothing is left staged: {staged}");
+    assert!(
+        repo.path("new-name.txt").exists(),
+        "the renamed file stays where it is"
+    );
+    let status = repo.git(&["status", "--porcelain"]);
+    assert!(status.contains(" D old-name.txt"), "{status}");
+    assert!(status.contains("?? new-name.txt"), "{status}");
+}
+
+/// F60 of the audit of 2026-12-09. Before the first commit, a new file that
+/// was added and then edited again could not be unstaged: git refuses to
+/// take an index entry away when it differs from the file, unless told to.
+/// With `--cached` the file itself is never touched.
+#[test]
+fn unstage_before_the_first_commit_takes_an_added_file_that_was_edited_since() {
+    let repo = TestRepo::new();
+    repo.write("draft.txt", "first\n");
+    repo.git(&["add", "draft.txt"]);
+    repo.write("draft.txt", "first\nand more\n");
+    let git = repo.git_under_test();
+    let cache = cache();
+    let root = text(&repo.root);
+
+    unstage(&git, &cache, &root, &[text(&repo.path("draft.txt"))]).expect("unstaged");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path("draft.txt")).unwrap(),
+        "first\nand more\n",
+        "the file keeps what was written to it"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]).trim(), "?? draft.txt");
+}
+
 /// A repository with no commit yet has no HEAD to restore from, and
 /// `git restore --staged` ends with "could not resolve HEAD": Unstage always
 /// failed there, and so did Discard of anything staged. The index entry is

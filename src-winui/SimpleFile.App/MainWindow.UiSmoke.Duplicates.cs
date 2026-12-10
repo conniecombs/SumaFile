@@ -84,13 +84,26 @@ public sealed partial class MainWindow
                 "The refusal does not say the file changed: " + checks.Single(check => !check.Ok).Reason);
 
             // A copy replaced by a hard link is one file under two names: a change under one name shows under the other.
-            var keep = Path.Combine(photos, "letter.txt");
-            var replace = Path.Combine(backup, "letter.txt");
-            var outcomes = await fileOps.DuplicateHardLinkAsync(keep, [replace]);
+            // The group is one of two copies that the change above did not touch, given to the file service as the
+            // scan found it: the service checks its files itself as it links.
+            var pair = result.Groups.First(group => group.Files.Count == 2
+                && !group.Files.Any(file => string.Equals(file.Path, changed.Path, StringComparison.OrdinalIgnoreCase)));
+            var keep = pair.Files[0].Path;
+            var replace = pair.Files[1].Path;
+            DuplicateFileAsScanned Scanned(DuplicateCheckFile file) =>
+                new() { Path = file.Path, Size = file.Size, ModifiedMs = file.ModifiedMs, CheckContent = true };
+            var toLink = new DuplicateGroupToCheck { Hash = pair.Hash, Keep = [Scanned(pair.Files[0])], ActOn = [Scanned(pair.Files[1])] };
+            var besideBefore = Directory.GetFiles(Path.GetDirectoryName(replace)!).Length;
+            var outcomes = await fileOps.DuplicateHardLinkAsync(toLink);
             SmokeAssert(outcomes.Single().Error is null, "The copy was not replaced by a hard link: " + outcomes.Single().Error);
             await File.AppendAllTextAsync(keep, " P.S.");
             SmokeAssert((await File.ReadAllTextAsync(replace)).EndsWith(" P.S.", StringComparison.Ordinal), "The hard link is not the kept file");
-            SmokeAssert(Directory.GetFiles(backup).Length == 2, "The hard link left a temporary name behind: " + string.Join(", ", Directory.GetFiles(backup)));
+            SmokeAssert(
+                Directory.GetFiles(Path.GetDirectoryName(replace)!).Length == besideBefore,
+                "The hard link left a temporary name behind: " + string.Join(", ", Directory.GetFiles(Path.GetDirectoryName(replace)!)));
+            // Asked again, the kept copy is no longer as the scan found it (it was just written to): nothing is linked.
+            outcomes = await fileOps.DuplicateHardLinkAsync(toLink);
+            SmokeAssert(outcomes.Single().Error is not null, "A group whose kept copy changed after the scan was linked again");
 
             // A small window: everything is still in it, the list scrolls.
             SecondaryWindowChrome.Resize(dialog, 620, 520);

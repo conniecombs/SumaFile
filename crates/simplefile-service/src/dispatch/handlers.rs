@@ -683,7 +683,8 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             match parse_params::<super::params::DuplicateHardLinkParams>(request) {
                 Ok(p) => reply_blocking(request, BlockingLane::General, move || {
                     Ok::<_, String>(simplefile_core::duplicates::act::replace_with_hard_links(
-                        &p.keep, &p.replace,
+                        &p.group,
+                        &std::sync::atomic::AtomicBool::new(false),
                     ))
                 }),
                 Err(r) => Dispatch::Reply(r),

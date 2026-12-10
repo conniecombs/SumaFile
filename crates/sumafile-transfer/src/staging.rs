@@ -1991,6 +1991,63 @@ pub fn retried_file_already_transferred(
     existing_file_matches_source_with_mode(src, dst, check_mode)
 }
 
+/// For a move that is tried again: the version of the source whose bytes the
+/// destination already holds, or `None` when the destination holds anything
+/// else.
+///
+/// The version is taken from the one handle the comparison reads the source
+/// through, and carries the hash of what was read. The source is deleted
+/// next, by [`delete_verified_source`] against this version, so a file saved
+/// over the source while the two were compared, or after, is another file
+/// (or has another hash) and is kept. A comparison that only said "equal"
+/// left the caller to open the path again for the version, and what it
+/// found there, compared with nothing, was what it then deleted.
+pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersion>, String> {
+    let source = fs::symlink_metadata(src)
+        .map_err(|error| format!("Failed to stat source [{}]: {error}", src.display()))?;
+    let destination = fs::symlink_metadata(dst)
+        .map_err(|error| format!("Failed to stat destination [{}]: {error}", dst.display()))?;
+    if !source.is_file() || !destination.is_file() || source.len() != destination.len() {
+        return Ok(None);
+    }
+
+    let mut source = open_source_for_verification(src)?;
+    crate::ops::record(crate::ops::Op::Query, src);
+    let opened = source
+        .metadata()
+        .map_err(|error| format!("Failed to stat opened source [{}]: {error}", src.display()))?;
+    crate::ops::record(crate::ops::Op::Open, dst);
+    let mut destination =
+        fs::File::open(dst).map_err(|error| format!("Failed to open destination file: {error}"))?;
+    let mut source_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
+    let mut destination_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
+    let mut hasher = ContentHasher::new();
+    loop {
+        crate::task::pause_point();
+        if crate::task::cancelled() {
+            return Err(crate::reliability::CANCELLED_MESSAGE.to_string());
+        }
+        let source_read = read_fully(&mut source, source_buffer.as_mut_slice())
+            .map_err(|error| format!("Failed to read source file: {error}"))?;
+        let destination_read = read_fully(&mut destination, destination_buffer.as_mut_slice())
+            .map_err(|error| format!("Failed to read destination file: {error}"))?;
+        if source_read != destination_read
+            || source_buffer[..source_read] != destination_buffer[..destination_read]
+        {
+            return Ok(None);
+        }
+        if source_read == 0 {
+            break;
+        }
+        hasher.update(&source_buffer[..source_read]);
+    }
+    Ok(Some(capture_source_version_from_open_file(
+        &source,
+        &opened,
+        Some(hasher.finish()),
+    )))
+}
+
 fn files_have_same_contents(left: &Path, right: &Path) -> Result<bool, String> {
     // The reads are not counted: a comparison reads both files in full.
     crate::ops::record(crate::ops::Op::Open, left);
@@ -2665,6 +2722,76 @@ mod tests {
         assert!(existing_file_matches_source(&source, &partial).unwrap());
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// F01 of the audit of 2026-12-09. A move is tried again, its destination
+    /// is found to hold the source, and before the source is deleted a
+    /// program saves another file under the source's name. That file was
+    /// never copied: it stays.
+    #[test]
+    fn a_file_saved_over_the_source_after_it_was_compared_is_not_deleted() {
+        let dir = unique_temp_dir("moved_already_replaced");
+        let source = dir.join("report.docx");
+        let destination = dir.join("moved.docx");
+        fs::write(&source, b"the first version").unwrap();
+        fs::write(&destination, b"the first version").unwrap();
+
+        let version = super::source_already_moved(&source, &destination)
+            .unwrap()
+            .expect("the destination holds the source");
+        assert!(
+            version.content_hash.is_some(),
+            "the version says what was compared"
+        );
+
+        // Saved by replacement, as editors save: to the same length, so that
+        // only what the file holds tells the two apart where there is no file ID.
+        let saved = dir.join("report.docx.tmp");
+        fs::write(&saved, b"the other version").unwrap();
+        fs::rename(&saved, &source).unwrap();
+
+        let refused = super::delete_verified_source(&source, &version).unwrap_err();
+        assert!(refused.contains("retained"), "{refused}");
+        assert_eq!(fs::read(&source).unwrap(), b"the other version");
+        assert_eq!(fs::read(&destination).unwrap(), b"the first version");
+    }
+
+    #[test]
+    fn a_source_that_was_moved_already_is_deleted_by_the_version_that_was_compared() {
+        let dir = unique_temp_dir("moved_already_deleted");
+        let source = dir.join("a.bin");
+        let destination = dir.join("b.bin");
+        let bytes: Vec<u8> = (0..300_000u32).map(|index| (index % 251) as u8).collect();
+        fs::write(&source, &bytes).unwrap();
+        fs::write(&destination, &bytes).unwrap();
+
+        let version = super::source_already_moved(&source, &destination)
+            .unwrap()
+            .expect("the same bytes");
+        super::delete_verified_source(&source, &version).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(&destination).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_destination_that_holds_something_else_is_not_the_moved_source() {
+        let dir = unique_temp_dir("moved_already_other");
+        let source = dir.join("a.bin");
+        fs::write(&source, b"source bytes").unwrap();
+        for other in [&b"SOURCE BYTES"[..], b"shorter", b""] {
+            let destination = dir.join("b.bin");
+            fs::write(&destination, other).unwrap();
+            assert!(super::source_already_moved(&source, &destination)
+                .unwrap()
+                .is_none());
+        }
+        // A folder under the name, and a name that is not there.
+        let folder = dir.join("folder");
+        fs::create_dir(&folder).unwrap();
+        assert!(super::source_already_moved(&source, &folder)
+            .unwrap()
+            .is_none());
+        assert!(super::source_already_moved(&source, &dir.join("gone")).is_err());
     }
 
     /// A retried move deletes its source when the destination counts as

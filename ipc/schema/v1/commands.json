@@ -293,9 +293,9 @@
       "notes": "Before an action on a scan's groups: each group's files to act on, and at least one it keeps, are as the scan found them (read again where checkContent is set)."
     },
     "duplicate_hard_link": {
-      "params": { "keep": "string", "replace": "string[]" },
+      "params": { "group": "DuplicateGroupToCheck" },
       "result": "HardLinkOutcome[]",
-      "notes": "Replaces each file of replace with a hard link to keep, without leaving its name empty."
+      "notes": "Replaces each file of the group's actOn with a hard link to a kept copy, without leaving its name empty. The service looks at the files again itself: the link goes to the first kept copy that is still as the scan found it, and a file to replace that changed is left."
     },
     "compute_checksum": { "params": { "path": "string" }, "result": "Checksums" },
     "get_image_metadata": { "params": { "path": "string" }, "result": "ImageMetadata" },

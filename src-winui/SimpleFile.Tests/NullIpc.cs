@@ -241,7 +241,7 @@ internal abstract class NullIpc : ISimpleFileIpc
 
     public virtual Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default) => throw NotConfigured();
 
-    public virtual Task<HardLinkOutcome[]> DuplicateHardLinkAsync(string keep, string[] replace, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<HardLinkOutcome[]> DuplicateHardLinkAsync(DuplicateGroupToCheck group, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<Tag[]> GetAllTagsAsync(CancellationToken ct = default) => throw NotConfigured();
 

@@ -1826,18 +1826,30 @@ fn copy_task_as(
     // A retried file whose destination already holds the same content (by the
     // selected check mode) was transferred by the attempt that reported the
     // failure: it is done, apart from a move's source that is still to delete.
-    // Because of that delete, a move compares the bytes whatever the mode.
-    let already_copied = task.retry
+    let retried = task.retry
         && task.conflict == ConflictAction::Error
         && !task.symlink
-        && path_exists_no_follow(&task.destination)
-        && crate::transfer_staging::retried_file_already_transferred(
-            &task.source,
-            &task.destination,
-            context.policy.check_mode,
-            task.delete_source,
-        )
-        .unwrap_or(false);
+        && path_exists_no_follow(&task.destination);
+    // Because of that delete, a move compares the bytes whatever the mode,
+    // and takes the version of the source from the handle it compared: what
+    // is deleted is then the file whose bytes are at the destination, and a
+    // file saved under the source's name meanwhile is kept.
+    let moved_already = if retried && task.delete_source {
+        crate::transfer_staging::source_already_moved(&task.source, &task.destination)
+            .unwrap_or(None)
+    } else {
+        None
+    };
+    let already_copied = moved_already.is_some()
+        || (retried
+            && !task.delete_source
+            && crate::transfer_staging::retried_file_already_transferred(
+                &task.source,
+                &task.destination,
+                context.policy.check_mode,
+                false,
+            )
+            .unwrap_or(false));
     if task.delete_source && !already_copied {
         if let Some(renamed) =
             super::execute::move_by_rename(&task.source, &task.destination, conflict, context)
@@ -1854,7 +1866,15 @@ fn copy_task_as(
         }
     }
     let outcome = if already_copied {
-        let version = crate::transfer_staging::capture_source_version_for_path(&task.source)?;
+        let version = match moved_already {
+            Some(version) => {
+                // What a first pass does between the copy and the delete,
+                // and the pass that failed may not have done.
+                super::execute::finish_reused_move(&task.source, &task.destination)?;
+                version
+            }
+            None => crate::transfer_staging::capture_source_version_for_path(&task.source)?,
+        };
         *copied = copied.saturating_add(task.size);
         context
             .progress
@@ -4297,8 +4317,18 @@ mod tests {
         let same = task("same.txt");
         fs::write(&same.source, b"NEW").unwrap();
         fs::write(&same.destination, b"NEW").unwrap();
+        // The copy may then be the only one: it is forced to disk under its
+        // name before the source goes, as a first pass forces it. The retry
+        // used to delete the source of a copy the first pass had refused to
+        // delete it for, because that copy could not be forced to disk.
+        let counter = sumafile_transfer::ops::Counter::under(&root.join("dst"));
         let outcome = copy_task(&same, &ctx, &mut bytes).expect("the copy is already there");
         assert!(matches!(outcome, FileOutcome::Copied { reused: true, .. }));
+        assert_eq!(
+            counter.counts().get(sumafile_transfer::ops::Op::Flush),
+            1,
+            "the copy is forced to disk before its source is deleted"
+        );
         assert!(!same.source.exists());
         assert_eq!(fs::read(&same.destination).unwrap(), b"NEW");
 

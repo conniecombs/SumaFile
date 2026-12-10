@@ -56,12 +56,33 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
         }
     }
 
+    /// <summary>
+    /// Whether a caller that asked for a restart when it saw <paramref name="observed"/> still gets one, now that
+    /// its turn has come and <paramref name="current"/> is the client there is. Not when another caller has put a
+    /// working client in the place of the one this caller saw: restarting again would stop a service that has
+    /// just been started, under the requests already sent to it.
+    /// </summary>
+    internal static bool StillNeedsRestart(object? observed, object? current, bool currentConnected) =>
+        !currentConnected || ReferenceEquals(observed, current);
+
+    /// <summary>
+    /// Stops the file service and starts it again. Several callers can find the service gone at once (a request
+    /// under way, the window's own handler of the disconnect): the first restarts it, and the others, which
+    /// waited for their turn, find it replaced and leave it.
+    /// </summary>
     public async Task ReconnectAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // What this caller saw, before it waits its turn.
+        var observed = _client;
         await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (!StillNeedsRestart(observed, _client, _client is { IsConnected: true }))
+            {
+                return;
+            }
+
             await StopUnlockedAsync(sendShutdown: false).ConfigureAwait(false);
             _generation++;
             ReconnectCount++;

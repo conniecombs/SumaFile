@@ -556,6 +556,32 @@ public sealed class DuplicateResults
     /// The groups with a selection, as the file service checks them before an action: what stays, what goes, and
     /// which files are read again (those whose hash came from the cache).
     /// </summary>
+    /// <summary>
+    /// The groups the file service's check passed, and for each of the others why it did not. A group the check
+    /// gave no answer for did not pass.
+    /// </summary>
+    public static (List<DuplicateGroupToCheck> Passed, List<string> Reasons) Passing(
+        IReadOnlyList<DuplicateGroupToCheck> groups,
+        IReadOnlyList<DuplicateGroupCheck> checks)
+    {
+        var passed = new List<DuplicateGroupToCheck>();
+        var reasons = new List<string>();
+        for (var index = 0; index < groups.Count; index++)
+        {
+            var check = index < checks.Count ? checks[index] : null;
+            if (check is { Ok: true })
+            {
+                passed.Add(groups[index]);
+            }
+            else
+            {
+                reasons.Add(check?.Reason ?? "it could not be checked");
+            }
+        }
+
+        return (passed, reasons);
+    }
+
     public DuplicateGroupToCheck[] ToVerify() =>
     [
         .. Groups.Where(group => group.Files.Any(file => file.IsSelected)).Select(group => new DuplicateGroupToCheck

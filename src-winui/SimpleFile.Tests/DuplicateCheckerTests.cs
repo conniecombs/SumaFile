@@ -231,6 +231,31 @@ public class DuplicateCheckerTests
         Assert.Contains("1,5,\"'@cmd, \"\"quoted\"\".txt\",2026-01-01 10:00,no", lines);
     }
 
+    /// <summary>
+    /// The groups are checked before a confirmation is asked for and again after it is given (F11 of the audit of
+    /// 2026-12-09): both times, what goes on is exactly the groups that passed, and a group without an answer did
+    /// not pass.
+    /// </summary>
+    [Fact]
+    public void OnlyTheGroupsThatPassedTheirCheckGoOn()
+    {
+        DuplicateGroupToCheck Group(string name) => new() { Hash = name, ActOn = [new DuplicateFileAsScanned { Path = name }] };
+        DuplicateGroupToCheck[] groups = [Group("a"), Group("b"), Group("c"), Group("d")];
+        DuplicateGroupCheck[] checks =
+        [
+            new() { Ok = true },
+            new() { Ok = false, Reason = "b has changed since the scan" },
+            new() { Ok = false },
+        ];
+
+        var (passed, reasons) = DuplicateResults.Passing(groups, checks);
+
+        Assert.Equal(["a"], passed.Select(group => group.Hash));
+        Assert.Equal(["b has changed since the scan", "it could not be checked", "it could not be checked"], reasons);
+        Assert.Empty(DuplicateResults.Passing(groups, []).Passed);
+        Assert.Empty(DuplicateResults.Passing([], checks).Reasons);
+    }
+
     [Fact]
     public void TheCheckBeforeAnActionNamesWhatStaysWhatGoesAndWhatIsReadAgain()
     {

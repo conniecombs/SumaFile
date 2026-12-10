@@ -260,8 +260,8 @@ public sealed partial class NamedPipeJsonClient
     public Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default)
         => InvokeAsync<DuplicateGroupCheck[]>(Protocol.DuplicateVerifyMethod, new { groups }, ct);
 
-    public Task<HardLinkOutcome[]> DuplicateHardLinkAsync(string keep, string[] replace, CancellationToken ct = default)
-        => InvokeAsync<HardLinkOutcome[]>(Protocol.DuplicateHardLinkMethod, new { keep, replace }, ct);
+    public Task<HardLinkOutcome[]> DuplicateHardLinkAsync(DuplicateGroupToCheck group, CancellationToken ct = default)
+        => InvokeAsync<HardLinkOutcome[]>(Protocol.DuplicateHardLinkMethod, new { group }, ct);
 
     public Task<Tag[]> GetAllTagsAsync(CancellationToken ct = default)
         => InvokeAsync<Tag[]>(Protocol.GetAllTagsMethod, new { }, ct);

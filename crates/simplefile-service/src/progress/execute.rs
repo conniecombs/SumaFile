@@ -1416,7 +1416,13 @@ pub(crate) fn copy_file_attempt_versioned(
         // Read back past the Windows cache, which would answer from the
         // pages this copy left in memory whatever the drive took.
         let mut verified = None;
-        if by_blocks {
+        // A move deletes its source next, so it is not verified by its
+        // blocks: they say that the kept part holds what was read from the
+        // source then, not what the source holds now. A source whose copied
+        // part changed since, to the same length and time, would be deleted
+        // with the old bytes at the destination. The whole destination is
+        // compared with the hash of the source as it is, which a move has.
+        if by_blocks && ctx.progress.operation_type != "move" {
             let blocks = checkpoints
                 .as_deref()
                 .map(Checkpointer::blocks)
@@ -3568,6 +3574,31 @@ pub(super) fn flush_under_final_name(renamed: Option<fs::File>, dst: &Path) -> R
     crash_point(Op::Flush, dst);
     file.sync_all()
         .map_err(|error| Failure::io("Force the moved file to disk", dst, error))
+}
+
+/// What a move still owes a destination that a retry found complete, before
+/// the source is deleted: the source's alternate data streams, which the
+/// comparison of the two files does not see, and the flush under the final
+/// name. The pass that failed may have ended before either, or because the
+/// flush was refused; a failure here keeps the source, as it does there.
+///
+/// A read-only destination cannot be opened to write, so it gets neither,
+/// with a warning in the log, as a first pass leaves its flush out.
+pub(super) fn finish_reused_move(src: &Path, dst: &Path) -> Result<(), Failure> {
+    let Some(destination) = open_to_flush(dst)? else {
+        return Ok(());
+    };
+    #[cfg(windows)]
+    {
+        count(Op::Open, src);
+        let source = fs::File::open(src).map_err(|error| {
+            Failure::io("Open the source for its alternate data streams", src, error)
+        })?;
+        copy_alternate_streams(&source, src, &destination, dst, true, true)?;
+    }
+    #[cfg(not(windows))]
+    let _ = src;
+    flush_under_final_name(Some(destination), dst)
 }
 
 /// Opens a moved file to flush it. `None` for a read-only file. A file that

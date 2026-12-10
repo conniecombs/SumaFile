@@ -485,6 +485,14 @@ internal sealed partial class FileOperationDialogService
             return;
         }
 
+        // A file inside an archive cannot go to the Recycle Bin: the file service takes it out of the archive, for
+        // good. That used to happen behind "Move to the Recycle Bin?", or with that question turned off, behind none.
+        if (ArchivePaths.IsInsideArchivePath(workspace.Active.Path) || ArchivePaths.IsInsideArchivePath(paths[0]))
+        {
+            await DeleteArchiveMembersAsync(workspace, paths);
+            return;
+        }
+
         if (workspace.Settings.ConfirmDelete && !await ConfirmRecycleAsync(paths))
         {
             return;
@@ -512,6 +520,47 @@ internal sealed partial class FileOperationDialogService
             }
 
             _showMessage("Trash", exception.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            _finishUtilityOperation(utilityCts);
+        }
+    }
+
+    /// <summary>
+    /// Deletes the selected items from the archive they are in, after a question that says what happens: they do
+    /// not go to the Recycle Bin, and it cannot be undone. Always asked, with Cancel as the default.
+    /// </summary>
+    private async Task DeleteArchiveMembersAsync(ExplorerWorkspace workspace, string[] paths)
+    {
+        var what = paths.Length == 1 ? $"\"{PathRules.Basename(paths[0])}\"" : $"{paths.Length:N0} items";
+        var dialog = new ContentDialog
+        {
+            Title = "Delete from the archive",
+            Content = $"Delete {what} from the archive? Files in an archive do not go to the Recycle Bin: this cannot be undone.",
+            PrimaryButtonText = "Delete permanently",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = _xamlRoot(),
+        };
+        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        var utilityCts = _beginUtilityOperation("DeleteArchiveMembersAsync");
+        try
+        {
+            // One request for the whole selection, so that the archive is written once. For paths inside an
+            // archive this request deletes; nothing is recycled, and no Undo is offered for it.
+            await workspace.TrashSelectedAsync(paths, utilityCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            _showMessage("Delete", exception.Message, InfoBarSeverity.Error);
         }
         finally
         {
@@ -1053,56 +1102,50 @@ internal sealed partial class FileOperationDialogService
             return;
         }
 
-        var checks = await fileOps.DuplicateVerifyAsync(groups, token);
-        var passed = new List<DuplicateGroupToCheck>();
-        var reasons = new List<string>();
-        for (var index = 0; index < groups.Length; index++)
-        {
-            var check = index < checks.Length ? checks[index] : null;
-            if (check is { Ok: true })
-            {
-                passed.Add(groups[index]);
-            }
-            else
-            {
-                reasons.Add(check?.Reason ?? "it could not be checked");
-            }
-        }
-
-        if (reasons.Count > 0)
-        {
-            var groupsText = reasons.Count == 1 ? "One group was" : $"{reasons.Count} groups were";
-            _showMessage(
-                "Duplicate checker",
-                $"{groupsText} left as they were, as the files are not as the scan found them: {reasons[0]}.",
-                InfoBarSeverity.Warning);
-        }
-
+        var passed = await CheckDuplicatesAsync(groups, fileOps, token);
         if (passed.Count == 0 || !ReferenceEquals(_workspace(), workspace))
         {
             return;
         }
 
-        var paths = passed.SelectMany(group => group.ActOn).Select(file => file.Path).ToArray();
+        // What an action goes by is checked a second time once the user has confirmed it: a file can change, or the
+        // last kept copy go, while a folder picker or a dialog is open.
+        async Task<string[]> StillAsScannedAsync()
+        {
+            var still = await CheckDuplicatesAsync(passed, fileOps, token);
+            return ReferenceEquals(_workspace(), workspace)
+                ? [.. still.SelectMany(group => group.ActOn).Select(file => file.Path)]
+                : [];
+        }
+
         switch (action)
         {
             case "move":
-                if (MoveToFolderAsync is not null && await _pickFolderAsync(null) is { Length: > 0 } destination)
+                if (MoveToFolderAsync is not null
+                    && await _pickFolderAsync(null) is { Length: > 0 } destination
+                    && await StillAsScannedAsync() is { Length: > 0 } toMove)
                 {
-                    await MoveToFolderAsync(paths, destination);
+                    await MoveToFolderAsync(toMove, destination);
                 }
 
                 return;
             case "delete":
-                await DeleteDuplicatesPermanentlyAsync(paths, workspace, token);
+                await DeleteDuplicatesPermanentlyAsync(
+                    passed.Sum(group => group.ActOn.Count), StillAsScannedAsync, workspace, token);
                 return;
             case "hardlink":
                 await ReplaceDuplicatesWithHardLinksAsync(passed, workspace, fileOps, token);
                 return;
         }
 
-        var trash = paths;
-        if (workspace.Settings.ConfirmDelete && !await ConfirmRecycleAsync(trash))
+        if (workspace.Settings.ConfirmDelete
+            && !await ConfirmRecycleAsync([.. passed.SelectMany(group => group.ActOn).Select(file => file.Path)]))
+        {
+            return;
+        }
+
+        var trash = await StillAsScannedAsync();
+        if (trash.Length == 0)
         {
             return;
         }
@@ -1124,9 +1167,36 @@ internal sealed partial class FileOperationDialogService
         }
     }
 
-    private async Task DeleteDuplicatesPermanentlyAsync(string[] paths, ExplorerWorkspace workspace, CancellationToken token)
+    /// <summary>
+    /// Asks the file service whether each group is still as the scan found it, says so when some are not, and gives
+    /// back the groups that are.
+    /// </summary>
+    private async Task<List<DuplicateGroupToCheck>> CheckDuplicatesAsync(
+        IReadOnlyList<DuplicateGroupToCheck> groups,
+        FileOperationService fileOps,
+        CancellationToken token)
     {
-        var itemText = paths.Length == 1 ? "this copy" : $"these {paths.Length:N0} copies";
+        var checks = await fileOps.DuplicateVerifyAsync([.. groups], token);
+        var (passed, reasons) = DuplicateResults.Passing(groups, checks);
+        if (reasons.Count > 0)
+        {
+            var groupsText = reasons.Count == 1 ? "One group was" : $"{reasons.Count} groups were";
+            _showMessage(
+                "Duplicate checker",
+                $"{groupsText} left as they were, as the files are not as the scan found them: {reasons[0]}.",
+                InfoBarSeverity.Warning);
+        }
+
+        return passed;
+    }
+
+    private async Task DeleteDuplicatesPermanentlyAsync(
+        int count,
+        Func<Task<string[]>> stillAsScanned,
+        ExplorerWorkspace workspace,
+        CancellationToken token)
+    {
+        var itemText = count == 1 ? "this copy" : $"these {count:N0} copies";
         var confirm = new ContentDialog
         {
             Title = "Delete permanently",
@@ -1137,6 +1207,13 @@ internal sealed partial class FileOperationDialogService
             XamlRoot = _xamlRoot(),
         };
         if (await DialogHost.ShowAsync(confirm) != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        // Checked again now that the answer is in: nothing is deleted on the word of the check before the dialog.
+        var paths = await stillAsScanned();
+        if (paths.Length == 0)
         {
             return;
         }
@@ -1195,7 +1272,9 @@ internal sealed partial class FileOperationDialogService
         foreach (var group in groups)
         {
             token.ThrowIfCancellationRequested();
-            var outcomes = await fileOps.DuplicateHardLinkAsync(group.Keep[0].Path, [.. group.ActOn.Select(file => file.Path)], token);
+            // The whole group, as scanned: the file service looks at its files again as it links, and links to a
+            // kept copy that is still as the scan found it.
+            var outcomes = await fileOps.DuplicateHardLinkAsync(group, token);
             replaced += outcomes.Count(outcome => outcome.Error is null);
             failures.AddRange(outcomes.Where(outcome => outcome.Error is not null).Select(outcome => $"{Path.GetFileName(outcome.Path)}: {outcome.Error}"));
         }

@@ -193,8 +193,11 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task CancelDuplicateCheckAsync(string? operationId = null, CancellationToken ct = default);
     /// <summary>Before an action on a scan's groups: whether each is still as the scan found it.</summary>
     Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default);
-    /// <summary>Replaces each of <paramref name="replace"/> with a hard link to <paramref name="keep"/>.</summary>
-    Task<HardLinkOutcome[]> DuplicateHardLinkAsync(string keep, string[] replace, CancellationToken ct = default);
+    /// <summary>
+    /// Replaces each file the group's action is for with a hard link to a copy the group keeps. The file service
+    /// checks the group's files itself as it links.
+    /// </summary>
+    Task<HardLinkOutcome[]> DuplicateHardLinkAsync(DuplicateGroupToCheck group, CancellationToken ct = default);
     Task<Tag[]> GetAllTagsAsync(CancellationToken ct = default);
     Task<Tag> CreateTagAsync(string name, string color, CancellationToken ct = default);
     Task<Tag> UpdateTagAsync(long id, string name, string color, CancellationToken ct = default);

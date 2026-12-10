@@ -747,16 +747,68 @@ fn ensure_archive_can_modify(kind: &ArchiveKind) -> Result<(), String> {
     }
 }
 
+/// Where a copy or move into a folder puts its item, and what was moved
+/// aside for it.
+struct Placement {
+    dest: PathBuf,
+    /// With Replace: what was at `dest`, under a name beside it, until the
+    /// new item is whole. A replacement that fails puts it back.
+    aside: Option<PathBuf>,
+    /// Whether `dest` was free before, so that a failed copy's leavings at
+    /// that name are this call's to remove.
+    created: bool,
+}
+
+impl Placement {
+    /// Ends the placement: with `Ok`, what was moved aside is deleted; with
+    /// an error, what the failed copy left is removed and what was moved
+    /// aside gets its name back.
+    fn settle(self, result: Result<(), String>) -> Result<PathBuf, String> {
+        match result {
+            Ok(()) => {
+                if let Some(aside) = &self.aside {
+                    if let Err(error) = remove_local_path(aside) {
+                        log::warn!(
+                            "{} was replaced, but what it replaced is still at {}: {error}",
+                            self.dest.display(),
+                            aside.display()
+                        );
+                    }
+                }
+                Ok(self.dest)
+            }
+            Err(error) => {
+                if (self.created || self.aside.is_some())
+                    && fs::symlink_metadata(&self.dest).is_ok()
+                {
+                    let _ = remove_local_path(&self.dest);
+                }
+                if let Some(aside) = &self.aside {
+                    if let Err(back) = fs::rename(aside, &self.dest) {
+                        return Err(format!(
+                            "{error}. What was at {} is kept as {}: {back}",
+                            self.dest.display(),
+                            aside.display()
+                        ));
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
 fn copy_with_conflict(
     source_path: &Path,
     dest_dir: &Path,
     conflict_action: &str,
 ) -> Result<Option<PathBuf>, String> {
-    let final_dest = resolve_transfer_destination(source_path, dest_dir, conflict_action)?;
-    if let Some(final_dest) = &final_dest {
-        copy_path_to_destination(source_path, final_dest)?;
-    }
-    Ok(final_dest)
+    let Some(placement) = resolve_transfer_destination(source_path, dest_dir, conflict_action)?
+    else {
+        return Ok(None);
+    };
+    let copied = copy_path_to_destination(source_path, &placement.dest);
+    placement.settle(copied).map(Some)
 }
 
 fn move_with_conflict(
@@ -764,28 +816,37 @@ fn move_with_conflict(
     dest_dir: &Path,
     conflict_action: &str,
 ) -> Result<Option<PathBuf>, String> {
-    let final_dest = resolve_transfer_destination(source_path, dest_dir, conflict_action)?;
-    if let Some(final_dest) = &final_dest {
-        if same_archive_path(source_path, final_dest) {
-            return Ok(Some(final_dest.clone()));
-        }
-        if let Some(parent) = final_dest.parent() {
+    let Some(placement) = resolve_transfer_destination(source_path, dest_dir, conflict_action)?
+    else {
+        return Ok(None);
+    };
+    if same_archive_path(source_path, &placement.dest) {
+        return Ok(Some(placement.dest));
+    }
+    let placed = (|| {
+        if let Some(parent) = placement.dest.parent() {
             create_dir_all(parent)?;
         }
-        if let Ok(()) = fs::rename(source_path, final_dest) {
-        } else {
-            copy_path_to_destination(source_path, final_dest)?;
-            remove_local_path(source_path)?;
+        if fs::rename(source_path, &placement.dest).is_ok() {
+            return Ok(());
         }
+        copy_path_to_destination(source_path, &placement.dest)
+    })();
+    let moved_by_copy = placed.is_ok() && fs::symlink_metadata(source_path).is_ok();
+    let dest = placement.settle(placed)?;
+    if moved_by_copy {
+        // After the copy is whole and what it replaced is gone: a source that
+        // cannot be removed leaves two copies, never none.
+        remove_local_path(source_path)?;
     }
-    Ok(final_dest)
+    Ok(Some(dest))
 }
 
 fn resolve_transfer_destination(
     source_path: &Path,
     dest_dir: &Path,
     conflict_action: &str,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<Placement>, String> {
     if dest_dir.exists() && !dest_dir.is_dir() {
         return Err(format!(
             "Destination is not a directory: {}",
@@ -798,27 +859,71 @@ fn resolve_transfer_destination(
         .file_name()
         .ok_or_else(|| "Cannot get file name".to_string())?;
     let final_dest = dest_dir.join(file_name);
-    if !final_dest.exists() {
-        return Ok(Some(final_dest));
+    let free = |dest: PathBuf| Placement {
+        dest,
+        aside: None,
+        created: true,
+    };
+    if fs::symlink_metadata(&final_dest).is_err() {
+        return Ok(Some(free(final_dest)));
     }
 
     match conflict_action.to_ascii_lowercase().as_str() {
         "skip" => Ok(None),
         "replace" => {
             if same_archive_path(source_path, &final_dest) {
-                return Ok(Some(final_dest));
+                return Ok(Some(Placement {
+                    dest: final_dest,
+                    aside: None,
+                    created: false,
+                }));
             }
-            remove_local_path(&final_dest)?;
-            Ok(Some(final_dest))
+            // Moved aside, not deleted: it is deleted once the new item is
+            // whole under its name, and comes back when it does not get there.
+            let aside = aside_path(&final_dest)?;
+            fs::rename(&final_dest, &aside).map_err(|error| {
+                format!(
+                    "Failed to move aside what is replaced [{}]: {error}",
+                    final_dest.display()
+                )
+            })?;
+            Ok(Some(Placement {
+                dest: final_dest,
+                aside: Some(aside),
+                created: false,
+            }))
         }
         "rename" | "keep-both" | "keep_both" => {
-            Ok(Some(unique_destination_path(dest_dir, file_name)?))
+            Ok(Some(free(unique_destination_path(dest_dir, file_name)?)))
         }
         _ => Err(format!(
             "CONFLICT: destination already exists: {}",
             final_dest.to_string_lossy()
         )),
     }
+}
+
+/// A free name beside `path` for what a replacement moves aside.
+fn aside_path(path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| "Cannot get file name".to_string())?
+        .to_string_lossy();
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Cannot get destination directory".to_string())?;
+    // Short, so that a name near the limit of a file name still fits.
+    let stem: String = name.chars().take(60).collect();
+    for index in 0..10_000u32 {
+        let candidate = parent.join(format!(".{stem}.replaced-{}-{index}", std::process::id()));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "No free name beside {} for what is replaced",
+        path.display()
+    ))
 }
 
 pub(super) fn copy_path_to_destination(
@@ -999,4 +1104,134 @@ fn archive_root_children(root: &Path) -> Result<Vec<String>, String> {
     }
     paths.sort_by_cached_key(|path| path.to_lowercase());
     Ok(paths)
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::{copy_with_conflict, move_with_conflict};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sumafile-archive-replace-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("from")).unwrap();
+        fs::create_dir_all(dir.join("to")).unwrap();
+        dir
+    }
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// F09 of the audit of 2026-12-09. Replace deleted the file at the
+    /// destination first and copied the new one onto its name afterwards:
+    /// a copy that failed left neither.
+    #[test]
+    fn a_replacement_that_fails_leaves_the_file_that_was_there() {
+        let root = scratch("fails");
+        fs::write(root.join("to").join("report.txt"), b"the old report").unwrap();
+        // A source that cannot be copied: it is not there.
+        let gone = root.join("from").join("report.txt");
+
+        for attempt in [copy_with_conflict, move_with_conflict] {
+            let error = attempt(&gone, &root.join("to"), "replace").unwrap_err();
+            assert!(!error.is_empty());
+            assert_eq!(
+                fs::read(root.join("to").join("report.txt")).unwrap(),
+                b"the old report"
+            );
+            assert_eq!(
+                names(&root.join("to")),
+                ["report.txt"],
+                "nothing is left beside it"
+            );
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A folder that is replaced by a folder which cannot be copied whole
+    /// (a link in it is refused) comes back with everything it held.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_replacement_fails_half_way_comes_back_whole() {
+        let root = scratch("folder");
+        let old = root.join("to").join("Album");
+        fs::create_dir_all(old.join("inner")).unwrap();
+        fs::write(old.join("inner").join("keep.txt"), b"keep").unwrap();
+        let new = root.join("from").join("Album");
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("a.txt"), b"new").unwrap();
+        std::os::unix::fs::symlink(new.join("a.txt"), new.join("z-link")).unwrap();
+
+        let error = copy_with_conflict(&new, &root.join("to"), "replace");
+
+        if error.is_err() {
+            assert_eq!(
+                fs::read(old.join("inner").join("keep.txt")).unwrap(),
+                b"keep"
+            );
+            assert!(
+                !old.join("a.txt").exists(),
+                "nothing of the failed copy stays"
+            );
+            assert_eq!(names(&root.join("to")), ["Album"]);
+        } else {
+            // A copy that takes links is a replacement that worked.
+            assert!(old.join("a.txt").exists());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_replacement_that_works_leaves_the_new_file_and_nothing_else() {
+        let root = scratch("works");
+        fs::write(root.join("to").join("report.txt"), b"the old report").unwrap();
+        fs::write(root.join("from").join("report.txt"), b"new").unwrap();
+
+        let placed = copy_with_conflict(
+            &root.join("from").join("report.txt"),
+            &root.join("to"),
+            "replace",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(placed, root.join("to").join("report.txt"));
+        assert_eq!(fs::read(&placed).unwrap(), b"new");
+        assert_eq!(names(&root.join("to")), ["report.txt"]);
+
+        fs::write(root.join("from").join("report.txt"), b"newer").unwrap();
+        move_with_conflict(
+            &root.join("from").join("report.txt"),
+            &root.join("to"),
+            "replace",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(fs::read(&placed).unwrap(), b"newer");
+        assert_eq!(names(&root.join("to")), ["report.txt"]);
+        assert!(!root.join("from").join("report.txt").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A new name that could not be filled is not left half-written.
+    #[test]
+    fn a_copy_to_a_free_name_that_fails_leaves_no_file() {
+        let root = scratch("free");
+        let gone = root.join("from").join("missing.txt");
+        assert!(copy_with_conflict(&gone, &root.join("to"), "error").is_err());
+        assert!(names(&root.join("to")).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }
