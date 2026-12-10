@@ -981,6 +981,10 @@ public sealed partial class MainWindow
         && left.DecorationTooltip == right.DecorationTooltip
         && left.DecorationPlugins.SetEquals(right.DecorationPlugins)
         && left.SymlinkText == right.SymlinkText
+        && left.LinkKind == right.LinkKind
+        && left.LinkState == right.LinkState
+        && left.LinkText == right.LinkText
+        && left.LinkBadge == right.LinkBadge
         && left.IsHidden == right.IsHidden
         && left.PathText == right.PathText
         && left.ParentText == right.ParentText

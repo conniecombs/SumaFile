@@ -156,7 +156,7 @@ public static class EntryPresentation
             "attributes" => entry.Attributes ?? "",
             "type" => FileType(entry),
             "extension" => FormatExtension(entry),
-            "symlink" => entry.SymlinkTarget ?? "",
+            "symlink" => LinkPresentation.ColumnText(entry),
             "path" => entry.Path,
             "parent" => PathRules.GetParentPath(entry.Path) ?? "",
             LazyColumns.DateTaken => entry.FactFor(LazyColumns.DateTaken) is { State: EntryFact.Ready } taken ? FormatModified(taken.Text) : "",
@@ -489,8 +489,8 @@ public static class EntryPresentation
                     PathRules.GetParentPath(right.Path) ?? "");
             case "symlink":
                 return text(
-                    left.SymlinkTarget ?? "",
-                    right.SymlinkTarget ?? "");
+                    LinkPresentation.ColumnText(left),
+                    LinkPresentation.ColumnText(right));
             default:
                 return text(left.Name, right.Name);
         }

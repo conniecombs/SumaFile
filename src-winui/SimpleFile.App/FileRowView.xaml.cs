@@ -16,6 +16,7 @@ public sealed partial class FileRowView : UserControl
     private string _renderedColumnKey = "";
     private Ellipse? _tagPip;
     private Image? _iconImage;
+    private FontIcon? _linkBadge;
     private TextBlock? _nameText;
     private TextBlock? _metadataText;
     private TextBlock? _secondaryText;
@@ -383,6 +384,7 @@ public sealed partial class FileRowView : UserControl
 
         ApplyColumns();
         ApplyIcon();
+        ApplyLinkBadge(Row);
         Opacity = EntryPresentation.RowOpacity(Row.IsCut, Row.IsHidden);
 
         if (_nameText is not null)
@@ -597,6 +599,7 @@ public sealed partial class FileRowView : UserControl
         _textCells.Clear();
         _tagPip = null;
         _iconImage = null;
+        _linkBadge = null;
         _nameText = null;
         _metadataText = null;
         _secondaryText = null;
@@ -644,6 +647,7 @@ public sealed partial class FileRowView : UserControl
         _iconImage = CreateIcon(iconSize);
         Grid.SetColumn(_iconImage, 1);
         RowGrid.Children.Add(_iconImage);
+        AddLinkBadge(RowGrid, 1);
 
         var text = new Grid { ColumnSpacing = 10 };
         text.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -676,6 +680,7 @@ public sealed partial class FileRowView : UserControl
         var iconHost = new Grid();
         _iconImage = CreateIcon(iconSize);
         iconHost.Children.Add(_iconImage);
+        AddLinkBadge(iconHost, 0);
         _tagPip = CreateTagPip();
         _tagPip.HorizontalAlignment = HorizontalAlignment.Right;
         _tagPip.VerticalAlignment = VerticalAlignment.Top;
@@ -715,6 +720,7 @@ public sealed partial class FileRowView : UserControl
         };
         _iconImage = CreateIcon(iconSize);
         iconHost.Children.Add(_iconImage);
+        AddLinkBadge(iconHost, 0);
         _tagPip = CreateTagPip();
         _tagPip.HorizontalAlignment = HorizontalAlignment.Right;
         _tagPip.VerticalAlignment = VerticalAlignment.Top;
@@ -753,6 +759,7 @@ public sealed partial class FileRowView : UserControl
         var iconHost = new Grid();
         _iconImage = CreateIcon(iconSize);
         iconHost.Children.Add(_iconImage);
+        AddLinkBadge(iconHost, 0);
         _tagPip = CreateTagPip();
         _tagPip.HorizontalAlignment = HorizontalAlignment.Right;
         _tagPip.VerticalAlignment = VerticalAlignment.Top;
@@ -792,6 +799,7 @@ public sealed partial class FileRowView : UserControl
         _iconImage = CreateIcon(iconSize);
         Grid.SetColumn(_iconImage, 1);
         cell.Children.Add(_iconImage);
+        AddLinkBadge(cell, 1);
 
         _nameText = CreateNameText(wrapName);
         Grid.SetColumn(_nameText, 2);
@@ -808,6 +816,34 @@ public sealed partial class FileRowView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
         };
+    }
+
+    /// <summary>A small glyph over the icon's lower left, shown for a link (another for a broken one).</summary>
+    private void AddLinkBadge(Panel parent, int column)
+    {
+        _linkBadge = new FontIcon
+        {
+            FontSize = 10,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+        };
+        Grid.SetColumn(_linkBadge, column);
+        parent.Children.Add(_linkBadge);
+    }
+
+    private void ApplyLinkBadge(FileRow row)
+    {
+        if (_linkBadge is null)
+        {
+            return;
+        }
+
+        _linkBadge.Glyph = row.LinkBadge ?? "";
+        _linkBadge.Visibility = row.LinkBadge is null ? Visibility.Collapsed : Visibility.Visible;
+        _linkBadge.Foreground = Brush(row.LinkState == "broken" ? "SfDecorationDeletedBrush" : "SfAccentBrush");
+        ToolTipService.SetToolTip(_linkBadge, row.LinkBadge is null ? null : row.LinkText);
     }
 
     private static Image CreateIcon(int iconSize)

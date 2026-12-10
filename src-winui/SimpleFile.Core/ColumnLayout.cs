@@ -66,7 +66,8 @@ public sealed class ColumnLayout
             new("type", "Type", "type", 100, 36, UnboundedMaxWidth),
             new("extension", "Ext", "extension", 72, 36, UnboundedMaxWidth),
             new(DecorationColumnId, "Status", DecorationColumnId, 92, 36, UnboundedMaxWidth),
-            new("symlink", "Link target", "symlink", 180, 36, UnboundedMaxWidth),
+            // The id stays "symlink" so saved layouts keep the column.
+            new("symlink", "Link", "symlink", 180, 36, UnboundedMaxWidth),
             new("path", "Path", "path", 220, 36, UnboundedMaxWidth),
             new("parent", "Parent", "parent", 180, 36, UnboundedMaxWidth),
             new("dimensions", "Dimensions", "dimensions", 120, 36, UnboundedMaxWidth) { FactKind = LazyColumns.Dimensions },

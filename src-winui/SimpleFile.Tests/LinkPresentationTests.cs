@@ -17,4 +17,73 @@ public class LinkPresentationTests
     {
         Assert.Equal(label, LinkPresentation.KindLabel(kind));
     }
+
+    private static FileEntry Link(string kind, string state, string target, bool isDir = true) => new()
+    {
+        Name = "link",
+        Path = @"C:\Work\link",
+        IsDir = isDir,
+        IsSymlink = true,
+        SymlinkTarget = target,
+        LinkKind = kind,
+        LinkState = state,
+    };
+
+    [Fact]
+    public void ColumnText_NamesEachKindAndABrokenLink()
+    {
+        Assert.Equal(@"Symbolic link to C:\Data\a.txt", LinkPresentation.ColumnText(Link("symbolic-file", "ok", @"C:\Data\a.txt", isDir: false)));
+        Assert.Equal(@"Symbolic link to ..\Data", LinkPresentation.ColumnText(Link("symbolic-folder", "not-checked", @"..\Data")));
+        Assert.Equal(@"Junction to C:\Data", LinkPresentation.ColumnText(Link("junction", "ok", @"\\?\C:\Data")));
+        Assert.Equal(@"Broken link to C:\Gone", LinkPresentation.ColumnText(Link("junction", "broken", @"C:\Gone")));
+        Assert.Equal("Drive mounted here", LinkPresentation.ColumnText(Link("mount-point", "not-checked", @"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\")));
+        // A link from a service that does not say its kind still shows where it points.
+        Assert.Equal(@"C:\Data", LinkPresentation.ColumnText(new FileEntry { IsSymlink = true, SymlinkTarget = @"C:\Data" }));
+        Assert.Equal("", LinkPresentation.ColumnText(new FileEntry { Name = "plain.txt" }));
+    }
+
+    [Fact]
+    public void ColumnText_KeepsTheRecycleBinsOriginalLocation()
+    {
+        var deleted = new FileEntry { Name = "a.txt", IsSymlink = false, SymlinkTarget = @"C:\Work\a.txt" };
+        Assert.Equal(@"C:\Work\a.txt", LinkPresentation.ColumnText(deleted));
+        Assert.Equal(@"C:\Work\a.txt", EntryPresentation.ColumnText(deleted, "symlink"));
+    }
+
+    [Fact]
+    public void BadgeGlyph_IsNullForPlainEntries_AndDiffersWhenBroken()
+    {
+        Assert.Null(LinkPresentation.BadgeGlyph(new FileEntry { Name = "plain.txt" }));
+        Assert.Null(LinkPresentation.BadgeGlyph(new FileEntry { Name = "a.txt", SymlinkTarget = @"C:\Work\a.txt" }));
+        var ok = LinkPresentation.BadgeGlyph(Link("junction", "ok", @"C:\Data"));
+        var unchecked_ = LinkPresentation.BadgeGlyph(Link("symbolic-folder", "not-checked", @"\\nas\share"));
+        var broken = LinkPresentation.BadgeGlyph(Link("junction", "broken", @"C:\Gone"));
+        Assert.NotNull(ok);
+        Assert.Equal(ok, unchecked_);
+        Assert.NotNull(broken);
+        Assert.NotEqual(ok, broken);
+        Assert.Equal(ok, LinkPresentation.BadgeGlyph(new FileEntry { IsSymlink = true, SymlinkTarget = @"C:\Data" }));
+    }
+
+    [Theory]
+    [InlineData(@"C:\a\link", @"..\data", @"C:\data")]
+    [InlineData(@"C:\a\link", "data", @"C:\a\data")]
+    [InlineData(@"C:\a\link", @".\b\..\data", @"C:\a\data")]
+    [InlineData(@"C:\a\b\link", @"..\..\..\data", @"C:\data")]
+    [InlineData(@"C:\a\link", @"D:\elsewhere", @"D:\elsewhere")]
+    [InlineData(@"C:\a\link", @"\\?\C:\x", @"C:\x")]
+    [InlineData(@"C:\a\link", @"\??\C:\x", @"C:\x")]
+    [InlineData(@"C:\a\link", @"\\?\UNC\srv\s\x", @"\\srv\s\x")]
+    [InlineData(@"\\srv\share\a\link", @"..\data", @"\\srv\share\data")]
+    [InlineData(@"\\srv\share\link", @"..\..\data", @"\\srv\share\data")]
+    public void ResolveTarget_ReadsARelativeTargetFromTheLinkFolder(string link, string target, string resolved)
+    {
+        Assert.Equal(resolved, LinkPresentation.ResolveTarget(link, target));
+    }
+
+    [Fact]
+    public void ColumnLayout_CallsTheSymlinkColumnLink()
+    {
+        Assert.Equal("Link", new ColumnLayout().Find("symlink")!.Label);
+    }
 }

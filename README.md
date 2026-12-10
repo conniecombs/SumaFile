@@ -200,8 +200,11 @@ uninstalling, or remove those entries in Credential Manager. Settings in
   subfolders ("Remember this view for" in the view menu), and applied to both
   panes at once
 - Details columns: Name, Size, Items, Modified, Created, Accessed, Attributes,
-  Type, Ext, Status, Link target, Path, Parent, Dimensions, Duration, Date
-  taken, Camera, and Pages. Attributes shows Explorer's letters
+  Type, Ext, Status, Link, Path, Parent, Dimensions, Duration, Date
+  taken, Camera, Pages, and Names (how many names a file has). The Link column
+  says what a link is: "Junction to …", "Symbolic link to …", "Broken link to
+  …" or "Drive mounted here"; a link's icon carries a small badge. Attributes
+  shows Explorer's letters
 - A column picker on every column header's right-click and under Columns in the
   list background's menu: a toggle per column and the presets as starting
   points. Each pane keeps its own columns, saved with the layout
