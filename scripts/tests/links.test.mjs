@@ -75,3 +75,17 @@ test('Paste as leaves the clipboard, asks about a taken name without Replace, an
   assert.match(method(ops, 'private async Task CopyToClipboard('), /SetCopy\(paths, folders: ActiveSelectedRows\.Select\(row => row\.IsDir\)\.ToArray\(\)\)/u);
   assert.match(method(read(`${app}/ConflictDialog.xaml.cs`), 'public void SetConflict(TransferConflictPromptContext context)'), /CloseButtonText = context\.Links \? "Stop" : "Stop transfer";/u);
 });
+
+test('the Create link dialog is a ContentDialog shown through DialogHost, and New > Link opens it', () => {
+  const dialogs = read(`${app}/FileOperationDialogService.cs`);
+  const prompt = method(dialogs, 'public async Task PromptAndCreateLinkAsync(');
+  assert.match(prompt, /Title = "Create link",/u);
+  assert.match(prompt, /CloseButtonText = "Cancel",/u);
+  assert.match(prompt, /await DialogHost\.ShowAsync\(dialog\)/u);
+  assert.match(prompt, /LinkDialogRules\.Check\(/u);
+  assert.match(prompt, /dialog\.IsPrimaryButtonEnabled = check\.CanCreate;/u);
+  assert.match(prompt, /workspace\.CreateLinksAsync\(/u);
+  const run = method(read(`${app}/MainWindow.Commands.cs`), 'private async Task RunContextCommandAsync(');
+  assert.ok(run.indexOf('id == "new:link"') >= 0 && run.indexOf('id == "new:link"') < run.indexOf('id.StartsWith("new:"'), 'new:link is routed before the new-item templates');
+  assert.match(read(`${app}/MainWindow.CommandRouting.cs`), /\["create-link"\] = PromptAndCreateLink,/u);
+});

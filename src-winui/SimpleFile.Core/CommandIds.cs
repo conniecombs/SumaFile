@@ -32,6 +32,7 @@ public static class CommandIds
     public const string NewFolder = "new-folder";
     public const string NewFile = "new-file";
     public const string NewShortcut = "new-shortcut";
+    public const string CreateLink = "create-link";
     public const string CreateArchive = "create-archive";
     public const string Terminal = "terminal";
     public const string Preview = "preview";

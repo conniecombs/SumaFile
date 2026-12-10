@@ -386,6 +386,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `quick-look` | Space | Handler | Catalog + source-shape guard | Space | `PASS` |
 | `open-selected-tab` `open-other-pane` `reopen-closed-tab` | Tab and pane open commands | Catalog + handlers | Tab workspace tests | Ctrl+Enter / reopen tab | `PASS` |
 | `go-to-link-target` | Open a link's target, selecting a file link's target | Catalog + handler + `ExplorerWorkspace.GoToLinkTargetAsync` | `GoToLinkTargetTests`, `LinkPresentationTests` | Select a junction, Go to link target | `MANUAL` |
+| `create-link` | The Create link dialog (also New > Link...) | Catalog + handler + `FileOperationDialogService.PromptAndCreateLinkAsync` | `LinkDialogRulesTests` | Create a junction to a folder | `MANUAL` |
 | `paste-as-hard-link` `paste-as-symbolic-link` `paste-as-junction` | Paste as from the palette | Catalog + handlers | `LinkPasteTests`, `UndoCreateLinkTests` | Copy a file, Paste as hard link | `MANUAL` |
 | `properties` | Properties | Dialog | Catalog + properties source-shape guard | — | `PASS` |
 | `folder-properties` | Current folder properties | Dialog (shared with `properties`) | Catalog + `ContextMenuBuilderTests` + source-shape guard | Blank-space menu > Properties | `PASS` |

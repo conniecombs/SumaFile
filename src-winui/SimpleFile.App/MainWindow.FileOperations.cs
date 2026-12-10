@@ -34,6 +34,17 @@ public sealed partial class MainWindow
         await _fileOperationDialogs.PromptAndCreateShortcutAsync(pane);
     }
 
+    // Create link: the one selected item, if any, is the target.
+    private async Task PromptAndCreateLink()
+    {
+        if (_workspace is null)
+        {
+            return;
+        }
+
+        await _fileOperationDialogs.PromptAndCreateLinkAsync(_workspace.ActivePane, ActiveSelectedRow?.Path);
+    }
+
     // Row-menu "Create shortcut": the selected item becomes the target and the name is suggested from it.
     private async Task PromptAndCreateShortcutForSelection()
     {

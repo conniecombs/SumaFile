@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
 using SimpleFile.PluginHost;
@@ -124,6 +125,213 @@ internal sealed partial class FileOperationDialogService
         if (createdPath is not null && ReferenceEquals(_workspace(), workspace))
         {
             await PromptRenameCreatedItemAsync(workspace, createdPath, template);
+        }
+    }
+
+    /// <summary>
+    /// The Create link dialog: kind, target (typed or browsed), name and folder, and for a symbolic link whether its
+    /// target is written relative or absolute. The kind's rules show under the fields, and Create stays off with the
+    /// reason while a rule is not met. A link the file service refuses opens the dialog again with its reason.
+    /// </summary>
+    public async Task PromptAndCreateLinkAsync(PaneId pane, string? initialTarget = null)
+    {
+        var workspace = _workspace();
+        if (workspace is null)
+        {
+            return;
+        }
+
+        (string Kind, string Label)[] kinds = [("hard", "Hard link"), ("symbolic", "Symbolic link"), ("junction", "Junction")];
+        var kindBox = new ComboBox { Header = "Kind", ItemsSource = kinds.Select(kind => kind.Label).ToList(), SelectedIndex = 1, MinWidth = 200 };
+        var targetBox = new TextBox { Header = "Target", PlaceholderText = "Path to a file or folder" };
+        var nameBox = new TextBox { Header = "Name", PlaceholderText = "Link name" };
+        var folderBox = new TextBox { Header = "Folder", Text = workspace.Pane(pane).Path };
+        var relativeBox = new RadioButtons { Header = "Target written as", SelectedIndex = 0 };
+        relativeBox.Items.Add("Relative to the link's folder");
+        relativeBox.Items.Add("Absolute");
+        var rules = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
+        var whyNot = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        if (Application.Current.Resources.TryGetValue("SfDecorationDeletedBrush", out var warning) && warning is Brush warningBrush)
+        {
+            whyNot.Foreground = warningBrush;
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = "Create link",
+            PrimaryButtonText = "Create",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = _xamlRoot(),
+        };
+
+        var autoName = true;
+        var updating = false;
+        var relativeChosen = false;
+        string? refusal = null;
+        string KindNow() => kinds[Math.Clamp(kindBox.SelectedIndex, 0, kinds.Length - 1)].Kind;
+
+        TargetKind LookAt(string path)
+        {
+            // A share, or a drive that is a share, is not looked at: the file service decides there.
+            if (path.StartsWith(@"\\", StringComparison.Ordinal)
+                || !System.IO.Path.IsPathFullyQualified(path)
+                || workspace.DrivesController.FindDriveForPath(path) is { } drive && DrivePresentation.IsNetwork(drive))
+            {
+                return TargetKind.Unknown;
+            }
+
+            try
+            {
+                return System.IO.Directory.Exists(path) ? TargetKind.Folder
+                    : System.IO.File.Exists(path) ? TargetKind.File
+                    : TargetKind.Missing;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return TargetKind.Unknown;
+            }
+        }
+
+        LinkDialogCheck Current() => LinkDialogRules.Check(
+            new LinkDialogState(KindNow(), targetBox.Text, nameBox.Text, folderBox.Text, relativeBox.SelectedIndex == 0),
+            LookAt,
+            workspace.DrivesController.FindDriveForPath);
+
+        void Refresh()
+        {
+            updating = true;
+            relativeBox.Visibility = KindNow() == "symbolic" ? Visibility.Visible : Visibility.Collapsed;
+            if (!relativeChosen)
+            {
+                relativeBox.SelectedIndex = LinkDialogRules.RelativeByDefault(folderBox.Text.Trim(), targetBox.Text.Trim()) ? 0 : 1;
+            }
+
+            updating = false;
+            var check = Current();
+            rules.Text = check.Rules;
+            whyNot.Text = refusal ?? check.WhyNot ?? "";
+            whyNot.Visibility = whyNot.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            dialog.IsPrimaryButtonEnabled = check.CanCreate;
+        }
+
+        void ApplyTarget(string? picked)
+        {
+            if (string.IsNullOrWhiteSpace(picked))
+            {
+                return;
+            }
+
+            targetBox.Text = picked;
+        }
+
+        targetBox.TextChanged += (_, _) =>
+        {
+            refusal = null;
+            if (autoName)
+            {
+                updating = true;
+                nameBox.Text = PathRules.Basename(targetBox.Text.Trim().TrimEnd('\\', '/'));
+                updating = false;
+            }
+
+            Refresh();
+        };
+        nameBox.TextChanged += (_, _) =>
+        {
+            if (!updating)
+            {
+                autoName = false;
+                refusal = null;
+                Refresh();
+            }
+        };
+        folderBox.TextChanged += (_, _) => { refusal = null; Refresh(); };
+        kindBox.SelectionChanged += (_, _) => { refusal = null; Refresh(); };
+        relativeBox.SelectionChanged += (_, _) =>
+        {
+            if (!updating)
+            {
+                relativeChosen = true;
+                refusal = null;
+                Refresh();
+            }
+        };
+
+        if (!string.IsNullOrWhiteSpace(initialTarget))
+        {
+            kindBox.SelectedIndex = LookAt(initialTarget) == TargetKind.Folder ? 2 : LookAt(initialTarget) == TargetKind.File ? 0 : 1;
+            ApplyTarget(initialTarget);
+        }
+
+        var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
+        panel.Children.Add(kindBox);
+        panel.Children.Add(targetBox);
+        panel.Children.Add(ButtonRow(
+            ("Browse file", (_, _) => _ = PickAsync(_pickFileAsync, targetBox.Text, ApplyTarget)),
+            ("Browse folder", (_, _) => _ = PickAsync(_pickFolderAsync, targetBox.Text, ApplyTarget))));
+        panel.Children.Add(nameBox);
+        panel.Children.Add(folderBox);
+        panel.Children.Add(ButtonRow(("Browse folder", (_, _) => _ = PickAsync(_pickFolderAsync, folderBox.Text, picked => folderBox.Text = picked ?? folderBox.Text))));
+        panel.Children.Add(relativeBox);
+        panel.Children.Add(rules);
+        panel.Children.Add(whyNot);
+        dialog.Content = new ScrollViewer { Content = panel };
+        Refresh();
+
+        while (true)
+        {
+            var result = await DialogHost.ShowAsync(dialog);
+            if (result != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+            {
+                return;
+            }
+
+            var check = Current();
+            if (!check.CanCreate)
+            {
+                continue;
+            }
+
+            var utilityCts = _beginUtilityOperation("PromptAndCreateLinkAsync");
+            try
+            {
+                var outcome = await workspace.CreateLinksAsync(
+                    pane,
+                    [new LinkRequest(KindNow(), check.TargetToSend, check.LinkPath)],
+                    utilityCts.Token);
+                if (outcome.Made.Count > 0)
+                {
+                    return;
+                }
+
+                // Stage 3 brings the admin prompt here for a symbolic link that needs it; until then the reason says
+                // how to turn on Developer Mode.
+                refusal = outcome.NotMade.FirstOrDefault()?.Message ?? "The link was not made.";
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                refusal = exception.Message;
+            }
+            finally
+            {
+                _finishUtilityOperation(utilityCts);
+            }
+
+            Refresh();
+        }
+    }
+
+    private static async Task PickAsync(Func<string?, Task<string?>> pick, string start, Action<string?> apply)
+    {
+        var picked = await pick(start.Trim());
+        if (!string.IsNullOrWhiteSpace(picked))
+        {
+            apply(picked);
         }
     }
 

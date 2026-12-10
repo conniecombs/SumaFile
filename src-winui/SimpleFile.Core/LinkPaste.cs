@@ -104,7 +104,7 @@ public static class LinkPaste
     }
 
     /// <summary>The drive a path is on: <c>C:</c>, or <c>\\server\share</c>; null when it cannot be told.</summary>
-    private static string? DriveKey(string path)
+    internal static string? DriveKey(string path)
     {
         var plain = LinkPresentation.PlainTarget(path);
         if (plain.Length >= 2 && char.IsAsciiLetter(plain[0]) && plain[1] == ':')
@@ -121,6 +121,6 @@ public static class LinkPaste
         return null;
     }
 
-    private static bool IsShare(string path) =>
+    internal static bool IsShare(string path) =>
         LinkPresentation.PlainTarget(path).StartsWith(@"\\", StringComparison.Ordinal);
 }

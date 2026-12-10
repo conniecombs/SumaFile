@@ -64,6 +64,7 @@ public sealed partial class MainWindow
             ["new-folder"] = () => CreateNewItem(_workspace!.ActivePane, NewItemTemplate.Folder),
             ["new-file"] = () => CreateNewItem(_workspace!.ActivePane, NewItemTemplate.TextFile),
             ["new-shortcut"] = () => PromptAndCreateShortcut(_workspace!.ActivePane),
+            ["create-link"] = PromptAndCreateLink,
             ["shortcut-for-selected"] = PromptAndCreateShortcutForSelection,
             ["create-archive"] = CreateArchiveAsync,
             ["terminal"] = OpenTerminalInActivePathAsync,

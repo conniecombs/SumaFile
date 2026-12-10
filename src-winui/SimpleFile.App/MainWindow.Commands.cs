@@ -1104,6 +1104,13 @@ public sealed partial class MainWindow
             return;
         }
 
+        // A link has no new-item template: it is made by its own dialog.
+        if (id == "new:link")
+        {
+            await PromptAndCreateLink();
+            return;
+        }
+
         if (id.StartsWith("new:", StringComparison.Ordinal))
         {
             await RunNewItemCommandAsync(id, ActiveUiPane);

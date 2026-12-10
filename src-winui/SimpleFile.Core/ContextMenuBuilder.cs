@@ -604,6 +604,7 @@ public static class ContextMenuBuilder
                 Item("new:text", "Text document", iconGlyph: ContextMenuIconCatalog.Document),
                 Item("new:empty", "Blank file...", iconGlyph: ContextMenuIconCatalog.Document),
                 Item("new:shortcut", "Shortcut...", iconGlyph: ContextMenuIconCatalog.Link),
+                Item("new:link", "Link...", iconGlyph: ContextMenuIconCatalog.Link),
             ],
         };
     }
