@@ -40,7 +40,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.ref_name == 'EngineRebuild' && github.sha || 'latest' }}
   cancel-in-progress: true
 
 env:

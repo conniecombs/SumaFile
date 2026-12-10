@@ -1109,11 +1109,6 @@ pub(crate) fn copy_selection(
                         };
                         let (created_here, mut there, comparing) = if finished_before {
                             sides.not_read.fetch_add(1, Ordering::Relaxed);
-                            #[cfg(windows)]
-                            simplefile_core::file_ops::preserve_directory_streams(
-                                &src_dir, &dst_dir, created,
-                            )
-                            .map_err(|error| Failure::new(error, false))?;
                             if depth == 0 {
                                 merged_roots[root_index].store(true, Ordering::Release);
                             }
