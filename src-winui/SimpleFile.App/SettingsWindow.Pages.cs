@@ -254,6 +254,11 @@ public sealed partial class SettingsWindow
         ImportSettingsButton.IsEnabled = false;
         try
         {
+            if (!await MayReplaceUnsavedChangesAsync("Import settings", "An import replaces them."))
+            {
+                return;
+            }
+
             var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
             picker.FileTypeFilter.Add(".json");
             if (OwnerHwnd != 0)
@@ -285,10 +290,48 @@ public sealed partial class SettingsWindow
         catch (Exception exception)
         {
             ShowSettingsFileStatus($"The settings could not be imported: {exception.Message}");
+            // What was written was put back where it could be: the pages show what the app runs with now.
+            await ShowSettingsAgainSafelyAsync();
         }
         finally
         {
             ImportSettingsButton.IsEnabled = true;
+        }
+    }
+
+    /// <summary>
+    /// True when the pages hold no unsaved change, or the user agrees to lose them. An import, and undoing one,
+    /// fills every page from the store again: changes that were not saved went without a word.
+    /// </summary>
+    private async Task<bool> MayReplaceUnsavedChangesAsync(string title, string consequence)
+    {
+        if (!HasUnsavedChanges)
+        {
+            return true;
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = $"You have changes on these pages that are not saved. {consequence}",
+            PrimaryButtonText = "Continue",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot,
+        };
+        return await DialogHost.ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
+
+    /// <summary>As <see cref="ShowSettingsAgainAsync"/>, from a place where a second failure has nobody to report to.</summary>
+    private async Task ShowSettingsAgainSafelyAsync()
+    {
+        try
+        {
+            await ShowSettingsAgainAsync();
+        }
+        catch (Exception)
+        {
+            // The pages keep what they show; the message above already says the import failed.
         }
     }
 
@@ -302,15 +345,34 @@ public sealed partial class SettingsWindow
         UndoImportButton.IsEnabled = false;
         try
         {
+            if (!await MayReplaceUnsavedChangesAsync("Undo last import", "Undoing the import replaces them."))
+            {
+                return;
+            }
+
             var undone = await undo();
             ShowSettingsFileStatus(undone
                 ? "The settings are as they were before the import."
                 : "There is no import to undo.");
-            await ShowSettingsAgainAsync();
+            if (undone)
+            {
+                // Only then: with nothing undone, nothing changed, and the pages keep what was typed into them.
+                await ShowSettingsAgainAsync();
+            }
         }
         catch (Exception exception)
         {
             ShowSettingsFileStatus($"The import could not be undone: {exception.Message}");
+            await ShowSettingsAgainSafelyAsync();
+        }
+        finally
+        {
+            // Whatever happened, the button says whether there is an import to undo: left off after a failure,
+            // the undo could not be tried again without closing Settings.
+            if (_fileOps is { } fileOps)
+            {
+                await RefreshUndoImportAsync(fileOps);
+            }
         }
     }
 

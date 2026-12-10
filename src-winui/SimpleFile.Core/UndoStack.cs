@@ -23,6 +23,13 @@ public sealed class UndoStack
     private readonly Stack<UndoEntry> _undo = new();
     private readonly Stack<UndoEntry> _redo = new();
 
+    // An Undo runs its file work off the UI thread and comes back on any thread, while the UI thread records the
+    // actions that finish meanwhile: the two stacks are only touched under this lock.
+    private readonly object _gate = new();
+
+    // How many actions were recorded. An Undo or a Redo that was at work while one was recorded sees it changed.
+    private long _recorded;
+
     private static string Items(int count) => count == 1 ? "1 item" : $"{count} items";
 
     /// <summary>How Undo and Redo check whether a path is there; tests give their own.</summary>
@@ -34,21 +41,29 @@ public sealed class UndoStack
     /// </summary>
     private bool Missing(string path) => Existence(path) == PathExistence.Missing;
 
-    public bool CanUndo => _undo.Count > 0;
-    public bool CanRedo => _redo.Count > 0;
+    public bool CanUndo { get { lock (_gate) return _undo.Count > 0; } }
+    public bool CanRedo { get { lock (_gate) return _redo.Count > 0; } }
     /// <summary>The entry Undo would run next.</summary>
-    public UndoEntry? NextUndo => _undo.Count > 0 ? _undo.Peek() : null;
-    public string? NextUndoDescription => _undo.Count > 0 ? _undo.Peek().Description : null;
-    public string? NextRedoDescription => _redo.Count > 0 ? _redo.Peek().Description : null;
+    public UndoEntry? NextUndo { get { lock (_gate) return _undo.Count > 0 ? _undo.Peek() : null; } }
+    public string? NextUndoDescription => NextUndo?.Description;
+    public string? NextRedoDescription { get { lock (_gate) return _redo.Count > 0 ? _redo.Peek().Description : null; } }
     /// <summary>What the last Undo or Redo that succeeded left out (<see cref="UndoEntry.Notice"/>); null when nothing.</summary>
     public string? LastNotice { get; private set; }
-    public IReadOnlyList<string> History => _undo.Reverse().Select(entry => entry.Description).ToList();
-    public IReadOnlyList<UndoEntry> Entries => _undo.Reverse().ToList();
+    public IReadOnlyList<string> History => Entries.Select(entry => entry.Description).ToList();
+    public IReadOnlyList<UndoEntry> Entries { get { lock (_gate) return _undo.Reverse().ToList(); } }
 
+    /// <summary>
+    /// Records an action that was just done. Nothing that was undone before it can be redone after it, so what
+    /// could be redone is cleared, and an Undo or Redo that is at work right now adds nothing to it either.
+    /// </summary>
     public void Push(UndoEntry entry)
     {
-        _undo.Push(entry);
-        _redo.Clear();
+        lock (_gate)
+        {
+            _undo.Push(entry);
+            _redo.Clear();
+            _recorded++;
+        }
     }
 
     /// <summary>
@@ -56,7 +71,13 @@ public sealed class UndoStack
     /// entry that cannot be undone any more: it would otherwise stand before every older entry for good.
     /// What can be redone stays.
     /// </summary>
-    public string? DropNextUndo() => _undo.Count > 0 ? _undo.Pop().Description : null;
+    public string? DropNextUndo()
+    {
+        lock (_gate)
+        {
+            return _undo.Count > 0 ? _undo.Pop().Description : null;
+        }
+    }
 
     public void PushCopy(IReadOnlyList<TransferResult> transferred, FileOperationService ops)
     {
@@ -133,12 +154,38 @@ public sealed class UndoStack
         });
     }
 
+    /// <summary>
+    /// Refuses to undo a create when the path names something else by now. <paramref name="identity"/> is what
+    /// the file service said of the created item (null where the drive cannot tell files apart: there is then
+    /// nothing to go by, as before). A path that is gone, or cannot be asked about, is not refused here: the
+    /// recycle that follows says so itself.
+    /// </summary>
+    private static async Task RefuseAnotherItemAsync(FileOperationService ops, string path, string? identity, CancellationToken ct)
+    {
+        if (identity is null)
+        {
+            return;
+        }
+
+        var now = await ops.GetFileIdentityAsync(path, ct).ConfigureAwait(false);
+        if (now is not null && !string.Equals(now, identity, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"{PathRules.Basename(path)} is not the file that was created: another one has its name now. It was left where it is.");
+        }
+    }
+
+    /// <param name="identity">
+    /// What the file service said of the created item right after it was made
+    /// (<see cref="FileOperationService.GetFileIdentityAsync"/>), or null.
+    /// </param>
     public void PushCreate(
         string parentPath,
         string name,
         string createdPath,
         bool isDirectory,
-        FileOperationService ops)
+        FileOperationService ops,
+        string? identity = null)
     {
         var currentPath = createdPath;
         string? recyclePath = null;
@@ -147,6 +194,7 @@ public sealed class UndoStack
             Description = isDirectory ? "Create folder" : "Create file",
             Undo = async ct =>
             {
+                await RefuseAnotherItemAsync(ops, currentPath, identity, ct).ConfigureAwait(false);
                 try
                 {
                     var recyclePaths = await ops.TrashAsync([currentPath], ct).ConfigureAwait(false);
@@ -166,12 +214,16 @@ public sealed class UndoStack
                     var restored = await ops.RestoreRecycleBinAsync([recyclePath], ct).ConfigureAwait(false);
                     currentPath = restored.FirstOrDefault() ?? currentPath;
                     recyclePath = null;
+                    // Restored by a rename it is the same item; restored by a copy it is a new one.
+                    identity = await ops.GetFileIdentityAsync(currentPath, ct).ConfigureAwait(false);
                     return;
                 }
 
                 currentPath = isDirectory
                     ? await ops.CreateFolderAsync(parentPath, name, ct).ConfigureAwait(false)
                     : await ops.CreateFileAsync(parentPath, name, ct).ConfigureAwait(false);
+                // Made anew: it is another file than the first.
+                identity = await ops.GetFileIdentityAsync(currentPath, ct).ConfigureAwait(false);
             },
         });
     }
@@ -184,7 +236,8 @@ public sealed class UndoStack
         string? workingDirectory,
         string? iconPath,
         string createdPath,
-        FileOperationService ops)
+        FileOperationService ops,
+        string? identity = null)
     {
         var currentPath = createdPath;
         string? recyclePath = null;
@@ -193,6 +246,7 @@ public sealed class UndoStack
             Description = "Create shortcut",
             Undo = async ct =>
             {
+                await RefuseAnotherItemAsync(ops, currentPath, identity, ct).ConfigureAwait(false);
                 try
                 {
                     var recyclePaths = await ops.TrashAsync([currentPath], ct).ConfigureAwait(false);
@@ -212,6 +266,8 @@ public sealed class UndoStack
                     var restored = await ops.RestoreRecycleBinAsync([recyclePath], ct).ConfigureAwait(false);
                     currentPath = restored.FirstOrDefault() ?? currentPath;
                     recyclePath = null;
+                    // Restored by a rename it is the same item; restored by a copy it is a new one.
+                    identity = await ops.GetFileIdentityAsync(currentPath, ct).ConfigureAwait(false);
                     return;
                 }
 
@@ -223,6 +279,7 @@ public sealed class UndoStack
                     workingDirectory,
                     iconPath,
                     ct).ConfigureAwait(false);
+                identity = await ops.GetFileIdentityAsync(currentPath, ct).ConfigureAwait(false);
             },
         });
     }
@@ -421,13 +478,20 @@ public sealed class UndoStack
 
     public async Task UndoAsync(CancellationToken cancellationToken = default)
     {
-        if (_undo.Count == 0)
+        UndoEntry entry;
+        long recorded;
+        lock (_gate)
         {
-            return;
+            if (_undo.Count == 0)
+            {
+                return;
+            }
+
+            entry = _undo.Pop();
+            recorded = _recorded;
         }
 
         LastNotice = null;
-        var entry = _undo.Pop();
         entry.Notice = null;
         try
         {
@@ -435,23 +499,53 @@ public sealed class UndoStack
         }
         catch
         {
-            _undo.Push(entry);
+            lock (_gate)
+            {
+                // Not undone: it is still to undo, below the actions that were recorded while it was tried.
+                var since = new Stack<UndoEntry>();
+                for (var newer = _recorded - recorded; newer > 0 && _undo.Count > 0; newer--)
+                {
+                    since.Push(_undo.Pop());
+                }
+
+                _undo.Push(entry);
+                while (since.Count > 0)
+                {
+                    _undo.Push(since.Pop());
+                }
+            }
+
             throw;
         }
 
         LastNotice = entry.Notice;
-        _redo.Push(entry);
+        lock (_gate)
+        {
+            // An action recorded meanwhile cleared what can be redone. This entry was undone before that action:
+            // redone after it, it would be done over a state it was never done in.
+            if (_recorded == recorded)
+            {
+                _redo.Push(entry);
+            }
+        }
     }
 
     public async Task RedoAsync(CancellationToken cancellationToken = default)
     {
-        if (_redo.Count == 0)
+        UndoEntry entry;
+        long recorded;
+        lock (_gate)
         {
-            return;
+            if (_redo.Count == 0)
+            {
+                return;
+            }
+
+            entry = _redo.Pop();
+            recorded = _recorded;
         }
 
         LastNotice = null;
-        var entry = _redo.Pop();
         entry.Notice = null;
         try
         {
@@ -459,11 +553,23 @@ public sealed class UndoStack
         }
         catch
         {
-            _redo.Push(entry);
+            lock (_gate)
+            {
+                // Not redone. It is offered again only while nothing was recorded since.
+                if (_recorded == recorded)
+                {
+                    _redo.Push(entry);
+                }
+            }
+
             throw;
         }
 
         LastNotice = entry.Notice;
-        _undo.Push(entry);
+        lock (_gate)
+        {
+            // Done again, last of all: it is the next to undo.
+            _undo.Push(entry);
+        }
     }
 }

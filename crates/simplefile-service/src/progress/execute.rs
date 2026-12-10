@@ -1265,6 +1265,7 @@ pub(crate) fn copy_file_attempt_versioned(
         copied
     } else if multistream_eligible {
         copy_file_multistream(
+            &src_file,
             src,
             dst,
             &mut dst_file,
@@ -2235,6 +2236,7 @@ fn write_at(file: &fs::File, buffer: &[u8], offset: u64) -> std::io::Result<usiz
 /// written, those of earlier tries included: its length.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_file_multistream(
+    source: &fs::File,
     src: &Path,
     dst: &Path,
     dst_file: &mut fs::File,
@@ -2284,6 +2286,12 @@ pub(crate) fn copy_file_multistream(
             .collect()
     };
 
+    // Every stream opens the source by its path. What it opens must be the
+    // file the copy itself opened (`source`), or the destination would be put
+    // together from two files: a save by replacement puts another file under
+    // the path while the first is still open.
+    let opened = sumafile_transfer::staging::open_file_identity(source);
+
     let stripe_res = std::thread::scope(|scope| {
         for (idx, [_, start, end]) in stripes.iter().copied().enumerate() {
             let tx = done_tx.clone();
@@ -2305,6 +2313,16 @@ pub(crate) fn copy_file_multistream(
                             return;
                         }
                     };
+                    if opened.is_some()
+                        && sumafile_transfer::staging::open_file_identity(&src_handle) != opened
+                    {
+                        local_cancel.store(true, Ordering::Relaxed);
+                        let _ = tx.send(Err(Failure::new(
+                            format!("Source changed during transfer [{}]", src.display()),
+                            false,
+                        )));
+                        return;
+                    }
                     let dst_handle = match fs::OpenOptions::new().write(true).open(dst) {
                         Ok(file) => file,
                         Err(err) => {
@@ -4038,14 +4056,19 @@ fn swap_source_into_place(
             over(record);
             Ok(Swapped::Yes)
         }
-        // The record stays: recovery removes the backup.
-        Err(error) => Err({
+        // The move is made: the source has the name, and what it replaced
+        // lies beside it. It is a move that was made, and is reported as
+        // one: reported as failed, with a source that is gone, it could be
+        // neither tried again nor undone. The record stays, and recovery
+        // removes what was moved aside.
+        Err(error) => {
             left_for_recovery();
-            Failure::from(format!(
-                "Transferred, but backup remains [{}]: {error}",
+            log::warn!(
+                "Moved, but the file that was replaced could not be cleared away and remains as [{}]: {error}",
                 backup.display()
-            ))
-        }),
+            );
+            Ok(Swapped::Yes)
+        }
     }
 }
 

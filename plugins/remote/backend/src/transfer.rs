@@ -32,6 +32,11 @@ pub struct RemoteTransferRequest {
     pub destination: String,
     pub conflict_action: String,
     pub operation_id: String,
+    /// On a retry: the files an earlier try of the same request already
+    /// brought. One of them found at its destination is left as it is,
+    /// whatever `conflict_action` says, since it is not a conflict.
+    #[serde(default)]
+    pub finished_sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -800,6 +805,17 @@ fn transfer_file(
             Err(e) => return Err(e.to_string()),
         }
     };
+    if exists
+        && progress
+            .request
+            .finished_sources
+            .iter()
+            .any(|done| done == source)
+    {
+        // A retry: an earlier try of this request brought this file, so what
+        // is there is its own work and not something in the way.
+        return Ok((target, 0, true));
+    }
     if exists {
         match policy {
             "skip" => return Ok((target, 0, true)),
@@ -1453,6 +1469,7 @@ mod tests {
                 },
                 conflict_action: "replace".into(),
                 operation_id: sumafile_transfer::ids::generate_transfer_operation_id(),
+                finished_sources: Vec::new(),
             }
         }
     }
@@ -1673,6 +1690,86 @@ mod tests {
             }
             Ok(copied)
         }
+    }
+
+    /// Retry sends the whole folder again after one of its files failed.
+    /// The files the earlier try brought are at the destination, and they
+    /// are that try's own work, not a conflict: under "error" they kept the
+    /// folder failing for ever, and under "keep-both" each got a second copy.
+    #[test]
+    fn a_retried_folder_leaves_alone_the_files_the_earlier_try_brought() {
+        for action in ["error", "keep-both", "replace"] {
+            let fixture = Fixture::new();
+            let mut provider = fixture.provider();
+            fs::create_dir(provider.path("/album")).unwrap();
+            fs::write(provider.path("/album/a.txt"), b"a from the server").unwrap();
+            fs::write(provider.path("/album/b.txt"), b"b from the server").unwrap();
+            let local = Path::new(&fixture.local()).join("album");
+            fs::create_dir(&local).unwrap();
+            fs::write(local.join("a.txt"), b"a as the earlier try left it").unwrap();
+
+            let mut request = fixture.request("download", vec!["/album".into()]);
+            request.conflict_action = action.into();
+            request.finished_sources = vec!["/album/a.txt".into()];
+            let outcome = transfer_entries(
+                &mut provider,
+                &request,
+                &AtomicBool::new(false),
+                &Quiet,
+                &Policy::default,
+            )
+            .unwrap();
+
+            assert!(
+                outcome.retry_sources.is_empty(),
+                "{action}: {:?}",
+                outcome.items
+            );
+            assert_eq!(
+                fs::read(local.join("a.txt")).unwrap(),
+                b"a as the earlier try left it",
+                "{action}"
+            );
+            assert_eq!(fs::read(local.join("b.txt")).unwrap(), b"b from the server");
+            assert_eq!(fs::read_dir(&local).unwrap().count(), 2, "{action}");
+            let earlier = outcome
+                .items
+                .iter()
+                .find(|item| item.source == "/album/a.txt")
+                .unwrap();
+            assert_eq!(earlier.status, "skipped", "{action}");
+        }
+    }
+
+    /// Only a file that is still there counts as brought: one removed since
+    /// is fetched again. And a file the earlier try did not bring is a
+    /// conflict as before.
+    #[test]
+    fn a_retry_still_brings_a_file_removed_since_and_still_refuses_a_real_conflict() {
+        let fixture = Fixture::new();
+        let mut provider = fixture.provider();
+        fs::create_dir(provider.path("/album")).unwrap();
+        fs::write(provider.path("/album/a.txt"), b"a from the server").unwrap();
+        fs::write(provider.path("/album/b.txt"), b"b from the server").unwrap();
+        let local = Path::new(&fixture.local()).join("album");
+        fs::create_dir(&local).unwrap();
+        fs::write(local.join("b.txt"), b"someone else's b").unwrap();
+
+        let mut request = fixture.request("download", vec!["/album".into()]);
+        request.conflict_action = "error".into();
+        request.finished_sources = vec!["/album/a.txt".into()];
+        let outcome = transfer_entries(
+            &mut provider,
+            &request,
+            &AtomicBool::new(false),
+            &Quiet,
+            &Policy::default,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(local.join("a.txt")).unwrap(), b"a from the server");
+        assert_eq!(fs::read(local.join("b.txt")).unwrap(), b"someone else's b");
+        assert_eq!(outcome.retry_sources, vec!["/album"]);
     }
 
     #[test]

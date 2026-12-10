@@ -23,9 +23,15 @@ pub fn create_archive_with(
 
     let normalized_format = format.trim().trim_start_matches('.').to_ascii_lowercase();
     match normalized_format.as_str() {
-        "zip" => create_zip_archive(&paths, &archive_path),
-        "tar" => create_tar_archive(&paths, &archive_path, None),
-        "tar.gz" | "tgz" => create_tar_archive(&paths, &archive_path, Some("gz")),
+        "zip" => create_built_in_via_temp(&archive_path, ".zip", |temp| {
+            create_zip_archive(&paths, temp)
+        }),
+        "tar" => create_built_in_via_temp(&archive_path, ".tar", |temp| {
+            create_tar_archive(&paths, temp, None)
+        }),
+        "tar.gz" | "tgz" => create_built_in_via_temp(&archive_path, ".tar.gz", |temp| {
+            create_tar_archive(&paths, temp, Some("gz"))
+        }),
         "rar" => Err(
             "RAR creation is not supported by SumaFile. Use ZIP, TAR or TAR.GZ, or an archive format a plugin adds."
                 .to_string(),
@@ -107,6 +113,58 @@ fn create_engine_archive_via_temp(
     result
 }
 
+/// A built-in format is written to a temporary file beside the target, as an
+/// engine's archive is, and takes its name only when it is whole. A create
+/// that fails, because an input cannot be read or the drive is full, leaves
+/// nothing under the archive's name: what it had written used to stay there,
+/// looked like an archive, and stood in the way of trying again. The rename
+/// never replaces a file that appeared meanwhile.
+fn create_built_in_via_temp(
+    archive_path: &str,
+    extension: &str,
+    write: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let archive = Path::new(archive_path);
+    let temp = super::path::unique_engine_temp_path(archive, extension)?;
+    let result = write(&temp.to_string_lossy()).and_then(|()| {
+        crate::path_conflict::rename_exclusive(&temp, archive).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("Archive already exists: {}", archive.to_string_lossy())
+            } else {
+                format!("Failed to move the new archive into place: {e}")
+            }
+        })
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// What a selected input is, without following a link it may be: `Ok(true)`
+/// for a folder, `Ok(false)` for a file. An input that is gone, or is
+/// something an archive does not take, is an error that names it: left out
+/// without a word, the archive was reported as made and held less than was
+/// selected.
+fn selected_input_is_dir(path: &Path, path_str: &str) -> Result<bool, String> {
+    let meta = std::fs::metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!("{path_str} is no longer there; the archive was not made")
+        } else {
+            format!("{path_str} cannot be read ({error}); the archive was not made")
+        }
+    })?;
+    if meta.is_dir() {
+        Ok(true)
+    } else if meta.is_file() {
+        Ok(false)
+    } else {
+        Err(format!(
+            "{path_str} is neither a file nor a folder; the archive was not made"
+        ))
+    }
+}
+
 fn validate_archive_create_request(paths: &[String], archive_path: &str) -> Result<(), String> {
     let archive_path = Path::new(archive_path);
     if archive_path.exists() {
@@ -159,17 +217,17 @@ pub(super) fn create_zip_archive(paths: &[String], archive_path: &str) -> Result
             .file_name()
             .ok_or_else(|| format!("Cannot get file name for: {path_str}"))?
             .to_string_lossy();
-        if path.is_file() {
+        if selected_input_is_dir(path, path_str)? {
+            zip.add_directory(name.as_ref(), options)
+                .map_err(|e| e.to_string())?;
+            add_dir_to_zip(&mut zip, path, name.as_ref(), options)?;
+        } else {
             zip.start_file(name.as_ref(), with_source_mtime(options, path))
                 .map_err(|e| e.to_string())?;
             // Stream file contents rather than reading into a Vec to avoid
             // memory exhaustion when archiving large files.
             let mut src = std::fs::File::open(path).map_err(|e| e.to_string())?;
             std::io::copy(&mut src, &mut zip).map_err(|e| e.to_string())?;
-        } else if path.is_dir() {
-            zip.add_directory(name.as_ref(), options)
-                .map_err(|e| e.to_string())?;
-            add_dir_to_zip(&mut zip, path, name.as_ref(), options)?;
         }
     }
     zip.finish().map_err(|e| e.to_string())?;
@@ -215,7 +273,10 @@ pub(super) fn add_dir_to_zip<W: std::io::Write + std::io::Seek>(
         let name = format!("{}/{}", prefix, entry.file_name().to_string_lossy());
         // Use symlink_metadata so we never follow circular symlinks into
         // infinite recursion during directory traversal.
-        let Ok(ft) = entry.file_type() else { continue };
+        // An entry that cannot be told apart is an error, not one entry less.
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if ft.is_file() {
             zip.start_file(&name, with_source_mtime(options, &path))
                 .map_err(|e| e.to_string())?;
@@ -256,15 +317,15 @@ pub(super) fn write_tar<F: std::io::Write>(
                 .file_name()
                 .ok_or_else(|| format!("Cannot get file name for: {path_str}"))?
                 .to_string_lossy();
-            if path.is_file() {
-                archive
-                    .append_path_with_name(path, name.as_ref())
-                    .map_err(|e| e.to_string())?;
-            } else if path.is_dir() {
+            if selected_input_is_dir(path, path_str)? {
                 archive
                     .append_dir(name.as_ref(), path)
                     .map_err(|e| e.to_string())?;
                 add_dir_to_tar(archive, path, Path::new(name.as_ref()))?;
+            } else {
+                archive
+                    .append_path_with_name(path, name.as_ref())
+                    .map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -339,4 +400,29 @@ fn create_new_archive_file(archive_path: &str) -> Result<std::fs::File, String> 
                 e.to_string()
             }
         })
+}
+
+/// The first entry under `dir` that an archive does not take: a link (or, on
+/// Windows, a junction), which the walk above leaves out so that it never
+/// follows one in a circle, or anything that is neither a file nor a folder.
+/// Links are not followed here either. `None` when everything under `dir`
+/// goes into the archive.
+pub(super) fn first_entry_not_archived(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            if kind.is_symlink() {
+                return Ok(Some(entry.path()));
+            } else if kind.is_dir() {
+                folders.push(entry.path());
+            } else if !kind.is_file() {
+                return Ok(Some(entry.path()));
+            }
+        }
+    }
+    Ok(None)
 }

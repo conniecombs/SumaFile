@@ -369,6 +369,12 @@ moved files back to where they came from, and removes a created folder only
 while it is empty. It does not bring a replaced file back; with the Recycle
 Bin setting on, that file is in the Recycle Bin.
 
+A transfer that was allowed to replace files records nothing for Undo, also
+not the files it only added: started with **Replace** or one of the rules
+that replace, the whole transfer is left out, and Undo then says so. Inside
+a folder that is merged the same holds file by file. Use **Skip** or **Keep
+both** where you want to be able to undo.
+
 ## The Transfers window
 
 The line under the title counts the tasks: "No active transfers", or for

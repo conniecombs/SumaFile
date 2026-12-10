@@ -153,6 +153,72 @@ public sealed class PackFolderRemovalTests : IDisposable
         Assert.Equal(0, ipc.DeleteEntryCalls);
     }
 
+    /// <summary>
+    /// A pack that is cancelled or fails after some items moved has still moved them. Undo brings exactly
+    /// those back, and the failure or the cancel still reaches the caller.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APackThatStopsPartWay_IsUndoneForWhatItMoved(bool cancelled)
+    {
+        var first = Path.Combine(_root, "first.txt");
+        var second = Path.Combine(_root, "second.txt");
+        File.WriteAllText(first, "first");
+        File.WriteAllText(second, "second");
+        var ipc = RealFileIpc();
+        ipc.Ipc.MoveWithProgressHandler = (sources, destination, operationId, _, _) =>
+        {
+            var target = Path.Combine(destination, Path.GetFileName(sources[0]));
+            File.Move(sources[0], target);
+            TransferResult[] committed = [new TransferResult { Source = sources[0], Destination = target }];
+            if (cancelled) throw new TransferCanceledException(operationId ?? "op", committed, [sources[1]], default);
+            var outcome = new TransferBatchOutcome
+            {
+                OperationId = operationId ?? "op",
+                Status = "failed",
+                Committed = committed,
+                Skipped = [],
+                Failed = [new TransferFailure { Source = sources[1], Error = "Access is denied" }],
+                Pending = [],
+            };
+            throw new IpcException(Protocol.ErrApplication, "1 item could not be moved",
+                System.Text.Json.JsonSerializer.SerializeToElement(outcome));
+        };
+        var workspace = await WorkspaceAtRootAsync(ipc);
+
+        if (cancelled)
+            await Assert.ThrowsAsync<TransferCanceledException>(() => workspace.PackIntoFolderAsync([first, second], "Packed"));
+        else
+            await Assert.ThrowsAsync<TransferOperationException>(() => workspace.PackIntoFolderAsync([first, second], "Packed"));
+
+        var packed = Path.Combine(_root, "Packed");
+        Assert.True(File.Exists(Path.Combine(packed, "first.txt")));
+        Assert.True(workspace.Undo.CanUndo);
+
+        await workspace.Undo.UndoAsync();
+
+        Assert.Equal("first", File.ReadAllText(first));
+        Assert.Equal("second", File.ReadAllText(second));
+        Assert.False(Directory.Exists(packed));
+    }
+
+    /// <summary>A pack that moved nothing leaves nothing to undo.</summary>
+    [Fact]
+    public async Task APackThatMovedNothing_AddsNoUndoStep()
+    {
+        var first = Path.Combine(_root, "first.txt");
+        File.WriteAllText(first, "first");
+        var ipc = RealFileIpc();
+        ipc.Ipc.MoveWithProgressHandler = (sources, _, operationId, _, _) =>
+            throw new TransferCanceledException(operationId ?? "op", [], sources, default);
+        var workspace = await WorkspaceAtRootAsync(ipc);
+
+        await Assert.ThrowsAsync<TransferCanceledException>(() => workspace.PackIntoFolderAsync([first], "Packed"));
+
+        Assert.False(workspace.Undo.CanUndo);
+    }
+
     [Fact]
     public async Task UndoOfPack_RemovesTheFolderWhenNothingElseIsInIt()
     {

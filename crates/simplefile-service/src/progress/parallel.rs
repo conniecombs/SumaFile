@@ -4335,6 +4335,108 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// F05 of the audit of 2026-12-09. Each stream of a large file opens the
+    /// source by its path. A file saved over the source after the copy had
+    /// opened it, and before a stream did, gave a destination made of two
+    /// versions; the check at the end looked at the copy's own handle only.
+    #[test]
+    fn a_stream_that_opens_another_file_than_the_copy_did_fails_the_copy() {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile_stream_identity_{}",
+            crate::progress::generate_transfer_operation_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let src = root.join("large.bin");
+        let dst = root.join("copy.bin");
+        let first: Vec<u8> = (0..1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+        let second: Vec<u8> = first.iter().map(|byte| byte ^ 0xff).collect();
+        fs::write(&src, &first).unwrap();
+        // The copy opens the source, and then an editor saves over it by
+        // replacement: the path now names another file of the same length.
+        let opened = fs::File::open(&src).unwrap();
+        let saved = root.join("large.bin.tmp");
+        fs::write(&saved, &second).unwrap();
+        fs::rename(&saved, &src).unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let total = Arc::new(AtomicU64::new(first.len() as u64));
+        let files = Arc::new(AtomicU64::new(1));
+        let completed = Arc::new(AtomicU64::new(0));
+        let progress = ProgressContext {
+            emit: &|_| {},
+            operation_id: "stream-identity-test",
+            operation_type: "copy",
+            cancel: &cancel,
+            total_bytes: &total,
+            total_files: &files,
+            completed_files: &completed,
+            last_running_emit: Mutex::new(Instant::now()),
+            retry_count: None,
+            rate_limit: None,
+            write_latency: None,
+            transferred: None,
+            task: sumafile_transfer::task::detached(),
+        };
+        let ctx = CopyContext {
+            progress: &progress,
+            operation_id: "stream-identity-test",
+            records: &crate::transfer_journal::FolderRecords::new("stream-identity-test"),
+            network: false,
+            policy: Policy::default(),
+        };
+        let mut dst_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dst)
+            .unwrap();
+        let error = super::super::execute::copy_file_multistream(
+            &opened,
+            &src,
+            &dst,
+            &mut dst_file,
+            &ctx,
+            0,
+            first.len() as u64,
+            64 * 1024,
+            4,
+            None,
+            None,
+        )
+        .expect_err("the streams read another file than the copy opened");
+        assert!(
+            error.to_string().contains("Source changed during transfer"),
+            "{error}"
+        );
+
+        // The same file all along copies as before.
+        drop(dst_file);
+        fs::remove_file(&dst).unwrap();
+        let opened = fs::File::open(&src).unwrap();
+        let mut dst_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dst)
+            .unwrap();
+        let copied = super::super::execute::copy_file_multistream(
+            &opened,
+            &src,
+            &dst,
+            &mut dst_file,
+            &ctx,
+            0,
+            second.len() as u64,
+            64 * 1024,
+            4,
+            None,
+            None,
+        )
+        .expect("an unchanged source copies");
+        assert_eq!(copied, second.len() as u64);
+        drop(dst_file);
+        assert_eq!(fs::read(&dst).unwrap(), second);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn overlapped_and_multistream_copy_commit_exact_bytes() {
@@ -4403,7 +4505,9 @@ mod tests {
             .create_new(true)
             .open(&dst_multistream)
             .unwrap();
+        let opened_source = fs::File::open(&src).unwrap();
         let copied = super::super::execute::copy_file_multistream(
+            &opened_source,
             &src,
             &dst_multistream,
             &mut dst_file,
@@ -4425,6 +4529,7 @@ mod tests {
                 .open(&dst_multistream)
                 .unwrap();
             let error = super::super::execute::copy_file_multistream(
+                &opened_source,
                 &src,
                 &dst_multistream,
                 &mut broken_destination,

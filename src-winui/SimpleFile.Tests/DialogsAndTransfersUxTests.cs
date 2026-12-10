@@ -324,7 +324,7 @@ public class DialogsAndTransfersUxTests
     {
         var transfer = Read("MainWindow.Transfer.cs");
         var undo = Slice(transfer, "private async Task UndoLastAsync()", "private async Task RedoLastAsync()");
-        Assert.Contains("Nothing to undo (replaced files can't be restored)", undo);
+        Assert.Contains("Nothing to undo: a transfer that was allowed to replace files is not recorded for Undo", undo);
         Assert.Contains("$\"Undid: {description}\"", undo);
         Assert.True(
             undo.IndexOf("NextUndoDescription", StringComparison.Ordinal) < undo.IndexOf("Undo.UndoAsync(", StringComparison.Ordinal),

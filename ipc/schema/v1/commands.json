@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 95,
+  "domainMethodCount": 96,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -296,6 +296,11 @@
       "params": { "group": "DuplicateGroupToCheck" },
       "result": "HardLinkOutcome[]",
       "notes": "Replaces each file of the group's actOn with a hard link to a kept copy, without leaving its name empty. The service looks at the files again itself: the link goes to the first kept copy that is still as the scan found it, and a file to replace that changed is left."
+    },
+    "file_identity": {
+      "params": { "path": "string" },
+      "result": "string nullable",
+      "notes": "A token that is the same for as long as the path names the same file or folder, and another once something else has the name: the volume and the file's ID on it. Null where the drive has no such ID. Undo of a create goes by it."
     },
     "compute_checksum": { "params": { "path": "string" }, "result": "Checksums" },
     "get_image_metadata": { "params": { "path": "string" }, "result": "ImageMetadata" },

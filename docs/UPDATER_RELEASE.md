@@ -122,16 +122,20 @@ does not start SumaFile again.
 
 ### Install kinds
 
-The updater does not check how the running copy was installed. For every kind
-it downloads the NSIS setup and runs it the same way. Run without a target
-folder, the setup installs into the folder a previous NSIS install recorded in
-the registry, or else into `%LOCALAPPDATA%\Programs\SumaFile-WinUI`.
+The in-app update is the NSIS setup, so it is offered only to a copy the setup
+installed. The updater tells that by the setup's `uninstall.exe` beside the
+running program. For such a copy it runs the setup with `/D=` set to the folder
+the copy runs from, so the copy that is running is the one upgraded, whatever
+folder an earlier install recorded in the registry.
+
+Every other copy is told a new version exists and gets **Open download page**;
+nothing is downloaded or run.
 
 | Running copy | Result of an in-app update |
 | --- | --- |
-| NSIS install | Upgraded in place, in its recorded folder |
-| MSI install | The NSIS setup still runs. With no earlier NSIS install it writes into `%LOCALAPPDATA%\Programs\SumaFile-WinUI`, which is also the MSI's default folder, and adds its own uninstall entry; the MSI's registration with Windows Installer is not updated. To upgrade an MSI install as an MSI, install the new `.msi`: its major upgrade reuses the folder the MSI remembered |
-| Portable zip | The portable folder is not updated. The setup creates or upgrades a per-user NSIS installation and ends the running portable copy. To update a portable copy, extract the new zip |
+| NSIS install | Upgraded in place, in the folder it runs from |
+| MSI install | Not offered. Install the new `.msi`: its major upgrade reuses the folder the MSI remembered |
+| Portable zip | Not offered. Extract the new zip |
 
 ## Testing
 

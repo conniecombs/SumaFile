@@ -77,7 +77,8 @@ internal sealed class WorkspaceFileOpsController
             iconPath,
             cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        workspace.Undo.PushCreateShortcut(path, name, targetPath, arguments, workingDirectory, iconPath, result, ops);
+        var identity = await ops.GetFileIdentityAsync(result, cancellationToken).ConfigureAwait(false);
+        workspace.Undo.PushCreateShortcut(path, name, targetPath, arguments, workingDirectory, iconPath, result, ops, identity);
         workspace.SelectionController.SelectPathForRefresh(workspace, target, result);
         await workspace.RefreshAffectedPanesAsync([path, result], cancellationToken).ConfigureAwait(false);
         workspace.SelectionController.MarkPathSelectedAfterRefresh(workspace, target, result, $"Created {PathRules.Basename(result)}");
@@ -98,7 +99,9 @@ internal sealed class WorkspaceFileOpsController
             ? await ops.CreateFolderAsync(path, name, cancellationToken).ConfigureAwait(false)
             : await ops.CreateFileAsync(path, name, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        workspace.Undo.PushCreate(path, name, result, isDirectory, ops);
+        // What was made, so that Undo removes that and not whatever has its name later.
+        var identity = await ops.GetFileIdentityAsync(result, cancellationToken).ConfigureAwait(false);
+        workspace.Undo.PushCreate(path, name, result, isDirectory, ops, identity);
         workspace.SelectionController.SelectPathForRefresh(workspace, target, result);
         await workspace.RefreshAffectedPanesAsync([path, result], cancellationToken).ConfigureAwait(false);
         workspace.SelectionController.MarkPathSelectedAfterRefresh(workspace, target, result, $"Created {PathRules.Basename(result)}");
@@ -112,10 +115,73 @@ internal sealed class WorkspaceFileOpsController
     {
         ArgumentNullException.ThrowIfNull(workspace);
         var ops = workspace.RequireFileOps();
-        var recycleBinPaths = await ops.TrashAsync(selectedPaths, cancellationToken).ConfigureAwait(false);
+        // Item by item: one that cannot be recycled neither hides what became of the others nor costs them their
+        // Undo. The call for the whole selection answered with an error alone as soon as one item failed.
+        var outcomes = await ops.TrashEachAsync(selectedPaths, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        workspace.Undo.PushTrash(selectedPaths, recycleBinPaths, ops);
-        await workspace.RefreshAffectedPanesAsync([.. selectedPaths, .. recycleBinPaths], cancellationToken).ConfigureAwait(false);
+        var went = outcomes.Where(outcome => outcome.Error is null).ToArray();
+        var failed = outcomes.Where(outcome => outcome.Error is not null).ToArray();
+        // Undo for what is found in the Recycle Bin; an item that went and is not found there has none, as before.
+        var found = went.Where(outcome => !string.IsNullOrEmpty(outcome.Result)).ToArray();
+        if (found.Length > 0)
+        {
+            workspace.Undo.PushTrash([.. found.Select(outcome => outcome.Path)], [.. found.Select(outcome => outcome.Result!)], ops);
+        }
+
+        if (went.Length > 0)
+        {
+            await workspace.RefreshAffectedPanesAsync(
+                [.. went.Select(outcome => outcome.Path), .. found.Select(outcome => outcome.Result!)],
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (failed.Length == 0)
+        {
+            return;
+        }
+
+        if (went.Length == 0)
+        {
+            // Nothing went: the answer the call for the whole selection gave, which a caller reads to offer a
+            // permanent delete when there is no Recycle Bin.
+            var unavailable = failed.Any(outcome => outcome.Error!.StartsWith(Protocol.PrefixTrashUnavailable, StringComparison.Ordinal));
+            var reasons = string.Join("; ", failed.Select(outcome => StripTrashPrefix(outcome.Error!)));
+            throw new IpcException(Protocol.ErrApplication, unavailable ? $"{Protocol.PrefixTrashUnavailable} {reasons}" : reasons);
+        }
+
+        throw new IpcException(
+            Protocol.ErrApplication,
+            $"{went.Length:N0} of {outcomes.Length:N0} items went to the Recycle Bin. Not moved: "
+            + string.Join("; ", failed.Select(outcome => StripTrashPrefix(outcome.Error!))));
+    }
+
+    private static string StripTrashPrefix(string error) =>
+        error.StartsWith(Protocol.PrefixTrashUnavailable, StringComparison.Ordinal)
+            ? error[Protocol.PrefixTrashUnavailable.Length..].TrimStart()
+            : error;
+
+    /// <summary>
+    /// Restores Recycle Bin items one by one: an item that cannot be restored neither stops the others nor hides
+    /// what came back, and the panes are refreshed for what did.
+    /// </summary>
+    public async Task<RecycleBinRestoreOutcome> RestoreRecycleBinEachAsync(
+        ExplorerWorkspace workspace,
+        string[] paths,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        var outcomes = await workspace.RequireFileOps().RestoreRecycleBinEachAsync(paths, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var came = outcomes.Where(outcome => outcome.Error is null).ToArray();
+        var restored = came.Where(outcome => !string.IsNullOrEmpty(outcome.Result)).Select(outcome => outcome.Result!).ToArray();
+        if (came.Length > 0)
+        {
+            await workspace.RefreshAffectedPanesAsync(
+                [.. came.Select(outcome => outcome.Path), .. restored],
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        return new RecycleBinRestoreOutcome(restored, [.. outcomes.Where(outcome => outcome.Error is not null)]);
     }
 
     public async Task<string[]> RestoreRecycleBinAsync(
@@ -184,12 +250,32 @@ internal sealed class WorkspaceFileOpsController
         var parentDir = workspace.Active.Path;
         var created = await ops.CreateFolderAsync(parentDir, folderName, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        var moved = await ops.MoveAsync(sources, created, "keep-both", ct: cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
+        // A move that fails or is cancelled part-way has still moved what it reports as committed. That
+        // part gets its Undo step and its refresh like a whole pack, and then the failure is passed on.
+        TransferResult[] moved;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? stopped = null;
+        try
+        {
+            moved = await ops.MoveAsync(sources, created, "keep-both", ct: cancellationToken).ConfigureAwait(false);
+        }
+        catch (TransferOperationException exception)
+        {
+            moved = exception.Outcome.Committed;
+            stopped = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception);
+        }
+        catch (TransferCanceledException exception)
+        {
+            moved = exception.Committed;
+            stopped = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception);
+        }
+
+        if (stopped is null) cancellationToken.ThrowIfCancellationRequested();
+        if (moved.Length == 0 && stopped is not null) stopped.Throw();
 
         var currentFolder = created;
         var folderRemoved = false;
-        var currentSources = sources.ToArray();
+        // Undo pairs each moved item with where it came from, so both lists hold exactly what moved.
+        var currentSources = moved.Select(item => item.Source).ToArray();
         var currentMoved = moved.ToArray();
         workspace.Undo.Push(new UndoEntry
         {
@@ -235,7 +321,10 @@ internal sealed class WorkspaceFileOpsController
             },
         });
 
-        await workspace.RefreshAffectedPanesAsync([parentDir, created, .. sources], cancellationToken).ConfigureAwait(false);
+        await workspace.RefreshAffectedPanesAsync(
+            [parentDir, created, .. sources],
+            stopped is null ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
+        stopped?.Throw();
     }
 
     /// <summary>

@@ -1027,6 +1027,38 @@ fn a_continued_move_still_knows_its_source_by_its_hash() {
     assert_eq!(written(&updates), 3 * MIB / 2);
 }
 
+/// F21 of the audit of 2026-12-09. A move on one drive replaces a file: the
+/// file that is there is moved aside, the source takes its name, and what
+/// was moved aside is deleted. When only that last delete is refused, the
+/// move has happened; it was reported as failed, with a source that is no
+/// longer there, so it could be neither retried nor undone nor counted.
+#[test]
+fn a_replacing_move_whose_old_file_cannot_be_cleared_away_is_a_move_that_was_made() {
+    let copying = Copying::new("backup-stays");
+    let source = copying.source("report.txt", 1000);
+    let there = copying.there("report.txt");
+    fs::write(&there, b"the old report").unwrap();
+    // Nothing under the destination can be deleted: the old file, moved
+    // aside, stays there.
+    sumafile_transfer::staging::in_use::hold(&copying.out());
+
+    let (outcome, _) = copying.pass(
+        "move",
+        Request::Selection {
+            sources: vec![source.to_string_lossy().into_owned()],
+            conflict_action: "replace".into(),
+        },
+        Copying::policy(),
+    );
+    sumafile_transfer::staging::in_use::release(&copying.out());
+
+    let moved = outcome.expect("the move was made");
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].source, source.to_string_lossy());
+    assert!(!source.exists(), "the source has its new name");
+    assert_same(there, &bytes_of(1000));
+}
+
 /// F02 of the audit of 2026-12-09. A move stops and its large file is kept.
 /// Before it is continued, the part of the source that was already copied
 /// changes, to the same length and with the same time, so the kept file is

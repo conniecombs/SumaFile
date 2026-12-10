@@ -963,6 +963,23 @@ public sealed class FileOperationService : ISettingsBackend
         return _ipc.CompareFilesAsync(pathA, pathB, ct);
     }
 
+    /// <summary>
+    /// A token that stays the same while <paramref name="path"/> names the same file or folder, or null when the
+    /// drive cannot tell, the path is gone, or the file service cannot be asked: a caller that goes by it then
+    /// goes without.
+    /// </summary>
+    public async Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _ipc.GetFileIdentityAsync(path, ct).ConfigureAwait(false);
+        }
+        catch (IpcException)
+        {
+            return null;
+        }
+    }
+
     public Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default)
     {
         return _ipc.ComputeChecksumAsync(path, ct);

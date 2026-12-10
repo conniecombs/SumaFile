@@ -78,7 +78,12 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     let installable = platform
         .and_then(|platform| platform.update_package().ok())
         .is_some()
-        && configured_public_key().is_some();
+        && configured_public_key().is_some()
+        // The update is the setup, run where this copy is. Only a copy the
+        // setup itself installed is upgraded by that: an MSI install would
+        // get a second, unregistered copy beside its own, and a portable
+        // copy an installation somewhere else. Those get the download page.
+        && installed_by_setup_in().is_some();
 
     Ok(Some(UpdateInfo {
         version: manifest.version,
@@ -123,12 +128,34 @@ where
         )
         .to_string()
     })?;
+    let folder = installed_by_setup_in().ok_or_else(|| {
+        concat!(
+            "This copy of SumaFile was not installed by the SumaFile setup, so the setup cannot update it. ",
+            "Download the new version from the release page: the .msi for an MSI install, the zip for a portable copy."
+        )
+        .to_string()
+    })?;
     let downloaded = download_verified_update(&package, public_key, progress)?;
     if let Err(error) = verify_installer_version(&downloaded.path, &manifest.version) {
         let _ = std::fs::remove_file(&downloaded.path);
         return Err(error);
     }
-    launch_installer(&downloaded.path)
+    launch_installer(&downloaded.path, &folder)
+}
+
+/// The folder this copy runs from, when the SumaFile setup installed it
+/// there; `None` for an MSI install, a portable copy, or a build.
+fn installed_by_setup_in() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let folder = exe.parent()?;
+    is_setup_install(folder).then(|| folder.to_path_buf())
+}
+
+/// Whether `folder` is an installation the SumaFile setup made: the setup
+/// writes its uninstaller there, and neither the MSI nor the portable zip
+/// has one.
+fn is_setup_install(folder: &Path) -> bool {
+    folder.join("uninstall.exe").is_file()
 }
 
 impl ManifestPlatform {
@@ -543,16 +570,21 @@ fn installer_version(_path: &Path) -> Result<[u64; 3], String> {
 }
 
 #[cfg(windows)]
-fn launch_installer(path: &Path) -> Result<(), String> {
+fn launch_installer(path: &Path, folder: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    // Into the folder this copy runs from, whatever folder an install
+    // recorded last. `/D=` must be the last argument and must not be quoted,
+    // spaces in the path included: the setup takes the rest of the line.
     std::process::Command::new(path)
         .arg("/S")
+        .raw_arg(format!("/D={}", folder.display()))
         .spawn()
         .map_err(|error| format!("Failed to launch verified SumaFile installer: {error}"))?;
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn launch_installer(_path: &Path) -> Result<(), String> {
+fn launch_installer(_path: &Path, _folder: &Path) -> Result<(), String> {
     Err("Automatic update installation is only supported on Windows.".to_string())
 }
 
@@ -568,6 +600,37 @@ mod tests {
     };
     use std::path::PathBuf;
     use std::time::Duration;
+
+    /// The automatic update runs the setup. Only a folder the setup itself
+    /// installed into has its uninstaller; an MSI install and a portable
+    /// copy have the program and nothing else, and must not be offered it.
+    #[test]
+    fn only_a_folder_the_setup_installed_into_is_updated_by_the_setup() {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile-updater-kind-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let setup = root.join("setup");
+        let other = root.join("msi or portable");
+        let odd = root.join("folder named like it");
+        for folder in [&setup, &other, &odd] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("SumaFile.exe"), b"program").unwrap();
+        }
+        std::fs::write(setup.join("uninstall.exe"), b"uninstaller").unwrap();
+        std::fs::create_dir(odd.join("uninstall.exe")).unwrap();
+
+        assert!(super::is_setup_install(&setup));
+        assert!(!super::is_setup_install(&other));
+        assert!(!super::is_setup_install(&odd));
+        assert!(!super::is_setup_install(&root.join("missing")));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn stalled_server_times_out_instead_of_hanging() {

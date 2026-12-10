@@ -202,6 +202,108 @@ fn create_archive_rejects_existing_output_without_truncating() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// F12 and F13 of the audit of 2026-12-09. A selected file that is gone when
+/// the archive is made used to be left out without a word, and the archive
+/// was reported as made. And a create that failed left what it had written
+/// under the archive's name, which then stood in the way of trying again.
+#[test]
+fn a_built_in_archive_is_not_made_without_one_of_its_inputs_and_leaves_nothing_behind() {
+    for format in ["zip", "tar", "tar.gz"] {
+        let dir = unique_temp_dir(&format!("create-missing-{}", format.replace('.', "-")));
+        let here = dir.join("here.txt");
+        std::fs::write(&here, b"here").expect("write input");
+        let gone = dir.join("gone.txt");
+        let archive = dir.join(format!("out.{format}"));
+
+        let error = create_archive(
+            vec![
+                here.to_string_lossy().into_owned(),
+                gone.to_string_lossy().into_owned(),
+            ],
+            archive.to_string_lossy().into_owned(),
+            format.to_string(),
+        )
+        .expect_err("an input is missing");
+
+        assert!(
+            error.contains("gone.txt"),
+            "{format}: the missing input is named: {error}"
+        );
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            left,
+            ["here.txt"],
+            "{format}: no archive and no temporary file is left"
+        );
+
+        // The same request works once the input is back: nothing stands in its way.
+        std::fs::write(&gone, b"back").expect("write input");
+        create_archive(
+            vec![
+                here.to_string_lossy().into_owned(),
+                gone.to_string_lossy().into_owned(),
+            ],
+            archive.to_string_lossy().into_owned(),
+            format.to_string(),
+        )
+        .unwrap_or_else(|error| panic!("{format}: {error}"));
+        assert!(archive.is_file());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "{format}");
+    }
+}
+
+/// F08 of the audit of 2026-12-09. An archive does not take links: a folder
+/// that holds one was archived without it, and a move then deleted the
+/// folder, link and all. The move is refused before anything is written.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_holds_a_link_is_not_moved_into_an_archive() {
+    let dir = unique_temp_dir("move-link");
+    let archive = dir.join("box.zip");
+    let seed = dir.join("seed.txt");
+    std::fs::write(&seed, b"seed").unwrap();
+    create_archive(
+        vec![seed.to_string_lossy().into_owned()],
+        archive.to_string_lossy().into_owned(),
+        "zip".to_string(),
+    )
+    .unwrap();
+    let before = std::fs::read(&archive).unwrap();
+    let folder = dir.join("Album");
+    std::fs::create_dir_all(folder.join("inner")).unwrap();
+    std::fs::write(folder.join("a.txt"), b"a").unwrap();
+    std::os::unix::fs::symlink(folder.join("a.txt"), folder.join("inner").join("to-a")).unwrap();
+
+    let error = move_entry_resolved(
+        folder.to_string_lossy().into_owned(),
+        archive.to_string_lossy().into_owned(),
+        "error".to_string(),
+    )
+    .expect_err("the folder holds a link");
+
+    assert!(error.contains("to-a"), "the link is named: {error}");
+    assert!(folder.join("a.txt").exists(), "the folder is as it was");
+    assert!(std::fs::symlink_metadata(folder.join("inner").join("to-a")).is_ok());
+    assert_eq!(
+        std::fs::read(&archive).unwrap(),
+        before,
+        "the archive is as it was"
+    );
+
+    // Without the link it moves, and a copy never needed it gone.
+    std::fs::remove_file(folder.join("inner").join("to-a")).unwrap();
+    move_entry_resolved(
+        folder.to_string_lossy().into_owned(),
+        archive.to_string_lossy().into_owned(),
+        "error".to_string(),
+    )
+    .unwrap();
+    assert!(!folder.exists());
+}
+
 #[test]
 fn create_archive_rejects_output_inside_selected_directory() {
     let root = unique_temp_dir("create-recursive-output");

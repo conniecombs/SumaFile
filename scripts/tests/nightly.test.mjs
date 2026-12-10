@@ -171,14 +171,19 @@ test('the first nightly creates the prerelease and its tag at the built commit',
   for (const file of files) assert.ok(create.includes(file), file);
 });
 
-test('a later nightly replaces the files, then moves the tag and the notes', () => {
+// F27 of the audit of 2026-12-09. The tag is what the next night goes by: a tag on the branch's head means
+// "published, nothing to do". It moved before the title and the notes were written, so a publication that failed
+// at that last step was taken for done, and the page kept the old notes for as long as the branch stood still.
+test('a later nightly replaces the files and the notes, and moves the tag last', () => {
   const list = steps({ releaseExists: true, tagExists: true });
   const [upload, edit] = ghArgs(list);
   assert.match(upload, /^release upload nightly .* --clobber/u);
   for (const file of files) assert.ok(upload.includes(file), file);
-  assert.deepEqual(list[1].api, { endpoint: 'repos/conniecombs/SumaFile/git/refs/tags/nightly', method: 'PATCH', body: { sha, force: true } });
+  assert.equal(list.length, 3);
+  assert.ok(list[0].gh && list[1].gh, 'the files, then the title and the notes');
+  assert.deepEqual(list[2].api, { endpoint: 'repos/conniecombs/SumaFile/git/refs/tags/nightly', method: 'PATCH', body: { sha, force: true } });
   assert.match(edit, /^release edit nightly --repo conniecombs\/SumaFile /u);
-  assert.equal(list.indexOf(list.find(step => step.api)), 1, 'the tag moves only after the new files are up');
+  assert.equal(list.indexOf(list.find(step => step.api)), 2, 'the tag moves only after the new files and the notes are up');
 });
 
 // Marked as a prerelease, a release is never "the latest release": the stable channel and the app's updater do not

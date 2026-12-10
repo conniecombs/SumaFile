@@ -46,6 +46,10 @@ public sealed partial class ExplorerWorkspace
     public Task<string[]> RestoreRecycleBinAsync(string[] paths, CancellationToken cancellationToken = default) =>
         _fileOpsController.RestoreRecycleBinAsync(this, paths, cancellationToken);
 
+    /// <summary>Restores each item, and answers with what came back and what did not; see the controller.</summary>
+    public Task<RecycleBinRestoreOutcome> RestoreRecycleBinEachAsync(string[] paths, CancellationToken cancellationToken = default) =>
+        _fileOpsController.RestoreRecycleBinEachAsync(this, paths, cancellationToken);
+
     public Task EmptyRecycleBinAsync(CancellationToken cancellationToken = default) =>
         _fileOpsController.EmptyRecycleBinAsync(this, cancellationToken);
 

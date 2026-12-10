@@ -189,6 +189,19 @@ pub fn move_entry_resolved(
             if same_archive_path(&source_path, &destination_parsed.archive_path) {
                 return Err("Cannot move an archive into itself".to_string());
             }
+            // An archive does not take links. A copy leaves them where they
+            // are; a move deletes the folder afterwards, and the links with
+            // it. So a folder that holds one is not moved, and nothing of it
+            // is written first.
+            if fs::symlink_metadata(&source_path).is_ok_and(|meta| meta.is_dir()) {
+                if let Some(left_out) = super::create::first_entry_not_archived(&source_path)? {
+                    return Err(format!(
+                        "{} cannot be moved into an archive: it holds a link, which an archive does not take ({}). Copy the folder instead, or take the link out first.",
+                        source_path.display(),
+                        left_out.display()
+                    ));
+                }
+            }
             let result = copy_entry_resolved(source.clone(), destination, conflict_action)?;
             if is_skip_result(&result) {
                 return Ok(result);

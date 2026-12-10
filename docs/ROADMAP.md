@@ -351,9 +351,8 @@ Open findings from the
 - The `rustfmt` repair recipe's allowlist covers three crates, while the
   formatter and CI cover the whole workspace, so a formatting failure in any
   other crate produces a repair that is refused.
-- An in-app update does not check how SumaFile was installed. On an MSI
-  install it runs the NSIS setup into the same default folder and leaves two
-  registrations with Windows. No smoke runs the in-app update end to end.
+- No smoke runs the in-app update end to end. It is offered only to a copy
+  the NSIS setup installed, and that rule has a unit test only.
 - Workflow leftovers: the release build is passed two signing variables of the
   retired application that nothing reads; one release step runs only for
   `v1.0.0`; the upgrade smoke in the release gate skips silently when no

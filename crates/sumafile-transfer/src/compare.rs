@@ -192,9 +192,12 @@ pub fn classify(source: &Listed, there: Option<&Listed>) -> Class {
 }
 
 /// The entries of one destination folder, by the key that folds their names.
+/// A folder on a drive that tells names apart by case can hold several under
+/// one key (`report` and `REPORT`): each is kept.
 #[derive(Debug, Default)]
 pub struct Table {
-    entries: HashMap<String, (OsString, Listed)>,
+    entries: HashMap<String, Vec<(OsString, Listed)>>,
+    count: usize,
 }
 
 impl Table {
@@ -209,41 +212,64 @@ impl Table {
     }
 
     pub fn insert(&mut self, name: OsString, listed: Listed) {
-        self.entries.insert(Self::key(&name), (name, listed));
+        let spellings = self.entries.entry(Self::key(&name)).or_default();
+        match spellings.iter_mut().find(|(spelled, _)| *spelled == name) {
+            // Listed twice (a listing that was tried again): the later word counts.
+            Some(entry) => entry.1 = listed,
+            None => {
+                spellings.push((name, listed));
+                self.count += 1;
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.count == 0
     }
 
     /// What the folder holds under `name`.
     pub fn find(&self, name: &OsStr) -> There<'_> {
         match self.entries.get(&Self::key(name)) {
             None => There::Nothing,
-            Some((spelled, listed)) if spelled == name => There::Named(listed),
-            Some(_) => There::OtherSpelling,
+            Some(spellings) => spellings
+                .iter()
+                .find(|(spelled, _)| spelled == name)
+                .map_or(There::OtherSpelling, |(_, listed)| There::Named(listed)),
         }
+    }
+
+    /// The entry under `name`, or else under another spelling of it, with
+    /// the name it has in the folder.
+    pub fn matched(&self, name: &OsStr) -> Option<(&OsStr, &Listed)> {
+        let spellings = self.entries.get(&Self::key(name))?;
+        spellings
+            .iter()
+            .find(|(spelled, _)| spelled == name)
+            .or_else(|| spellings.first())
+            .map(|(spelled, listed)| (spelled.as_os_str(), listed))
     }
 
     /// The entry under `name` or under another spelling of it.
     pub fn any_spelling(&self, name: &OsStr) -> Option<&Listed> {
-        self.entries.get(&Self::key(name)).map(|(_, listed)| listed)
+        self.matched(name).map(|(_, listed)| listed)
     }
 
-    /// The entries whose key is not among `seen`: what the folder holds
-    /// besides the source's entries, when `seen` holds the keys of those.
+    /// The entries whose own name is not among `seen`: what the folder
+    /// holds besides the source's entries, when `seen` holds the names
+    /// [`Self::matched`] gave for those.
     pub fn besides<'a>(
         &'a self,
-        seen: &'a std::collections::HashSet<String>,
+        seen: &'a std::collections::HashSet<OsString>,
     ) -> impl Iterator<Item = (&'a OsStr, &'a Listed)> {
         self.entries
-            .iter()
-            .filter(|(key, _)| !seen.contains(*key))
-            .map(|(_, (name, listed))| (name.as_os_str(), listed))
+            .values()
+            .flatten()
+            .filter(|(name, _)| !seen.contains(name))
+            .map(|(name, listed)| (name.as_os_str(), listed))
     }
 }
 
@@ -674,6 +700,53 @@ mod tests {
         }
     }
 
+    /// F22 of the audit of 2026-12-09. A folder on a drive that tells
+    /// `report` from `REPORT` holds both. The table kept one of them, which
+    /// one by the order they were listed in: the other was neither compared
+    /// nor reported as being there besides.
+    #[test]
+    fn two_names_that_differ_only_by_case_are_two_entries() {
+        for order in [["report", "REPORT"], ["REPORT", "report"]] {
+            let mut table = Table::new();
+            for name in order {
+                let size = if name == "report" { 10 } else { 25 };
+                table.insert(name.into(), file(size, at(100)));
+            }
+            assert_eq!(table.len(), 2);
+
+            // Each is found under its own spelling, whatever the order.
+            assert_eq!(
+                table.find(OsStr::new("report")),
+                There::Named(&file(10, at(100)))
+            );
+            assert_eq!(
+                table.find(OsStr::new("REPORT")),
+                There::Named(&file(25, at(100)))
+            );
+            assert_eq!(table.find(OsStr::new("Report")), There::OtherSpelling);
+            assert_eq!(
+                table.any_spelling(OsStr::new("report")),
+                Some(&file(10, at(100)))
+            );
+            assert_eq!(
+                table.matched(OsStr::new("REPORT")).map(|(name, _)| name),
+                Some(OsStr::new("REPORT"))
+            );
+
+            // The source has `report` alone: `REPORT` is there besides.
+            let mut seen = std::collections::HashSet::new();
+            seen.insert(
+                table
+                    .matched(OsStr::new("report"))
+                    .unwrap()
+                    .0
+                    .to_os_string(),
+            );
+            let besides: Vec<_> = table.besides(&seen).map(|(name, _)| name).collect();
+            assert_eq!(besides, [OsStr::new("REPORT")]);
+        }
+    }
+
     #[test]
     fn the_table_tells_the_name_from_its_other_spelling() {
         let mut table = Table::new();
@@ -863,7 +936,13 @@ mod tests {
         table.insert("Photo.JPG".into(), file(1, at(0)));
         table.insert("old.jpg".into(), file(2, at(0)));
         let mut seen = std::collections::HashSet::new();
-        seen.insert(Table::key(OsStr::new("photo.jpg")));
+        seen.insert(
+            table
+                .matched(OsStr::new("photo.jpg"))
+                .expect("another spelling of it is there")
+                .0
+                .to_os_string(),
+        );
         let names: Vec<_> = table
             .besides(&seen)
             .map(|(name, listed)| (name.to_string_lossy().into_owned(), listed.size))

@@ -54,3 +54,25 @@ test('F18: files inside an archive are never said to go to the Recycle Bin', () 
   assert.match(members, /cannot be undone/u);
   assert.doesNotMatch(members, /Settings\.ConfirmDelete/u, 'asked whatever "Ask before moving to Recycle Bin" is set to');
 });
+
+test('F07: Undo says why it has nothing for a transfer that could replace files, and the guide says it too', () => {
+  const transfer = read(`${app}/MainWindow.Transfer.cs`);
+  assert.match(transfer, /"Nothing to undo: a transfer that was allowed to replace files is not recorded for Undo"/u);
+  assert.doesNotMatch(transfer, /replaced files can't be restored/u, 'nothing need have been replaced');
+  const guide = read('docs/TRANSFER_GUIDE.md');
+  assert.match(guide, /A transfer that was allowed to replace files records nothing for Undo, also\s+not the files it only added/u);
+});
+
+test('F57, F64: an import and its undo ask before unsaved changes go, and the Undo button comes back after a failure', () => {
+  const pages = read(`${app}/SettingsWindow.Pages.cs`);
+  const importing = method(pages, 'private async void OnImportSettingsClicked(');
+  assert.ok(importing.indexOf('MayReplaceUnsavedChangesAsync("Import settings"') < importing.indexOf('new FileOpenPicker'), 'asked before a file is picked');
+  const undoing = method(pages, 'private async void OnUndoImportClicked(');
+  assert.ok(undoing.indexOf('MayReplaceUnsavedChangesAsync("Undo last import"') < undoing.indexOf('await undo()'), 'asked before anything is undone');
+  assert.match(undoing, /if \(undone\)\s+\{[^}]*await ShowSettingsAgainAsync\(\);/u, 'the pages are filled again only when something was undone');
+  assert.match(undoing, /finally\s+\{[\s\S]*await RefreshUndoImportAsync\(fileOps\);/u, 'the button is set again whatever happened');
+  const asking = method(pages, 'private async Task<bool> MayReplaceUnsavedChangesAsync(');
+  assert.match(asking, /if \(!HasUnsavedChanges\)\s+\{\s+return true;/u);
+  assert.match(asking, /DefaultButton = ContentDialogButton\.Close/u);
+  assert.match(read(`${app}/SettingsWindow.xaml`), /you are asked first/u);
+});

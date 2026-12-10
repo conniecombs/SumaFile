@@ -206,11 +206,14 @@ internal sealed class FakeRemoteBackend(RemoteProfile[] profiles) : IRemoteBacke
         });
     }
 
+    /// <summary>What deleting does, in place of reporting every path deleted.</summary>
+    public Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>>? DeleteHandler { get; set; }
+
     public Task<IReadOnlyList<string>> DeleteEntriesAsync(string remoteSessionId, IReadOnlyList<string> paths, CancellationToken ct)
     {
         ThrowIfSessionLost(remoteSessionId);
         DeletedEntries = (remoteSessionId, paths.ToArray());
-        return Task.FromResult(paths);
+        return DeleteHandler is { } handler ? handler(paths) : Task.FromResult(paths);
     }
 
     public async Task<RemoteTransferOutcome> TransferAsync(

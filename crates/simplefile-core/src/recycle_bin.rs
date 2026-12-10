@@ -538,37 +538,86 @@ fn rename_or_copy(source: &Path, destination: &Path) -> Result<(), String> {
             "Restore destination already exists: {}",
             destination.display()
         )),
-        Err(_) => {
-            // By what the item itself is: a link is restored as a link, not
-            // as a copy of what it points to.
-            let item = fs::symlink_metadata(source)
-                .map_err(|error| format!("Failed to restore: {error}"))?
-                .file_type();
-            if item.is_symlink() {
-                crate::utils::recreate_symlink(source, destination)?;
-                let removed = if crate::utils::link_is_dir(&item) {
-                    fs::remove_dir(source)
-                } else {
-                    fs::remove_file(source)
-                };
-                removed.map_err(|error| {
-                    format!("Restored, but could not remove Recycle Bin copy: {error}")
-                })?;
-            } else if item.is_dir() {
-                copy_dir_all(source, destination)?;
-                fs::remove_dir_all(source).map_err(|error| {
-                    format!("Restored, but could not remove Recycle Bin copy: {error}")
-                })?;
-            } else {
-                fs::copy(source, destination)
-                    .map_err(|error| format!("Failed to restore file: {error}"))?;
-                fs::remove_file(source).map_err(|error| {
-                    format!("Restored, but could not remove Recycle Bin copy: {error}")
-                })?;
-            }
-            Ok(())
-        }
+        Err(_) => restore_by_copy(source, destination),
     }
+}
+
+/// Restores an item that cannot be renamed back (it is not on the drive of
+/// its folder) by copying it and then removing it from the Recycle Bin.
+///
+/// The name was chosen as free a moment ago, not atomically, so the copy is
+/// made to a name that must not exist: a file is created anew or not at all,
+/// and a folder is made, never merged into. What arrived under the name
+/// meanwhile stays as it is, and the item stays in the Recycle Bin.
+fn restore_by_copy(source: &Path, destination: &Path) -> Result<(), String> {
+    let exists = |error: std::io::Error, what: &str| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "Restore destination already exists: {}",
+                destination.display()
+            )
+        } else {
+            format!("Failed to restore {what}: {error}")
+        }
+    };
+    // By what the item itself is: a link is restored as a link, not as a
+    // copy of what it points to.
+    let item = fs::symlink_metadata(source)
+        .map_err(|error| format!("Failed to restore: {error}"))?
+        .file_type();
+    if item.is_symlink() {
+        if fs::symlink_metadata(destination).is_ok() {
+            return Err(format!(
+                "Restore destination already exists: {}",
+                destination.display()
+            ));
+        }
+        crate::utils::recreate_symlink(source, destination)?;
+        let removed = if crate::utils::link_is_dir(&item) {
+            fs::remove_dir(source)
+        } else {
+            fs::remove_file(source)
+        };
+        removed
+            .map_err(|error| format!("Restored, but could not remove Recycle Bin copy: {error}"))?;
+    } else if item.is_dir() {
+        // `create_dir` fails on a folder that is there; `copy_dir_all` then
+        // fills the folder this call made.
+        fs::create_dir(destination).map_err(|error| exists(error, "folder"))?;
+        if let Err(error) = copy_dir_all(source, destination) {
+            let _ = fs::remove_dir_all(destination);
+            return Err(error);
+        }
+        fs::remove_dir_all(source)
+            .map_err(|error| format!("Restored, but could not remove Recycle Bin copy: {error}"))?;
+    } else {
+        let mut from =
+            fs::File::open(source).map_err(|error| format!("Failed to restore file: {error}"))?;
+        let mut to = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|error| exists(error, "file"))?;
+        let copied = std::io::copy(&mut from, &mut to)
+            .and_then(|_| to.sync_all())
+            .and_then(|()| from.metadata())
+            .and_then(|meta| {
+                // What `fs::copy` carried: the file's time, and read-only.
+                if let Ok(modified) = meta.modified() {
+                    to.set_modified(modified)?;
+                }
+                drop(to);
+                fs::set_permissions(destination, meta.permissions())
+            });
+        if let Err(error) = copied {
+            // This call made the file, so what it left of it is its to remove.
+            let _ = fs::remove_file(destination);
+            return Err(format!("Failed to restore file: {error}"));
+        }
+        fs::remove_file(source)
+            .map_err(|error| format!("Restored, but could not remove Recycle Bin copy: {error}"))?;
+    }
+    Ok(())
 }
 
 fn copy_dir_all(source: &Path, destination: &Path) -> Result<(), String> {
@@ -1265,6 +1314,92 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    fn restore_scratch(label: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "simplefile-recycle-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        root
+    }
+
+    /// F17 of the audit of 2026-12-09. An item that cannot be renamed back
+    /// (it is on another drive than its folder by now) is copied back. The
+    /// copy went onto the chosen name whatever had arrived there meanwhile:
+    /// it truncated a file, and merged into a folder.
+    #[test]
+    fn an_item_restored_by_copy_never_lands_on_something_that_is_there() {
+        let root = restore_scratch("copy-collision");
+        let item = root.join("bin").join("$Rnotes.txt");
+        std::fs::write(&item, b"from the bin").unwrap();
+        let taken = root.join("home").join("notes.txt");
+        std::fs::write(&taken, b"arrived meanwhile").unwrap();
+
+        let error = super::restore_by_copy(&item, &taken).unwrap_err();
+
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"arrived meanwhile");
+        assert_eq!(
+            std::fs::read(&item).unwrap(),
+            b"from the bin",
+            "the item stays in the bin"
+        );
+
+        // A folder likewise: nothing is merged into the one that is there.
+        let folder = root.join("bin").join("$RAlbum");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"a").unwrap();
+        let there = root.join("home").join("Album");
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join("mine.jpg"), b"mine").unwrap();
+
+        let error = super::restore_by_copy(&folder, &there).unwrap_err();
+
+        assert!(error.contains("already exists"), "{error}");
+        assert!(!there.join("a.jpg").exists(), "nothing was merged in");
+        assert!(folder.join("a.jpg").exists(), "the folder stays in the bin");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_item_restored_by_copy_to_a_free_name_arrives_whole_with_its_time() {
+        let root = restore_scratch("copy-free");
+        let item = root.join("bin").join("$Rnotes.txt");
+        std::fs::write(&item, b"from the bin").unwrap();
+        let then =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&item)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        let free = root.join("home").join("notes.txt");
+
+        super::restore_by_copy(&item, &free).unwrap();
+
+        assert_eq!(std::fs::read(&free).unwrap(), b"from the bin");
+        assert_eq!(std::fs::metadata(&free).unwrap().modified().unwrap(), then);
+        assert!(!item.exists(), "the item has left the bin");
+
+        let folder = root.join("bin").join("$RAlbum");
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        std::fs::write(folder.join("inner").join("a.jpg"), b"a").unwrap();
+        let free = root.join("home").join("Album");
+        super::restore_by_copy(&folder, &free).unwrap();
+        assert_eq!(
+            std::fs::read(free.join("inner").join("a.jpg")).unwrap(),
+            b"a"
+        );
+        assert!(!folder.exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A folder restored to another drive is copied there, and a link in it

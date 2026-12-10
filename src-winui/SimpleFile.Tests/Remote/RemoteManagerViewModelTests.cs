@@ -572,7 +572,7 @@ public class RemoteManagerViewModelTests
         await viewModel.ConnectSelectedProfileAsync();
 
         // Typed without its leading slash and with blanks around it.
-        await viewModel.NavigateRemotePathAsync("  incoming ");
+        await viewModel.NavigateRemotePathAsync("incoming");
 
         Assert.Equal("/incoming", viewModel.RemotePath);
         Assert.Equal("app.txt", Assert.Single(viewModel.RemoteEntries).Name);

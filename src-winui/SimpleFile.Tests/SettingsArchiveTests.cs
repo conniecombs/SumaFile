@@ -293,6 +293,130 @@ public class SettingsArchiveTests
         Assert.Equal("light", store.Values["theme"]);
     }
 
+    /// <summary>A store whose writes fail from the nth one on, as a file service that goes away does.</summary>
+    private sealed class FailingStore(int failFrom, int failures = int.MaxValue) : ISettingsBackend
+    {
+        private int _writes;
+        private int _failed;
+
+        public Dictionary<string, string> Values { get; } = new(StringComparer.Ordinal);
+
+        public Task<string?> GetSettingAsync(string key, CancellationToken ct = default) =>
+            Task.FromResult(Values.TryGetValue(key, out var value) ? value : null);
+
+        public Task<IReadOnlyDictionary<string, string?>> GetSettingsAsync(IReadOnlyList<string> keys, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, string?>>(keys.ToDictionary(
+                key => key,
+                key => Values.TryGetValue(key, out var value) ? value : null,
+                StringComparer.Ordinal));
+
+        public Task SetSettingAsync(string key, string value, CancellationToken ct = default)
+        {
+            if (++_writes >= failFrom && _failed < failures)
+            {
+                _failed++;
+                throw new IOException("the file service went away");
+            }
+
+            Values[key] = value;
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// F26 of the audit of 2026-12-09. An import writes its settings one by one. When a write failed part-way,
+    /// the settings written before it stayed: a mix of the file's and the user's, which nothing showed.
+    /// </summary>
+    [Fact]
+    public async Task AnImportThatFailsPartWayPutsBackWhatItHadWritten()
+    {
+        // The writes: the copy from before, the mark that an import is under way, then the settings in the order
+        // of their keys. The third setting fails, once; putting the first two back works.
+        var store = new FailingStore(failFrom: 5, failures: 1);
+        store.Values["confirmDelete"] = "true";
+        store.Values["theme"] = "dark";
+
+        await Assert.ThrowsAsync<IOException>(() => SettingsArchive.ImportAsync(
+            store,
+            Archive(("confirmDelete", "false"), ("defaultView", "list"), ("showHidden", "true"), ("theme", "light")),
+            "1.2.0",
+            When));
+
+        Assert.Equal("true", store.Values["confirmDelete"]);
+        Assert.Equal("dark", store.Values["theme"]);
+        // A setting that had no value before is set to nothing, which its reader takes as its default.
+        Assert.Equal("", store.Values["defaultView"]);
+        // The one whose write failed is put back as well: a write that reports a failure may have been made.
+        Assert.Equal("", store.Values.GetValueOrDefault("showHidden", ""));
+        Assert.Equal("", store.Values[SettingsArchive.UnfinishedKey]);
+    }
+
+    /// <summary>
+    /// When what was written cannot be put back either, the settings are mixed. The copy from before then stays
+    /// what it is: the next import must not take the mixed state for "before" and write it over that copy.
+    /// </summary>
+    [Fact]
+    public async Task AfterAnImportThatCouldNotBePutBackTheCopyFromBeforeIsKept()
+    {
+        var store = new FailingStore(failFrom: 4);
+        store.Values["confirmDelete"] = "true";
+        store.Values["theme"] = "dark";
+
+        await Assert.ThrowsAsync<IOException>(() => SettingsArchive.ImportAsync(
+            store, Archive(("confirmDelete", "false"), ("theme", "light")), "1.2.0", When));
+
+        // Mixed: one setting of the file is in, and it could not be put back.
+        Assert.Equal("false", store.Values["confirmDelete"]);
+        Assert.Equal("dark", store.Values["theme"]);
+        var kept = store.Values[SettingsArchive.BackupKey];
+        Assert.Equal("true", SettingsArchive.Read(kept).Accepted["confirmDelete"]);
+
+        // Tried again, on a store that works: the copy from before is still the one from before the first try.
+        var again = new Store();
+        foreach (var (key, value) in store.Values) again.Values[key] = value;
+        var result = await SettingsArchive.ImportAsync(
+            again, Archive(("confirmDelete", "false"), ("theme", "light")), "1.2.0", When);
+
+        Assert.Null(result.Error);
+        Assert.Equal("light", again.Values["theme"]);
+        Assert.Equal(kept, again.Values[SettingsArchive.BackupKey]);
+        Assert.Equal("", again.Values[SettingsArchive.UnfinishedKey]);
+        Assert.True(await SettingsArchive.UndoImportAsync(again));
+        Assert.Equal("true", again.Values["confirmDelete"]);
+        Assert.Equal("dark", again.Values["theme"]);
+    }
+
+    /// <summary>
+    /// F66 of the audit of 2026-12-09. A number was accepted when it could be read as a number at all, with a
+    /// decimal point, an exponent or spaces. The settings that hold a whole number are read as one, by the app and
+    /// by the file service: such a value was counted as imported and then read as the default, or as two
+    /// different numbers.
+    /// </summary>
+    [Theory]
+    [InlineData("thumbnailCacheMaxMb", "50", true)]
+    [InlineData("thumbnailCacheMaxMb", "0", true)]
+    [InlineData("thumbnailCacheMaxMb", "4294967295", true)]
+    [InlineData("thumbnailCacheMaxMb", "4294967296", false)]
+    [InlineData("thumbnailCacheMaxMb", " 50", false)]
+    [InlineData("thumbnailCacheMaxMb", "50 ", false)]
+    [InlineData("thumbnailCacheMaxMb", "50.0", false)]
+    [InlineData("thumbnailCacheMaxMb", "5e1", false)]
+    [InlineData("thumbnailCacheMaxMb", "+50", false)]
+    [InlineData("thumbnailCacheMaxMb", "", false)]
+    [InlineData("defaultIconSize", "48", true)]
+    [InlineData("defaultIconSize", "48.0", false)]
+    [InlineData("defaultIconSize", "4.8e1", false)]
+    [InlineData("sidebar.width", "232.5", true)]
+    [InlineData("sidebar.width", "2.325e2", true)]
+    [InlineData("sidebar.width", " 232", false)]
+    public void ANumberIsTakenOnlyAsItsReadersCanReadIt(string key, string value, bool taken)
+    {
+        var read = SettingsArchive.Read(Archive((key, value)));
+
+        Assert.Equal(taken, read.Accepted.ContainsKey(key));
+        Assert.Equal(taken, read.Skipped.Count == 0);
+    }
+
     [Fact]
     public async Task WhatIsExportedCanBeImportedAgainWhole()
     {

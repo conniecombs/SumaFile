@@ -145,33 +145,22 @@ internal sealed class WorkspaceTagController
         await LoadTagsAsync(fileOps, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The label map, found by a path in any case. Two spellings the store keeps apart stay two entries:
+    /// see <see cref="LabelPathComparer"/>.
+    /// </summary>
     private static Dictionary<string, Tag[]> ToCaseInsensitiveMap(Dictionary<string, Tag[]>? source)
     {
-        var result = new Dictionary<string, Tag[]>(StringComparer.OrdinalIgnoreCase);
         if (source is null)
         {
-            return result;
+            return new Dictionary<string, Tag[]>(StringComparer.OrdinalIgnoreCase);
         }
 
-        foreach (var (rawKey, tags) in source)
+        var labelled = source.Where(pair => pair.Value is { Length: > 0 }).ToArray();
+        var result = new Dictionary<string, Tag[]>(LabelPathComparer.For(labelled.Select(pair => pair.Key)));
+        foreach (var (rawKey, tags) in labelled)
         {
-            if (tags is null || tags.Length == 0)
-            {
-                continue;
-            }
-
-            if (result.TryGetValue(rawKey, out var existing))
-            {
-                result[rawKey] = existing
-                    .Concat(tags)
-                    .GroupBy(tag => tag.Id)
-                    .Select(group => group.First())
-                    .ToArray();
-            }
-            else
-            {
-                result[rawKey] = tags;
-            }
+            result[rawKey] = tags;
         }
 
         return result;

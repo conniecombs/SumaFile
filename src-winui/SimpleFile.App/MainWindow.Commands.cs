@@ -330,10 +330,16 @@ public sealed partial class MainWindow
             return;
         }
 
-        var restored = await _workspace.RestoreRecycleBinAsync(paths);
-        SetStatusText(restored.Length == 1
-            ? $"Restored to {restored[0]}"
-            : $"Restored {restored.Length} item(s)");
+        // Item by item: one that cannot be restored neither stops the others nor hides what came back.
+        var outcome = await _workspace.RestoreRecycleBinEachAsync(paths);
+        if (outcome.Failed.Count == 0)
+        {
+            SetStatusText(outcome.Summary());
+        }
+        else
+        {
+            ShowMessage("Restore", outcome.Summary(), outcome.Restored.Count == 0 ? InfoBarSeverity.Error : InfoBarSeverity.Warning);
+        }
     }
 
     private async Task EmptyRecycleBinAsync()

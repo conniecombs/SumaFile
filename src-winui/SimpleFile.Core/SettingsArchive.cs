@@ -85,6 +85,13 @@ public static class SettingsArchive
     /// <summary>Where the settings from before the last import are kept, as a settings file.</summary>
     public const string BackupKey = "settings.backup.beforeImport";
 
+    /// <summary>
+    /// Set to "1" while an import writes its settings, and to nothing when it has ended or has put back what it
+    /// wrote. Still "1" at the next import, the settings are a mix an import left: the copy under
+    /// <see cref="BackupKey"/> is then the last whole state, and is kept.
+    /// </summary>
+    public const string UnfinishedKey = "settings.import.unfinished";
+
     private const int MaxTextLength = 32_768;
 
     private sealed record Definition(string Key, Func<string, string?> Problem);
@@ -94,12 +101,31 @@ public static class SettingsArchive
 
     private static Definition Number(string key, double minimum, double maximum) =>
         new(key, value =>
-            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+            // As the store reads it, and without the spaces that reading would let pass.
+            value.Length > 0
+            && !char.IsWhiteSpace(value[0])
+            && !char.IsWhiteSpace(value[^1])
+            && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
             && double.IsFinite(number)
             && number >= minimum
             && number <= maximum
                 ? null
                 : $"is not a number from {minimum.ToString(CultureInfo.InvariantCulture)} to {maximum.ToString(CultureInfo.InvariantCulture)}");
+
+    /// <summary>
+    /// A whole number, written as its digits and nothing else. The settings that hold one are read as one, by the
+    /// app and by the file service: "50.0", "5e1" or " 50" is a number, and is read as the default by one reader
+    /// or the other.
+    /// </summary>
+    private static Definition Integer(string key, ulong minimum, ulong maximum) =>
+        new(key, value =>
+            value.Length is > 0 and <= 20
+            && value.All(char.IsAsciiDigit)
+            && ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+            && number >= minimum
+            && number <= maximum
+                ? null
+                : $"is not a whole number from {minimum.ToString(CultureInfo.InvariantCulture)} to {maximum.ToString(CultureInfo.InvariantCulture)}");
 
     private static Definition OneOf(string key, Func<string?, string> normalize) =>
         new(key, value => string.Equals(normalize(value), value, StringComparison.Ordinal) ? null : "is not one of the choices");
@@ -128,7 +154,7 @@ public static class SettingsArchive
         // Appearance.
         OneOf("theme", UiSettings.NormalizeTheme),
         OneOf("defaultView", UiSettings.NormalizeDefaultView),
-        Number("defaultIconSize", UiSettings.IconSizeMin, UiSettings.IconSizeMax),
+        Integer("defaultIconSize", UiSettings.IconSizeMin, UiSettings.IconSizeMax),
         OneOf("columnPreset", UiSettings.NormalizeColumnPreset),
         OneOf("columnPreset.secondary", UiSettings.NormalizeColumnPreset),
         Json("visibleColumns", JsonValueKind.Object),
@@ -163,7 +189,7 @@ public static class SettingsArchive
         Json(FolderViewSettingsDocument.SettingsKey, JsonValueKind.Object),
 
         // Storage and cache.
-        Number("thumbnailCacheMaxMb", 0, uint.MaxValue),
+        Integer("thumbnailCacheMaxMb", 0, uint.MaxValue),
         Text("thumbnailCachePath"),
         Bool("videoThumbnailsUseGpu"),
 
@@ -375,13 +401,51 @@ public static class SettingsArchive
             return new SettingsImportResult(null, 0, read.Skipped, read.Unknown);
         }
 
-        var before = await ExportAsync(backend, appVersion, when, ct).ConfigureAwait(false);
-        await backend.SetSettingAsync(BackupKey, before, ct).ConfigureAwait(false);
-        foreach (var (key, value) in read.Accepted.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        // What the store holds now, by key, to put back should a write fail part-way.
+        var held = await backend.GetSettingsAsync(Keys, ct).ConfigureAwait(false);
+        // An earlier import that neither ended nor could put back what it wrote left a mix. The copy from before
+        // it is the last whole state: it is kept, and the mix is not written over it as if it were "before".
+        var mixed = await backend.GetSettingAsync(UnfinishedKey, ct).ConfigureAwait(false) == "1"
+            && Read(await backend.GetSettingAsync(BackupKey, ct).ConfigureAwait(false)).Error is null;
+        if (!mixed)
         {
-            await backend.SetSettingAsync(key, value, ct).ConfigureAwait(false);
+            await backend.SetSettingAsync(BackupKey, Write(held, appVersion, when), ct).ConfigureAwait(false);
         }
 
+        await backend.SetSettingAsync(UnfinishedKey, "1", ct).ConfigureAwait(false);
+        var written = new List<string>();
+        try
+        {
+            foreach (var (key, value) in read.Accepted.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                written.Add(key);
+                await backend.SetSettingAsync(key, value, ct).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Put back what was written, the one that failed included: it may have been written all the same.
+            // Not with the caller's token: a cancelled import is put back as well. When this fails too, the mark
+            // stays, and with it the copy from before.
+            try
+            {
+                foreach (var key in written)
+                {
+                    var was = held.TryGetValue(key, out var value) ? value ?? "" : "";
+                    await backend.SetSettingAsync(key, was, CancellationToken.None).ConfigureAwait(false);
+                }
+
+                await backend.SetSettingAsync(UnfinishedKey, "", CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The import's own failure is the one to report.
+            }
+
+            throw;
+        }
+
+        await backend.SetSettingAsync(UnfinishedKey, "", ct).ConfigureAwait(false);
         return new SettingsImportResult(null, read.Accepted.Count, read.Skipped, read.Unknown);
     }
 

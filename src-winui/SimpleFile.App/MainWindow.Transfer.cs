@@ -1877,7 +1877,7 @@ public sealed partial class MainWindow
         if (workspace is null || !workspace.Undo.CanUndo)
         {
             SetStatusText(_lastTransferReplaced
-                ? "Nothing to undo (replaced files can't be restored)"
+                ? "Nothing to undo: a transfer that was allowed to replace files is not recorded for Undo"
                 : "Nothing to undo");
             return;
         }

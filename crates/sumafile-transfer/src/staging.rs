@@ -70,6 +70,21 @@ pub fn file_identity(path: &Path) -> Result<FileIdentity, String> {
     }
 }
 
+/// The identity of the file an open handle is of, wherever its path points
+/// by now. `None` where the system cannot say.
+pub fn open_file_identity(file: &fs::File) -> Option<FileIdentity> {
+    #[cfg(windows)]
+    {
+        file_id_from_handle(file)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        Some(FileIdentity(meta.dev(), u128::from(meta.ino())))
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static IDS_CHANGE_ON_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

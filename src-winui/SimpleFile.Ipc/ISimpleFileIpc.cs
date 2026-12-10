@@ -139,6 +139,11 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task<EncodedImage> RenderImagePreviewAsync(string path, uint maxDimension, CancellationToken ct = default);
     Task OpenFileWithAsync(string path, string application, CancellationToken ct = default);
     Task<FileComparison> CompareFilesAsync(string pathA, string pathB, CancellationToken ct = default);
+    /// <summary>
+    /// A token that stays the same while <paramref name="path"/> names the same file or folder; null where the
+    /// drive cannot tell files apart.
+    /// </summary>
+    Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default);
     Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default);
     Task<ImageMetadata> GetImageMetadataAsync(string path, CancellationToken ct = default);
     Task<FileMetadata> GetFileMetadataAsync(string path, CancellationToken ct = default);

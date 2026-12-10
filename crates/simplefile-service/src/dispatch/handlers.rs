@@ -213,9 +213,11 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             Ok(p) => {
                 let cache = state.cache.clone();
                 reply_blocking(request, BlockingLane::General, move || {
-                    let trashed = simplefile_core::file_ops::move_to_trash(&p.paths)?;
+                    // Also when an item failed: the others went all the same,
+                    // and a listing kept from before would still show them.
+                    let trashed = simplefile_core::file_ops::move_to_trash(&p.paths);
                     cache.invalidate_paths(&p.paths);
-                    Ok::<_, String>(trashed)
+                    trashed
                 })
             }
             Err(r) => Dispatch::Reply(r),
@@ -224,10 +226,13 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             Ok(p) => {
                 let cache = state.cache.clone();
                 reply_blocking(request, BlockingLane::General, move || {
-                    let restored = simplefile_core::recycle_bin::restore_recycle_bin(&p.paths)?;
+                    let restored = simplefile_core::recycle_bin::restore_recycle_bin(&p.paths);
+                    // Also when an item failed: the ones before it came back.
                     cache.invalidate_paths(&p.paths);
-                    cache.invalidate_paths(&restored);
-                    Ok::<_, String>(restored)
+                    if let Ok(restored) = &restored {
+                        cache.invalidate_paths(restored);
+                    }
+                    restored
                 })
             }
             Err(r) => Dispatch::Reply(r),
@@ -572,6 +577,14 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         METHOD_GENERATE_THUMBNAIL => async_ops::generate_thumbnail(request),
         METHOD_GENERATE_THUMBNAILS => async_ops::generate_thumbnails(request),
         METHOD_RENDER_IMAGE_PREVIEW => async_ops::render_image_preview(request),
+        METHOD_FILE_IDENTITY => match parse_params::<PathParams>(request) {
+            // `None` for a path that is gone or a drive without file IDs: the
+            // caller then goes without, as it did before it could ask.
+            Ok(p) => reply_blocking(request, BlockingLane::General, move || {
+                Ok::<_, String>(file_identity_token(std::path::Path::new(&p.path)))
+            }),
+            Err(r) => Dispatch::Reply(r),
+        },
         METHOD_COMPUTE_CHECKSUM => match parse_params::<PathParams>(request) {
             Ok(p) => reply_blocking(request, BlockingLane::General, move || {
                 simplefile_core::checksum::compute_checksum(p.path)
@@ -951,4 +964,56 @@ fn handshake(state: &mut SessionState, request: &JsonRpcRequest) -> JsonRpcRespo
             "binaryFrameVersion": simplefile_ipc::BINARY_FRAME_VERSION,
         }),
     )
+}
+
+/// The identity of what `path` names, as text: the volume and the file's ID
+/// on it. The same for as long as the path names the same file or folder.
+fn file_identity_token(path: &std::path::Path) -> Option<String> {
+    if simplefile_core::archive::is_archive_virtual_path(&path.to_string_lossy()) {
+        return None;
+    }
+    let sumafile_transfer::staging::FileIdentity(volume, file) =
+        sumafile_transfer::staging::file_identity(path).ok()?;
+    Some(format!("{volume:x}-{file:x}"))
+}
+
+#[cfg(test)]
+mod file_identity_tests {
+    use super::file_identity_token;
+
+    #[test]
+    fn a_token_stays_with_the_file_and_changes_when_another_file_takes_its_name() {
+        let dir = std::env::temp_dir().join(format!(
+            "sumafile_identity_token_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes.txt");
+        std::fs::write(&path, b"").unwrap();
+        let created = file_identity_token(&path).expect("a file has an identity");
+        std::fs::write(&path, b"written to").unwrap();
+        assert_eq!(
+            file_identity_token(&path).as_ref(),
+            Some(&created),
+            "the same file, with content"
+        );
+
+        // Saved again by replacement: another file under the name.
+        let other = dir.join("notes.txt.tmp");
+        std::fs::write(&other, b"another").unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert_ne!(file_identity_token(&path), Some(created));
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            file_identity_token(&path),
+            None,
+            "a path that is gone has none"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

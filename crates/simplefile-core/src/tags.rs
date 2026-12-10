@@ -61,25 +61,89 @@ pub fn delete_tag(id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// How label paths are compared on this platform, and what tells one file
+/// from another when two paths differ only by case.
+struct Spelling<'a> {
+    /// Windows: a path names the same file however its case is written,
+    /// except in a folder that was made case-sensitive.
+    fold: bool,
+    /// Whether the two paths name two different files that both exist.
+    another_file: &'a dyn Fn(&str, &str) -> bool,
+}
+
+impl Spelling<'static> {
+    fn of_this_platform() -> Self {
+        Self {
+            fold: cfg!(windows),
+            another_file: &names_another_file,
+        }
+    }
+}
+
+fn names_another_file(one: &str, other: &str) -> bool {
+    use sumafile_transfer::staging::file_identity;
+    match (
+        file_identity(std::path::Path::new(one)),
+        file_identity(std::path::Path::new(other)),
+    ) {
+        (Ok(one), Ok(other)) => one != other,
+        // One of them is not there: nothing shows they are two files.
+        _ => false,
+    }
+}
+
+impl Spelling<'_> {
+    /// Whether `normalized` goes by its exact spelling: always where case
+    /// counts, and on Windows when the store holds labels for another
+    /// spelling of it that is another file. Two such files exist only in a
+    /// case-sensitive folder, and there each has its own labels.
+    fn exact(&self, connection: &rusqlite::Connection, normalized: &str) -> Result<bool, String> {
+        if !self.fold {
+            return Ok(true);
+        }
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT DISTINCT file_path FROM file_tags
+                 WHERE file_path = ?1 COLLATE NOCASE AND file_path <> ?1",
+            )
+            .map_err(|error| error.to_string())?;
+        let others = statement
+            .query_map(params![normalized], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        Ok(others
+            .iter()
+            .any(|other| (self.another_file)(normalized, other)))
+    }
+}
+
 pub fn get_tags_for_path(path: String) -> Result<Vec<Tag>, String> {
+    tags_for_path_by(path, &Spelling::of_this_platform())
+}
+
+fn tags_for_path_by(path: String, spelling: &Spelling<'_>) -> Result<Vec<Tag>, String> {
     validate_path_key(&path)?;
     let normalized = normalize_tag_path(&path);
     let connection = open_metadata_db()?;
-    #[cfg(windows)]
-    const SQL: &str = "SELECT DISTINCT t.id, t.name, t.color
+    const ANY_CASE: &str = "SELECT DISTINCT t.id, t.name, t.color
              FROM tags t
              JOIN file_tags ft ON t.id = ft.tag_id
              WHERE ft.file_path = ?1 COLLATE NOCASE
              ORDER BY t.name";
-    #[cfg(not(windows))]
-    const SQL: &str = "SELECT t.id, t.name, t.color
+    const EXACT: &str = "SELECT t.id, t.name, t.color
              FROM tags t
              JOIN file_tags ft ON t.id = ft.tag_id
              WHERE ft.file_path = ?1
              ORDER BY t.name";
+    let sql = if spelling.exact(&connection, &normalized)? {
+        EXACT
+    } else {
+        ANY_CASE
+    };
 
     let mut statement = connection
-        .prepare_cached(SQL)
+        .prepare_cached(sql)
         .map_err(|error| error.to_string())?;
 
     let rows = statement
@@ -90,6 +154,14 @@ pub fn get_tags_for_path(path: String) -> Result<Vec<Tag>, String> {
 }
 
 pub fn set_tags_for_path(path: String, tag_ids: Vec<i64>) -> Result<(), String> {
+    set_tags_for_path_by(path, tag_ids, &Spelling::of_this_platform())
+}
+
+fn set_tags_for_path_by(
+    path: String,
+    tag_ids: Vec<i64>,
+    spelling: &Spelling<'_>,
+) -> Result<(), String> {
     validate_path_key(&path)?;
     for tag_id in &tag_ids {
         validate_tag_id(*tag_id)?;
@@ -97,16 +169,18 @@ pub fn set_tags_for_path(path: String, tag_ids: Vec<i64>) -> Result<(), String> 
     let normalized = normalize_tag_path(&path);
 
     let mut connection = open_metadata_db()?;
+    let exact = spelling.exact(&connection, &normalized)?;
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
-    #[cfg(windows)]
-    const DELETE_SQL: &str = "DELETE FROM file_tags WHERE file_path = ?1 COLLATE NOCASE";
-    #[cfg(not(windows))]
-    const DELETE_SQL: &str = "DELETE FROM file_tags WHERE file_path = ?1";
+    let delete = if exact {
+        "DELETE FROM file_tags WHERE file_path = ?1"
+    } else {
+        "DELETE FROM file_tags WHERE file_path = ?1 COLLATE NOCASE"
+    };
 
     transaction
-        .execute(DELETE_SQL, params![normalized])
+        .execute(delete, params![normalized])
         .map_err(|error| error.to_string())?;
 
     let mut seen = std::collections::HashSet::with_capacity(tag_ids.len());
@@ -594,6 +668,70 @@ mod tests {
         assert_eq!(ids_at("C:/work/folder2/y.txt"), vec![red]);
         assert_eq!(remove_tags_under(&[]).unwrap(), 0);
         assert_eq!(remove_tags_under(&["C:/nothing/here".into()]).unwrap(), 0);
+        let _ = fs::remove_file(db);
+    }
+
+    /// A folder can be case-sensitive on Windows too, and then `Report` and
+    /// `report` are two files. Labelling one used to delete the other's
+    /// labels, and each showed the other's.
+    #[test]
+    fn two_files_whose_names_differ_only_by_case_keep_their_own_labels() {
+        let _lock = crate::test_support::env_lock().lock().expect("env lock");
+        let db = temp_db();
+        let _env = EnvVarGuard::set(&db);
+        let red = create_tag("Red".into(), "#ff0000".into()).unwrap().id;
+        let blue = create_tag("Blue".into(), "#0000ff".into()).unwrap().id;
+        let two_files = Spelling {
+            fold: true,
+            another_file: &|_, _| true,
+        };
+        let ids = |path: &str| -> Vec<i64> {
+            tags_for_path_by(path.to_string(), &two_files)
+                .unwrap()
+                .into_iter()
+                .map(|tag| tag.id)
+                .collect()
+        };
+
+        set_tags_for_path_by("C:/work/Report".into(), vec![red], &two_files).unwrap();
+        set_tags_for_path_by("C:/work/report".into(), vec![blue], &two_files).unwrap();
+
+        assert_eq!(ids("C:/work/Report"), vec![red]);
+        assert_eq!(ids("C:/work/report"), vec![blue]);
+
+        set_tags_for_path_by("C:/work/report".into(), vec![], &two_files).unwrap();
+        assert_eq!(ids("C:/work/Report"), vec![red]);
+        assert!(ids("C:/work/report").is_empty());
+        let _ = fs::remove_file(db);
+    }
+
+    /// The usual Windows folder: one file, however its name is written. It
+    /// has one set of labels, as before.
+    #[test]
+    fn one_file_written_in_two_spellings_has_one_set_of_labels() {
+        let _lock = crate::test_support::env_lock().lock().expect("env lock");
+        let db = temp_db();
+        let _env = EnvVarGuard::set(&db);
+        let red = create_tag("Red".into(), "#ff0000".into()).unwrap().id;
+        let blue = create_tag("Blue".into(), "#0000ff".into()).unwrap().id;
+        let one_file = Spelling {
+            fold: true,
+            another_file: &|_, _| false,
+        };
+        let ids = |path: &str| -> Vec<i64> {
+            tags_for_path_by(path.to_string(), &one_file)
+                .unwrap()
+                .into_iter()
+                .map(|tag| tag.id)
+                .collect()
+        };
+
+        set_tags_for_path_by("C:/work/Report".into(), vec![red], &one_file).unwrap();
+        assert_eq!(ids("c:/WORK/report"), vec![red]);
+        set_tags_for_path_by("c:/WORK/report".into(), vec![blue], &one_file).unwrap();
+
+        assert_eq!(ids("C:/work/Report"), vec![blue]);
+        assert_eq!(get_all_file_tags().unwrap().len(), 1);
         let _ = fs::remove_file(db);
     }
 

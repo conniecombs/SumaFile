@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use sumafile_transfer::compare::{classify, Class, Kind, Report, Table, There};
+use sumafile_transfer::compare::{classify, Class, Kind, Report, There};
 use sumafile_transfer::resources::RateLimit;
 use sumafile_transfer::saved_scan;
 use sumafile_transfer::task::Task;
@@ -495,7 +495,9 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
     // in the comparison. On a drive that tells the two spellings apart a
     // copy would add it, so the folder is not called finished.
     let mut spelled_otherwise = false;
-    let mut seen: HashSet<String> = HashSet::new();
+    // The names, as the destination spells them, that entries of the source
+    // were held against.
+    let mut seen: HashSet<std::ffi::OsString> = HashSet::new();
     let mut counted: HashSet<OsString> = HashSet::new();
     let listed_all = loop {
         let listing = (|| -> Result<(), Failure> {
@@ -523,7 +525,9 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
                         .map_err(|error| Failure::io("Inspect source", &path, error))?
                         .file_type(),
                 };
-                let there = table.as_ref().and_then(|table| table.any_spelling(&name));
+                let matched = table.as_ref().and_then(|table| table.matched(&name));
+                let there = matched.map(|(_, listed)| listed);
+                let matched = matched.map(|(spelled, _)| spelled.to_os_string());
                 if table
                     .as_ref()
                     .is_some_and(|table| table.find(&name) == There::OtherSpelling)
@@ -565,7 +569,9 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
                     shared.bytes.fetch_add(entry.size, Ordering::Relaxed);
                 }
                 shared.sides.source.entries.fetch_add(1, Ordering::Relaxed);
-                seen.insert(Table::key(&name));
+                if let Some(spelled) = matched {
+                    seen.insert(spelled);
+                }
                 counted.insert(name);
             }
             Ok(())

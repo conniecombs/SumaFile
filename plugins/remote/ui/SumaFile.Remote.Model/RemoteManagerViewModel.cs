@@ -53,6 +53,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
     private CancellationTokenSource? _transferCancellation;
     private TaskCompletionSource? _transferFinished;
     private string[] _retrySources = [];
+    private readonly HashSet<string> _retryFinished = new(StringComparer.Ordinal);
     private string _retryDirection = "";
     private string _retryDestination = "";
     private string _retryProfileId = "";
@@ -73,7 +74,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
     }
 
     public Task RetryTransfersAsync(CancellationToken ct = default) => CanRetryTransfers
-        ? RunTransfersAsync(_retryDirection, _retrySources, _retryDestination, ct)
+        ? RunTransfersAsync(_retryDirection, _retrySources, _retryDestination, ct, retry: true)
         : Task.CompletedTask;
 
     public RemoteManagerViewModel(IRemoteBackend backend, ILocalFolderSource localFolders)
@@ -869,6 +870,21 @@ public sealed class RemoteManagerViewModel : ObservableObject
         {
             DropLostSession();
         }
+        catch (Exception) when (CurrentSession is not null)
+        {
+            // The server deletes one item at a time and stops at the first it refuses, so what came before
+            // is gone. Read the folder again, so those rows do not stay on screen, and report the failure.
+            try
+            {
+                await RefreshRemoteDirectoryCoreAsync(RemotePath, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // The failure of the delete is the one to report.
+            }
+
+            throw;
+        }
         finally
         {
             ExitBusy();
@@ -935,7 +951,8 @@ public sealed class RemoteManagerViewModel : ObservableObject
         await RunTransfersAsync("upload", localPaths.ToArray(), RemotePath, ct);
     }
 
-    private async Task RunTransfersAsync(string direction, string[] sources, string destination, CancellationToken ct)
+    private async Task RunTransfersAsync(string direction, string[] sources, string destination, CancellationToken ct,
+        bool retry = false)
     {
         if (CurrentSession is null) { StatusText = "Connect to a remote profile first"; return; }
         // The window disables its transfer buttons while busy; a request from anywhere else is refused out loud.
@@ -952,6 +969,8 @@ public sealed class RemoteManagerViewModel : ObservableObject
         _retrySources = sources;
         _retryDirection = direction;
         _retryDestination = destination;
+        // What earlier tries brought counts only for a retry of the same request.
+        if (!retry) _retryFinished.Clear();
         EnterBusy();
         OnPropertyChanged(nameof(CanCancelTransfer));
         TransferProgressText = "Preparing transfer...";
@@ -970,11 +989,16 @@ public sealed class RemoteManagerViewModel : ObservableObject
                 Destination = destination,
                 ConflictAction = ConflictAction,
                 OperationId = NewOperationId(),
+                FinishedSources = [.. _retryFinished],
             };
             var outcome = await _backend.TransferAsync(request, progress,
                 new Progress<RemoteTransferTuning>(update => TransferTuningText = $"{update.Mode} · {update.Explanation}"),
                 cancellation.Token);
             _retrySources = outcome.RetrySources;
+            // A folder that failed is retried whole. Its files that arrived are remembered, so the retry
+            // does not meet them as conflicts.
+            foreach (var item in outcome.Items)
+                if (item.Status == "completed" && !item.IsDir) _retryFinished.Add(item.Source);
             foreach (var item in outcome.Items)
             {
                 var remotePath = direction == "upload" ? item.Destination : item.Source;
@@ -1115,12 +1139,16 @@ public sealed class RemoteManagerViewModel : ObservableObject
         return $"{profile.Name} - {protocol}://{user}{profile.Host}:{profile.Port}{rootPath}";
     }
 
+    /// <summary>
+    /// Makes a path absolute and nothing more. A name may begin or end with a space on a server, so a path
+    /// is never trimmed here: text typed into the address box is trimmed where it is read.
+    /// </summary>
     private static string NormalizeRemotePath(string path)
     {
-        var trimmed = string.IsNullOrWhiteSpace(path) ? "/" : path.Trim();
-        return trimmed.StartsWith("/", StringComparison.Ordinal)
-            ? trimmed
-            : "/" + trimmed;
+        if (string.IsNullOrWhiteSpace(path)) return "/";
+        return path.StartsWith("/", StringComparison.Ordinal)
+            ? path
+            : "/" + path;
     }
 
     private RemoteTransferRecord AddTransfer(string direction, string remotePath, string localPath)

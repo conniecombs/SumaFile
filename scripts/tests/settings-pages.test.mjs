@@ -138,7 +138,9 @@ test('a settings file is exported, imported and undone through the workspace, an
   // Unsaved changes are not exported as if they were saved.
   assert.match(pages, /if \(HasUnsavedChanges\)\s+\{\s+ShowSettingsFileStatus\("Save or discard the changes/u);
   const profiles = read(`${core}/ExplorerWorkspace.Profiles.cs`);
-  assert.match(profiles, /await SaveUiSettingsAsync\(cancellationToken\);\s+var result = await SettingsArchive\.ImportAsync\(/u);
+  assert.match(profiles, /await SaveUiSettingsAsync\(cancellationToken\);\s+SettingsImportResult result;\s+try\s+\{\s+result = await SettingsArchive\.ImportAsync\(/u);
+  // An import that fails part-way puts back what it can; the app then reads the store again all the same.
+  assert.match(profiles, /catch\s+\{[\s\S]{0,420}await _folderViews\.ReloadUiSettingsAsync\(this, _places, CancellationToken\.None\);[\s\S]{0,260}throw;/u);
   assert.match(profiles, /await _folderViews\.ReloadUiSettingsAsync\(this, _places, cancellationToken\);/u);
 });
 

@@ -323,7 +323,15 @@ pub fn move_to_trash_each(paths: &[String]) -> Vec<PathOutcome> {
         }
         match trash_local(path) {
             Ok(original) => trashed.push((index, original)),
-            Err(failure) => outcomes[index].error = Some(failure.message),
+            // With the mark `move_to_trash` puts before its message, so that
+            // the app can offer a permanent delete where there is no Recycle Bin.
+            Err(failure) => {
+                outcomes[index].error = Some(if failure.trash_unavailable {
+                    format!("TRASH_UNAVAILABLE: {}", failure.message)
+                } else {
+                    failure.message
+                })
+            }
         }
     }
 
@@ -508,7 +516,12 @@ pub fn batch_rename(entries: Vec<RenameRequest>) -> Result<Vec<String>, String> 
         .map(|plan| {
             let mut path = plan.final_path;
             for (source, renamed) in &renamed_folders {
-                if *source != plan.source_path {
+                // Only a folder the entry was in. The test is on the path
+                // the entry had: its new path can be the old name of an
+                // entry beside it (a chain, a swap), which is no folder
+                // above it and used to be taken for one.
+                let was_above = *source != plan.source_path && plan.source_path.starts_with(source);
+                if was_above {
                     if let Ok(below) = path.strip_prefix(source) {
                         path = renamed.join(below);
                     }
@@ -775,6 +788,79 @@ mod batch_rename_tests {
             path: path.to_string_lossy().into_owned(),
             new_name: new_name.to_string(),
         }
+    }
+
+    /// F19 of the audit of 2026-12-09. One entry takes the name another had
+    /// (a chain, or a swap). The files were renamed rightly, but the paths
+    /// answered were not: the name an entry got was taken for a folder that
+    /// was renamed above it, and rewritten once more. Labels and Undo go by
+    /// these paths.
+    #[test]
+    fn a_batch_answers_with_the_path_each_entry_has_when_names_are_handed_on() {
+        let dir = scratch("handed-on");
+        for name in ["a", "aa", "x", "y"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+
+        let renamed = batch_rename(vec![
+            // A chain: a takes the name aa had.
+            rename(&dir.join("a"), "aa"),
+            rename(&dir.join("aa"), "aaa"),
+            // A swap.
+            rename(&dir.join("x"), "y"),
+            rename(&dir.join("y"), "x"),
+        ])
+        .unwrap();
+
+        let expected: Vec<String> = ["aa", "aaa", "y", "x"]
+            .iter()
+            .map(|name| dir.join(name).to_string_lossy().to_string())
+            .collect();
+        assert_eq!(renamed, expected);
+        assert_eq!(fs::read_to_string(dir.join("aa")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(dir.join("aaa")).unwrap(), "aa");
+        assert_eq!(fs::read_to_string(dir.join("y")).unwrap(), "x");
+        assert_eq!(fs::read_to_string(dir.join("x")).unwrap(), "y");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A folder that takes the name of a folder renamed with it: what is
+    /// below each is answered under its own folder's new name.
+    #[test]
+    fn a_batch_answers_for_entries_below_folders_that_handed_their_names_on() {
+        let dir = scratch("folders-handed-on");
+        fs::create_dir_all(dir.join("one")).unwrap();
+        fs::create_dir_all(dir.join("two")).unwrap();
+        fs::write(dir.join("one").join("f.txt"), "in one").unwrap();
+        fs::write(dir.join("two").join("g.txt"), "in two").unwrap();
+
+        let renamed = batch_rename(vec![
+            rename(&dir.join("one"), "two"),
+            rename(&dir.join("two"), "three"),
+            rename(&dir.join("one").join("f.txt"), "f2.txt"),
+            rename(&dir.join("two").join("g.txt"), "g2.txt"),
+        ])
+        .unwrap();
+
+        let expected: Vec<String> = [
+            dir.join("two"),
+            dir.join("three"),
+            dir.join("two").join("f2.txt"),
+            dir.join("three").join("g2.txt"),
+        ]
+        .iter()
+        .map(|path| path.to_string_lossy().to_string())
+        .collect();
+        assert_eq!(renamed, expected);
+        assert_eq!(
+            fs::read_to_string(dir.join("two").join("f2.txt")).unwrap(),
+            "in one"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("three").join("g2.txt")).unwrap(),
+            "in two"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// A rename that fails after others got their new names puts them all

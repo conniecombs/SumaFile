@@ -238,7 +238,7 @@
                         </StackPanel>
                         <TextBlock
                             Foreground="{ThemeResource SfTextMutedBrush}"
-                            Text="An import takes effect at once and replaces changes on these pages that are not saved yet. The settings from before it are kept, and Undo last import puts them back."
+                            Text="An import takes effect at once. Changes on these pages that are not saved yet are replaced by it, and by undoing it: you are asked first. The settings from before an import are kept, and Undo last import puts them back."
                             TextWrapping="Wrap" />
                         <TextBlock
                             x:Name="SettingsFileStatusText"

@@ -124,8 +124,10 @@ export function nightlyNotes({ repository, branch, sha, previousSha, version, da
  * The steps that publish a nightly, in order. `gh` steps are arguments for the GitHub CLI, `api` steps a REST call.
  *
  * A release marked as a prerelease is never "the latest release", so the stable channel and the app's updater do
- * not see it; every publish sets the mark again. With a release already there, the new files go up first and the
- * tag and the notes follow, so the page names a version only once its files are in place.
+ * not see it; every publish sets the mark again. With a release already there, the new files go up first, then the
+ * title and the notes, and the tag moves last. The tag is what the next run goes by (a tag on the branch's head is
+ * "published"), so it moves only when everything before it is done: a run that fails earlier leaves the tag where
+ * it was, and the next run publishes again.
  */
 export function publishSteps({ repository, sha, title, notesFile, files, releaseExists, tagExists }) {
   const moveTag = { api: { endpoint: `repos/${repository}/git/refs/tags/${NIGHTLY_TAG}`, method: 'PATCH', body: { sha, force: true } } };
@@ -138,7 +140,7 @@ export function publishSteps({ repository, sha, title, notesFile, files, release
   }
   return [
     { gh: ['release', 'upload', NIGHTLY_TAG, '--repo', repository, ...files, '--clobber'] },
-    moveTag,
     { gh: ['release', 'edit', NIGHTLY_TAG, '--repo', repository, ...marks] },
+    moveTag,
   ];
 }

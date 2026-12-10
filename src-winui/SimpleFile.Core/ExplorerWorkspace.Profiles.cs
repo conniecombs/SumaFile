@@ -91,7 +91,27 @@ public sealed partial class ExplorerWorkspace
     {
         var fileOps = FileOps ?? throw new InvalidOperationException("SumaFile's file service is not available.");
         await SaveUiSettingsAsync(cancellationToken);
-        var result = await SettingsArchive.ImportAsync(fileOps, json, appVersion, DateTimeOffset.Now, cancellationToken);
+        SettingsImportResult result;
+        try
+        {
+            result = await SettingsArchive.ImportAsync(fileOps, json, appVersion, DateTimeOffset.Now, cancellationToken);
+        }
+        catch
+        {
+            // An import that failed part-way put back what it could. Whatever the store holds now is what the app
+            // runs with from here: read again, so that the window does not show one thing and the store hold another.
+            try
+            {
+                await _folderViews.ReloadUiSettingsAsync(this, _places, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // The store cannot be read either; the import's failure is the one to report.
+            }
+
+            throw;
+        }
+
         if (result.Applied > 0)
         {
             await _folderViews.ReloadUiSettingsAsync(this, _places, cancellationToken);
