@@ -50,6 +50,12 @@ public sealed class ContextMenuRequest
     public IReadOnlyList<string> ToolbarActionOrder { get; init; } = [];
     public string ToolbarDisplayMode { get; init; } = ToolbarActionCatalog.IconOnlyDisplayMode;
     public bool InRecycleBin { get; init; }
+
+    /// <summary>The link kind of the one selected item (<c>junction</c>, <c>symbolic-file</c>…), or null.</summary>
+    public string? SelectedLinkKind { get; init; }
+
+    /// <summary>Whether the one selected link's target is there (<c>ok</c>, <c>broken</c>, <c>not-checked</c>), or null.</summary>
+    public string? SelectedLinkState { get; init; }
     public IReadOnlyList<PluginContextMenuGroup> PluginMenus { get; init; } = [];
 
     /// <summary>Flags set on the current folder, formatted <c>pluginId:flag</c>.</summary>
@@ -105,6 +111,10 @@ public static class ContextMenuBuilder
             OpenWithMenu(request),
             Item("ctx-open-tab", "Open in new tab", request.SelectionCount != 1 || !request.SelectedIsDirectory, "Ctrl+Enter"),
             Item("ctx-open-other-pane", "Open in other pane", request.SelectionCount != 1 || !request.SelectedIsDirectory),
+            Item(
+                "ctx-go-to-target",
+                "Go to link target",
+                hidden: request.SelectionCount != 1 || request.SelectedLinkKind is null or "mount-point"),
             Item("ctx-preview", "Quick Look", request.SelectionCount != 1, "Space"),
             Divider(),
             Item("ctx-copy", "Copy", request.SelectionCount == 0, "Ctrl+C"),

@@ -3,6 +3,9 @@ using SimpleFile.Ipc;
 
 namespace SimpleFile.Core;
 
+/// <summary>Where Go to link target goes: the folder to open and what to select there, or why it goes nowhere.</summary>
+public sealed record GoToTargetPlan(string? FolderToOpen, string? PathToSelect, string? Problem);
+
 /// <summary>What the app says about links: the kind's name, the Link column, the icon badge, where a link leads.</summary>
 public static class LinkPresentation
 {
@@ -65,6 +68,37 @@ public static class LinkPresentation
         }
 
         return entry.LinkState == "broken" ? BrokenLinkGlyph : LinkGlyph;
+    }
+
+    /// <summary>
+    /// Where a link leads: a folder link opens its target folder; a file link opens the target's folder with the target
+    /// selected. A broken link, a drive mounted into a folder and anything that is not a link go nowhere and say why.
+    /// </summary>
+    public static GoToTargetPlan GoToTarget(string linkPath, string? linkKind, string? linkState, string? targetAsWritten)
+    {
+        if (linkKind is null || string.IsNullOrEmpty(targetAsWritten))
+        {
+            return new GoToTargetPlan(null, null, "This is not a link SumaFile can follow.");
+        }
+
+        if (linkKind == "mount-point")
+        {
+            return new GoToTargetPlan(null, null, "This is a drive mounted here: open it to see the drive.");
+        }
+
+        var target = ResolveTarget(linkPath, targetAsWritten);
+        if (linkState == "broken")
+        {
+            return new GoToTargetPlan(null, null, $"The link's target is missing: {target}");
+        }
+
+        if (linkKind == "symbolic-file")
+        {
+            var cut = target.LastIndexOf('\\');
+            return new GoToTargetPlan(cut > 0 ? target[..cut] : target, target, null);
+        }
+
+        return new GoToTargetPlan(target, null, null);
     }
 
     /// <summary>

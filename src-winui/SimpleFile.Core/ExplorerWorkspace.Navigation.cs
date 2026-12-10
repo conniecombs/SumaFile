@@ -35,6 +35,43 @@ public sealed partial class ExplorerWorkspace
         CancellationToken cancellationToken = default) =>
         _navigation.NavigatePaneAsync(this, pane, path, historyMode, activate, cancellationToken);
 
+    /// <summary>
+    /// Go to link target for the link at <paramref name="linkPath"/> in <paramref name="pane"/>: opens the folder a
+    /// folder link points to, or the folder of a file link's target with the target selected. Returns what the status
+    /// bar says, which for a broken link is why nothing opened.
+    /// </summary>
+    public async Task<string> GoToLinkTargetAsync(
+        PaneId pane,
+        string linkPath,
+        CancellationToken cancellationToken = default)
+    {
+        FileEntry? link;
+        lock (Gate)
+        {
+            link = Pane(pane).Entries.FirstOrDefault(entry => PathRules.PathsEqual(entry.Path, linkPath));
+        }
+
+        if (link is null)
+        {
+            return "The link is no longer in this folder.";
+        }
+
+        var plan = LinkPresentation.GoToTarget(link.Path, link.LinkKind, link.LinkState, link.SymlinkTarget);
+        if (plan.Problem is { } problem || plan.FolderToOpen is not { } folder)
+        {
+            return plan.Problem ?? "";
+        }
+
+        await NavigatePaneAsync(pane, folder, HistoryMode.Push, activate: true, cancellationToken).ConfigureAwait(false);
+        var said = $"Opened the target of {link.Name}";
+        if (plan.PathToSelect is { } select)
+        {
+            SelectionController.MarkPathSelectedAfterRefresh(this, pane, select, said);
+        }
+
+        return said;
+    }
+
     public Task GoBackAsync(CancellationToken cancellationToken = default) =>
         GoBackAsync(ActivePane, cancellationToken);
 

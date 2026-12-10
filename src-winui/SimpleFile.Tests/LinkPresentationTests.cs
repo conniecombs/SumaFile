@@ -86,4 +86,40 @@ public class LinkPresentationTests
     {
         Assert.Equal("Link", new ColumnLayout().Find("symlink")!.Label);
     }
+
+    [Fact]
+    public void GoToTarget_OpensAFolderLinksTarget()
+    {
+        Assert.Equal(new GoToTargetPlan(@"C:\Data", null, null), LinkPresentation.GoToTarget(@"C:\Work\link", "junction", "ok", @"\\?\C:\Data"));
+        Assert.Equal(new GoToTargetPlan(@"\\nas\share\Data", null, null), LinkPresentation.GoToTarget(@"C:\Work\link", "symbolic-folder", "not-checked", @"\\nas\share\Data"));
+    }
+
+    [Fact]
+    public void GoToTarget_OpensAFileLinksFolderAndSelectsIt()
+    {
+        Assert.Equal(
+            new GoToTargetPlan(@"C:\Data", @"C:\Data\a.txt", null),
+            LinkPresentation.GoToTarget(@"C:\Work\a.txt", "symbolic-file", "ok", @"C:\Data\a.txt"));
+    }
+
+    [Fact]
+    public void GoToTarget_ResolvesARelativeTargetFromTheLinkFolder()
+    {
+        Assert.Equal(
+            new GoToTargetPlan(@"C:\Work\Data", null, null),
+            LinkPresentation.GoToTarget(@"C:\Work\sub\link", "symbolic-folder", "ok", @"..\Data"));
+        Assert.Equal(
+            new GoToTargetPlan(@"C:\Work\sub", @"C:\Work\sub\b.txt", null),
+            LinkPresentation.GoToTarget(@"C:\Work\sub\a.txt", "symbolic-file", "ok", "b.txt"));
+    }
+
+    [Fact]
+    public void GoToTarget_SaysWhenTheTargetIsMissing()
+    {
+        Assert.Equal(
+            new GoToTargetPlan(null, null, @"The link's target is missing: C:\Gone"),
+            LinkPresentation.GoToTarget(@"C:\Work\link", "junction", "broken", @"\??\C:\Gone"));
+        Assert.NotNull(LinkPresentation.GoToTarget(@"C:\Work\drive", "mount-point", "not-checked", @"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\").Problem);
+        Assert.NotNull(LinkPresentation.GoToTarget(@"C:\Work\a.txt", null, null, null).Problem);
+    }
 }

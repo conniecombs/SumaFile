@@ -17,6 +17,35 @@ under 1.2.0 below.
 
 See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
+### Links
+
+- **Links are shown for what they are, and junctions are copied as
+  junctions.**
+  - *In the file list.* The Link column (once "Link target") says "Symbolic
+    link to …", "Junction to …", "Broken link to …" or "Drive mounted here",
+    and a link's icon carries a small badge, another one when its target is
+    missing. Whether a target is there is looked at only for links, once per
+    link, and only on local fixed drives: a listing never waits for a server.
+  - *Names.* A new on-demand column, off by default, shows how many names
+    (hard links) a file has. It is read each time, never from the cache.
+  - *Properties.* A link shows its kind, its target as written and as a full
+    path, and whether the target is missing; a file shows its number of names
+    and, on a local NTFS drive, its other names. A link's attribute reads
+    "Link", not "Shortcut".
+  - *Go to link target.* On one link: a folder link opens its target, a file
+    link opens the target's folder with the target selected. A broken link
+    says so.
+  - *Copies.* A junction was made again as a folder symbolic link, which needs
+    Developer Mode or admin rights: copying a folder that held one failed at
+    that item on an ordinary PC. It is now made as a junction pointing where
+    the first one points. No junction is made on a network share (that item
+    fails and the rest is copied), and a drive mounted into a folder is not
+    copied. A temporary or replaced folder link left by a copy is now removed
+    as a folder link; before, Windows refused the removal and the temporary
+    name stayed behind.
+  - *For other builds.* Binary listing frames are version 4: each entry
+    carries its link in four bits.
+
 ### Fixed after the code audit of 2026-12-09
 
 Each item names its entry in [CODEBASE_AUDIT_2026-12-09.md](CODEBASE_AUDIT_2026-12-09.md),

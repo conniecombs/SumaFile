@@ -675,6 +675,24 @@ public class ContextMenuBuilderTests
         Assert.DoesNotContain(Flatten(menu), entry => entry.Id == "ctx-unpack");
     }
 
+    [Fact]
+    public void Menu_OffersGoToTargetOnlyForOneLinkThatIsNotAMountedDrive()
+    {
+        static bool Offered(ContextMenuRequest request) =>
+            ContextMenuBuilder.Build(request).Any(entry => entry.Id == "ctx-go-to-target");
+
+        Assert.True(Offered(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedLinkKind = "junction", SelectedLinkState = "ok" }));
+        Assert.True(Offered(new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true, SelectedLinkKind = "symbolic-file", SelectedLinkState = "broken" }));
+        Assert.False(Offered(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedLinkKind = "mount-point" }));
+        Assert.False(Offered(new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true }));
+        Assert.False(Offered(new ContextMenuRequest { SelectionCount = 2, SelectedLinkKind = "junction" }));
+
+        var entries = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedLinkKind = "junction" });
+        var ids = entries.Select(entry => entry.Id).ToList();
+        Assert.Equal(ids.IndexOf("ctx-open-other-pane") + 1, ids.IndexOf("ctx-go-to-target"));
+        Assert.Equal("Go to link target", entries.Single(entry => entry.Id == "ctx-go-to-target").Label);
+    }
+
     private static IReadOnlyList<ContextMenuEntry> Flatten(IReadOnlyList<ContextMenuEntry> entries)
     {
         var result = new List<ContextMenuEntry>();

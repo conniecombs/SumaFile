@@ -94,6 +94,7 @@ public static class AppCommandCatalog
         new("quick-look", "Quick Look", "Inspection", "Space"),
         new("open-selected-tab", "Open selection in new tab", "Tabs", "Ctrl+Enter"),
         new("open-other-pane", "Open selection in other pane", "Panes"),
+        new("go-to-link-target", "Go to link target", "Navigation"),
         new("reopen-closed-tab", "Reopen closed tab", "Tabs"),
         new("properties", "Show properties", "Inspection", "Alt+Enter"),
         new("folder-properties", "Current folder properties", "Inspection"),

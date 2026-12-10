@@ -421,6 +421,16 @@ public sealed partial class MainWindow
         await _workspace.OpenNewTabAsync(_workspace.ActivePane, path);
     }
 
+    private async Task GoToLinkTargetOfSelectionAsync()
+    {
+        if (_workspace is null || ActiveSelectedRow is not { } row)
+        {
+            return;
+        }
+
+        SetStatusText(await _workspace.GoToLinkTargetAsync(_workspace.ActivePane, row.Path));
+    }
+
     private async Task OpenSelectedInOtherPaneAsync()
     {
         if (_workspace is null || ActiveSelectedRow is not { } row)
@@ -926,6 +936,8 @@ public sealed partial class MainWindow
             ToolbarActionOrder = CurrentPrimaryToolbarActionOrder(),
             ToolbarDisplayMode = (_workspace?.Settings.CommandSurface ?? CommandSurfaceLayout.CreateDefault()).ToolbarDisplayMode,
             InRecycleBin = PathRules.IsRecycleBinPath(_workspace?.Active.Path),
+            SelectedLinkKind = selected.Count == 1 ? selected[0].LinkKind : null,
+            SelectedLinkState = selected.Count == 1 ? selected[0].LinkState : null,
             PluginMenus = _pluginMenus,
             FolderFlags = decorations.FolderFlags,
             SelectionDecorationPlugins = decorations.PluginsFor(selected.Select(row => row.Path)),

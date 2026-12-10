@@ -85,6 +85,7 @@ public sealed partial class MainWindow
             ["compare-to-pane"] = CompareWithOtherPaneAsync,
             ["open-selected-tab"] = OpenSelectedInNewTabAsync,
             ["open-other-pane"] = OpenSelectedInOtherPaneAsync,
+            ["go-to-link-target"] = GoToLinkTargetOfSelectionAsync,
             ["reopen-closed-tab"] = () => _workspace!.ReopenClosedTabAsync(),
             ["view-details"] = () => ApplyViewOptionAsync("view:details"),
             ["view-list"] = () => ApplyViewOptionAsync("view:list"),

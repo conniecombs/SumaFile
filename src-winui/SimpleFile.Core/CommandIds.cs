@@ -74,6 +74,7 @@ public static class CommandIds
     public const string QuickLook = "quick-look";
     public const string OpenSelectedTab = "open-selected-tab";
     public const string OpenOtherPane = "open-other-pane";
+    public const string GoToLinkTarget = "go-to-link-target";
     public const string ReopenClosedTab = "reopen-closed-tab";
     public const string Properties = "properties";
     public const string FolderProperties = "folder-properties";

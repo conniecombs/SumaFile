@@ -13,6 +13,7 @@ public static class CommandAliasCatalog
         ["ctx-toggle-toolbar-labels"] = "toggle-toolbar-labels",
         ["ctx-open-tab"] = "open-selected-tab",
         ["ctx-open-other-pane"] = "open-other-pane",
+        ["ctx-go-to-target"] = "go-to-link-target",
         ["ctx-preview"] = "quick-look",
         ["ctx-terminal"] = "terminal",
         ["ctx-powershell-admin"] = "powershell-admin",
