@@ -131,8 +131,6 @@ at the source.
 
 ### 3. When a name is taken
 
-Choose **More rules…** to see the conditional replacement choices.
-
 Copying a folder into a folder of the same name merges the two. Files with
 different names simply end up side by side. A file that is already there and
 is the same as the incoming one (by default: the same size, and a modification
@@ -141,11 +139,12 @@ copy a second time copies only what is new.
 
 A file that is there and differs is a conflict, and you are asked:
 
-![The dialog "Copy conflict": the incoming file and the existing file side by side with their sizes and times, five choices, and the check box "Do this for all remaining conflicts"](assets/screenshots/transfer-guide/conflict.png)
+![Copy conflict shows both files, with Skip selected, Replace, Keep both, and a More rules button](assets/screenshots/transfer-guide/conflict.png)
 
 The two cards show the incoming and the existing file with size and time, and
 a badge on whichever is newer or larger. In a small window, or with long
-paths, the cards scroll; the choices below them always stay in view.
+paths, the cards scroll; the choices below them always stay in view. Choose
+**More rules…** for **Replace if the copied file is newer** and **Replace if the files are different**.
 
 | Choice | What happens |
 | --- | --- |
@@ -464,7 +463,7 @@ other settings are taken by each file when it starts.
 | **Bandwidth limit (MiB/s)** | Unlimited | 1–1,048,576 | Running tasks share the available bandwidth. |
 | **Send files that are replaced to the Recycle Bin** | On | | A file that Replace replaces can be restored. A drive without a Recycle Bin (a network share, a memory stick) has no recovery through the bin. If an available bin refuses the file, the replacement stops. |
 
-![The Transfer defaults dialog with Mode set to Custom, which adds the field "Files at once" below it](assets/screenshots/transfer-guide/defaults-custom.png)
+![Advanced options with Mode set to Custom and the Files at once field visible](assets/screenshots/transfer-guide/defaults-custom.png)
 
 ### Modes
 
@@ -538,7 +537,7 @@ files were), and the number of folders read at once for each drive. A
 remembered number is only where the next task starts; it is measured again.
 Nothing is remembered from a Custom task or a task with a bandwidth limit.
 
-**Forget learned settings**, at the bottom of Transfer defaults, empties that
+**Forget learned settings**, at the bottom of Advanced options, empties that
 memory. Use it after the hardware or the network changed and a route seems
 stuck at a poor setting. The memory holds no paths, names or file contents.
 
@@ -549,7 +548,7 @@ Under **Details** of a row, **Options** opens the same dialog as
 and files already in progress finish with the settings they started with.
 **Use defaults** removes the task's own settings again.
 
-![The dialog "Task transfer options" for one task: the same settings as Transfer defaults, with the buttons Apply, Use defaults and Cancel](assets/screenshots/transfer-guide/task-options.png)
+![Task transfer options showing transfer speed, replacement recovery, Advanced options, and the Apply, Use defaults and Cancel buttons](assets/screenshots/transfer-guide/task-options.png)
 
 Typical uses: give one large background copy a bandwidth limit while the
 others run free, or switch a running task to Conservative when you need the
@@ -567,9 +566,11 @@ PC for something else.
   such limit.
 - **Permissions are not copied.** As in Explorer, a copy gets the permissions
   of the folder it lands in. Content, alternate data streams, times and the
-  read-only, hidden and system attributes are copied.
+  read-only, hidden and system attributes are copied. A failure to preserve
+  named stream data, extended attributes or EFS encryption is reported.
+  A move keeps its source when the required data or protection cannot be preserved.
 - **Links.** A symbolic link is recreated as a link; what it points to is not
-  copied.
+  copied. A junction keeps its reparse type and target, including a dangling target.
 
 [Limits](TRANSFER_TUNING.md#limits) has the full list.
 
@@ -577,8 +578,8 @@ PC for something else.
 
 **The copy is slow. What should I change?** Usually nothing: open **Details**
 and read the tuning line first, which says what Automatic is doing and why. If
-"Verify copies with a checksum" is on, turning it off is the largest single
-gain. On a route with millions of small files the time goes into opening and
+**Verify copied contents before finishing** is on, turning it off saves a full
+read-back of newly copied data. On a route with millions of small files the time goes into opening and
 creating files, not into their bytes, and no setting changes that by much.
 
 **Every run asks about files I know are the same.** Run

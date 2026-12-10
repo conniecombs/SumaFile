@@ -984,6 +984,11 @@ fn paired_hardware_copy() {
             if seed.is_some() {
                 policy.recycle_replaced = false;
             }
+            let conflicts = match (seed.is_some(), moving) {
+                (false, _) => "error",
+                (true, false) => "replace-different",
+                (true, true) => "replace",
+            };
             let run = |source: &Path, target: &Path| {
                 let sources = vec![source.to_string_lossy().into_owned()];
                 let target = target.to_string_lossy().into_owned();
@@ -992,7 +997,7 @@ fn paired_hardware_copy() {
                     operation,
                     Request::Selection {
                         sources,
-                        conflict_action: if seed.is_some() { "replace" } else { "error" }.into(),
+                        conflict_action: conflicts.into(),
                     },
                     target,
                     super::generate_transfer_operation_id(),
