@@ -625,5 +625,5 @@ request with them; [Windows runtime
 verification](WINUI_RUNTIME_VERIFICATION.md#refresh-the-transfer-guides-pictures)
 says how, and what to look at before a picture is committed.
 
-The pictures in the repository now were taken by CI run 48348296171, at commit
-`f7d4481`, in its smoke without plugins.
+The pictures in the repository now were taken by CI run 48446875834, at commit
+`dc4caa5`, in its smoke without plugins.
