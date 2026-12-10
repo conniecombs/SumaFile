@@ -2186,3 +2186,12 @@ For a local or Synology concurrency sweep, add `-FilesAtOnce 1,4,8,16 -BufferKiB
 The paired reports distinguish process wall time from cumulative instrumented service time. Buffered reads and writes can overlap on different threads. The service also times final flush, read-back, publication and source retirement at the instrumented points. A zero counter can mean that a provider used a different data path. Run seven or more paired samples; investigate a repeatable 5% median regression on either priority route before promoting a change, and look for a repeatable 10% gain or a material reduction in latency, CPU or network traffic. A speed improvement cannot compensate for a failed safety case.
 
 The paired kit accepts additional cases via `-Cases empty-files,deep-tree,mixed-files,named-streams`. The named-stream case compares the list and SHA-256 of every file stream independently. The report includes confirmed SMB offload bytes, reused contiguous prefix bytes, and the Windows Shell's per-item result count. Unsupported metadata or a failed Shell item fails that run.
+
+### Validation on GitHub-hosted Windows
+
+| Environment or operation | Evidence |
+| --- | --- |
+| NTFS copies and moves | The [paired Windows run](https://github.com/conniecombs/SumaFile/actions/runs/48620347330) independently verified 31 copies and 24 moves, including zero-byte files, a deep tree, mixed sizes and named streams. One pair per case exercises the writers. It does not establish a throughput ranking. |
+| Size-sorted dispatch | At 10,000 queued entries, enqueue and drain took 11.277 ms with the sorted deque and 0.983 ms with the heap. At 100,000 entries the times were 361.230 ms and 16.673 ms. These are single hosted CPU measurements. [Windows queue result](https://github.com/conniecombs/SumaFile/actions/runs/48619897906) |
+| SMB | The hosted tests exercise a Windows-hosted share and scripted partial/refused replies. Synology upload, download, same-share and cross-share offload still need measurements on the target NAS. |
+| Physical SSD, HDD, removable media and ReFS | Device throughput, hardware disconnect and power-loss behavior, and successful ReFS block cloning remain hardware qualification items. The default policy keeps the existing staged writer. |
