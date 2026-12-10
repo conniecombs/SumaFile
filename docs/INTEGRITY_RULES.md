@@ -15,15 +15,15 @@ times over, and once more on a FAT32 and on an exFAT disk.
 A rule is written as "## *number*. *rule*", what it protects, and **Held
 by:** with a line for each file and the tests in it.
 
-## 1. A half-written file never has its final name
+## 1. A staged file gets its final name after it is complete
 
-Every file is written under a hidden temporary name and gets its final name
+The default policy writes each file under a hidden temporary name and gives it its final name
 by one rename when it is complete
 ([How a file is copied](TRANSFER_TUNING.md#how-a-file-is-copied)). Whatever
 stops a transfer (a crash, a kill, a power loss, a drive pulled out), a file
 found under a final name is whole. The crash tests stop a transfer before
 each change it makes to the file system, run recovery, and check that every
-file under a destination name is complete.
+file under a destination name is complete. A per-job direct-write copy explicitly exposes new files while writing. Moves and replacements always use staging or a rename.
 
 Held by:
 

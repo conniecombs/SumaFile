@@ -3482,7 +3482,7 @@ fn copy_file_once(
             // Kept open until the file has its name: it is renamed through
             // this handle. Closed before anything removes the partial file.
             #[cfg(windows)]
-            let published_id = lease.as_ref().map(|owner| owner.staged_identity());
+            let mut published_id = lease.as_ref().map(|owner| owner.staged_identity());
             let mut written_file = Some(written_file);
             ctx.progress.finalizing(
                 completed_bytes.saturating_add(written),
@@ -3562,6 +3562,12 @@ fn copy_file_once(
                 };
                 *named = true;
                 if moving {
+                    // FAT assigns a new ID on rename. An owned handle returned by
+                    // promotion still names exactly the object we wrote.
+                    #[cfg(windows)]
+                    if let Some(handle) = &renamed {
+                        published_id = crate::transfer_staging::file_id_from_handle(handle);
+                    }
                     not_durable = flush_under_final_name(renamed, dst).err();
                 }
             }

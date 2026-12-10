@@ -1934,7 +1934,7 @@ fn copy_task_as(
         }
     }
     let mut matched_destination = None;
-    let outcome = if already_copied {
+    let mut outcome = if already_copied {
         let version = match moved_already {
             Some((version, destination)) => {
                 // What a first pass does between the copy and the delete,
@@ -1969,24 +1969,28 @@ fn copy_task_as(
         )?
     };
     if task.delete_source {
-        if let FileOutcome::Copied { version, .. } = &outcome {
+        if let FileOutcome::Copied {
+            version,
+            #[cfg(windows)]
+            published_id,
+            #[cfg(windows)]
+            destination,
+            ..
+        } = &mut outcome
+        {
             #[cfg(windows)]
             if matched_destination.is_none() {
-                if let FileOutcome::Copied {
-                    published_id,
+                let id = published_id.ok_or_else(|| {
+                    Failure::from(
+                        "Copied, source retained: missing destination identity".to_string(),
+                    )
+                })?;
+                matched_destination = Some(crate::transfer_staging::guard_published_destination(
                     destination,
-                    ..
-                } = &outcome
-                {
-                    let id = published_id.ok_or_else(|| {
-                        Failure::from(
-                            "Copied, source retained: missing destination identity".to_string(),
-                        )
-                    })?;
-                    matched_destination = Some(
-                        crate::transfer_staging::guard_published_destination(destination, id)?,
-                    );
-                }
+                    id,
+                    &task.source,
+                    version,
+                )?);
             }
             measured!(
                 Retire,

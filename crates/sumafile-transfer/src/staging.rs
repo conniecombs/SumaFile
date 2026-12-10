@@ -2083,6 +2083,8 @@ pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersi
 pub fn guard_published_destination(
     path: &Path,
     expected: FileIdentity,
+    source_path: &Path,
+    version: &mut SourceVersion,
 ) -> Result<fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -2101,10 +2103,36 @@ pub fn guard_published_destination(
             )
         })?;
     if file_id_from_handle(&file) != Some(expected) {
-        return Err(format!(
-            "Copied, source retained: the published destination changed [{}]",
-            path.display()
-        ));
+        // A path-only promotion on FAT cannot carry the open handle across
+        // the rename. Verify both endpoints and keep the destination locked
+        // through source retirement, which rechecks this same hash.
+        if !(pretended_ids_change() || is_on_a_volume_that_changes_ids(&file))
+            || version.is_dir
+            || version.is_symlink
+        {
+            return Err(format!(
+                "Copied, source retained: the published destination changed [{}]",
+                path.display()
+            ));
+        }
+        let source_hash = match version.content_hash {
+            Some(hash) => hash,
+            None => hash_file_contents(&mut open_source_for_verification(source_path)?)?,
+        };
+        // The attribute handle holds this name stable while a second handle reads its data.
+        let mut reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| format!("Read published destination [{}]: {e}", path.display()))?;
+        if hash_file_contents(&mut reader)? != source_hash {
+            return Err(format!(
+                "Copied, source retained: destination contents changed [{}]",
+                path.display()
+            ));
+        }
+        version.content_hash = Some(source_hash);
     }
     Ok(file)
 }
@@ -2947,6 +2975,31 @@ mod tests {
     /// A retried move deletes its source when the destination counts as
     /// already transferred. By size, or by size and time, a different file
     /// counted, and the source was deleted for a file that was never copied.
+    #[cfg(windows)]
+    #[test]
+    fn a_move_on_a_volume_that_renumbers_files_requires_matching_contents() {
+        let root = unique_temp_dir("renumbered-move");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::write(&src, b"original").unwrap();
+        fs::write(&dst, b"modified").unwrap();
+        let mut version = super::capture_source_version_for_path(&src).unwrap();
+        let previous = super::FileIdentity(0, 0);
+        super::pretend_ids_change_on_rename(true);
+        let different = super::guard_published_destination(&dst, previous, &src, &mut version);
+        assert!(different
+            .unwrap_err()
+            .contains("destination contents changed"));
+        fs::copy(&src, &dst).unwrap();
+        let same = super::guard_published_destination(&dst, previous, &src, &mut version);
+        super::pretend_ids_change_on_rename(false);
+        let guard = same.unwrap();
+        assert!(version.content_hash.is_some());
+        assert!(fs::remove_file(&dst).is_err());
+        drop(guard);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_retried_move_counts_a_file_as_transferred_only_when_the_bytes_match() {
         use crate::policy::CheckMode;

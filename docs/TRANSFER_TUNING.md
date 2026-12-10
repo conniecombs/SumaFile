@@ -2175,6 +2175,8 @@ For a local or Synology concurrency sweep, add `-FilesAtOnce 1,4,8,16 -BufferKiB
 | --- | --- | --- |
 | Same-volume tree move with a free name | Rename the root. A refused rename triggers a bounded payload preflight. | Run `-Operation move -Cases small-one-folder -SmallFiles 100000` on a single volume, then repeat across volumes. |
 | Fresh cross-volume move | Stage, preserve metadata, flush, publish, recheck the source and delete. Full read-back is optional. | Cross-volume move and crash recovery, including named streams, read-only files and unsupported metadata. |
+| Directory junction | Copy the original Windows junction record, including a dangling target. A mounted drive remains at its source. | Check the reparse type and target on the destination filesystem. |
+| FAT32 or exFAT move | Take the identity from the renamed handle. On a path-only rename where the provider assigns a different ID, compare contents under a locked destination before source removal. | Hosted crash recovery runs on each filesystem. |
 | Retried or resumed move | Bind reusable output to a stable object and prove retained bytes before removing the source. | Replace a source while preserving length and last-write time, then retry. |
 | SMB copy offload | Negotiate per share pair. Fall back to a fresh staging identity after an ambiguous write. | Compare upload, download, same-share and cross-share results separately. Include negotiated signing and encryption. |
 | Explicit size order | Use a bounded heap with stable ties. Automatic arrival order and alphabetical ordering retain their existing algorithms. | The kit includes a reproducible queue comparison. This measures scheduling CPU, not disk throughput. |

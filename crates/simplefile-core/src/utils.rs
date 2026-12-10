@@ -710,6 +710,10 @@ fn classify_symlink_target(
     })
 }
 
+#[cfg(windows)]
+#[path = "copy_junction.rs"]
+mod copy_junction;
+
 pub fn recreate_symlink(source_path: &Path, dst_path: &Path) -> Result<(), String> {
     if let Some(parent) = dst_path.parent() {
         sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, parent);
@@ -728,6 +732,11 @@ pub fn recreate_symlink(source_path: &Path, dst_path: &Path) -> Result<(), Strin
         Err(e) => return Err(format!("Failed to stat destination: {e}")),
     }
 
+    if copy_junction::copy_if_junction(source_path, dst_path)
+        .map_err(|e| format!("Could not preserve link [{}]: {e}", source_path.display()))?
+    {
+        return Ok(());
+    }
     let link_target =
         fs::read_link(source_path).map_err(|e| format!("Failed to read symlink target: {e}"))?;
     let target_kind = classify_symlink_target(source_path, &link_target)?;
@@ -834,6 +843,28 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_junction_copy_keeps_its_type_and_does_not_follow_a_missing_target() {
+        let dir = scratch("junction-copy");
+        let src = junction(&dir);
+        let live = dir.join("copy-live");
+        super::recreate_symlink(&src, &live).unwrap();
+        assert_eq!(
+            std::fs::read_link(&src).unwrap(),
+            std::fs::read_link(&live).unwrap()
+        );
+        std::fs::remove_dir(dir.join("target")).unwrap();
+        let broken = dir.join("copy-broken");
+        super::recreate_symlink(&src, &broken).unwrap();
+        assert!(super::copy_junction::copy_if_junction(&broken, &dir.join("copy-again")).unwrap());
+        assert!(!broken.exists());
+        assert!(super::recreate_symlink(&src, &live)
+            .unwrap_err()
+            .contains("CONFLICT"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The slow listing, used where the fast one cannot be, lists a folder

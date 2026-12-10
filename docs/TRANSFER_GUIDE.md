@@ -44,10 +44,10 @@ are not covered here.
 | Try | One attempt at one file. A file that fails for a passing reason is tried again. |
 | Round | A set of tries. A file that used up its tries is set aside and gets another round when the other files are done. |
 
-Two promises hold for every transfer. A half-written file never appears under
-its final name: each file is written under a hidden temporary name and renamed
-when it is complete. And a move deletes a source file only after its copy has
-its final name and was checked against it.
+Ordinary copies publish each completed file from a hidden temporary name. A move
+retains the source until its destination is in place and the required checks succeed.
+If you explicitly choose **Write directly** for a copy, a new file is visible under
+its final name while data is still arriving.
 
 ## Tutorial
 
