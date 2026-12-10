@@ -436,24 +436,25 @@ fn without_the_setting_or_without_a_bin_the_replaced_file_is_deleted() {
 }
 
 /// A bin that will not take the file (full, switched off for the drive)
-/// does not stop the Replace the user asked for.
+/// stops replacement before the old file is removed.
 #[test]
-fn a_bin_that_refuses_the_file_does_not_stop_the_replace() {
+fn a_refused_recycle_retains_both_originals() {
     for operation in ["copy", "move"] {
         let case = Replacing::new("bin_refuses");
         case.bin
             .refuses
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
-        case.transfer(operation, one_at_a_time()).unwrap();
+        let error = case.transfer(operation, one_at_a_time()).unwrap_err();
+        assert!(error.message.contains("Recycle Bin"), "{}", error.message);
+        assert!(case.source.exists());
 
         assert_eq!(
             case.at_destination().as_deref(),
-            Some(&b"the new report"[..]),
+            Some(&b"the old report"[..]),
             "{operation}"
         );
         assert!(case.in_the_bin().is_empty());
-        case.nothing_else_is_left();
     }
 }
 

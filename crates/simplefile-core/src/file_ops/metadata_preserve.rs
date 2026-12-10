@@ -378,7 +378,9 @@ fn alternate_stream_names(file: &fs::File) -> std::io::Result<Vec<std::ffi::OsSt
     const ERROR_MORE_DATA: i32 = 234;
 
     // u64 words keep the entries 8-byte aligned, as the system writes them.
-    let mut buffer: Vec<u64> = vec![0; 512];
+    let mut local = [0u64; 512];
+    let mut overflow = Vec::new();
+    let mut buffer: &mut [u64] = &mut local;
     loop {
         let ok = unsafe {
             GetFileInformationByHandleEx(
@@ -395,7 +397,8 @@ fn alternate_stream_names(file: &fs::File) -> std::io::Result<Vec<std::ffi::OsSt
         match error.raw_os_error() {
             Some(ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER) if buffer.len() < 1 << 17 => {
                 let grown = buffer.len() * 4;
-                buffer.resize(grown, 0);
+                overflow.resize(grown, 0);
+                buffer = &mut overflow;
             }
             // No stream at all, or a file system without them (FAT, some
             // shares).
@@ -413,35 +416,50 @@ fn alternate_stream_names(file: &fs::File) -> std::io::Result<Vec<std::ffi::OsSt
     // name's length in bytes, the stream's size and allocation (8 bytes
     // each), then the name, `:Zone.Identifier:$DATA`; `::$DATA` is the
     // file's own bytes.
-    let bytes: Vec<u8> = buffer.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let word = |at: usize| -> Option<usize> {
-        bytes
-            .get(at..at + 4)
-            .map(|four| u32::from_le_bytes([four[0], four[1], four[2], four[3]]) as usize)
+    // Both buffers own initialized words; the API finished writing before this shared byte view.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), std::mem::size_of_val(buffer))
+    };
+    let malformed = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Malformed file stream information",
+        )
+    };
+    let word = |at: usize| -> std::io::Result<usize> {
+        let four = bytes.get(at..at + 4).ok_or_else(malformed)?;
+        Ok(u32::from_le_bytes([four[0], four[1], four[2], four[3]]) as usize)
     };
     let mut names = Vec::new();
     let mut entry = 0;
-    while let (Some(next), Some(length)) = (word(entry), word(entry + 4)) {
-        let Some(raw) = bytes.get(entry + 24..entry + 24 + length) else {
-            break;
-        };
-        let units: Vec<u16> = raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect();
-        let data: Vec<u16> = ":$DATA".encode_utf16().collect();
-        if units.first() == Some(&u16::from(b':'))
-            && units.ends_with(&data)
-            && units.len() > 1 + data.len()
+    const DATA: &[u8] = b":\0$\0D\0A\0T\0A\0";
+    loop {
+        let next = word(entry)?;
+        let length = word(entry + 4)?;
+        let name = bytes
+            .get(entry + 24..entry + 24 + length)
+            .ok_or_else(malformed)?;
+        if !length.is_multiple_of(2) {
+            return Err(malformed());
+        }
+        if let Some(raw) = name
+            .strip_prefix(b":\0")
+            .and_then(|s| s.strip_suffix(DATA))
+            .filter(|s| !s.is_empty())
         {
-            names.push(std::ffi::OsString::from_wide(
-                &units[1..units.len() - data.len()],
-            ));
+            let units: Vec<u16> = raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect();
+            names.push(std::ffi::OsString::from_wide(&units));
         }
         if next == 0 {
             break;
+        }
+        if next < 24 + length || next > bytes.len() - entry {
+            return Err(malformed());
         }
         entry += next;
     }

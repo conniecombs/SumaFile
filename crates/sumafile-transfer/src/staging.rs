@@ -1745,23 +1745,19 @@ fn replace_through_the_bin(
     }
     if let Some(owner) = lease {
         if let Err(error) = owner.recycle_intent() {
-            log::warn!(
-                "The replaced file is not sent to the Recycle Bin, as its record could not say so [{}]: {error}",
+            return ThroughTheBin::Failed(Failure::from(format!(
+                "Could not record the recoverable replacement [{}]: {error}",
                 final_path.display()
-            );
-            return ThroughTheBin::NotUsed;
+            )));
         }
     }
     crate::ops::record(crate::ops::Op::Delete, final_path);
     crate::ops::crash_point(crate::ops::Op::Delete, final_path);
     if let Err(error) = bin.recycle(final_path) {
-        // The user asked for the Replace; the bin is where the old file goes
-        // when it can.
-        log::warn!(
-            "The replaced file could not be sent to the Recycle Bin and is replaced without it [{}]: {error}",
+        return ThroughTheBin::Failed(Failure::from(format!(
+            "Could not send the existing file to the Recycle Bin [{}]: {error}",
             final_path.display()
-        );
-        return ThroughTheBin::NotUsed;
+        )));
     }
     let error = match rename_exclusive(staged_path, final_path) {
         Ok(()) => return ThroughTheBin::Replaced,
@@ -2018,7 +2014,7 @@ pub fn retried_file_already_transferred(
 /// left the caller to open the path again for the version, and what it
 /// found there, compared with nothing, was what it then deleted.
 pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersion>, String> {
-    Ok(matched_move_destination(src, dst)?.map(|(version, _)| version))
+    Ok(compare_move_destination(src, dst, false)?.map(|(version, _)| version))
 }
 
 /// Keeps the compared destination open through finalization and retirement of the source.
@@ -2026,6 +2022,14 @@ pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersi
 pub fn matched_move_destination(
     src: &Path,
     dst: &Path,
+) -> Result<Option<(SourceVersion, fs::File)>, String> {
+    compare_move_destination(src, dst, true)
+}
+
+fn compare_move_destination(
+    src: &Path,
+    dst: &Path,
+    finalize: bool,
 ) -> Result<Option<(SourceVersion, fs::File)>, String> {
     let source = fs::symlink_metadata(src)
         .map_err(|error| format!("Failed to stat source [{}]: {error}", src.display()))?;
@@ -2042,7 +2046,7 @@ pub fn matched_move_destination(
         .map_err(|error| format!("Failed to stat opened source [{}]: {error}", src.display()))?;
     crate::ops::record(crate::ops::Op::Open, dst);
     let mut options = fs::OpenOptions::new();
-    options.read(true).write(true);
+    options.read(true).write(finalize);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;

@@ -59,7 +59,7 @@ Held by:
 An existing file is not touched until its replacement is complete, and a
 Replace that cannot finish puts the old file back
 ([Conflicts and their answers](TRANSFER_TUNING.md#conflicts-and-their-answers)).
-At no point is the name empty with the old file gone.
+A replacement through the Recycle Bin or a backup rename can temporarily leave the name free. The journal identifies the old file for recovery. A competing file that takes the name is kept. A refusal by an available bin stops the replacement.
 
 Held by:
 

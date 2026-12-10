@@ -29,6 +29,7 @@ enum Refuses {
     ToWriteTheLastRange,
     /// It says it copied every range, and writes none.
     ToWriteAnything,
+    ShortFirstReply,
 }
 
 /// A server as the engine sees one: it copies ranges between two files it
@@ -179,7 +180,11 @@ impl Server for Nas {
         if let Some((_, then)) = due {
             then();
         }
-        Ok(written)
+        Ok(if self.refuses == Refuses::ShortFirstReply {
+            written / 2
+        } else {
+            written
+        })
     }
 }
 
@@ -394,6 +399,7 @@ fn a_server_that_reports_a_copy_it_did_not_make_is_not_believed() {
     for (name, refuses) in [
         ("lied_about_the_end", Refuses::ToWriteTheLastRange),
         ("lied_about_all", Refuses::ToWriteAnything),
+        ("short_first_reply", Refuses::ShortFirstReply),
     ] {
         let shares = Shares::on(name, refuses);
         shares.file("film.bin", 3 * MIB + 9);

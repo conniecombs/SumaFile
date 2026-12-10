@@ -71,7 +71,7 @@ internal sealed class TransferOptionsForm
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
             Margin = new Thickness(28, -8, 0, 0),
-            Text = "A file that a transfer replaces can then be restored. A drive without a Recycle Bin (a network share, a memory stick, a drive whose bin is turned off) and a file too large for the bin are replaced as before: the old file is deleted.",
+            Text = "A file that a transfer replaces can then be restored. A drive without a Recycle Bin (a network share, a memory stick, a drive whose bin is turned off) has no recovery through the bin. If an available bin refuses the file, the replacement stops.",
         };
 
         // In Custom each side can have its own number of folder scanners. The automatic modes tune each

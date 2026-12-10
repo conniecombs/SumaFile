@@ -1214,14 +1214,21 @@ pub(crate) fn copy_file_attempt_versioned(
     // Checksum mode, which promises that this PC saw the bytes.
     let resume_from = match (!need_hash
         && ctx.policy.server_side_copy
-        && file_len.saturating_sub(resume_from) >= ON_ITS_SERVER_FROM
-        && !ctx.progress.task.server_copy_refused())
-    .then(|| server_of_both(src, dst, ctx))
-    .flatten()
-    {
-        Some(server) => {
+        && file_len.saturating_sub(resume_from) >= ON_ITS_SERVER_FROM)
+        .then(|| server_of_both(src, dst, ctx))
+        .flatten()
+        .and_then(|server| {
+            let root = |path: &Path| {
+                super::drives::root_of(path)
+                    .unwrap_or_else(|| path.parent().unwrap_or(path).to_path_buf())
+            };
+            let route = ctx.progress.task.server_copy_route(root(src), root(dst));
+            (!route.server_copy_refused()).then_some((server, route))
+        }) {
+        Some((server, route)) => {
             let upto = copy_file_on_its_server(
                 server,
+                &route,
                 &src_file,
                 &dst_file,
                 src,
@@ -1741,6 +1748,7 @@ fn server_of_both(
 #[allow(clippy::too_many_arguments)]
 fn copy_file_on_its_server(
     server: &dyn sumafile_transfer::server_copy::Server,
+    route: &sumafile_transfer::task::ServerCopyRoute,
     src_file: &fs::File,
     dst_file: &fs::File,
     src: &Path,
@@ -1752,7 +1760,7 @@ fn copy_file_on_its_server(
 ) -> Result<u64, Failure> {
     let task = ctx.progress.task;
     let refused = |why: &dyn std::fmt::Display| {
-        task.refuse_server_copy();
+        route.refuse_server_copy();
         log::info!(
             "The file server does not copy [{}] itself ({why}); this transfer copies through this PC from here on",
             src.display()
@@ -1773,7 +1781,7 @@ fn copy_file_on_its_server(
         task.wait_while_paused(ctx.progress.cancel);
         ctx.progress.check_cancelled()?;
         let ranges =
-            sumafile_transfer::server_copy::chunks(at, file_len, task.server_copy_ranges());
+            sumafile_transfer::server_copy::chunks(at, file_len, route.server_copy_ranges());
         let asked: u64 = ranges.iter().map(|range| u64::from(range.length)).sum();
         let paced = usize::try_from(asked).unwrap_or(usize::MAX);
         if let Some(limiter) = ctx.progress.rate_limit {
@@ -1793,7 +1801,7 @@ fn copy_file_on_its_server(
                 if let Some(limiter) = ctx.progress.rate_limit {
                     limiter.refund(paced);
                 }
-                task.ask_servers_for_one_range();
+                route.ask_servers_for_one_range();
                 continue;
             }
             unconfirmed => {
@@ -1801,12 +1809,25 @@ fn copy_file_on_its_server(
                     limiter.refund(paced);
                 }
                 match unconfirmed {
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::Unsupported && at == resume_from =>
+                    {
+                        refused(&error);
+                        return Ok(at);
+                    }
                     Ok(written) => {
                         refused(&format_args!("it answered {written} bytes for {asked}"))
                     }
                     Err(error) => refused(&error),
                 }
-                break;
+                return Err(Failure::new(
+                    format!(
+                        "Unconfirmed server copy [{}] at byte {at}; restarting through this PC",
+                        src.display()
+                    ),
+                    true,
+                )
+                .restart_file());
             }
         }
         if at >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
@@ -1820,19 +1841,6 @@ fn copy_file_on_its_server(
             emitted_at = Instant::now();
         }
     }
-    if at == resume_from {
-        return Ok(at);
-    }
-    if at < file_len {
-        return Err(Failure::new(
-            format!(
-                "The file server stopped copying [{}] after {at} bytes of {file_len}; the file has to be written again from its first byte",
-                src.display()
-            ),
-            true,
-        )
-        .restart_file());
-    }
     // The server's word is checked where one question does it: a file it
     // copied whole has the source's length. Windows knows that length when
     // the last request has been answered (a test on a real share says so).
@@ -1842,7 +1850,7 @@ fn copy_file_on_its_server(
         .map_err(|e| Failure::io("Inspect temporary destination", dst, e))?
         .len();
     if length != file_len {
-        task.refuse_server_copy();
+        route.refuse_server_copy();
         return Err(Failure::new(
             format!(
                 "The file server reported a complete copy of [{}], and the copy is {length} bytes of {file_len}; the file has to be written again from its first byte",
@@ -3885,11 +3893,10 @@ fn swap_through_the_bin(
     let record = match SwapRecord::begin_recycling(source, dst) {
         Ok(record) => record,
         Err(error) => {
-            log::warn!(
-                "The replaced file is not sent to the Recycle Bin, as its record could not be written [{}]: {error}",
+            return Some(Err(Failure::from(format!(
+                "Could not record the recoverable replacement [{}]: {error}",
                 dst.display()
-            );
-            return None;
+            ))));
         }
     };
     // The folder is in the task's list on disk before the name is freed, or
@@ -3901,11 +3908,10 @@ fn swap_through_the_bin(
     crash_point(Op::Delete, dst);
     if let Err(error) = bin.recycle(dst) {
         record.finish();
-        log::warn!(
-            "The replaced file could not be sent to the Recycle Bin and is replaced without it [{}]: {error}",
+        return Some(Err(Failure::from(format!(
+            "Could not send the existing file to the Recycle Bin [{}]: {error}",
             dst.display()
-        );
-        return None;
+        ))));
     }
     let error = match rename_exclusive(source, dst) {
         Ok(()) => {
