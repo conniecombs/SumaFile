@@ -44,10 +44,10 @@ are not covered here.
 | Try | One attempt at one file. A file that fails for a passing reason is tried again. |
 | Round | A set of tries. A file that used up its tries is set aside and gets another round when the other files are done. |
 
-Two promises hold for every transfer. A half-written file never appears under
-its final name: each file is written under a hidden temporary name and renamed
-when it is complete. And a move deletes a source file only after its copy has
-its final name and was checked against it.
+Ordinary copies publish each completed file from a hidden temporary name. A move
+retains the source until its destination is in place and the required checks succeed.
+If you explicitly choose **Write directly** for a copy, a new file is visible under
+its final name while data is still arriving.
 
 ## Tutorial
 
@@ -139,11 +139,12 @@ copy a second time copies only what is new.
 
 A file that is there and differs is a conflict, and you are asked:
 
-![The dialog "Copy conflict": the incoming file and the existing file side by side with their sizes and times, five choices, and the check box "Do this for all remaining conflicts"](assets/screenshots/transfer-guide/conflict.png)
+![Copy conflict shows both files, with Skip selected, Replace, Keep both, and a More rules button](assets/screenshots/transfer-guide/conflict.png)
 
 The two cards show the incoming and the existing file with size and time, and
 a badge on whichever is newer or larger. In a small window, or with long
-paths, the cards scroll; the choices below them always stay in view.
+paths, the cards scroll; the choices below them always stay in view. Choose
+**More rules…** for **Replace if the copied file is newer** and **Replace if the files are different**.
 
 | Choice | What happens |
 | --- | --- |
@@ -444,14 +445,11 @@ Transfers window opens them as a dialog, where **Apply** saves them. Settings
 shows them on its **Transfers** page, where they are saved with **Save** like
 the other pages, and **Reset this page** puts them back to their defaults.
 
-![The Settings window on its Transfers page: Mode, the bandwidth limit, the two check boxes for checksums and the Recycle Bin, and the closed Advanced section](assets/screenshots/transfer-guide/settings-transfers.png)
+![The Settings window on its Transfers page: Transfer speed, recovery for replaced files and Advanced options](assets/screenshots/transfer-guide/settings-transfers.png)
 
-![The Transfer defaults dialog as it opens: Mode, the bandwidth limit, the two check boxes for checksums and the Recycle Bin, the closed Advanced section, and the buttons Forget learned settings, Apply and Cancel](assets/screenshots/transfer-guide/defaults.png)
+![The Transfer defaults dialog as it opens: Transfer speed and recovery for replaced files](assets/screenshots/transfer-guide/defaults.png)
 
-The dialog shows four controls at once, and a fifth in Custom mode. Everything
-else is under **Advanced**, which is closed when the dialog opens. The numbers
-that only tune the engine are one level further down, under
-**Engine tuning**.
+Choose **Transfer speed** and whether to keep replaced files recoverable. **Advanced options…** opens the second page. **Back** returns to the first page and keeps your edits until you apply or cancel. Performance limits are under **Engine tuning**.
 
 **Apply** saves the settings, and **Cancel** closes the dialog without saving.
 Defaults apply to new transfers. Mode, the file limits, the bandwidth limit
@@ -462,13 +460,11 @@ other settings are taken by each file when it starts.
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
-| **Mode** | Automatic | | How the number of files copied at once is chosen. See [Modes](#modes). |
-| **Files at once** | 4 | 1–32 | Shown only in Custom mode: the fixed number of files copied at once. |
-| **Bandwidth limit (MB/s, 0 = unlimited)** | 0 | 0–1,048,576 | A speed limit for one task. Tasks that run together share it. 0 means no limit, in every mode. |
-| **Verify copies with a checksum (slower)** | Off | | Every copy is read back from the destination and compared with what was read from the source. The same setting as **Checksum** under "Decide a file is already up to date by". |
-| **Send files that are replaced to the Recycle Bin** | On | | A file that Replace replaces can be restored. A drive without a Recycle Bin (a network share, a memory stick) and a file too large for the bin are replaced as before: the old file is deleted. |
+| **Transfer speed** | Automatic | | Choose **Automatic** for unlimited speed or **Limit bandwidth** to enter a limit. |
+| **Bandwidth limit (MiB/s)** | Unlimited | 1–1,048,576 | Running tasks share the available bandwidth. |
+| **Send files that are replaced to the Recycle Bin** | On | | A file that Replace replaces can be restored. A drive without a Recycle Bin (a network share, a memory stick) has no recovery through the bin. If an available bin refuses the file, the replacement stops. |
 
-![The Transfer defaults dialog with Mode set to Custom, which adds the field "Files at once" below it](assets/screenshots/transfer-guide/defaults-custom.png)
+![Advanced options with Mode set to Custom and the Files at once field visible](assets/screenshots/transfer-guide/defaults-custom.png)
 
 ### Modes
 
@@ -485,16 +481,19 @@ that starts refusing work is not pushed harder.
 
 ### Advanced
 
-![The Advanced section of the Transfer defaults dialog: the ceiling for automatic modes, the transfer order, how a file is decided to be up to date, four check boxes with their notes, the tries for a failing file, and the closed Engine tuning section](assets/screenshots/transfer-guide/defaults-advanced.png)
+![The Advanced section of the Transfer defaults dialog: verification, existing-file comparison, performance controls and Back](assets/screenshots/transfer-guide/defaults-advanced.png)
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
+| **Mode** | Automatic | | Chooses how many files to copy concurrently. |
+| **Files at once** | 4 | 1–32 | Fixed concurrency in Custom mode. |
+| **Verify copied contents before finishing** | Off | | Reads back the file data and named data streams and compares them with the source. Existing-file comparison is a separate choice. |
 | **Most files at once in automatic modes** | 16 | 1–32 | The ceiling for Automatic and Maximum throughput. It also caps Custom. Conservative never passes 4. |
 | **Transfer order** | As found | | The order in which found files start: **As found**, **Smallest first**, **Largest first** or **Alphabetical**. Any choice but As found puts small and large files in one queue. |
 | **Decide a file is already up to date by** | Size and modification time | | How a file that is already there is recognized as the same. See [How a file counts as up to date](#how-a-file-counts-as-up-to-date). |
-| **Write directly to the destination instead of a temporary file** | Off | | New files appear under their final names while they copy. A file that replaces an existing one is still written under a temporary name first. Large files written this way cannot be continued after an interruption. |
+| **Write directly to the destination instead of a temporary file** | Off | | Available for individual copy tasks. New files appear under their final names while they copy. A file that replaces an existing one is still written under a temporary name first. Large files written this way cannot be continued after an interruption. |
 | **Pre-allocate disk space** | On | | Reserves a file's size at the destination before writing it, for files larger than one copy buffer. It is not a check for free space. |
-| **Flush to disk before finishing each file** | On | | Asks Windows to put the file's data on the disk before the file gets its final name. A move and Checksum mode always do this. With it off, no record of finished folders is kept. |
+| **Flush to disk before finishing each file** | On | | Asks Windows to put the file's data on the disk before the file gets its final name. Moves and verified copies always flush. With it off, no record of finished folders is kept. |
 | **Bypass the Windows cache for large files** | Off | | A file of 64 MiB or more is read and written without the Windows cache, so a big copy does not fill memory and slow other programs. Whether the copy itself gets faster depends on the drives: measure before you leave it on. |
 | **Retry a failing file up to** | 10 | 1–50 | Tries one file gets in one round, the first included. Only files that fail are retried, each time waiting a little longer. |
 
@@ -504,8 +503,7 @@ that starts refusing work is not pushed harder.
 | --- | --- | --- |
 | **Size and modification time** | it has the source's size and modification time (within two seconds). | None: both folders are listed, no file is opened. |
 | **Size only** | it has the source's size. | None. Use it where the destination does not keep a file's time. A different file of the same size counts as the same. |
-| **Checksum** | both files, read in full, are identical. It also verifies every new copy by reading it back. | Every file is read at both ends. |
-| **Contents, read in full** | both files, read in full, are identical. New copies are not verified. | Every existing file is read at both ends. |
+| **Contents, read in full** | both files, read in full, are identical. Verification of new copies is controlled separately. | Every existing file is read at both ends. |
 
 A move compares the contents in every mode before it deletes a source whose
 copy was already there.
@@ -525,10 +523,10 @@ These rarely need changing. The automatic modes work within them.
 | **Stream buffer size (KiB)** | 4096 | 64–65,536 | The size of one copy buffer. While it is 4096, a file with a network or cloud drive at either end uses 512 KiB. |
 | **Copy buffer budget (MiB)** | 256 | 16–512 | The memory one task may reserve for copy buffers. It also limits how many files can run at once. |
 | **Multi-thread cutoff (MiB)** | 64 | 1–16,384 | The smallest file that may be copied in several streams. |
-| **Streams per large file** | 0 | 0–16 | Parts of one large file copied in parallel. 0 or 1 turns this off. It is used only when both ends are local fixed disks and Checksum is off. |
+| **Streams per large file** | 0 | 0–16 | Parts of one large file copied in parallel. 0 or 1 turns this off. It is used only when both ends are local fixed disks and verification of copied contents is off. |
 | **Retry rounds for the whole task** | 3 | 1–20 | Rounds one failing file gets, the first included. |
 | **Wait before retrying (seconds)** | 1 | 0.01–60 | The wait after the first failed try. Later waits double, up to 16 times this value. |
-| **Let a file server copy between its own folders** | On | | When both ends of a copy are on the same file server (a NAS), the server copies the file itself instead of sending it through this PC. Checksum mode never uses it. Turn it off if a server copies files wrongly. |
+| **Let a file server copy between its own folders** | On | | When both ends of a copy are on the same file server (a NAS), the server copies the file itself instead of sending it through this PC. Verifying copied contents uses the client-side path. Turn it off if a server copies files wrongly. |
 
 A side never reads more than 32 folders at once, whatever these fields hold.
 
@@ -540,7 +538,7 @@ files were), and the number of folders read at once for each drive. A
 remembered number is only where the next task starts; it is measured again.
 Nothing is remembered from a Custom task or a task with a bandwidth limit.
 
-**Forget learned settings**, at the bottom of Transfer defaults, empties that
+**Forget learned settings**, at the bottom of Advanced options, empties that
 memory. Use it after the hardware or the network changed and a route seems
 stuck at a poor setting. The memory holds no paths, names or file contents.
 
@@ -551,7 +549,7 @@ Under **Details** of a row, **Options** opens the same dialog as
 and files already in progress finish with the settings they started with.
 **Use defaults** removes the task's own settings again.
 
-![The dialog "Task transfer options" for one task: the same settings as Transfer defaults, with the buttons Apply, Use defaults and Cancel](assets/screenshots/transfer-guide/task-options.png)
+![Task transfer options showing transfer speed, replacement recovery, Advanced options, and the Apply, Use defaults and Cancel buttons](assets/screenshots/transfer-guide/task-options.png)
 
 Typical uses: give one large background copy a bandwidth limit while the
 others run free, or switch a running task to Conservative when you need the
@@ -569,11 +567,14 @@ PC for something else.
   such limit.
 - **Permissions are not copied.** As in Explorer, a copy gets the permissions
   of the folder it lands in. Content, alternate data streams, times and the
-  read-only, hidden and system attributes are copied.
+  read-only, hidden and system attributes are copied. A failure to preserve
+  named stream data, extended attributes or EFS encryption is reported.
+  A move keeps its source when the required data or protection cannot be preserved.
 - **Links.** A symbolic link is made again as a symbolic link and a junction as
-  a junction, pointing where the first one points; what they point to is not
-  copied. No junction is made on a network share: that item fails and the
-  rest is copied. A drive mounted into a folder is not copied.
+  a junction, with its reparse type and target kept, a dangling target
+  included; what they point to is not copied. No junction is made on a network
+  share: that item fails and the rest is copied. A drive mounted into a folder
+  is not copied.
 
 [Limits](TRANSFER_TUNING.md#limits) has the full list.
 
@@ -581,8 +582,8 @@ PC for something else.
 
 **The copy is slow. What should I change?** Usually nothing: open **Details**
 and read the tuning line first, which says what Automatic is doing and why. If
-"Verify copies with a checksum" is on, turning it off is the largest single
-gain. On a route with millions of small files the time goes into opening and
+**Verify copied contents before finishing** is on, turning it off saves a full
+read-back of newly copied data. On a route with millions of small files the time goes into opening and
 creating files, not into their bytes, and no setting changes that by much.
 
 **Every run asks about files I know are the same.** Run

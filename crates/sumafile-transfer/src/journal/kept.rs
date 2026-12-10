@@ -234,6 +234,12 @@ impl StagingLease {
                 && same_path(Path::new(&record.source), Path::new(source))
                 && header.source_len == wanted.source_len
                 && header.source_modified == wanted.source_modified
+                && header
+                    .source_id
+                    .is_none_or(|id| Some(id) == wanted.source_id)
+                && header
+                    .source_change
+                    .is_none_or(|stamp| Some(stamp) == wanted.source_change)
                 && !original_is_aside(&record);
             if !fits {
                 if let Err(error) = delete(&path, file, &record) {

@@ -49,10 +49,15 @@ pub trait Server: Send + Sync {
 /// `at_most` of them, each of [`CHUNK`] bytes but the last. Empty when
 /// nothing is left.
 pub fn chunks(from: u64, to: u64, at_most: usize) -> Vec<Chunk> {
-    let mut list = Vec::new();
+    chunks_with_limit(from, to, at_most, CHUNK)
+}
+
+/// Construct a request using the size negotiated for this share pair.
+pub fn chunks_with_limit(from: u64, to: u64, at_most: usize, range_bytes: u64) -> Vec<Chunk> {
+    let mut list = Vec::with_capacity(at_most.min(CHUNKS_PER_REQUEST));
     let mut offset = from;
     while offset < to && list.len() < at_most {
-        let length = CHUNK.min(to - offset);
+        let length = range_bytes.clamp(1, CHUNK).min(to - offset);
         list.push(Chunk {
             offset,
             length: length as u32,

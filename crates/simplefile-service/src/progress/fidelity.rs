@@ -126,8 +126,7 @@ fn a_copied_tree_keeps_hidden_and_system_on_its_files_and_folders() {
 }
 
 /// A copied download keeps the mark that makes Windows ask before it is run,
-/// in a copy and in a move that copies (here forced by a verbatim
-/// destination, which the service treats as another drive). The mark is an
+/// in a copy and in a cross-volume move. The mark is an
 /// alternate data stream, and the copy used to carry only the file's bytes.
 #[cfg(windows)]
 #[test]
@@ -147,11 +146,7 @@ fn a_copied_or_moved_download_keeps_its_mark_and_its_other_streams() {
         fs::write(source.join("folder").join("setup.exe:notes"), b"kept").unwrap();
         let destination = root.join("destination");
         fs::create_dir_all(&destination).unwrap();
-        let destination = if operation == "move" {
-            PathBuf::from(format!(r"\\?\{}", destination.display()))
-        } else {
-            destination
-        };
+        super::crash::declare_other_volume(&destination);
 
         copy(operation, &source.join("folder"), &destination);
 
@@ -357,9 +352,7 @@ fn a_move_whose_streams_cannot_be_copied_fails_and_keeps_its_source() {
     fs::write(&mark, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
     let destination = root.join("destination");
     fs::create_dir_all(&destination).unwrap();
-    // A verbatim destination is another drive to the service: a copy and a
-    // delete, not a rename.
-    let destination = PathBuf::from(format!(r"\\?\{}", destination.display()));
+    super::crash::declare_other_volume(&destination);
     // Nobody else may read the stream, as while an antivirus scans it.
     let holder = fs::OpenOptions::new()
         .read(true)
@@ -549,4 +542,109 @@ mod links {
         assert!(file_copied, "the rest of the folder is copied");
         assert!(!link_made);
     }
+}
+
+/// EFS is optional on the runner. When it can create a genuine encrypted
+/// source, the entire cross-volume move must preserve protection through commit.
+#[cfg(windows)]
+#[test]
+fn efs_move_preserves_encryption_or_retains_the_only_protected_copy() {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{EncryptFileW, FILE_ATTRIBUTE_ENCRYPTED};
+    let encrypt = |p: &Path| {
+        let name: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe { EncryptFileW(name.as_ptr()) != 0 }
+    };
+    let encrypted =
+        |p: &Path| fs::metadata(p).unwrap().file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0;
+    let root = unique_root("efs");
+    let source = root.join("protected");
+    let target = root.join("destination");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    if !encrypt(&source) {
+        println!(
+            "EFS fixture unavailable on this host: {}",
+            std::io::Error::last_os_error()
+        );
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    }
+    let file = source.join("payload");
+    fs::write(&file, b"protected payload").unwrap();
+    assert!(encrypted(&file));
+    super::crash::declare_other_volume(&target);
+
+    // A merge cannot change the protection of an unrelated existing folder.
+    let final_dir = target.join("protected");
+    fs::create_dir(&final_dir).unwrap();
+    if !encrypted(&final_dir) {
+        assert!(transfer_with("move", &source, &target, "replace", Default::default()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"protected payload");
+        assert!(!final_dir.join("payload").exists());
+    }
+    // The same job can finish when the destination actually supports EFS.
+    assert!(encrypt(&final_dir));
+    transfer_with("move", &source, &target, "replace", Default::default()).unwrap();
+    assert!(!source.exists());
+    assert!(encrypted(&final_dir));
+    assert!(encrypted(&final_dir.join("payload")));
+    assert_eq!(
+        fs::read(final_dir.join("payload")).unwrap(),
+        b"protected payload"
+    );
+    println!("EFS cross-volume move verified on this host");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permissions() {
+    let root = unique_root("acl");
+    let source = root.join("payload");
+    let copy_dir = root.join("copies");
+    let move_dir = root.join("moves");
+    fs::create_dir_all(&copy_dir).unwrap();
+    fs::create_dir(&move_dir).unwrap();
+    fs::write(&source, b"protected access").unwrap();
+    let acl = |script: &str| {
+        let result = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("SUMAFILE_ACL_FIXTURE", &root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    acl(r#"
+        $ErrorActionPreference = 'Stop'
+        $sid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-546')
+        $src = Join-Path $env:SUMAFILE_ACL_FIXTURE 'payload'
+        $dst = Join-Path $env:SUMAFILE_ACL_FIXTURE 'copies'
+        $source = [IO.File]::GetAccessControl($src)
+        $source.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAttributes', 'Allow'))
+        [IO.File]::SetAccessControl($src, $source)
+        $folder = [IO.Directory]::GetAccessControl($dst)
+        $folder.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadExtendedAttributes', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+        [IO.Directory]::SetAccessControl($dst, $folder)
+    "#);
+    transfer_with("copy", &source, &copy_dir, "error", Default::default()).unwrap();
+    transfer_with("move", &source, &move_dir, "error", Default::default()).unwrap();
+    acl(r#"
+        $ErrorActionPreference = 'Stop'
+        $sid = 'S-1-5-32-546'
+        function Rules($folder) {
+            ([IO.File]::GetAccessControl((Join-Path $env:SUMAFILE_ACL_FIXTURE "$folder/payload"))).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.IdentityReference.Value -eq $sid }
+        }
+        $copy = @(Rules 'copies')
+        if (!($copy | Where-Object { $_.IsInherited -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadExtendedAttributes) })) { throw 'The copy did not inherit the destination rule' }
+        if ($copy | Where-Object { !$_.IsInherited -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAttributes) }) { throw 'The copy carried the source ACL' }
+        if (!(Rules 'moves' | Where-Object { !$_.IsInherited -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAttributes) })) { throw 'The rename lost the explicit source rule' }
+    "#);
+    fs::remove_dir_all(root).unwrap();
 }

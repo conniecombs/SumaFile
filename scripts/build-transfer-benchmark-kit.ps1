@@ -41,6 +41,9 @@ if (-not $program) { throw 'cargo did not name the test program of simplefile-se
 New-Item -ItemType Directory -Path $Output -Force | Out-Null
 Copy-Item -LiteralPath $program -Destination (Join-Path $Output 'sumafile-transfer-benchmark.exe') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'measure-transfers.ps1') -Destination $Output -Force
+foreach ($script in 'transfer-benchmark-corpus.ps1', 'measure-paired-transfers.ps1') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination $Output -Force
+}
 $commit = (& git -C $root rev-parse --short HEAD)
 Set-Content -LiteralPath (Join-Path $Output 'README.txt') -Encoding utf8 -Value @"
 SumaFile transfer benchmark kit (commit $commit)
@@ -55,6 +58,10 @@ Measures how fast SumaFile copies between two folders on this PC, beside robocop
    Leave -Destination out to measure copies within one drive.
 3. The report is sumafile-transfer-report.md in this folder. It takes ten minutes or so on a fast drive, and
    longer on a hard disk or a USB stick. Each of the two drives needs a few GiB free; everything is deleted again.
+
+For a randomized seven-pair comparison with Explorer, robocopy, independent SHA-256 checks and per-run metrics:
+  .\measure-paired-transfers.ps1 -Source D:\Bench -Destination E:\Bench
+Run again with the paths reversed for the other direction. Add -Operation move for move measurements.
 
 Run it on an idle PC: other programs that use the same drives change the numbers.
 "@

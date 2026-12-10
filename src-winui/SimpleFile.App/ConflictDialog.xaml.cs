@@ -40,9 +40,13 @@ public sealed partial class ConflictDialog : ContentDialog
     // Ends the picture reads of the comparisons shown before, when new ones are set or the dialog closes.
     private CancellationTokenSource? _thumbnails;
 
+    private readonly RadioButton[] _conditionalRules;
+
     public ConflictDialog()
     {
         InitializeComponent();
+        _conditionalRules = [ReplaceIfNewerChoice, ReplaceIfDifferentChoice];
+        ShowConditionalRules(false);
         // Enter = Continue with the selected choice; Close / Escape stops the transfer.
         PrimaryButtonClick += (_, _) => Result = ChoiceButtons.SelectedIndex switch
         {
@@ -72,6 +76,7 @@ public sealed partial class ConflictDialog : ContentDialog
     /// </summary>
     public void SetConflict(TransferConflictPromptContext context)
     {
+        ReplaceConsequence.Text = ReplacementConsequence(context.Destination);
         var text = TransferConflictPromptFormatter.Format(context);
         Title = text.Title;
         // Paste as makes links, not a transfer.
@@ -86,8 +91,39 @@ public sealed partial class ConflictDialog : ContentDialog
         ReplaceChoice.IsEnabled = true;
         ReplaceIfNewerChoice.IsEnabled = ReplaceChoice.IsEnabled;
         ReplaceIfDifferentChoice.IsEnabled = ReplaceChoice.IsEnabled;
+        ShowConditionalRules(false);
         ChoiceButtons.SelectedIndex = SkipIndex;
         Result = ConflictResolution.Cancel;
+    }
+
+    private static string ReplacementConsequence(string destination)
+    {
+        try
+        {
+            var drive = Path.GetPathRoot(destination);
+            if (!string.IsNullOrEmpty(drive) && new DriveInfo(drive).DriveType == DriveType.Network)
+                return "Replace removes the existing file from this share. Windows cannot restore it from the Recycle Bin.";
+        }
+        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException) { }
+        return "Undo cannot restore a replaced file. Recovery depends on this drive's Recycle Bin and your transfer settings.";
+    }
+
+    private void MoreRules_Click(object sender, RoutedEventArgs args) =>
+        ShowConditionalRules(ChoiceButtons.Items.Count == ReplaceIfNewerIndex);
+
+    private void ShowConditionalRules(bool show)
+    {
+        // RadioButtons realizes item containers from Items. Inserting and removing
+        // the optional choices keeps both layout and keyboard navigation in sync.
+        MoreRules.Content = show ? "Fewer rules" : "More rules…";
+        if (!show && ChoiceButtons.SelectedIndex >= ReplaceIfNewerIndex)
+            ChoiceButtons.SelectedIndex = SkipIndex;
+        foreach (var rule in _conditionalRules)
+        {
+            if (ChoiceButtons.Items.Contains(rule) == show) continue;
+            if (show) ChoiceButtons.Items.Add(rule);
+            else ChoiceButtons.Items.Remove(rule);
+        }
     }
 
     public void SetComparisons(IReadOnlyList<TransferConflictComparison> comparisons, bool allowReplace = true)

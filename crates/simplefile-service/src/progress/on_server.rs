@@ -22,6 +22,7 @@ enum Refuses {
     Copies,
     /// It takes one range a request, and says "invalid parameter" to more.
     MoreThanOneRange,
+    SmallRanges,
     /// It takes this many requests, and then refuses.
     After(usize),
     /// It says it copied every range, and leaves the last one of each
@@ -29,6 +30,7 @@ enum Refuses {
     ToWriteTheLastRange,
     /// It says it copied every range, and writes none.
     ToWriteAnything,
+    ShortFirstReply,
 }
 
 /// A server as the engine sees one: it copies ranges between two files it
@@ -133,6 +135,9 @@ impl Server for Nas {
             Refuses::MoreThanOneRange if chunks.len() > 1 => {
                 return Err(io::ErrorKind::InvalidInput.into())
             }
+            Refuses::SmallRanges if chunks.len() > 1 || chunks[0].length > 128 * 1024 => {
+                return Err(io::ErrorKind::InvalidInput.into())
+            }
             Refuses::After(requests) if self.taken() >= requests => {
                 return Err(io::ErrorKind::ConnectionReset.into())
             }
@@ -179,7 +184,11 @@ impl Server for Nas {
         if let Some((_, then)) = due {
             then();
         }
-        Ok(written)
+        Ok(if self.refuses == Refuses::ShortFirstReply {
+            written / 2
+        } else {
+            written
+        })
     }
 }
 
@@ -394,11 +403,13 @@ fn a_server_that_reports_a_copy_it_did_not_make_is_not_believed() {
     for (name, refuses) in [
         ("lied_about_the_end", Refuses::ToWriteTheLastRange),
         ("lied_about_all", Refuses::ToWriteAnything),
+        ("short_first_reply", Refuses::ShortFirstReply),
     ] {
         let shares = Shares::on(name, refuses);
         shares.file("film.bin", 3 * MIB + 9);
         shares.file("next.bin", 2 * MIB);
         let fast_retry = Policy {
+            low_level_retries: 1,
             retry_sleep_ms: 10,
             ..one_at_a_time()
         };
@@ -572,4 +583,14 @@ fn on_a_real_share_the_server_copies_the_file() {
     );
     assert_eq!(reads.counts().get(Op::Read), 0, "this PC read the files");
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_server_with_a_sub_megabyte_limit_keeps_offloading() {
+    let shares = Shares::on("small_ranges", Refuses::SmallRanges);
+    shares.file("first.bin", 2 * MIB + 7);
+    shares.file("second.bin", MIB);
+    shares.copy(one_at_a_time());
+    assert!(shares.arrived("first.bin") && shares.arrived("second.bin"));
+    assert!(shares.nas.taken() >= 24);
 }

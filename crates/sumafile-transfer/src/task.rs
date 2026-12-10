@@ -72,11 +72,8 @@ pub struct Task {
     drive_poll: AtomicU64,
     /// When the task's drives were last looked at as it went.
     looked: Mutex<Option<Instant>>,
-    /// A file server refused to copy for this task, or stopped in the
-    /// middle of a file: no server is asked again.
-    server_copy_refused: AtomicBool,
-    /// The task's server takes one range a request, and said so.
-    server_copy_one_range: AtomicBool,
+    /// Offload negotiation is specific to the source/destination share pair.
+    copy_routes: Mutex<HashMap<(PathBuf, PathBuf), Arc<ServerCopyRoute>>>,
     /// The file server each drive of the task is on, by the drive's root;
     /// `None` for a drive of this PC.
     servers: Mutex<HashMap<PathBuf, Option<String>>>,
@@ -86,6 +83,78 @@ pub struct Task {
     /// SumaFile is closing and stops the task: what can be continued is
     /// kept, whatever cancels the task's work after this.
     stopping: AtomicBool,
+}
+
+#[derive(Default)]
+pub struct ServerCopyRoute {
+    refused_until: AtomicU64,
+    one_range: AtomicBool,
+    range_limit: AtomicU64,
+}
+
+impl ServerCopyRoute {
+    fn elapsed_millis() -> u64 {
+        static EPOCH: OnceLock<Instant> = OnceLock::new();
+        EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+    }
+
+    fn refused_at(&self, now_ms: u64) -> bool {
+        self.refused_until.load(Ordering::Relaxed) > now_ms
+    }
+
+    /// Remember a refusal only for this route. A long-lived transfer can
+    /// probe again after a reconnect or a change in server capabilities.
+    pub fn server_copy_refused(&self) -> bool {
+        self.refused_until.load(Ordering::Relaxed) != 0 && self.refused_at(Self::elapsed_millis())
+    }
+
+    pub fn refuse_server_copy(&self) {
+        const RETRY_AFTER_MS: u64 = 5 * 60 * 1000;
+        self.refused_until.fetch_max(
+            Self::elapsed_millis().saturating_add(RETRY_AFTER_MS),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// How many ranges a request to the task's server names:
+    /// [`crate::server_copy::CHUNKS_PER_REQUEST`], or one once the server
+    /// refused more.
+    pub fn server_copy_ranges(&self) -> usize {
+        if self.one_range.load(Ordering::Relaxed) {
+            1
+        } else {
+            crate::server_copy::CHUNKS_PER_REQUEST
+        }
+    }
+
+    pub fn range_bytes(&self) -> u64 {
+        let limit = self.range_limit.load(Ordering::Relaxed);
+        if limit == 0 {
+            crate::server_copy::CHUNK
+        } else {
+            limit
+        }
+    }
+
+    pub fn reduce_range(&self, rejected: u64) -> bool {
+        if rejected <= 4096 {
+            return false;
+        }
+        let smaller = (rejected / 2).max(4096);
+        // Concurrent refusals of an older, larger request cannot raise the current limit.
+        let _ = self
+            .range_limit
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                (old == 0 || smaller < old).then_some(smaller)
+            });
+        true
+    }
+
+    /// The task's server refused a request of several ranges: from now on
+    /// it is asked for one at a time.
+    pub fn ask_servers_for_one_range(&self) {
+        self.one_range.store(true, Ordering::Relaxed);
+    }
 }
 
 /// How a wait for a drive ended.
@@ -281,33 +350,18 @@ impl Task {
         }
     }
 
-    /// Whether a file server refused to copy for this task: none is asked
-    /// again, so that a server that does not copy is asked once and not
-    /// once for every file.
-    pub fn server_copy_refused(&self) -> bool {
-        self.server_copy_refused.load(Ordering::Relaxed)
-    }
-
-    /// A file server refused to copy, or stopped in the middle of a file.
-    pub fn refuse_server_copy(&self) {
-        self.server_copy_refused.store(true, Ordering::Relaxed);
-    }
-
-    /// How many ranges a request to the task's server names:
-    /// [`crate::server_copy::CHUNKS_PER_REQUEST`], or one once the server
-    /// refused more.
-    pub fn server_copy_ranges(&self) -> usize {
-        if self.server_copy_one_range.load(Ordering::Relaxed) {
-            1
-        } else {
-            crate::server_copy::CHUNKS_PER_REQUEST
+    pub fn server_copy_route(&self, from: PathBuf, to: PathBuf) -> Arc<ServerCopyRoute> {
+        let mut routes = self
+            .copy_routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let pair = (from, to);
+        if routes.len() >= 128 && !routes.contains_key(&pair) {
+            let route = Arc::new(ServerCopyRoute::default());
+            route.refuse_server_copy();
+            return route;
         }
-    }
-
-    /// The task's server refused a request of several ranges: from now on
-    /// it is asked for one at a time.
-    pub fn ask_servers_for_one_range(&self) {
-        self.server_copy_one_range.store(true, Ordering::Relaxed);
+        routes.entry(pair).or_default().clone()
     }
 
     /// The file server the drive at `root` is on, asked of `find` the first
@@ -768,18 +822,37 @@ mod tests {
     /// that the server does not copy, that it takes one range a request,
     /// and which server a drive is on.
     #[test]
+    fn a_share_can_be_probed_again_when_its_refusal_expires() {
+        let route = super::ServerCopyRoute::default();
+        route.refuse_server_copy();
+        let deadline = route
+            .refused_until
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert!(route.refused_at(deadline - 1));
+        assert!(!route.refused_at(deadline));
+    }
+
+    #[test]
     fn a_task_remembers_what_its_server_said() {
         let task = fast();
-        assert!(!task.server_copy_refused());
+        let route = task.server_copy_route("source".into(), "first".into());
+        assert!(!route.server_copy_refused());
         assert_eq!(
-            task.server_copy_ranges(),
+            route.server_copy_ranges(),
             crate::server_copy::CHUNKS_PER_REQUEST
         );
 
-        task.ask_servers_for_one_range();
-        assert_eq!(task.server_copy_ranges(), 1);
-        task.refuse_server_copy();
-        assert!(task.server_copy_refused());
+        route.ask_servers_for_one_range();
+        assert_eq!(route.server_copy_ranges(), 1);
+        route.refuse_server_copy();
+        assert!(route.server_copy_refused());
+
+        assert!(!task
+            .server_copy_route("source".into(), "second".into())
+            .server_copy_refused());
+        assert!(task
+            .server_copy_route("source".into(), "first".into())
+            .server_copy_refused());
 
         let asked = std::cell::Cell::new(0);
         let find = |server: Option<&str>| {

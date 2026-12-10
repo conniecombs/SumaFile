@@ -285,6 +285,9 @@ pub struct SourceVersion {
     #[cfg(windows)]
     pub last_write_time: u64,
     #[cfg(windows)]
+    #[serde(default)]
+    pub change_time: Option<i64>,
+    #[cfg(windows)]
     pub file_id: Option<FileIdentity>,
     pub content_hash: Option<[u8; 32]>,
 }
@@ -304,6 +307,8 @@ impl SourceVersion {
             creation_time: 0,
             #[cfg(windows)]
             last_write_time: 0,
+            #[cfg(windows)]
+            change_time: None,
             #[cfg(windows)]
             file_id: None,
             content_hash: None,
@@ -704,6 +709,25 @@ fn modified_timestamp(meta: &fs::Metadata) -> Option<i128> {
         })
 }
 
+/// A provider's change timestamp also detects in-place edits that restore the last-write time.
+#[cfg(windows)]
+pub fn file_change_time(file: &fs::File) -> Option<i64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    let mut info = FILE_BASIC_INFO::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    (ok != 0 && info.ChangeTime != 0).then_some(info.ChangeTime)
+}
+
 pub fn capture_source_version_from_open_file(
     // Only Windows reads the file identity from the handle.
     #[cfg_attr(not(windows), allow(unused_variables))] file: &fs::File,
@@ -722,6 +746,8 @@ pub fn capture_source_version_from_open_file(
         creation_time: meta.creation_time(),
         #[cfg(windows)]
         last_write_time: meta.last_write_time(),
+        #[cfg(windows)]
+        change_time: file_change_time(file),
         #[cfg(windows)]
         file_id: file_id_from_handle(file),
         content_hash,
@@ -747,6 +773,8 @@ pub fn source_version_from_metadata(
         #[cfg(windows)]
         last_write_time: meta.last_write_time(),
         #[cfg(windows)]
+        change_time: None,
+        #[cfg(windows)]
         file_id: None,
         content_hash,
     }
@@ -769,6 +797,8 @@ pub fn capture_source_version_for_path(path: &Path) -> Result<SourceVersion, Str
             creation_time: meta.creation_time(),
             #[cfg(windows)]
             last_write_time: meta.last_write_time(),
+            #[cfg(windows)]
+            change_time: None,
             #[cfg(windows)]
             file_id: open_source_for_verification(path)
                 .ok()
@@ -881,7 +911,12 @@ pub fn verify_source_unchanged(path: &Path, expected: &SourceVersion) -> Result<
     #[cfg(windows)]
     {
         crate::ops::record(crate::ops::Op::Query, path);
-        if expected.file_id.is_none() || expected.file_id != file_id_from_handle(&file) {
+        if expected.file_id.is_none()
+            || expected.file_id != file_id_from_handle(&file)
+            || expected
+                .change_time
+                .is_some_and(|stamp| Some(stamp) != file_change_time(&file))
+        {
             return Err(format!(
                 "Source identity changed before move completion and was retained: {}",
                 path.display()
@@ -1064,6 +1099,14 @@ fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
 }
 
 pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(), String> {
+    delete_source_after(path, expected, |_| Ok(None))
+}
+
+fn delete_source_after(
+    path: &Path,
+    expected: &SourceVersion,
+    verify: impl FnOnce(&fs::File) -> Result<Option<fs::File>, String>,
+) -> Result<(), String> {
     crate::ops::record(crate::ops::Op::Stat, path);
     let lstat = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed to stat source [{}]: {e}", path.display()))?;
@@ -1114,7 +1157,12 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     #[cfg(windows)]
     {
         crate::ops::record(crate::ops::Op::Query, path);
-        if expected.file_id.is_none() || expected.file_id != file_id_from_handle(&file) {
+        if expected.file_id.is_none()
+            || expected.file_id != file_id_from_handle(&file)
+            || expected
+                .change_time
+                .is_some_and(|stamp| Some(stamp) != file_change_time(&file))
+        {
             return Err(format!(
                 "Source identity changed before move completion and was retained: {}",
                 path.display()
@@ -1132,6 +1180,7 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     }
 
     crate::ops::record(crate::ops::Op::Delete, path);
+    let _destination = verify(&file)?;
     #[cfg(windows)]
     {
         delete_open_source(&file, path)
@@ -1159,6 +1208,16 @@ pub fn delete_verified_source_tree_recording(
     root: &Path,
     manifest: &TreeCopyManifest,
     failed_sources: &[PathBuf],
+    removed: impl FnMut(&Path),
+) -> Result<(), String> {
+    delete_verified_tree_with_destination(root, manifest, failed_sources, |_, _| Ok(None), removed)
+}
+
+pub fn delete_verified_tree_with_destination(
+    root: &Path,
+    manifest: &TreeCopyManifest,
+    failed_sources: &[PathBuf],
+    verify_dir: impl Fn(&Path, &fs::File) -> Result<Option<fs::File>, String>,
     mut removed: impl FnMut(&Path),
 ) -> Result<(), String> {
     let mut errors = Vec::new();
@@ -1175,7 +1234,9 @@ pub fn delete_verified_source_tree_recording(
     }
     let explained_dirs = ancestors_within(root, failed_sources);
     for (dir_path, version) in manifest.source_dirs.iter().rev() {
-        if let Err(error) = delete_verified_source(dir_path, version) {
+        if let Err(error) =
+            delete_source_after(dir_path, version, |source| verify_dir(dir_path, source))
+        {
             if explained_dirs.contains(dir_path.as_path()) {
                 continue;
             }
@@ -1741,6 +1802,40 @@ enum ThroughTheBin {
     Failed(Failure),
 }
 
+/// The Shell reports a failed recycle as text and can collapse a sharing
+/// violation into a generic refusal. Probe the right the operation needs so
+/// the ordinary busy-file retry can wait without altering either file.
+pub fn recycle_replacement(bin: &dyn crate::task::Recycler, path: &Path) -> Result<(), Failure> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        if let Err(error) = fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            if matches!(error.raw_os_error(), Some(32 | 33)) {
+                return Err(Failure::io(
+                    "Send existing file to the Recycle Bin",
+                    path,
+                    error,
+                ));
+            }
+        }
+    }
+    bin.recycle(path).map_err(|error| {
+        Failure::from(format!(
+            "Could not send the existing file to the Recycle Bin [{}]: {error}",
+            path.display()
+        ))
+    })
+}
+
 /// Replaces the file at `final_path` with the complete partial file by
 /// sending the old one to the Recycle Bin, under its own name, and then
 /// giving the new one the name.
@@ -1763,23 +1858,16 @@ fn replace_through_the_bin(
     }
     if let Some(owner) = lease {
         if let Err(error) = owner.recycle_intent() {
-            log::warn!(
-                "The replaced file is not sent to the Recycle Bin, as its record could not say so [{}]: {error}",
+            return ThroughTheBin::Failed(Failure::from(format!(
+                "Could not record the recoverable replacement [{}]: {error}",
                 final_path.display()
-            );
-            return ThroughTheBin::NotUsed;
+            )));
         }
     }
     crate::ops::record(crate::ops::Op::Delete, final_path);
     crate::ops::crash_point(crate::ops::Op::Delete, final_path);
-    if let Err(error) = bin.recycle(final_path) {
-        // The user asked for the Replace; the bin is where the old file goes
-        // when it can.
-        log::warn!(
-            "The replaced file could not be sent to the Recycle Bin and is replaced without it [{}]: {error}",
-            final_path.display()
-        );
-        return ThroughTheBin::NotUsed;
+    if let Err(error) = recycle_replacement(bin, final_path) {
+        return ThroughTheBin::Failed(error);
     }
     let error = match rename_exclusive(staged_path, final_path) {
         Ok(()) => return ThroughTheBin::Replaced,
@@ -2036,6 +2124,80 @@ pub fn retried_file_already_transferred(
 /// left the caller to open the path again for the version, and what it
 /// found there, compared with nothing, was what it then deleted.
 pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersion>, String> {
+    Ok(compare_move_destination(src, dst, false)?.map(|(version, _)| version))
+}
+
+/// Lock the committed directory entry through deletion of the source, including a copied reparse point.
+#[cfg(windows)]
+pub fn guard_published_destination(
+    path: &Path,
+    expected: FileIdentity,
+    source_path: &Path,
+    version: &mut SourceVersion,
+) -> Result<fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    // Attribute-only opens do not participate in Windows data sharing checks.
+    // Read access is necessary to exclude competing writers and deletions.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(|e| {
+            format!(
+                "Copied, source retained: could not lock the destination [{}]: {e}",
+                path.display()
+            )
+        })?;
+    let unstable = pretended_ids_change() || is_on_a_volume_that_changes_ids(&file);
+    if !unstable && file_id_from_handle(&file) != Some(expected) {
+        return Err(format!(
+            "Copied, source retained: the published destination changed [{}]",
+            path.display()
+        ));
+    }
+    if unstable {
+        // FAT can also reuse the *same* directory-entry ID for another file.
+        // Prove what survived the gap between the writer and this lock even
+        // when the numeric ID matches. Retirement rechecks the source hash.
+        if version.is_dir || version.is_symlink {
+            return Err(format!(
+                "Copied, source retained: could not establish destination identity [{}]",
+                path.display()
+            ));
+        }
+        let source_hash = match version.content_hash {
+            Some(hash) => hash,
+            None => hash_file_contents(&mut open_source_for_verification(source_path)?)?,
+        };
+        if hash_file_contents(&mut file)? != source_hash {
+            return Err(format!(
+                "Copied, source retained: destination contents changed [{}]",
+                path.display()
+            ));
+        }
+        version.content_hash = Some(source_hash);
+    }
+    Ok(file)
+}
+
+/// Keeps the compared destination open through finalization and retirement of the source.
+/// On Windows the sharing mode prevents replacement or writes to the compared data stream.
+pub fn matched_move_destination(
+    src: &Path,
+    dst: &Path,
+) -> Result<Option<(SourceVersion, fs::File)>, String> {
+    compare_move_destination(src, dst, true)
+}
+
+fn compare_move_destination(
+    src: &Path,
+    dst: &Path,
+    finalize: bool,
+) -> Result<Option<(SourceVersion, fs::File)>, String> {
     let source = fs::symlink_metadata(src)
         .map_err(|error| format!("Failed to stat source [{}]: {error}", src.display()))?;
     let destination = fs::symlink_metadata(dst)
@@ -2050,8 +2212,41 @@ pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersi
         .metadata()
         .map_err(|error| format!("Failed to stat opened source [{}]: {error}", src.display()))?;
     crate::ops::record(crate::ops::Op::Open, dst);
-    let mut destination =
-        fs::File::open(dst).map_err(|error| format!("Failed to open destination file: {error}"))?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(finalize);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut destination = options.open(dst).map_err(|error| {
+        format!(
+            "Could not secure the destination for a move; source retained [{}]: {error}",
+            dst.display()
+        )
+    })?;
+    #[cfg(windows)]
+    if finalize
+        && file_id_from_handle(&source)
+            .is_some_and(|id| Some(id) == file_id_from_handle(&destination))
+    {
+        return Err(format!(
+            "Source and destination name the same file; source retained [{}]",
+            src.display()
+        ));
+    }
+    if !destination
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Ok(None);
+    }
     let mut source_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
     let mut destination_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
     let mut hasher = ContentHasher::new();
@@ -2074,11 +2269,8 @@ pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersi
         }
         hasher.update(&source_buffer[..source_read]);
     }
-    Ok(Some(capture_source_version_from_open_file(
-        &source,
-        &opened,
-        Some(hasher.finish()),
-    )))
+    let version = capture_source_version_from_open_file(&source, &opened, Some(hasher.finish()));
+    Ok(Some((version, destination)))
 }
 
 fn files_have_same_contents(left: &Path, right: &Path) -> Result<bool, String> {
@@ -2867,6 +3059,32 @@ mod tests {
     /// A retried move deletes its source when the destination counts as
     /// already transferred. By size, or by size and time, a different file
     /// counted, and the source was deleted for a file that was never copied.
+    #[cfg(windows)]
+    #[test]
+    fn a_move_on_a_volume_that_renumbers_files_requires_matching_contents() {
+        let root = unique_temp_dir("renumbered-move");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::write(&src, b"original").unwrap();
+        fs::write(&dst, b"modified").unwrap();
+        let mut version = super::capture_source_version_for_path(&src).unwrap();
+        let previous = super::file_id_from_handle(&fs::File::open(&dst).unwrap()).unwrap();
+        super::pretend_ids_change_on_rename(true);
+        let different = super::guard_published_destination(&dst, previous, &src, &mut version);
+        assert!(different
+            .unwrap_err()
+            .contains("destination contents changed"));
+        fs::copy(&src, &dst).unwrap();
+        let same = super::guard_published_destination(&dst, previous, &src, &mut version);
+        super::pretend_ids_change_on_rename(false);
+        let guard = same.unwrap();
+        assert!(version.content_hash.is_some());
+        assert!(fs::OpenOptions::new().write(true).open(&dst).is_err());
+        assert!(fs::remove_file(&dst).is_err());
+        drop(guard);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_retried_move_counts_a_file_as_transferred_only_when_the_bytes_match() {
         use crate::policy::CheckMode;

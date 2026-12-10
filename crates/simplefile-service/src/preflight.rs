@@ -124,6 +124,8 @@ fn walk(
             }
         };
         match fs::symlink_metadata(source) {
+            // A free-name directory rename neither reads nor allocates its descendants.
+            Ok(meta) if meta.is_dir() && !needs_room => continue,
             Ok(meta) if meta.is_dir() => folders.push(source.clone()),
             Ok(meta) if meta.is_file() => file(&mut walk, source, meta.len()),
             // A link, or a source that is gone: the transfer says what it
@@ -218,6 +220,35 @@ fn refusal_to_create_in(folder: &Path) -> Option<String> {
     }
 }
 
+/// A free-name rename was refused. Recheck the bounded payload requirements against the
+/// actual target volume before starting the staged directory copy.
+pub(crate) fn after_refused_rename(source: &Path, target: &Path) -> Option<String> {
+    let facts = simplefile_core::utils::volume_facts(target.parent()?);
+    let max_file = facts
+        .file_system
+        .as_deref()
+        .and_then(sumafile_transfer::task::max_file_size_on);
+    let contents = walk(
+        &[source.to_path_buf()],
+        max_file,
+        &|_| false,
+        Instant::now() + BUDGET,
+    );
+    if contents.too_large.count > 0 {
+        return Some(format!(
+            "The destination cannot hold a file in this folder [{}]",
+            source.display()
+        ));
+    }
+    if facts
+        .free_bytes
+        .is_some_and(|free| free < contents.needed_bytes)
+    {
+        return Some(format!("Insufficient space after the folder rename was refused: at least {} bytes are needed [{}]", contents.needed_bytes, target.display()));
+    }
+    None
+}
+
 /// The check the service makes for `preflight_transfer`.
 pub fn check(sources: &[String], destination: &str, operation: &str) -> TransferPreflight {
     let destination = PathBuf::from(destination);
@@ -228,8 +259,15 @@ pub fn check(sources: &[String], destination: &str, operation: &str) -> Transfer
         .and_then(sumafile_transfer::task::max_file_size_on);
     let moving = operation == "move";
     let sources: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
-    let renamed =
-        |source: &Path| moving && crate::progress::same_volume_for_move(source, &destination);
+    let renamed = |source: &Path| {
+        moving
+            && source.file_name().is_some_and(|name| {
+                let target = destination.join(name);
+                fs::symlink_metadata(&target)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                    && crate::progress::same_volume_for_move(source, &destination)
+            })
+    };
     let walk = walk(&sources, max_file_bytes, &renamed, Instant::now() + BUDGET);
     let mut found = assess(
         walk,
@@ -408,7 +446,11 @@ mod tests {
             later(),
         );
 
-        assert_eq!((walk.files, walk.bytes), (3, 2350));
+        assert_eq!(
+            (walk.files, walk.bytes),
+            (1, 50),
+            "rename did not enumerate the album"
+        );
         assert_eq!(walk.needed_bytes, 50, "only the file from elsewhere");
         assert_eq!(walk.too_large.count, 0);
         fs::remove_dir_all(root).unwrap();

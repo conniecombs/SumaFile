@@ -12,6 +12,19 @@ public sealed class TransferPolicyTests
     /// saved. The dialog used to show 192 MiB and 4 streams against the service's 256 MiB and
     /// no streams, so the first change to any setting also saved those two.
     /// </summary>
+    [Theory]
+    [InlineData("checksum", null, true)]
+    [InlineData("ignore_times", null, false)]
+    [InlineData("size_only", true, true)]
+    [InlineData("checksum", false, false)]
+    public void VerificationSurvivesRoundTripIndependently(string comparison, bool? verification, bool expected)
+    {
+        var policy = new TransferPolicy { CheckMode = comparison, VerifyContents = verification };
+        var restored = TransferPolicy.Parse(System.Text.Json.JsonSerializer.Serialize(policy));
+        Assert.Equal(comparison, restored.CheckMode);
+        Assert.Equal(expected, restored.VerifiesContents);
+    }
+
     [Fact]
     public void TheDefaultsAreTheServicesDefaults()
     {

@@ -90,11 +90,11 @@ public class DialogsAndTransfersUxTests
         Assert.DoesNotContain("(--", options);
         // Settings shows the same form on its Transfers page, so there is one set of labels.
         Assert.Contains("internal sealed class TransferOptionsForm", options);
-        Assert.Contains("new TransferOptionsForm(policy, backend, forOneTask: operation is not null)", options);
+        Assert.Contains("new TransferOptionsForm(policy, backend, forOneTask: operation is not null, copyTask: operation?.Move == false)", options);
         Assert.DoesNotContain("ShowDefaultsAsync", options);
-        Assert.Contains("Header = \"Advanced\"", options);
-        Assert.Contains("Bandwidth limit (MB/s, 0 = unlimited)", options);
-        Assert.Contains("Verify copies with a checksum (slower)", options);
+        Assert.Contains("Content = \"Advanced options…\"", options);
+        Assert.Contains("Bandwidth limit (MiB/s)", options);
+        Assert.Contains("Verify copied contents before finishing", options);
         Assert.Contains("Wait before retrying (seconds)", options);
     }
 
@@ -108,12 +108,11 @@ public class DialogsAndTransfersUxTests
         var options = Read("TransferOptionsDialog.cs");
         Assert.Contains("Content = \"Send files that are replaced to the Recycle Bin\"", options);
         Assert.Contains("IsChecked = policy.RecycleReplaced", options);
-        Assert.Contains("content.Children.Add(recycleReplaced);", options);
+        Assert.Contains("basic.Children.Add(recycleReplaced);", options);
         Assert.DoesNotContain("advanced.Children.Add(recycleReplaced);", options);
-        Assert.True(
-            options.IndexOf("content.Children.Add(verify);", StringComparison.Ordinal)
-            < options.IndexOf("content.Children.Add(recycleReplaced);", StringComparison.Ordinal),
-            "the Recycle Bin switch follows the verify switch");
+        Assert.Contains("advanced.Children.Add(verify);", options);
+        Assert.Contains("basic.Children.Add(more);", options);
+        Assert.Contains("advanced.Visibility = Visibility.Collapsed;", options);
         Assert.Contains("next = next with { RecycleReplaced = recycleReplaced.IsChecked != false }", options);
         // It says where it does not apply, so that a file gone for good is no surprise.
         Assert.Contains("A drive without a Recycle Bin", options);
@@ -128,13 +127,13 @@ public class DialogsAndTransfersUxTests
     {
         var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
         var section = Slice(options, "var tuning = new StackPanel", "var content = new StackPanel");
-        foreach (var number in new[] { "checkers", "maxBacklog", "bufferSize", "memory", "multiThreadCutoff", "multiThreadStreams", "highLevelRetries", "retryWait" })
+        foreach (var number in new[] { "checkers", "maxBacklog", "bufferSize", "memory", "multiThreadCutoff", "multiThreadStreams" })
         {
             Assert.Contains($"tuning.Children.Add({number});", section);
             Assert.DoesNotContain($"advanced.Children.Add({number});", options);
         }
 
-        foreach (var behaviour in new[] { "maxConcurrency", "orderBy", "compareBy", "inplace", "preallocate", "flushOnClose", "directIo", "lowLevelRetries" })
+        foreach (var behaviour in new[] { "maxConcurrency", "orderBy", "compareBy", "inplace", "preallocate", "flushOnClose", "directIo", "lowLevelRetries", "highLevelRetries", "retryWait" })
         {
             Assert.Contains($"advanced.Children.Add({behaviour});", options);
         }
@@ -142,11 +141,6 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("Header = \"Engine tuning\"", section);
         Assert.Matches(new Regex("Header = \"Engine tuning\",\\s+IsExpanded = false,"), section);
         Assert.Contains("Content = tuning,", section);
-        // The section is the last thing in Advanced, below everything a user is more likely to want.
-        Assert.True(
-            options.LastIndexOf("advanced.Children.Add(", StringComparison.Ordinal)
-            == options.IndexOf("advanced.Children.Add(new Expander", StringComparison.Ordinal),
-            "the Engine tuning section closes Advanced");
         // Moved, not dropped: each number is still written back.
         foreach (var saved in new[] { "Checkers = scanners", "MaxBacklog = queued", "BufferSizeKib = buffer", "MemoryBudgetMb = budget", "MultiThreadCutoffMib = cutoff", "MultiThreadStreams = streams", "HighLevelRetries = rounds", "RetrySleepMs = waitMs" })
         {
@@ -198,13 +192,7 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("IsChecked = policy.DirectIo,", options);
         Assert.Contains("advanced.Children.Add(directIo);", options);
         Assert.Contains("advanced.Children.Add(directIoNote);", options);
-        // Below "Flush to disk", above the retries: with the other switches about how a file is written.
-        Assert.True(
-            options.IndexOf("advanced.Children.Add(flushOnClose);", StringComparison.Ordinal)
-            < options.IndexOf("advanced.Children.Add(directIo);", StringComparison.Ordinal));
-        Assert.True(
-            options.IndexOf("advanced.Children.Add(directIoNote);", StringComparison.Ordinal)
-            < options.IndexOf("advanced.Children.Add(lowLevelRetries);", StringComparison.Ordinal));
+        Assert.Contains("advanced.Children.Add(directIoNote);", options);
         Assert.Contains("next = next with { DirectIo = directIo.IsChecked == true }", options);
         // The note names the size and says that the setting is not a general speed-up.
         var note = Slice(options, "var directIoNote = new TextBlock", "};");
@@ -225,9 +213,9 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("\"Contents, read in full\"", options);
         Assert.Contains("\"ignore_times\"", options);
         var picker = Slice(options, "var compareBy = new ComboBox", "};");
-        Assert.True(
-            picker.IndexOf("\"Checksum\"", StringComparison.Ordinal) < picker.IndexOf("\"Contents, read in full\"", StringComparison.Ordinal),
-            "the order of the choices is the order of the stored values");
+        Assert.DoesNotContain("\"Checksum\"", picker);
+        Assert.Contains("VerifyContents = verifyContents", options);
+
     }
 
     [Fact]

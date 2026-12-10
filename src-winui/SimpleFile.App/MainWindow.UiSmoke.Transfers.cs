@@ -117,14 +117,17 @@ public sealed partial class MainWindow
         {
             dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(view.XamlRoot).Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
             return dialog is { IsLoaded: true }
-                && SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, "Mode"))
+                && SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, "Transfer speed"))
                 && SmokeDescendants<Button>(dialog).Any(b => b.Name == "PrimaryButton");
         }, "transfer options dialog controls");
+        var speed = SmokeDescendants<ComboBox>(dialog!).Single(c => Equals(c.Header, "Transfer speed"));
+        speed.SelectedIndex = 1;
+        SmokeDescendants<NumberBox>(dialog!).Single(n => Equals(n.Header, "Bandwidth limit (MiB/s)")).Value = 4;
+        SmokeInvoke(SmokeDescendants<Button>(dialog!).Single(button => Equals(button.Content, "Advanced options…")));
+        await SmokeWaitAsync(() => SmokeDescendants<ComboBox>(dialog!).Any(c => Equals(c.Header, "Mode") && c.ActualHeight > 0), "advanced performance options");
         var mode = SmokeDescendants<ComboBox>(dialog!).Single(c => Equals(c.Header, "Mode"));
-        var numbers = SmokeDescendants<NumberBox>(dialog!).ToArray();
         mode.SelectedIndex = 3;
-        numbers.Single(n => Equals(n.Header, "Files at once")).Value = 4;
-        numbers.Single(n => Equals(n.Header, "Bandwidth limit (MB/s, 0 = unlimited)")).Value = 4;
+        SmokeDescendants<NumberBox>(dialog!).Single(n => Equals(n.Header, "Files at once")).Value = 4;
         var apply = SmokeDescendants<Button>(dialog!).Single(b => b.Name == "PrimaryButton");
         ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)).Invoke();
         await optionsTask;
@@ -214,7 +217,9 @@ public sealed partial class MainWindow
                     new Progress<SimpleFile.Ipc.TuningUpdate>(op.ApplyTuning));
                 return TransferOperationStatus.Completed;
             });
-            await SmokeWaitAsync(() => pressureOperation.TuningText.Contains("Retrying failed I/O", StringComparison.Ordinal), "storage pressure wait");
+            bool IsRetrying() => pressureOperation.TuningText.Contains("Retrying failed I/O", StringComparison.Ordinal);
+            await SmokeWaitAsync(() => pressureOperation.IsTerminal || IsRetrying(), "storage pressure wait");
+            SmokeAssert(IsRetrying(), $"Locked replacement ended before a visible retry: {pressureOperation.Status}, {pressureOperation.ErrorMessage}, {pressureOperation.TuningText}");
             await SmokeExpandTransferDetailsAsync(view);
             SmokeAssert(SmokeDescendants<TextBlock>(view).Any(t => t.Text.Contains("Retrying failed I/O", StringComparison.Ordinal)),
                 "Storage wait did not render in the transfer window");
@@ -251,14 +256,24 @@ public sealed partial class MainWindow
         var bulkDestination = Path.Combine(root, "adaptive-bulk");
         Directory.CreateDirectory(bulkDestination);
         await checkpoint($"adaptive-bulk-copy-{Path.GetFileName(manyFiles)}");
-        clock.Restart();
-        var copies = await backend.CopyAsync([manyFiles], bulkDestination, "error");
-        var copiedFolder = Path.Combine(bulkDestination, Path.GetFileName(manyFiles));
         var inputs = Directory.GetFiles(manyFiles);
-        SmokeAssert(copies.Length == 1 && Directory.GetFiles(copiedFolder).Length == inputs.Length, "Bulk transfer count differs");
+        var copiedFolder = Path.Combine(bulkDestination, Path.GetFileName(manyFiles));
+        var expected = inputs.Select(path => Path.Combine(copiedFolder, Path.GetFileName(path))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        long firstCommitTicks = -1;
+        using var published = new FileSystemWatcher(bulkDestination) { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName };
+        published.Renamed += (_, e) =>
+        {
+            if (expected.Contains(e.FullPath)) Interlocked.CompareExchange(ref firstCommitTicks, clock.ElapsedTicks, -1);
+        };
+        published.EnableRaisingEvents = true;
+        clock.Restart();
+        var status = await TransferWithConflictAsync([manyFiles], bulkDestination, move: false);
+        clock.Stop();
+        published.EnableRaisingEvents = false;
+        SmokeAssert(status == TransferRunStatus.Completed && Directory.GetFiles(copiedFolder).Length == inputs.Length, "Bulk transfer count differs");
         foreach (var file in inputs)
             SmokeAssert(File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(Path.Combine(copiedFolder, Path.GetFileName(file)))), "Bulk file content differs");
-        results.Add(new { scenario = "adaptive-bulk-copy", files = inputs.Length, elapsedMs = clock.Elapsed.TotalMilliseconds, contentsMatch = true });
+        results.Add(new { scenario = "adaptive-bulk-copy", files = inputs.Length, elapsedMs = clock.Elapsed.TotalMilliseconds, firstPublishedMs = firstCommitTicks >= 0 ? firstCommitTicks * 1000.0 / Stopwatch.Frequency : (double?)null, contentsMatch = true });
     }
 }
 #endif

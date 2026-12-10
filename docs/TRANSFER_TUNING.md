@@ -29,12 +29,7 @@ both:
 * the **Transfers** page of Settings, where they are saved with Save and
   **Reset this page** puts them back to their defaults.
 
-The dialog shows Mode, the bandwidth limit, the checksum checkbox and the
-Recycle Bin checkbox, and "Files at once" when the mode is Custom. Every other
-setting is under **Advanced**, which is collapsed when the dialog opens. The
-numbers that only tune the engine are one level further down, in **Engine
-tuning**, a section at the end of Advanced that is closed as well. **Forget learned
-settings** is at the bottom of this dialog only.
+The opening page shows **Transfer speed** and Recycle Bin recovery. Selecting **Limit bandwidth** reveals the rate. **Advanced options…** opens a second page for verification, comparison, concurrency, retries and I/O settings. **Engine tuning** expands within that page. **Back** returns to the opening page with your edits intact.
 
 One task can have settings of its own. Each row of the Transfers window has a
 **Details** section, collapsed by default, which holds the tuning line (mode,
@@ -53,19 +48,15 @@ its own when a transfer is still running after three seconds.
 
 ## Settings
 
-The first five rows are the controls shown at once; the rest are under
-Advanced. Of those, Folder scanners and its two fields for Custom, Maximum
-queued items, Stream buffer size, Copy buffer budget, Multi-thread cutoff, Streams per large file, Retry
-rounds for the whole task, Wait before retrying and "Let a file server copy
-between its own folders" are in its Engine tuning section. Defaults are the
-file service's.
+Transfer speed, its optional bandwidth limit, and recovery are on the opening page. Advanced options contains the other settings. The one-task editor also offers direct writing for an eligible copy when the destination permits creating files but refuses renaming them.
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
+| Transfer speed | Automatic | Automatic, Limit bandwidth | Choose a rate limit or let the engine use the available bandwidth. |
 | Mode | Automatic | Automatic, Conservative, Maximum throughput, Custom | How the number of files copied at once is chosen. See [Modes](#modes). |
 | Files at once | 4 | 1–32 | Shown only in Custom mode: the fixed number of files copied at once, within the caps listed below the table. |
-| Bandwidth limit (MB/s, 0 = unlimited) | 0 | 0–1,048,576 | Byte-rate limit for one task, shared with the other tasks running at the same time (see [Limits](#limits)). The unit is mebibytes: 1 means 1,048,576 bytes per second. 0 means no limit, in every mode. |
-| Verify copies with a checksum (slower) | Off | | The same setting as **Checksum** under "Decide a file is already up to date by"; changing one changes the other. See [Check modes](#check-modes). |
+| Bandwidth limit (MiB/s) | Unlimited | 0–1,048,576 | Byte-rate limit for one task, shared with the other tasks running at the same time (see [Limits](#limits)). The unit is mebibytes: 1 means 1,048,576 bytes per second. 0 means no limit, in every mode. |
+| Verify copied contents before finishing | Off | | Read back and compare newly copied file data and named streams. The comparison setting for existing files is independent. See [Check modes](#check-modes). |
 | Send files that are replaced to the Recycle Bin | On | | A file that Replace replaces goes to the Recycle Bin instead of being deleted, where its drive has one. See [When the destination exists](#when-the-destination-exists). |
 | Most files at once in automatic modes | 16 | 1–32 | Ceiling for Automatic and Maximum throughput. Conservative never exceeds 4. It also caps Custom. |
 | Folder scanners | 8 | 1–64; a side reads at most 32 folders at once | How many folders are read at once at the source, and how many are made ready and listed at once at the destination, while files are copied. In the automatic modes it is where each side starts: while it is 8, a side may rise to 32, and any other value is the most either side reads. In Custom it is the number for both sides. See [The folders read at once](#the-folders-read-at-once). |
@@ -77,10 +68,10 @@ file service's.
 | Copy buffer budget (MiB) | 256 | 16–512 | Memory one task may reserve for copy buffers. |
 | Multi-thread cutoff (MiB) | 64 | 1–16,384 | Smallest file that may be copied in several streams. |
 | Streams per large file | 0 | 0–16 | Byte ranges of one large file copied in parallel. 0 or 1 turns this off. See [Large files in several streams](#large-files-in-several-streams). |
-| Decide a file is already up to date by | Size and modification time | Size and modification time, Size only, Checksum, Contents, read in full | See [Check modes](#check-modes). |
+| Decide a file is already up to date by | Size and modification time | Size and modification time, Size only, Contents, read in full | See [Check modes](#check-modes). |
 | Write directly to the destination instead of a temporary file | Off | | See [Write directly to the destination](#write-directly-to-the-destination). |
 | Pre-allocate disk space | On | | Reserves a file's size at the destination before writing it. See [Pre-allocation](#pre-allocation). |
-| Flush to disk before finishing each file | On | | Asks Windows to write the file's data to the disk before the file gets its final name. A move always does this, whatever the setting, because it deletes the source afterwards. So does Checksum mode, before it reads the file back. |
+| Flush to disk before finishing each file | On | | Asks Windows to write the file's data to the disk before the file gets its final name. A move always does this, whatever the setting, because it deletes the source afterwards. Verification also requires a flush before read-back. |
 | Bypass the Windows cache for large files | Off | | A file of 64 MiB or more is read and written without the Windows cache. See [Large files past the Windows cache](#large-files-past-the-windows-cache). |
 | Retry a failing file up to | 10 | 1–50 | Tries one file gets in one round, the first included. |
 | Retry rounds for the whole task | 3 | 1–20 | Rounds one failing file gets, the first included. The count is kept per file, not per task. |
@@ -222,7 +213,7 @@ set to **Size only** makes a copy leave them.
   folder with **Skip** for every file that is there.
 * **Copy missing and different files** starts it with the rule **Replace if
   the files are different**, which goes by the check mode in force: with
-  Checksum, files that are there are read in full.
+  **Contents, read in full**, files that are there are read in full.
 * **Close**, the default, does nothing.
 
 A button is there only when it has something to copy. The copy asks nothing
@@ -356,7 +347,7 @@ is on, every file is copied in these steps:
    and times it had when it was opened; if not, the file fails ("Source
    changed during transfer"). It flushes the partial file to disk when "Flush
    to disk before finishing each file" is on, and always in a move and in
-   Checksum mode. In Checksum mode it then reads the partial file back and
+   verified copies. With verification enabled, it then reads the partial file back and
    compares it with what was read from the source. Before the flush it
    copies the source's alternate data streams to the partial file. Last, it
    gives the file the source's created, accessed and modified times and its
@@ -376,15 +367,13 @@ is on, every file is copied in these steps:
    gone. A file that was renamed by path (every Replace, and wherever the
    destination refuses the rename through the handle) is opened again for
    this flush, with five tries in about 0.4 seconds while another program
-   holds it. A read-only file cannot be opened to write, so its flush is left
-   out and `service.log` says so. Any other file that cannot be opened, and a
-   flush the drive refuses, fail the file with "Copied, but the copy could
+   holds it. If a read-only destination cannot be reopened for the required flush, or a
+   provider refuses the flush, the source stays in place. The file is reported with "Copied, but the copy could
    not be forced to disk; the source was kept".
    A file that is moved by one rename on the same drive is not copied and has
    none of these steps.
 
-A half-written file therefore never appears under its final name, and an
-existing file is not touched until its replacement is complete.
+With staged publication, the final name appears only after the file is complete. The explicit per-job direct-write option exposes newly created files while they are being written.
 
 Before a task creates anything in a destination folder, it writes the folder
 into its list: a small file, `transfers\<task ID>.open`, in SumaFile's
@@ -441,21 +430,16 @@ A copy takes from its source:
 * the read-only, hidden, system and not-indexed attributes.
 
 It does not take the access-control list: as in Explorer, the copy gets the
-permissions of the folder it lands in. Compression and encryption are the
-destination folder's. When the destination refuses the times (FAT holds no
+permissions of the folder it lands in. Windows applies the destination's compression policy. An EFS-encrypted source requires an encrypted destination file. If the service cannot preserve encryption, the transfer reports the failure and keeps the source. When the destination refuses the times (FAT holds no
 date before 1980), the attributes are set without them. When it refuses one of
 the attributes (System or not-indexed, say), the copy is still made visible,
 and read-only when its source is; `service.log` says what it lacks. A file
 whose attributes are refused altogether keeps the Hidden attribute of its
 partial file.
 
-A destination that cannot hold alternate data streams (FAT, some shares) gets
-the file without them, and `service.log` says so. Any other failure to copy a
-stream (another program holds it, the disk is full) fails a move and keeps its
-source, which would otherwise be deleted with its streams; the file is tried
-again like any other. A copy keeps its source, and only logs it.
+The service copies NT extended attributes and named data streams before staged publication. An unsupported destination raises a visible failure when the source actually carries metadata it cannot preserve. A transient stream error is eligible for retry. Moves keep the source when required metadata or protection cannot be established.
 
-A file that a move renames (see [Moves](#moves)) is the same file and keeps
+A file that a move renames (see [Moves](#moves)) is the same object and keeps
 everything.
 
 ### Folders
@@ -467,8 +451,7 @@ into, and is [compared from its listing](#compared-from-two-listings) first.
 When all files are done, each folder the task created gets its source
 folder's created, modified and accessed times and its read-only, hidden,
 system and not-indexed attributes, in one call; folders that existed before
-are left as they were, and a cancelled task skips this step. A folder's
-alternate data streams are not copied.
+keep their basic metadata, and a cancelled task skips this step. New folders receive source streams and extended attributes before their children transfer. A merge checks that the source folder's required metadata matches at the destination. If it differs, the service reports the folder and leaves its sources in place.
 
 A link is made again as the kind of link it is, through the same partial
 name and rename: a symbolic link as a symbolic link, a junction as a junction
@@ -517,7 +500,7 @@ time" the same size and times no more than two seconds apart, with "Size
 only" the same size. "Anything else" is a file that differs, a folder where
 a file is or a file where a folder is, a symbolic link, a name the list holds
 in another spelling (`PHOTO.JPG` beside `photo.jpg`), any file that is there
-under Replace or Keep both, and, with Checksum or "Contents, read in full",
+under Replace or Keep both, and, with "Contents, read in full",
 every file that is there unless the answer is Skip or "Replace if the copied
 file is newer": two files cannot be told to hold the same bytes from a list.
 In a move the list only marks the files that are missing. A file that is
@@ -599,8 +582,7 @@ reuses the answer for subsequent conflicts in the same transfer.
     file is reported as failed. If
     another program put a file under the name in between, that file is left
     alone, and the error says that the earlier file is in the Recycle Bin. A
-    file the bin does not take (one too large for it, for example) is
-    replaced the other way, and `service.log` says so. Recycling takes a few
+    file the available bin refuses causes replacement to stop. Recycling takes a few
     milliseconds for each replaced file, so replacing tens of thousands of
     files takes minutes longer than with the setting off.
   * *Off, or a drive without a Recycle Bin that keeps files* (a network
@@ -641,14 +623,14 @@ reuses the answer for subsequent conflicts in the same transfer.
   change (daylight saving) the files on a FAT stick read an hour off, so for
   an hour's worth of changes this rule can take an older file for the newer
   one. For the first sync to a FAT stick after a clock change, use "Replace
-  if the files are different" with Checksum, or Replace.
+  if the files are different" with **Contents, read in full**, or Replace.
 * **Replace if the files are different.** A rule as well: an existing file is
   skipped when the two count as the same by the
   [check mode](#check-modes) (the same size and modification time by default,
-  the same bytes with Checksum), and replaced otherwise, whichever of the two
+  the same bytes with **Contents, read in full**), and replaced otherwise, whichever of the two
   is newer. By size and time, two seconds either way count as the same time
   here as well: a copy on a stick keeps its time more coarsely than the
-  source, and would otherwise be "different" on every run. With Checksum,
+  source, and would otherwise be "different" on every run. With content comparison,
   comparing two large files takes as long as reading both; Pause and Cancel
   reach the comparison.
 
@@ -683,11 +665,10 @@ reuses the answer for subsequent conflicts in the same transfer.
   begin with different drive letters are on the same drive when the letters
   stand for one volume: a letter given to a folder with `subst` and that
   folder's drive, a mapped drive and its share's path, two letters of one
-  volume. What a letter stands for is looked up once a minute. A folder where
-  another volume is mounted is taken for part of the drive it is in; the
-  rename into it is refused and the item is copied. Nothing is
-  copied and no partial file is used. If the rename is refused, the item is
-  copied instead. One refusal is not answered by a copy: a file that another
+  volume. What a letter stands for is looked up once a minute. The clean rename lists no descendants and writes no payload. If Windows
+  reports a volume boundary or a conflicting folder requires a merge, the
+  copy path checks capacity before writing. A selected mounted-drive
+  reparse point is reported and kept in place. One refusal is not answered by a copy: a file that another
   program holds open (a sharing or lock violation) could not be deleted after
   a copy either, so it is reported as busy, gets its further rounds like any
   busy file, and is not copied.
@@ -695,7 +676,7 @@ reuses the answer for subsequent conflicts in the same transfer.
   one) each file is copied, or on the same drive renamed, on its own, and its
   source is deleted right after that file has its final name. Before deleting,
   the service checks that the source is still the file it copied: same size,
-  same times, same file identity, and in Checksum mode the same content. A
+  same times, same file identity, and, with verification enabled, the same content. A
   source that changed is kept, and the file is reported as "Copied but failed
   to delete source".
 * When all files are done, the source folders are removed, deepest first. A
@@ -731,7 +712,7 @@ A file is copied as several byte ranges at once when all of these hold:
   long;
 * source and destination are both on local fixed disks that are not cloud or
   other virtual file systems;
-* the check mode is not Checksum;
+* verification of newly copied content is off;
 * its partial file is still empty, or was written in several streams and its
   record says how far each stream got (a try that continues a file written
   in one stream uses one stream).
@@ -816,24 +797,15 @@ server's disks.
   readout moves, and Pause and Cancel take effect between two requests. The
   bandwidth limit counts those bytes although they do not pass through this
   PC: a limit is a limit on what the task moves.
-* **A server that does not do it.** A server that refuses the first request
-  gets the ordinary copy, and is not asked again in that task; `service.log`
-  says so once. A server that takes fewer bytes in a request than usual is
-  asked for a megabyte at a time.
-* **A server that stops in the middle of a file.** The file is not finished
-  from where the server stopped: the attempt fails, and the next one writes
-  the file from its first byte, the ordinary way, as after any failed
-  write. A file is copied by its server or written by this PC, never both
-  in one go: for some seconds Windows may not know the length of what a
-  server wrote on its own, and a write after it would be a write past the
-  end of the file as this PC knows it. The task asks no server again.
+* **Offload refused.** A clean refusal before any server writes falls back to client streaming. The refusal is cached for the source and destination share pair for five minutes. A server that rejects multiple ranges is retried with a single range.
+* **Unconfirmed writes.** A short reply, ambiguous failure, or wrong final length after an offload request invalidates the staging object. The client starts again from byte zero in a freshly owned staging file. This fallback does not consume a configured file retry.
 * **A server's word is checked by the file's length.** After a server
   reported a complete copy, a file that has not the length of its source is
   written again through this PC, and the task asks no server again. For a
-  check of every byte, use Checksum mode, which does not ask the server at
+  check of every byte, enable content verification, which does not ask the server at
   all.
-* **Not in Checksum mode.** That mode hashes the bytes this PC read and the
-  bytes the destination holds afterwards. With Checksum on, the file is
+* **With verification enabled**, SumaFile hashes the bytes this PC read and the
+  bytes the destination holds afterwards. The file is
   copied through this PC as ever.
 * **Everything after the bytes is the same.** The file is written under its
   partial name, its times and attributes are set, it is flushed where the
@@ -893,7 +865,7 @@ That setting decides the flush at the end of a file; the checkpoints in its
 middle are what makes the file safe to continue. A complete file that
 cannot get its name is flushed and kept with the setting off as well, also
 when it was copied too fast to have a checkpoint in its middle. Only with
-"Verify copies with a checksum" on and the flush off is such a file copied
+"Verify copied contents before finishing" on and the flush off is such a file copied
 again. The benchmark has a case
 that measures what they cost (`one-large-file-checkpoints`; see
 [Measuring a transfer](#measuring-a-transfer)).
@@ -931,11 +903,9 @@ it is:
 * **Continue** in the message at the next start;
 * the same copy or move started again by hand.
 
-What is on the drive up to the checkpoint is taken on the checkpoint's word:
-it was flushed before the line was written, and it is not read again. Three
-cases read more:
+On a resumed move, the service checks the source identity and change stamp recorded by current journals where the filesystem supplies them. It proves reused prefix or range bytes against the current source, or restarts the affected work. Verification can use recorded fingerprints and ends with a whole-content check against the current source before retirement. An ordinary fresh move avoids this extra read on filesystems with stable file identity. Other cases that require reads include the following.
 
-* **"Verify copies with a checksum" is on.** With every checkpoint the record
+* **"Verify copied contents before finishing" is on.** With every checkpoint the record
   also keeps a fingerprint (BLAKE3) of the bytes copied since the checkpoint
   before, taken from what was read from the source. A file that is continued
   has its kept part read back from the destination and compared with those
@@ -954,8 +924,7 @@ cases read more:
   There are no fingerprints to compare with, so the kept part is compared
   with the source.
 
-One thing no copy that is continued can see: a source whose bytes changed
-while its length and modified time stayed the same.
+For a copy that keeps a trusted prefix, the source remains available. A resumed move must prove the retained content before removing its source, including when an edit preserved the size and last-write time.
 
 A file that was copied [in several streams](#large-files-in-several-streams)
 has bytes at several places at once. Its checkpoints note how far each stream
@@ -1571,25 +1540,26 @@ cannot be removed either, the file's failure says both.
 
 ## Check modes
 
-"Decide a file is already up to date by" has four choices.
+The comparison for an existing destination and verification of a newly written file are independent.
 
-| Choice | Stored as | An existing destination file counts as already copied when |
+| Comparison | Stored as | An existing destination qualifies when |
 | --- | --- | --- |
-| Size and modification time | `size_and_mod_time` | it has the source's size and modification time |
-| Size only | `size_only` | it has the source's size |
-| Checksum | `checksum` | it has the source's size and both files, read in full, are identical |
-| Contents, read in full | `ignore_times` | the same as Checksum: both files, read in full, are identical. Unlike Checksum, it does not verify each new copy. (Up to 1.1.5 this choice was called "Always copy", which it never did.) |
+| Size and modification time | `size_and_mod_time` | size and modification time match within the supported tolerance |
+| Size only | `size_only` | the sizes match |
+| Contents, read in full | `ignore_times` | the primary contents match after reading both files |
+
+In legacy settings, `checksum` enabled both content comparison and verification. Legacy `ignore_times` selected content comparison alone. Version 2 records the verification choice separately.
 
 **What the choice decides.**
 
 * When you retry a failed item, a destination file that
   counts as already copied is left as it is and reported as done. With "Size
   only", a different file of the same size counts. "Contents, read in full"
-  compares content like Checksum. A move compares
+  compares the two files. A move compares
   content in every mode, because it deletes the source afterwards. An explicit
   Replace or Keep both choice always performs the requested action, even for
   two matching files.
-* Checksum also verifies each copy. While a file is copied, a BLAKE3 hash of
+* With **Verify copied contents before finishing** enabled, a BLAKE3 hash of
   the bytes read from the source is computed. (Before 1.2.0 the hash was
   SHA-256, which takes about twice the processor time for each byte, and more
   on a processor without SHA instructions. No hash is stored, so files
@@ -1619,7 +1589,7 @@ asks about what changed (see
 [When the destination exists](#when-the-destination-exists)). With "Size and
 modification time" and "Size only" that is read from the
 [two folders' listings](#compared-from-two-listings), without a request for
-any file. With Checksum and "Contents, read in full" both files are read in
+any file. With "Contents, read in full" both files are read in
 full, each time. A file that differs is a conflict, answered with Replace,
 Skip, Keep both or a rule; the rule **Replace if the files are different**
 uses this setting to tell two files apart. A move asks about every file that
@@ -1907,15 +1877,14 @@ settings, and checks what the ten extra files cost:
 | Operation | Per file | What it is |
 | --- | --- | --- |
 | Open | 2 | the source, and the partial file created |
-| Query | 5 | the partial file's ID for its record; the source's size and times when it is opened and after the last read; the source's alternate data streams; the copy's attributes before they are set |
+| Query | 6 | the partial file's ID for its record; the source's size and times when it is opened and after the last read; the source's extended attributes and alternate streams; the copy's attributes before they are set |
 | Read | 1 | the source, in one read |
 | Write | 2 | the file's line in the folder's record, and the data |
 | Flush | 1 | the data, before the file gets its name |
 | Set | 1 | the copy's times and attributes |
 | Rename | 1 | the partial file to its final name, through its own handle |
 
-On Windows that is 15 calls for each file (an open costs a close too): it
-used to be 22, and the look for alternate data streams added one. Each stream
+On Windows this accounts for 16 operations per file, counting the two closes. The two Windows metadata queries cover extended attributes and alternate data streams. Each stream
 a source has costs two opens, two reads (the second finds its end), an
 emptying and a write more, and a flush when the file is flushed. Elsewhere
 there are no streams to look for, and the rename goes by path after one more
@@ -1942,9 +1911,8 @@ a time and each in one stream, and holds it to a budget:
 * the reads, writes, flushes, renames, deletes, folders created and listings,
   exactly;
 * the other calls (looking a file up, asking a handle, opening, setting times
-  and attributes, locking a record) together, exactly. Windows makes one
-  more of them for each file (it looks for alternate data streams), so on
-  Windows up to one more per file is allowed, except where the numbers were
+  and attributes, locking a record) together, exactly. Windows also queries the source for extended attributes and alternate streams.
+  The Windows budget allows two additional queries per copied file, except where the numbers were
   measured on Windows: a move that merges into folders that are there
   removes each emptied source folder through a handle there, two opens, two
   queries and a delete per folder;
@@ -2169,3 +2137,49 @@ once more to verify it. On the upgrade from a version without the plugin, the
 values in `transfer.policy` that differed from the defaults were copied into
 the plugin's settings once; remote transfers do not read that row afterwards.
 See [Plugins](PLUGINS.md).
+
+## Paired Windows and Synology measurements
+
+The transfer benchmark kit includes `measure-paired-transfers.ps1`. It runs SumaFile, the Windows Shell IFileOperation API, and robocopy against the same generated contents. The default is seven randomized rounds per workload. It checks relative paths, empty directories, file counts, lengths and SHA-256 outside the timer. The copy input remains intact, and each move input is regenerated before the next run. Use distinct reports for local drives, upload, download, same-share copies, and cross-share moves.
+
+```powershell
+.\measure-paired-transfers.ps1 -Source D:\Bench -Destination '\\NAS\Share\Bench' -Report upload.json -NasDescription 'Model, DSM, filesystem, link rate, snapshot and backup state'
+.\measure-paired-transfers.ps1 -Source '\\NAS\Share\Bench' -Destination D:\Bench -Report download.json
+.\measure-paired-transfers.ps1 -Source D:\Bench -Destination E:\Bench -Operation move -Report cross-drive-move.json
+```
+
+Use `-Learning retained` for a second series that keeps SumaFile scheduling history. Cold learning resets the application's history, while Windows and NAS filesystem caches follow their normal behavior. Each report records individual command times, median, p95, process CPU, peak working set, logical bytes, and system-wide adapter traffic where available. SumaFile also reports its first completed-file event when one is emitted. Shell and robocopy can use processes outside the measured client. Filesystem-specific stress and crash tests run separately from throughput measurements.
+
+Pass `-NativeTrials` on a copy to include the staged CopyFile2 comparator, a handle-based clone attempt on the large file, and a sparse-file corpus. Use a local NTFS or ReFS source for sparse creation. Clone and sparse experiments operate on the empty staging handle and take the normal metadata, flush and publication path. The JSON records a native success or its fallback. The path-based CopyFile2 comparator uses an exclusively created directory and a new file name. These experiments are available in the benchmark executable. Promotion to automatic application settings depends on paired local and Synology measurements and equivalent recovery results.
+
+For a local or Synology concurrency sweep, add `-FilesAtOnce 1,4,8,16 -BufferKiB 256,1024,4096`. Each selected configuration is paired against the same controls. The large and sparse cases report allocated bytes after publication. The WinUI smoke report's `adaptive-bulk-copy` row times the normal transfer command, including preflight and completion handling. It records the first observed rename to an expected final file when Windows delivers that notification.
+
+### Rebuild route validation
+
+| Route | Default behavior | Evidence to collect on the target machine |
+| --- | --- | --- |
+| Same-volume tree move with a free name | Rename the root. A refused rename triggers a bounded payload preflight. | Run `-Operation move -Cases small-one-folder -SmallFiles 100000` on a single volume, then repeat across volumes. |
+| Fresh cross-volume move | Stage, preserve metadata, flush, publish, recheck the source and delete. Full read-back is optional. | Cross-volume move and crash recovery, including named streams, read-only files and unsupported metadata. |
+| Directory junction | Copy the original Windows junction record, including a dangling target. A mounted drive remains at its source. | Check the reparse type and target on the destination filesystem. |
+| FAT32 or exFAT move | Take the identity from the renamed handle. FAT-family directory entries can reuse the same ID for another file, so compare contents under a locked destination before source removal. | Hosted crash recovery runs on each filesystem. |
+| Retried or resumed move | Bind reusable output to a stable object and prove retained bytes before removing the source. | Replace a source while preserving length and last-write time, then retry. |
+| SMB copy offload | Negotiate per share pair and retry a refused route after five minutes. Fall back to a fresh staging identity after an ambiguous write. | Compare upload, download, same-share and cross-share results separately. Include negotiated signing and encryption. |
+| Explicit size order | Use a bounded heap with stable ties. Automatic arrival order and alphabetical ordering retain their existing algorithms. | The kit includes a reproducible queue comparison. This measures scheduling CPU, not disk throughput. |
+| Sparse ranges, ReFS cloning and staged CopyFile2 | Available as benchmark trials. A clone needs compatible local storage. | Compare full hashes, allocation, client traffic and interrupted recovery on eligible media. Record fallback explicitly. |
+| Replacement through the Windows Recycle Bin | Journal the intent. A refusal stops replacement. A successful recycle can temporarily free the original name. | Check a full bin, a competing name, and Undo. The native ReplaceFileW fixture also checks merging of pre-existing streams. |
+
+The paired reports distinguish process wall time from cumulative instrumented service time. Buffered reads and writes can overlap on different threads. The service also times final flush, read-back, publication and source retirement at the instrumented points. A zero counter can mean that a provider used a different data path. Run seven or more paired samples; investigate a repeatable 5% median regression on either priority route before promoting a change, and look for a repeatable 10% gain or a material reduction in latency, CPU or network traffic. A speed improvement cannot compensate for a failed safety case.
+
+The paired kit accepts additional cases via `-Cases empty-files,deep-tree,mixed-files,named-streams`. The named-stream case compares the list and SHA-256 of every file stream independently. The report includes confirmed SMB offload bytes, reused contiguous prefix bytes, and the Windows Shell's per-item result count. Unsupported metadata or a failed Shell item fails that run.
+
+Use `-Cases merge-unchanged,merge-changed,competing-jobs` to measure a second pass and contention. The merge cases seed the destination with matching files and timestamps. In the changed case, every tenth destination file is shorter and older. SumaFile copies use **Replace if the files are different** to measure the incremental pass. Moves use **Replace** to retire every source. The merge trials disable Recycle Bin recovery for their disposable files. Robocopy merge moves request `/IS /IT` for matching and tweaked files. If a reference writer leaves its source folder or any entries, the report records the remaining manifest and excludes its time from completed-move statistics. SumaFile must remove the entire move source in these fixtures. The competing case compares one SumaFile request with two operations running inside the same SumaFile service process. Each operation handles its own half of the tree. The report includes local volume capacity, Windows disk type and Defender real-time protection when the host exposes them.
+
+### Validation on GitHub-hosted Windows
+
+| Environment or operation | Evidence |
+| --- | --- |
+| NTFS copies and moves | The [paired Windows run](https://github.com/conniecombs/SumaFile/actions/runs/48620347330) independently verified 31 copies and 24 moves, including zero-byte files, a deep tree, mixed sizes and named streams. One pair per case exercises the writers. It does not establish a throughput ranking. |
+| Size-sorted dispatch | At 10,000 queued entries, enqueue and drain took 11.277 ms with the sorted deque and 0.983 ms with the heap. At 100,000 entries the times were 361.230 ms and 16.673 ms. These are single hosted CPU measurements. [Windows queue result](https://github.com/conniecombs/SumaFile/actions/runs/48619897906) |
+| Windows permissions and EFS | The [Windows fidelity run](https://github.com/conniecombs/SumaFile/actions/runs/48627176255) exercised EFS on NTFS through the cross-volume copy-and-delete path, destination ACL inheritance on copy, explicit ACL preservation on rename, and denial of writes and deletion while a move protects its destination. |
+| SMB | The hosted tests exercise a Windows-hosted share and scripted partial/refused replies. Synology upload, download, same-share and cross-share offload still need measurements on the target NAS. |
+| Physical SSD, HDD, removable media and ReFS | Device throughput, hardware disconnect and power-loss behavior, and successful ReFS block cloning remain hardware qualification items. The default policy keeps the existing staged writer. |

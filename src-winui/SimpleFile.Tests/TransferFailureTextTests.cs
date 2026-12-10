@@ -6,6 +6,9 @@ namespace SimpleFile.Tests;
 public class TransferFailureTextTests
 {
     [Theory]
+    [InlineData("error", "The destination cannot preserve alternate data streams; source retained", "The original was kept because its Windows file metadata could not be preserved.")]
+    [InlineData("error", "The destination would store an encrypted file as plaintext.", "The original was kept. Choose a destination that supports encryption.")]
+    [InlineData("error", "Could not send the existing file to the Recycle Bin", "Replacement stopped because the old file could not be kept recoverable.")]
     [InlineData("access_denied", null, "Can't write to report.txt. Access was denied.")]
     [InlineData(null, "Access to the path is DENIED", "Can't write to report.txt. Access was denied.")]
     [InlineData(null, "Permission error", "Can't write to report.txt. Access was denied.")]

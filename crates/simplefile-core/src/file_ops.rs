@@ -21,7 +21,10 @@ mod shortcut;
 pub use folder_metrics::{calculate_folder_size, count_folder_items, get_folder_metrics};
 pub use metadata_preserve::{apply_basic_metadata_to_handle, preserve_basic_metadata};
 #[cfg(windows)]
-pub use metadata_preserve::{copy_alternate_streams, StreamsNotCopied};
+pub use metadata_preserve::{
+    copy_alternate_streams, copy_alternate_streams_checked, guard_folder_metadata,
+    preserve_directory_streams, StreamsNotCopied,
+};
 pub use shortcut::{create_shortcut, ShortcutRequest};
 
 // ============================================================================

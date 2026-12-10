@@ -10,7 +10,23 @@ public static class TransferFailureText
         var haystack = $"{kind} {rawError}".ToLowerInvariant();
 
         string summary;
-        if (ContainsAny(haystack, "access denied", "access_denied", "access is denied", "denied", "permission"))
+        if (ContainsAny(haystack, "would store an encrypted file as plaintext", "is not encrypted"))
+        {
+            summary = "The original was kept. Choose a destination that supports encryption.";
+        }
+        else if (ContainsAny(haystack, "alternate data streams", "folder stream", "extended attributes", "folder metadata could not be matched"))
+        {
+            summary = "The original was kept because its Windows file metadata could not be preserved.";
+        }
+        else if (ContainsAny(haystack, "could not send the existing file to the recycle bin", "could not record the recoverable replacement"))
+        {
+            summary = "Replacement stopped because the old file could not be kept recoverable.";
+        }
+        else if (ContainsAny(haystack, "source retained", "source was kept", "failed to delete source", "source changed before move completion"))
+        {
+            summary = "The original was kept. Check the destination before retrying.";
+        }
+        else if (ContainsAny(haystack, "access denied", "access_denied", "access is denied", "denied", "permission"))
         {
             summary = $"Can't write to {name}. Access was denied.";
         }

@@ -259,8 +259,8 @@ public sealed partial class MainWindow
         var options = TransferOptionsDialog.ShowAsync(xamlRoot, backend);
         var dialog = await SmokeOpenDialogAsync(xamlRoot, "Transfer defaults");
         await SmokeWaitAsync(
-            () => SmokeDescendants<ComboBox>(dialog).Any(box => Equals(box.Header, "Mode"))
-                && SmokeDescendants<Expander>(dialog).Any(section => Equals(section.Header, "Advanced")),
+            () => SmokeDescendants<ComboBox>(dialog).Any(box => Equals(box.Header, "Transfer speed"))
+                && SmokeDescendants<Button>(dialog).Any(button => Equals(button.Content, "Advanced options…")),
             "the controls of the transfer options");
         await Task.Delay(300);
         await SmokeGuideShotAsync("defaults", dialog, SmokeDialogCard(dialog), 24);
@@ -269,9 +269,11 @@ public sealed partial class MainWindow
         // is scrolled through for it.
         var scroll = (ScrollViewer)dialog.Content;
         var content = (StackPanel)scroll.Content;
+        var more = SmokeDescendants<Button>(dialog).Single(button => Equals(button.Content, "Advanced options…"));
+        SmokeInvoke(more);
+        await SmokeWaitAsync(() => SmokeDescendants<Button>(dialog).Any(button => Equals(button.Content, "Back") && button.ActualHeight > 0), "advanced page");
+        var advanced = SmokeDescendants<StackPanel>(dialog).Single(panel => panel.Children.OfType<Button>().Any(button => Equals(button.Content, "Back")));
         var mode = SmokeDescendants<ComboBox>(dialog).Single(box => Equals(box.Header, "Mode"));
-        var advanced = SmokeDescendants<Expander>(dialog).Single(section => Equals(section.Header, "Advanced"));
-        advanced.IsExpanded = true;
         Expander? tuning = null;
         await SmokeWaitAsync(
             () => (tuning = SmokeDescendants<Expander>(dialog).FirstOrDefault(section => Equals(section.Header, "Engine tuning"))) is { ActualHeight: > 0 },
@@ -290,7 +292,7 @@ public sealed partial class MainWindow
         await SmokeGuideShotAsync("defaults-engine-tuning", content, tuning, 8, onCard: true, scroller: scroll);
 
         // And the dialog as it is in Custom, closed up again: "Files at once" is the field Custom adds.
-        advanced.IsExpanded = false;
+        tuning.IsExpanded = false;
         await Task.Delay(500);
         scroll.ChangeView(null, 0, null, true);
         await SmokeWaitAsync(
@@ -314,7 +316,7 @@ public sealed partial class MainWindow
             options = TransferOptionsDialog.ShowAsync(xamlRoot, backend, row);
             dialog = await SmokeOpenDialogAsync(xamlRoot, "Task transfer options");
             await SmokeWaitAsync(
-                () => SmokeDescendants<ComboBox>(dialog).Any(box => Equals(box.Header, "Mode"))
+                () => SmokeDescendants<ComboBox>(dialog).Any(box => Equals(box.Header, "Transfer speed"))
                     && SmokeDescendants<Button>(dialog).Any(button => button.Name == "SecondaryButton"),
                 "the controls of a task's transfer options");
             await Task.Delay(300);

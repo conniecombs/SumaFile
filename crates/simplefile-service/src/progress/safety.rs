@@ -367,6 +367,66 @@ impl Drop for Replacing {
 
 /// Replace used to delete the file it replaced. It goes to the Recycle Bin
 /// under its own name, where the user can get it back.
+#[cfg(windows)]
+#[test]
+fn a_locked_recycle_is_retryable_and_keeps_the_original() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let case = Replacing::new("locked-recycle");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&case.destination)
+        .unwrap();
+    let result = crate::transfer_staging::recycle_replacement(case.bin.as_ref(), &case.destination);
+    assert_eq!(
+        result.unwrap_err().kind,
+        crate::transfer_reliability::FailureKind::Busy
+    );
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the old report"[..])
+    );
+    assert!(case.in_the_bin().is_empty());
+    let lock = std::sync::Mutex::new(Some(held));
+    super::transfer_with_policy_blocking(
+        "copy",
+        super::Request::Selection {
+            sources: vec![case.source.to_string_lossy().into_owned()],
+            conflict_action: "replace".into(),
+        },
+        case.destination
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        super::generate_transfer_operation_id(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &|_| {},
+        &|update| {
+            if update.explanation.contains("Retrying failed I/O") {
+                lock.lock().unwrap().take();
+            }
+        },
+        &|| Policy {
+            low_level_retries: 3,
+            high_level_retries: 1,
+            retry_sleep_ms: 200,
+            ..one_at_a_time()
+        },
+    )
+    .unwrap();
+    assert!(
+        lock.into_inner().unwrap().is_none(),
+        "the transfer reported the retry before the file was released"
+    );
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the new report"[..])
+    );
+    assert_eq!(case.in_the_bin(), [b"the old report".to_vec()]);
+}
+
 #[test]
 fn a_replaced_file_goes_to_the_bin() {
     let case = Replacing::new("bin_copy");
@@ -436,24 +496,25 @@ fn without_the_setting_or_without_a_bin_the_replaced_file_is_deleted() {
 }
 
 /// A bin that will not take the file (full, switched off for the drive)
-/// does not stop the Replace the user asked for.
+/// stops replacement before the old file is removed.
 #[test]
-fn a_bin_that_refuses_the_file_does_not_stop_the_replace() {
+fn a_refused_recycle_retains_both_originals() {
     for operation in ["copy", "move"] {
         let case = Replacing::new("bin_refuses");
         case.bin
             .refuses
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
-        case.transfer(operation, one_at_a_time()).unwrap();
+        let error = case.transfer(operation, one_at_a_time()).unwrap_err();
+        assert!(error.message.contains("Recycle Bin"), "{}", error.message);
+        assert!(case.source.exists());
 
         assert_eq!(
             case.at_destination().as_deref(),
-            Some(&b"the new report"[..]),
+            Some(&b"the old report"[..]),
             "{operation}"
         );
         assert!(case.in_the_bin().is_empty());
-        case.nothing_else_is_left();
     }
 }
 
@@ -516,4 +577,43 @@ fn a_name_taken_meanwhile_leaves_the_original_in_the_bin_and_says_so() {
         "{}",
         error.outcome.failed[0].error
     );
+}
+
+/// Windows may merge streams from the overwritten file. Keep this behavior visible when
+/// evaluating whether native replacement can implement an exact-content transfer.
+#[cfg(windows)]
+#[test]
+fn native_replacement_preserves_backup_and_inherits_unmatched_streams() {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let root = super::bench::unique_root("replacefile_trial");
+    fs::create_dir(&root).unwrap();
+    let old = root.join("target");
+    let incoming = root.join("incoming");
+    let backup = root.join("backup");
+    fs::write(&old, b"old").unwrap();
+    fs::write(root.join("target:prior"), b"old stream").unwrap();
+    fs::write(&incoming, b"new").unwrap();
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let result = unsafe {
+        ReplaceFileW(
+            wide(&old).as_ptr(),
+            wide(&incoming).as_ptr(),
+            wide(&backup).as_ptr(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_ne!(result, 0, "{}", std::io::Error::last_os_error());
+    assert_eq!(fs::read(&old).unwrap(), b"new");
+    assert_eq!(fs::read(&backup).unwrap(), b"old");
+    assert_eq!(fs::read(root.join("target:prior")).unwrap(), b"old stream");
+    fs::remove_dir_all(root).unwrap();
 }

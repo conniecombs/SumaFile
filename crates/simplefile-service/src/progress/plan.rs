@@ -77,9 +77,6 @@ pub(crate) fn volume_key(path: &Path) -> String {
 /// folder it was given, a mapped drive and its share, two letters of one
 /// volume. A wrong answer costs one refused rename, after which the item is
 /// copied.
-///
-/// A plain path and a verbatim `\\?\` one stay apart, so that tests can
-/// copy and delete on one drive as between two.
 pub(crate) fn same_volume(source: &Path, destination: &Path) -> bool {
     use std::path::Component;
     // The crash tests have one volume to work on, and a move within one
@@ -93,10 +90,6 @@ pub(crate) fn same_volume(source: &Path, destination: &Path) -> bool {
     }
     if first(source) == first(destination) {
         return true;
-    }
-    let verbatim = |path: &Path| matches!(first(path), Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim());
-    if verbatim(source) != verbatim(destination) {
-        return false;
     }
     match (
         simplefile_core::utils::volume_identity(source),
@@ -386,8 +379,8 @@ mod volume_tests {
     use std::path::Path;
 
     #[test]
-    fn a_plain_and_a_verbatim_path_stay_apart() {
-        assert!(!same_volume(Path::new(r"\\?\C:\a"), Path::new(r"C:\a")));
+    fn a_plain_and_a_verbatim_path_share_the_volume() {
+        assert!(same_volume(Path::new(r"\\?\C:\a"), Path::new(r"C:\a")));
     }
 
     /// A `subst` letter is the folder it was given: a move from it into that

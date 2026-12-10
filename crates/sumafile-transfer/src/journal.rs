@@ -242,6 +242,11 @@ fn open_locked(path: &Path, create: bool) -> Result<File, String> {
 }
 
 impl StagingLease {
+    /// The object the journal recorded when the staging name was exclusively claimed.
+    pub fn staged_identity(&self) -> FileIdentity {
+        self.record.staged_id
+    }
+
     /// `overwrite` is only for an in-place replacement (`staged == destination`):
     /// the existing destination is truncated and rewritten, so an interrupted
     /// copy leaves no original to restore.

@@ -1300,6 +1300,12 @@ public sealed partial class MainWindow
                     text += " (can be continued)";
                 }
 
+                if (!string.IsNullOrWhiteSpace(details) && (summary.StartsWith("The original was kept", StringComparison.Ordinal)
+                    || summary.StartsWith("Replacement stopped", StringComparison.Ordinal)))
+                {
+                    text += Environment.NewLine + details;
+                }
+
                 var row = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
                 if (!string.IsNullOrWhiteSpace(details))
                 {

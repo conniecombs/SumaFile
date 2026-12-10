@@ -32,7 +32,8 @@ public sealed partial class MainWindow
         SmokeAssert(!Directory.EnumerateFileSystemEntries(destination).Any(), "The check left something in the destination");
 
         var moved = await fileOps.PreflightTransferAsync([album], destination, move: true);
-        SmokeAssert(moved is { Files: 2, NeededBytes: 0 }, $"A move within the drive needs {moved.NeededBytes} bytes");
+        SmokeAssert(moved is { Files: 0, Bytes: 0, NeededBytes: 0, Complete: true },
+            $"Free-name rename preflight counted {moved.Files} descendants, {moved.Bytes} bytes and {moved.NeededBytes} required bytes");
 
         // What only a full FAT32 stick would answer here: the dialog for it.
         const ulong gib = 1024UL * 1024 * 1024;

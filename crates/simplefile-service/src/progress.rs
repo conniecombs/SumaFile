@@ -1,5 +1,14 @@
 //! Progress tracking and cancellation for bulk file transfers.
 
+// Only the hardware benchmark collects phase timings. The application evaluates the expression directly.
+macro_rules! measured {
+    ($phase:ident, $work:expr) => {{
+        #[cfg(test)]
+        let _clock = crate::progress::bench::phase(crate::progress::bench::Phase::$phase);
+        $work
+    }};
+}
+
 mod adaptive;
 #[cfg(test)]
 mod bench;
@@ -19,6 +28,8 @@ mod fidelity;
 mod kept;
 #[cfg(test)]
 mod listed;
+#[cfg(all(test, windows))]
+mod native_trials;
 #[cfg(test)]
 mod on_server;
 mod parallel;
@@ -636,6 +647,7 @@ enum RenameOutcome {
     Done(PathBuf),
     Conflict(String),
     Fallback,
+    Refused,
 }
 
 /// A whole selected directory moves by one rename when its destination is free.
@@ -668,7 +680,7 @@ fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) ->
                     Err(error) => return RenameOutcome::Conflict(error),
                 }
             }
-            Err(_) => return RenameOutcome::Fallback,
+            Err(_) => return RenameOutcome::Refused,
         }
     }
     RenameOutcome::Fallback
@@ -919,6 +931,19 @@ fn transfer_with_policy_blocking(
                         ));
                         continue;
                     }
+                    RenameOutcome::Refused => {
+                        if let Some(message) = crate::preflight::after_refused_rename(
+                            &plan.source_path,
+                            &plan.final_dest,
+                        ) {
+                            failed.push(TransferFailure::new(
+                                &plan.source_path,
+                                &plan.final_dest,
+                                &Failure::from(message),
+                            ));
+                            continue;
+                        }
+                    }
                     RenameOutcome::Fallback => {}
                 }
             }
@@ -1106,10 +1131,28 @@ fn transfer_with_policy_blocking(
                 None => {
                     if is_move {
                         if let Err(error) =
-                            crate::transfer_staging::delete_verified_source_tree_recording(
+                            crate::transfer_staging::delete_verified_tree_with_destination(
                                 &root.source,
                                 &outcome.manifest,
                                 &failed_paths,
+                                |path, source| {
+                                    #[cfg(windows)]
+                                    {
+                                        let relative = path
+                                            .strip_prefix(&root.source)
+                                            .map_err(|e| e.to_string())?;
+                                        simplefile_core::file_ops::guard_folder_metadata(
+                                            source,
+                                            path,
+                                            &root.destination.join(relative),
+                                        )
+                                    }
+                                    #[cfg(not(windows))]
+                                    {
+                                        let _ = (path, source);
+                                        Ok(None)
+                                    }
+                                },
                                 |path| {
                                     if let Some(changes) = &mut outcome.changes {
                                         changes.removed_source_dirs.push(
@@ -3866,7 +3909,7 @@ mod tests {
         let modified = Arc::new(AtomicBool::new(false));
         let modified_for_emit = modified.clone();
 
-        // A verbatim destination prefix forces streaming (copy + verified delete).
+        super::crash::declare_other_volume(&dst_dir);
         let results = super::transfer_with_policy_blocking(
             "move",
             super::Request::Selection {
@@ -3876,7 +3919,7 @@ mod tests {
                 ],
                 conflict_action: "error".to_string(),
             },
-            format!(r"\\?\{}", dst_dir.to_string_lossy()),
+            dst_dir.to_string_lossy().into_owned(),
             "op_move_modified_source".to_string(),
             Arc::new(AtomicBool::new(false)),
             &|update| {
@@ -4004,9 +4047,8 @@ mod tests {
 
         let new_file = source_folder.join("added_after_enum.txt");
         let new_file_for_emit = new_file.clone();
-        // A verbatim destination prefix forces a staged tree copy + verified
-        // tree deletion instead of a same-volume rename.
-        let verbatim_root = format!(r"\\?\{}", dst_root.to_string_lossy());
+        super::crash::declare_other_volume(&dst_root);
+        let verbatim_root = dst_root.to_string_lossy().into_owned();
         let final_dest_text = format!(r"{verbatim_root}\Project");
         let injected = Arc::new(AtomicBool::new(false));
         let injected_for_emit = injected.clone();

@@ -20,6 +20,46 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sumafile_transfer::ops::{Counter, Counts, Op};
 
+#[derive(Clone, Copy)]
+pub(super) enum Phase {
+    Read,
+    Write,
+    Flush,
+    Verify,
+    Publish,
+    Retire,
+}
+
+static MEASURING: AtomicBool = AtomicBool::new(false);
+static PHASE_NS: [std::sync::atomic::AtomicU64; 6] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+// Aggregate across workers without a line of log output for each small file.
+static OFFLOADED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REUSED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(super) fn count_reuse(resumed: u64, offloaded: u64) {
+    if MEASURING.load(std::sync::atomic::Ordering::Relaxed) {
+        REUSED_BYTES.fetch_add(resumed, std::sync::atomic::Ordering::Relaxed);
+        OFFLOADED_BYTES.fetch_add(offloaded, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) struct Clock(Phase, Instant);
+impl Drop for Clock {
+    fn drop(&mut self) {
+        PHASE_NS[self.0 as usize].fetch_add(
+            self.1.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+pub(super) fn phase(which: Phase) -> Option<Clock> {
+    MEASURING
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .then(|| Clock(which, Instant::now()))
+}
+
 pub(super) fn unique_root(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "sumafile_bench_{name}_{}",
@@ -60,7 +100,7 @@ pub(super) fn transfer(
 /// | Operation | Count | What it is |
 /// | --- | --- | --- |
 /// | Open | 2 | the source, and the partial file created |
-/// | Query | 5 | the partial file's ID for its record; the source's size and times when it is opened and again after the last read; the source's alternate data streams (Windows only); the copy's attributes before they are set |
+/// | Query | 6 | the partial file's ID for its record; the source's size and times when it is opened and again after the last read; the source's extended attributes and alternate streams (Windows only); the copy's attributes before they are set |
 /// | Read | 1 | the source, in one read |
 /// | Write | 2 | the line in the folder's record, and the data |
 /// | Flush | 1 | the data, before the file gets its name |
@@ -69,7 +109,7 @@ pub(super) fn transfer(
 ///
 /// Elsewhere than on Windows there are no alternate data streams to look for,
 /// and the rename goes by path, after the partial file is checked to be the
-/// one recorded: one Query less and one Stat more.
+/// one recorded: two fewer Queries and one more Stat.
 ///
 /// The cost of the folder (creating it, its record, listing its source,
 /// setting its times) is the same however many files it holds, so it is left
@@ -80,7 +120,7 @@ fn a_small_file_copied_into_a_new_folder_costs_these_operations() {
         match op {
             Op::Stat => u64::from(!cfg!(windows)),
             Op::Open => 2,
-            Op::Query => 4 + u64::from(cfg!(windows)),
+            Op::Query => 4 + 2 * u64::from(cfg!(windows)),
             Op::Read => 1,
             Op::Write => 2,
             Op::Flush => 1,
@@ -318,8 +358,9 @@ fn one_large_file(data: &Path, scale: Scale) -> Vec<PathBuf> {
     fs::create_dir_all(data).unwrap();
     let mut written = fs::File::create(&file).unwrap();
     let block = contents(7, 4 * MIB);
-    for _ in 0..scale.large_mib.div_ceil(4) {
-        std::io::Write::write_all(&mut written, &block).unwrap();
+    for start in (0..scale.large_mib).step_by(4) {
+        let remaining = (scale.large_mib - start).min(4) * MIB;
+        std::io::Write::write_all(&mut written, &block[..remaining]).unwrap();
     }
     vec![file]
 }
@@ -603,7 +644,9 @@ fn transfer_benchmark() {
                 };
                 super::execute::test_faults::resumable_under(&destination, from, every);
                 (case.prepare)(&sources, &destination);
-                tuning::forget_learning().unwrap();
+                if std::env::var("SUMAFILE_BENCH_LEARNING").as_deref() != Ok("retained") {
+                    tuning::forget_learning().unwrap();
+                }
                 // One counter for a destination inside the root, which would
                 // otherwise be counted twice.
                 let roots: Vec<&Path> = if destination_root.starts_with(&root) {
@@ -671,9 +714,7 @@ struct Budget {
     /// every platform, and exact.
     structural: [u64; 7],
     /// Stat, Query, Open, Set and Lock together: exact where they were
-    /// measured. Windows makes one more call per file (it looks for alternate
-    /// data streams, and gives a file its name through the handle it was
-    /// written through), and may make up to that many more.
+    /// measured. Windows also queries the source for extended attributes and named streams.
     metadata: u64,
     /// What Windows does instead, where that was measured on Windows (CI run
     /// 47202436574): the structural calls and the others, exactly.
@@ -879,7 +920,7 @@ fn every_benchmark_case_stays_within_its_budget() {
             None if own_routine => (structural[3..] == budget.structural[3..], true),
             None if cfg!(windows) => (
                 structural == budget.structural,
-                metadata <= budget.metadata + files,
+                metadata <= budget.metadata + 2 * files,
             ),
             None => (structural == budget.structural, metadata == budget.metadata),
         };
@@ -896,4 +937,212 @@ fn every_benchmark_case_stays_within_its_budget() {
         }
     }
     assert!(over.is_empty(), "over budget:\n{}", over.join("\n"));
+}
+
+/// One timed copy of a caller-prepared corpus. The caller owns generation, ordering,
+/// verification, and cleanup. Accept only a new destination child for every writer.
+#[cfg(windows)]
+#[test]
+#[ignore = "run by the paired hardware benchmark kit"]
+fn paired_hardware_copy() {
+    let get = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+    let src = get("SUMAFILE_PAIR_SOURCE");
+    let dst = get("SUMAFILE_PAIR_DESTINATION");
+    fs::create_dir(&dst).expect("a fresh output directory is required");
+    let seed = std::env::var_os("SUMAFILE_PAIR_SEED").map(PathBuf::from);
+    if let Some(seed) = &seed {
+        fs::rename(seed, dst.join(src.file_name().unwrap())).expect("install merge fixture");
+    }
+    let strategy = std::env::var("SUMAFILE_PAIR_WRITER").unwrap();
+    let moving = std::env::var("SUMAFILE_PAIR_OPERATION").as_deref() == Ok("move");
+    let operation = if moving { "move" } else { "copy" };
+    MEASURING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let start = Instant::now();
+    match strategy.as_str() {
+        "SumaFile" | "SumaFile sparse" | "SumaFile clone" | "SumaFile concurrent" => {
+            if let Some(route @ ("sparse" | "clone")) = strategy.strip_prefix("SumaFile ") {
+                std::env::set_var("SUMAFILE_NATIVE_TRIAL", route);
+            }
+            super::adaptive::schedule_by_the_drives_of_this_machine();
+            let mut policy = Policy::default();
+            if let Some(n) = std::env::var("SUMAFILE_PAIR_CONCURRENCY")
+                .ok()
+                .and_then(|n| n.parse().ok())
+            {
+                policy.mode = Mode::Manual;
+                policy.max_concurrency = n;
+                policy.manual_concurrency = n;
+            }
+            if let Some(n) = std::env::var("SUMAFILE_PAIR_BUFFER_KIB")
+                .ok()
+                .and_then(|n| n.parse().ok())
+            {
+                policy.buffer_size_kib = n;
+            }
+            let first = std::sync::OnceLock::new();
+            // Replacement fixtures are disposable. Keep generated files out of the user's Recycle Bin.
+            if seed.is_some() {
+                policy.recycle_replaced = false;
+            }
+            let conflicts = match (seed.is_some(), moving) {
+                (false, _) => "error",
+                (true, false) => "replace-different",
+                (true, true) => "replace",
+            };
+            let run = |source: &Path, target: &Path| {
+                let sources = vec![source.to_string_lossy().into_owned()];
+                let target = target.to_string_lossy().into_owned();
+                std::hint::black_box(crate::preflight::check(&sources, &target, operation));
+                transfer_with_policy_blocking(
+                    operation,
+                    Request::Selection {
+                        sources,
+                        conflict_action: conflicts.into(),
+                    },
+                    target,
+                    super::generate_transfer_operation_id(),
+                    Arc::new(AtomicBool::new(false)),
+                    &|update| {
+                        if update.current_files > 0 {
+                            first.get_or_init(|| start.elapsed());
+                        }
+                    },
+                    &|_| {},
+                    &|| policy.clone(),
+                )
+                .expect("SumaFile transfer");
+            };
+            if strategy == "SumaFile concurrent" {
+                let target = dst.join(src.file_name().unwrap());
+                fs::create_dir(&target).expect("new competing-job destination");
+                std::thread::scope(|scope| {
+                    let a = scope.spawn(|| run(&src.join("job-a"), &target));
+                    run(&src.join("job-b"), &target);
+                    a.join().expect("first competing job");
+                });
+                if moving {
+                    fs::remove_dir(&src).expect("only an empty fixture parent may remain");
+                }
+            } else {
+                run(&src, &dst);
+            }
+            if let Some(elapsed) = first.get() {
+                println!("SUMAFILE_FIRST_COMMIT_SECONDS {:.9}", elapsed.as_secs_f64());
+            }
+        }
+        "CopyFile2" if !moving => native_path_trial(&src, &dst).expect("native staged copy trial"),
+        "Explorer" => shell_copy(&src, &dst, moving).expect("Shell operation"),
+        _ => panic!("unknown writer {strategy}"),
+    }
+    println!(
+        "SUMAFILE_SERVER_BYTES {}",
+        OFFLOADED_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+    );
+    println!(
+        "SUMAFILE_RESUMED_BYTES {}",
+        REUSED_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+    );
+    println!("SUMAFILE_PAIR_SECONDS {:.9}", start.elapsed().as_secs_f64());
+    for (name, total) in ["read", "write", "flush", "verify", "publish", "retire"]
+        .iter()
+        .zip(&PHASE_NS)
+    {
+        println!(
+            "SUMAFILE_PHASE_NS {name} {}",
+            total.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+}
+
+#[cfg(windows)]
+#[path = "shell_progress.rs"]
+mod shell_progress;
+
+#[cfg(windows)]
+fn shell_copy(src: &Path, dst: &Path, moving: bool) -> windows::core::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::{System::Com::*, UI::Shell::*};
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        // Release the COM interfaces before uninitializing this apartment, including on error.
+        let result = (|| {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+            let src: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(src).as_ptr()), None)?;
+            let dst: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(dst).as_ptr()), None)?;
+            op.SetOperationFlags(
+                FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOFX_EARLYFAILURE,
+            )?;
+            let outcomes = shell_progress::Outcomes::default();
+            let sink: IFileOperationProgressSink = shell_progress::Sink(outcomes.clone()).into();
+            let cookie = op.Advise(&sink)?;
+            if moving {
+                op.MoveItem(&src, &dst, PCWSTR::null(), None)?;
+            } else {
+                op.CopyItem(&src, &dst, PCWSTR::null(), None)?;
+            }
+            let performed = op.PerformOperations();
+            op.Unadvise(cookie)?;
+            performed?;
+            outcomes.check()?;
+            if op.GetAnyOperationsAborted()?.as_bool() {
+                return Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_ABORT,
+                ));
+            }
+            Ok(())
+        })();
+        CoUninitialize();
+        result
+    }
+}
+
+#[cfg(windows)]
+fn native_path_trial(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CopyFile2, COPYFILE2_EXTENDED_PARAMETERS, COPY_FILE_FAIL_IF_EXISTS,
+    };
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    // CopyFile2 creates its own destination. The experiment runs in a newly-created
+    // private work directory, then publishes by exclusive rename. Never feed it a live lease.
+    let stage = dst.join(format!(
+        "native-trial-{}",
+        super::generate_transfer_operation_id()
+    ));
+    fs::create_dir(&stage)?;
+    let child = dst.join(src.file_name().ok_or(std::io::ErrorKind::InvalidInput)?);
+    let entries = fs::read_dir(src)?.collect::<Result<Vec<_>, _>>()?;
+    if entries.len() != 1 || !entries[0].file_type()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let source = entries[0].path();
+    let staged = stage.join(entries[0].file_name());
+    let params = COPYFILE2_EXTENDED_PARAMETERS {
+        dwSize: std::mem::size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
+        dwCopyFlags: COPY_FILE_FAIL_IF_EXISTS,
+        ..Default::default()
+    };
+    let status = unsafe { CopyFile2(wide(&source).as_ptr(), wide(&staged).as_ptr(), &params) };
+    if status < 0 {
+        return Err(std::io::Error::other(format!(
+            "CopyFile2 HRESULT {status:#010x}"
+        )));
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&staged)?
+        .sync_all()?;
+    simplefile_core::path_conflict::rename_exclusive(&stage, &child)
 }

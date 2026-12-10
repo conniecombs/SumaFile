@@ -15,15 +15,15 @@ times over, and once more on a FAT32 and on an exFAT disk.
 A rule is written as "## *number*. *rule*", what it protects, and **Held
 by:** with a line for each file and the tests in it.
 
-## 1. A half-written file never has its final name
+## 1. A staged file gets its final name after it is complete
 
-Every file is written under a hidden temporary name and gets its final name
+The default policy writes each file under a hidden temporary name and gives it its final name
 by one rename when it is complete
 ([How a file is copied](TRANSFER_TUNING.md#how-a-file-is-copied)). Whatever
 stops a transfer (a crash, a kill, a power loss, a drive pulled out), a file
 found under a final name is whole. The crash tests stop a transfer before
 each change it makes to the file system, run recovery, and check that every
-file under a destination name is complete.
+file under a destination name is complete. A per-job direct-write copy explicitly exposes new files while writing. Moves and replacements always use staging or a rename.
 
 Held by:
 
@@ -54,12 +54,12 @@ Held by:
 - `crates/simplefile-service/src/progress/parallel.rs` — `a_retried_move_keeps_its_source_when_a_different_file_is_at_the_destination`
 - `crates/simplefile-service/src/progress/rules.rs` — `a_move_keeps_the_source_of_a_file_its_rule_did_not_take`
 
-## 4. A name that held a file before a Replace holds the old file or the new one
+## 4. A replacement keeps the old file recoverable until the new file is ready
 
 An existing file is not touched until its replacement is complete, and a
 Replace that cannot finish puts the old file back
 ([Conflicts and their answers](TRANSFER_TUNING.md#conflicts-and-their-answers)).
-At no point is the name empty with the old file gone.
+A replacement through the Recycle Bin or a backup rename can temporarily leave the name free. The journal identifies the old file for recovery. A competing file that takes the name is kept. A refusal by an available bin stops the replacement.
 
 Held by:
 

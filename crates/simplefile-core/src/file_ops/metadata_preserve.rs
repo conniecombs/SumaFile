@@ -269,6 +269,31 @@ pub fn copy_alternate_streams(
     destination_path: &Path,
     sync: bool,
 ) -> Result<usize, StreamsNotCopied> {
+    copy_alternate_streams_checked(
+        source,
+        source_path,
+        destination,
+        destination_path,
+        sync,
+        false,
+    )
+}
+
+#[cfg(windows)]
+pub fn copy_alternate_streams_checked(
+    source: &fs::File,
+    source_path: &Path,
+    destination: &fs::File,
+    destination_path: &Path,
+    sync: bool,
+    verify: bool,
+) -> Result<usize, StreamsNotCopied> {
+    for batch in extended_attributes(source)
+        .map_err(|e| StreamsNotCopied::Failed(format!("Read extended attributes: {e}")))?
+    {
+        write_extended_attributes(destination, &batch)
+            .map_err(|e| StreamsNotCopied::Failed(format!("Preserve extended attributes: {e}")))?;
+    }
     let names = alternate_stream_names(source).map_err(|e| {
         StreamsNotCopied::Failed(format!("Failed to list the source's data streams: {e}"))
     })?;
@@ -280,7 +305,7 @@ pub fn copy_alternate_streams(
     }
     let mut failures = Vec::new();
     for name in &names {
-        match copy_stream(source_path, destination_path, name, sync) {
+        match copy_stream(source_path, destination_path, name, sync, verify) {
             Ok(()) => {}
             Err(StreamFailure::Unsupported) => return Err(StreamsNotCopied::Unsupported),
             Err(StreamFailure::Io(error)) => {
@@ -295,6 +320,241 @@ pub fn copy_alternate_streams(
             "Failed to copy data streams ({})",
             failures.join("; ")
         )))
+    }
+}
+
+#[cfg(windows)]
+fn checked_directory_attributes(file: &fs::File) -> Result<u32, String> {
+    use std::os::windows::fs::MetadataExt;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    // Read through the no-follow handle. Name-surrogate reparse points are
+    // links; provider placeholders can represent ordinary directories.
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("Folder was replaced by a file or directory link".to_string());
+    }
+    Ok(metadata.file_attributes())
+}
+
+/// Copy named directory data before any child of a moved directory can be retired.
+/// Merging into an existing directory must never overwrite its streams without a decision.
+#[cfg(windows)]
+pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_READ_EA, FILE_WRITE_EA,
+    };
+    let directory = |path: &Path, access| {
+        fs::OpenOptions::new()
+            .access_mode(access)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    };
+    let source = directory(src, FILE_READ_ATTRIBUTES | FILE_READ_EA).map_err(|e| e.to_string())?;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
+    if checked_directory_attributes(&source)? & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            EncryptFileW, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let target = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dst)
+            .map_err(|e| e.to_string())?;
+        if checked_directory_attributes(&target)? & FILE_ATTRIBUTE_ENCRYPTED == 0 {
+            let name: Vec<_> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+            if !created
+                || unsafe { EncryptFileW(name.as_ptr()) } == 0
+                || checked_directory_attributes(&target)? & FILE_ATTRIBUTE_ENCRYPTED == 0
+            {
+                return Err(format!("The destination cannot preserve the folder's encryption. Choose an encrypted destination. Source retained [{}]", src.display()));
+            }
+        }
+    }
+    let names = alternate_stream_names(&source).map_err(|e| e.to_string())?;
+    let attributes = extended_attributes(&source).map_err(|e| {
+        format!(
+            "Inspect folder extended attributes [{}]: {e}",
+            src.display()
+        )
+    })?;
+    if names.is_empty() && attributes.is_empty() {
+        return Ok(());
+    }
+    if !created {
+        // A resumed merge can find exactly the streams installed by its earlier pass.
+        // Verify them before allowing child sources to be retired.
+        return guard_folder_metadata(&source, src, dst).map(|_| ()).map_err(|e|
+            format!("Existing folder metadata could not be matched [{}]: {e}. Choose a new destination folder.", dst.display()));
+    }
+    let access = if attributes.is_empty() {
+        FILE_READ_ATTRIBUTES
+    } else {
+        FILE_READ_ATTRIBUTES | FILE_WRITE_EA
+    };
+    let dest = directory(dst, access).map_err(|e| e.to_string())?;
+    for batch in attributes {
+        write_extended_attributes(&dest, &batch).map_err(|e| {
+            format!(
+                "Preserve folder extended attributes [{}]: {e}",
+                dst.display()
+            )
+        })?;
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    if holds_no_streams(&dest) {
+        return Err(format!(
+            "The destination cannot preserve the folder's named streams [{}]",
+            dst.display()
+        ));
+    }
+    for name in names {
+        copy_stream(src, dst, &name, true, true).map_err(|_| {
+            format!(
+                "Could not copy the folder stream {} [{}]",
+                name.to_string_lossy(),
+                dst.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Recheck folder streams and EAs that could have been changed since enumeration.
+#[cfg(windows)]
+pub fn guard_folder_metadata(
+    source: &fs::File,
+    src: &Path,
+    dst: &Path,
+) -> Result<Option<fs::File>, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    let names = alternate_stream_names(source).map_err(|e| e.to_string())?;
+    let attributes = extended_attributes(source).map_err(|e| e.to_string())?;
+    let guard = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dst)
+        .map_err(|e| e.to_string())?;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
+    let protection = checked_directory_attributes(source)? & FILE_ATTRIBUTE_ENCRYPTED;
+    if checked_directory_attributes(&guard)? & protection != protection {
+        return Err(format!(
+            "Destination folder lost its encryption [{}]",
+            dst.display()
+        ));
+    }
+    if !attributes.is_empty()
+        && attributes != extended_attributes(&guard).map_err(|e| e.to_string())?
+    {
+        return Err(format!(
+            "Folder extended attributes differ [{}]",
+            dst.display()
+        ));
+    }
+    for name in names {
+        let hash = |p: &Path| {
+            let mut stream = fs::File::open(stream_path(p, &name)).map_err(|e| e.to_string())?;
+            sumafile_transfer::staging::hash_file_contents(&mut stream)
+        };
+        if hash(src)? != hash(dst)? {
+            return Err(format!("Folder data stream differs [{}]", dst.display()));
+        }
+    }
+    Ok(Some(guard))
+}
+
+/// Enumerate EA batches on the already-open object. The common empty case allocates nothing.
+/// NT can return a partial list on overflow. Restart with a larger buffer so no entry is lost.
+#[cfg(windows)]
+fn extended_attributes(file: &fs::File) -> std::io::Result<Vec<Vec<u8>>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::{Wdk::Storage::FileSystem::NtQueryEaFile, Win32::Foundation::*};
+    let mut short = [0u32; 64];
+    let mut large = Vec::new();
+    let mut batches = Vec::new();
+    let mut restart = true;
+    loop {
+        let buffer: &mut [u32] = if large.is_empty() {
+            &mut short
+        } else {
+            &mut large
+        };
+        let mut io = windows_sys::Win32::System::IO::IO_STATUS_BLOCK::default();
+        let size = std::mem::size_of_val(buffer);
+        let status = unsafe {
+            NtQueryEaFile(
+                file.as_raw_handle().cast(),
+                &mut io,
+                buffer.as_mut_ptr().cast(),
+                size as u32,
+                false,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                restart,
+            )
+        };
+        match status {
+            STATUS_NO_EAS_ON_FILE | STATUS_NO_MORE_EAS => return Ok(batches),
+            STATUS_EAS_NOT_SUPPORTED | STATUS_NOT_SUPPORTED | STATUS_INVALID_DEVICE_REQUEST
+                if restart =>
+            {
+                return Ok(batches)
+            }
+            STATUS_BUFFER_OVERFLOW | STATUS_BUFFER_TOO_SMALL if size < 128 * 1024 => {
+                large.resize(32 * 1024, 0);
+                batches.clear();
+                restart = true;
+            }
+            STATUS_SUCCESS if io.Information == 0 => return Ok(batches),
+            STATUS_SUCCESS if io.Information <= size => {
+                // NtQueryEaFile returned precisely this many initialized bytes.
+                batches.push(
+                    unsafe {
+                        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), io.Information)
+                    }
+                    .to_vec(),
+                );
+                restart = false;
+            }
+            _ => {
+                return Err(std::io::Error::from_raw_os_error(unsafe {
+                    RtlNtStatusToDosError(status)
+                } as i32))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn write_extended_attributes(file: &fs::File, batch: &[u8]) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::{
+        Wdk::Storage::FileSystem::NtSetEaFile, Win32::Foundation::RtlNtStatusToDosError,
+    };
+    let mut io = windows_sys::Win32::System::IO::IO_STATUS_BLOCK::default();
+    let status = unsafe {
+        NtSetEaFile(
+            file.as_raw_handle().cast(),
+            &mut io,
+            batch.as_ptr().cast(),
+            batch.len() as u32,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ))
     }
 }
 
@@ -337,7 +597,9 @@ fn alternate_stream_names(file: &fs::File) -> std::io::Result<Vec<std::ffi::OsSt
     const ERROR_MORE_DATA: i32 = 234;
 
     // u64 words keep the entries 8-byte aligned, as the system writes them.
-    let mut buffer: Vec<u64> = vec![0; 512];
+    let mut local = [0u64; 512];
+    let mut overflow = Vec::new();
+    let mut buffer: &mut [u64] = &mut local;
     loop {
         let ok = unsafe {
             GetFileInformationByHandleEx(
@@ -354,7 +616,8 @@ fn alternate_stream_names(file: &fs::File) -> std::io::Result<Vec<std::ffi::OsSt
         match error.raw_os_error() {
             Some(ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER) if buffer.len() < 1 << 17 => {
                 let grown = buffer.len() * 4;
-                buffer.resize(grown, 0);
+                overflow.resize(grown, 0);
+                buffer = &mut overflow;
             }
             // No stream at all, or a file system without them (FAT, some
             // shares).
@@ -372,35 +635,50 @@ fn alternate_stream_names(file: &fs::File) -> std::io::Result<Vec<std::ffi::OsSt
     // name's length in bytes, the stream's size and allocation (8 bytes
     // each), then the name, `:Zone.Identifier:$DATA`; `::$DATA` is the
     // file's own bytes.
-    let bytes: Vec<u8> = buffer.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let word = |at: usize| -> Option<usize> {
-        bytes
-            .get(at..at + 4)
-            .map(|four| u32::from_le_bytes([four[0], four[1], four[2], four[3]]) as usize)
+    // Both buffers own initialized words; the API finished writing before this shared byte view.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), std::mem::size_of_val(buffer))
+    };
+    let malformed = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Malformed file stream information",
+        )
+    };
+    let word = |at: usize| -> std::io::Result<usize> {
+        let four = bytes.get(at..at + 4).ok_or_else(malformed)?;
+        Ok(u32::from_le_bytes([four[0], four[1], four[2], four[3]]) as usize)
     };
     let mut names = Vec::new();
     let mut entry = 0;
-    while let (Some(next), Some(length)) = (word(entry), word(entry + 4)) {
-        let Some(raw) = bytes.get(entry + 24..entry + 24 + length) else {
-            break;
-        };
-        let units: Vec<u16> = raw
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect();
-        let data: Vec<u16> = ":$DATA".encode_utf16().collect();
-        if units.first() == Some(&u16::from(b':'))
-            && units.ends_with(&data)
-            && units.len() > 1 + data.len()
+    const DATA: &[u8] = b":\0$\0D\0A\0T\0A\0";
+    loop {
+        let next = word(entry)?;
+        let length = word(entry + 4)?;
+        let name = bytes
+            .get(entry + 24..entry + 24 + length)
+            .ok_or_else(malformed)?;
+        if !length.is_multiple_of(2) {
+            return Err(malformed());
+        }
+        if let Some(raw) = name
+            .strip_prefix(b":\0")
+            .and_then(|s| s.strip_suffix(DATA))
+            .filter(|s| !s.is_empty())
         {
-            names.push(std::ffi::OsString::from_wide(
-                &units[1..units.len() - data.len()],
-            ));
+            let units: Vec<u16> = raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect();
+            names.push(std::ffi::OsString::from_wide(&units));
         }
         if next == 0 {
             break;
+        }
+        if next < 24 + length || next > bytes.len() - entry {
+            return Err(malformed());
         }
         entry += next;
     }
@@ -428,6 +706,7 @@ fn copy_stream(
     destination: &Path,
     name: &std::ffi::OsStr,
     sync: bool,
+    verify: bool,
 ) -> Result<(), StreamFailure> {
     // What a file system without named streams answers for a name with one.
     const ERROR_INVALID_FUNCTION: i32 = 1;
@@ -440,6 +719,7 @@ fn copy_stream(
     // file the stream belongs to can be a hidden partial file.
     sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Open, destination);
     let mut output = fs::OpenOptions::new()
+        .read(verify)
         .write(true)
         .create(true)
         .truncate(false)
@@ -461,6 +741,18 @@ fn copy_stream(
         sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Flush, destination);
         output.sync_all().map_err(StreamFailure::Io)?;
     }
+    if verify {
+        use sumafile_transfer::staging::hash_file_contents;
+        let hash = |file: &mut fs::File| {
+            hash_file_contents(file).map_err(|e| StreamFailure::Io(std::io::Error::other(e)))
+        };
+        if hash(&mut input)? != hash(&mut output)? {
+            return Err(StreamFailure::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Named stream verification failed",
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -481,6 +773,34 @@ mod tests {
     thread_local! {
         static REFUSE_TIMES: Cell<bool> = const { Cell::new(false) };
         static REFUSE_SYSTEM: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn a_real_named_extended_attribute_survives_copy() {
+        let root = folder("ea-copy");
+        let incoming = root.join("incoming");
+        let outgoing = root.join("outgoing");
+        let open = |p: &Path| {
+            fs::OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(p)
+                .unwrap()
+        };
+        let source = open(&incoming);
+        let destination = open(&outgoing);
+        // FILE_FULL_EA_INFORMATION with one entry named SumaFile and three value bytes.
+        let mut ea = vec![0, 0, 0, 0, 0, 8, 3, 0];
+        ea.extend_from_slice(b"SumaFile\0abc");
+        super::write_extended_attributes(&source, &ea).unwrap();
+        super::copy_alternate_streams(&source, &incoming, &destination, &outgoing, true).unwrap();
+        assert_eq!(
+            super::extended_attributes(&source).unwrap(),
+            super::extended_attributes(&destination).unwrap()
+        );
+        drop((source, destination));
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Whether this thread's destination refuses every time it is given.
@@ -610,6 +930,32 @@ mod tests {
             "the copy kept the Hidden attribute of its partial file"
         );
         remove(&root);
+    }
+
+    #[test]
+    fn an_empty_folder_move_requires_a_live_destination_directory() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        let root = folder("destination-folder-guard");
+        let src = root.join("source");
+        let dst = root.join("destination");
+        fs::create_dir(&src).unwrap();
+        let source = fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&src)
+            .unwrap();
+        assert!(super::guard_folder_metadata(&source, &src, &dst).is_err());
+        fs::write(&dst, b"other file").unwrap();
+        assert!(super::guard_folder_metadata(&source, &src, &dst).is_err());
+        fs::remove_file(&dst).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let guard = super::guard_folder_metadata(&source, &src, &dst)
+            .unwrap()
+            .unwrap();
+        assert!(fs::remove_dir(&dst).is_err());
+        drop((guard, source));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
