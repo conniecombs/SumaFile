@@ -326,10 +326,11 @@ pub fn copy_alternate_streams_checked(
 #[cfg(windows)]
 fn checked_directory_attributes(file: &fs::File) -> Result<u32, String> {
     use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err("Folder was replaced by a file or reparse point".to_string());
+    // Read through the no-follow handle. Name-surrogate reparse points are
+    // links; provider placeholders can represent ordinary directories.
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err("Folder was replaced by a file or directory link".to_string());
     }
     Ok(metadata.file_attributes())
 }
