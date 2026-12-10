@@ -3122,6 +3122,7 @@ dependencies = [
  "sumafile-media-client",
  "sumafile-transfer",
  "tokio",
+ "windows 0.56.0",
  "windows-sys 0.61.2",
 ]
 

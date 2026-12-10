@@ -2164,3 +2164,15 @@ once more to verify it. On the upgrade from a version without the plugin, the
 values in `transfer.policy` that differed from the defaults were copied into
 the plugin's settings once; remote transfers do not read that row afterwards.
 See [Plugins](PLUGINS.md).
+
+## Paired Windows and Synology measurements
+
+The transfer benchmark kit includes `measure-paired-transfers.ps1`. It runs SumaFile, the Windows Shell IFileOperation API, and robocopy against the same generated contents. The default is seven randomized rounds per workload. It checks relative paths, empty directories, file counts, lengths and SHA-256 outside the timer. The copy input remains intact, and each move input is regenerated before the next run. Use distinct reports for local drives, upload, download, same-share copies, and cross-share moves.
+
+```powershell
+.\measure-paired-transfers.ps1 -Source D:\Bench -Destination '\\NAS\Share\Bench' -Report upload.json -NasDescription 'Model, DSM, filesystem, link rate, snapshot and backup state'
+.\measure-paired-transfers.ps1 -Source '\\NAS\Share\Bench' -Destination D:\Bench -Report download.json
+.\measure-paired-transfers.ps1 -Source D:\Bench -Destination E:\Bench -Operation move -Report cross-drive-move.json
+```
+
+Use `-Learning retained` for a second series that keeps SumaFile scheduling history. Cold learning resets the application's history, while Windows and NAS filesystem caches follow their normal behavior. Each report records individual command times, median, p95, process CPU, peak working set, logical bytes, and system-wide adapter traffic where available. SumaFile also reports its first completed-file event when one is emitted. Shell and robocopy can use processes outside the measured client. Filesystem-specific stress and crash tests run separately from throughput measurements.

@@ -1,0 +1,135 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Source,
+    [Parameter(Mandatory)][string]$Destination,
+    [ValidateSet('copy','move')][string]$Operation = 'copy',
+    [ValidateSet('cold','retained')][string]$Learning = 'cold',
+    [ValidateRange(1,31)][int]$Runs = 7,
+    [ValidateRange(1,100000)][int]$SmallFiles = 3000,
+    [ValidateRange(1,100000)][int]$MediumFiles = 300,
+    [ValidateRange(1,65536)][int]$LargeMiB = 1024,
+    [int]$Seed = 20261210,
+    [string]$NasDescription = '',
+    [string]$Benchmark = (Join-Path $PSScriptRoot 'sumafile-transfer-benchmark.exe'),
+    [string]$Report = "sumafile-paired-$([guid]::NewGuid()).json"
+)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'transfer-benchmark-corpus.ps1')
+if (Test-Path -LiteralPath $Report) { throw "Choose a new report filename: $Report" }
+$program = (Resolve-Path -LiteralPath $Benchmark).ProviderPath
+$roots = @($Source, $Destination) | ForEach-Object {
+    if (-not (Test-Path -LiteralPath $_ -PathType Container)) { throw "Missing test root: $_" }
+    (Resolve-Path -LiteralPath $_).ProviderPath
+}
+# Compare the same corpus at every writer. Hashing and rebuilding moved inputs are outside the timer.
+function Get-Manifest([string]$Root) {
+    @(Get-ChildItem -LiteralPath $Root -Force -Recurse | ForEach-Object {
+        $name = $_.FullName.Substring($Root.Length + 1)
+        if ($_.PSIsContainer) { "D|$name" }
+        else { "F|$name|$($_.Length)|$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }
+    } | Sort-Object)
+}
+function Get-NetworkBytes {
+    try {
+        $stats = @(Get-NetAdapterStatistics -ErrorAction Stop)
+        [long]($stats | Measure-Object ReceivedBytes -Sum).Sum + [long]($stats | Measure-Object SentBytes -Sum).Sum
+    } catch { $null }
+}
+function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [string]$AppData) {
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    if ($Writer -eq 'Robocopy') {
+        $info.FileName = 'robocopy.exe'
+        $leaf = Split-Path -Leaf $InputPath
+        $targetTree = Join-Path $OutputPath $leaf
+        $info.Arguments = '"{0}" "{1}" /E /COPY:DAT /DCOPY:DAT /MT:8 /R:0 /W:0 /NP /NFL /NDL /NJH /NJS' -f $InputPath,$targetTree
+        if ($Operation -eq 'move') { $info.Arguments += ' /MOVE' }
+    } else {
+        $info.FileName = $program
+        $info.Arguments = '--ignored --nocapture paired_hardware_copy'
+        $info.EnvironmentVariables['SUMAFILE_PAIR_SOURCE'] = $InputPath
+        $info.EnvironmentVariables['SUMAFILE_PAIR_DESTINATION'] = $OutputPath
+        $info.EnvironmentVariables['SUMAFILE_PAIR_WRITER'] = $Writer
+        $info.EnvironmentVariables['SUMAFILE_PAIR_OPERATION'] = $Operation
+        $info.EnvironmentVariables['SIMPLEFILE_APP_DATA_DIR'] = $AppData
+    }
+    $netBefore = Get-NetworkBytes
+    $time = [Diagnostics.Stopwatch]::StartNew()
+    $child = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = $child.StandardOutput.ReadToEndAsync()
+        $stderr = $child.StandardError.ReadToEndAsync()
+        $child.WaitForExit()
+        $time.Stop()
+        $log = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
+        $netAfter = Get-NetworkBytes
+        if ($child.ExitCode -gt $(if ($Writer -eq 'Robocopy') { 7 } else { 0 })) { throw "$Writer failed ($($child.ExitCode)): $log" }
+        $engineSeconds = $null
+        $first = $null
+        if ($Writer -ne 'Robocopy') {
+            if ($log -notmatch 'SUMAFILE_PAIR_SECONDS ([\d.]+)') { throw "Missing completed transfer measurement: $log" }
+            $engineSeconds = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+            if ($log -match 'SUMAFILE_FIRST_COMMIT_SECONDS ([\d.]+)') { $first = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
+        }
+        [ordered]@{ writer=$Writer; commandSeconds=$time.Elapsed.TotalSeconds; engineSeconds=$engineSeconds
+            firstReportedCommitSeconds=$first; cpuSeconds=$child.TotalProcessorTime.TotalSeconds; peakWorkingSetBytes=$child.PeakWorkingSet64
+            machineNetworkBytes=$(if ($null -ne $netBefore -and $null -ne $netAfter) { $netAfter - $netBefore }) }
+    } finally { $child.Dispose() }
+}
+$id = [guid]::NewGuid().ToString('N')
+$work = Join-Path $roots[0] "sumafile-input-$id"
+$target = Join-Path $roots[1] "sumafile-output-$id"
+$random = New-Object Random $Seed
+$block = New-Object byte[] (4MB)
+(New-Object Random 20261202).NextBytes($block)
+$results = New-Object Collections.ArrayList
+$created = New-Object Collections.ArrayList
+try {
+    foreach ($folder in @($work,$target)) {
+        New-Item -ItemType Directory -Path $folder -ErrorAction Stop | Out-Null
+        [void]$created.Add($folder)
+    }
+    foreach ($case in 'small-one-folder','small-300-folders','medium-files','one-large-file') {
+        $tree = New-Tree $case $work $block
+        $expected = Get-Manifest $tree.Path
+        for ($pair=1; $pair -le $Runs; $pair++) {
+            $writers = @('SumaFile','Explorer','Robocopy')
+            for ($i=$writers.Count-1; $i -gt 0; $i--) {
+                $j=$random.Next($i+1)
+                $writers[$i],$writers[$j]=$writers[$j],$writers[$i]
+            }
+            foreach ($writer in $writers) {
+                if (-not (Test-Path -LiteralPath $tree.Path)) { $tree = New-Tree $case $work $block }
+                $out = Join-Path $target "$case-$pair-$writer"
+                $appData = Join-Path $work $(if ($Learning -eq 'retained') { 'learned' } else { "learning-$case-$pair-$writer" })
+                $row = Invoke-Run $writer $tree.Path $out $appData
+                $actual = Get-Manifest (Join-Path $out $case)
+                if (Compare-Object $expected $actual) { throw "$case pair $pair $writer produced different files or contents" }
+                if ($Operation -eq 'move' -and (Test-Path -LiteralPath $tree.Path)) { throw "$writer left the move source behind" }
+                $row['case']=$case
+                $row['pair']=$pair
+                $row['logicalBytes']=$tree.Bytes
+                [void]$results.Add([pscustomobject]$row)
+                Remove-Item -LiteralPath $out -Recurse -Force
+            }
+        }
+        if (Test-Path -LiteralPath $tree.Path) { Remove-Item -LiteralPath $tree.Path -Recurse -Force }
+    }
+    $summary = foreach ($group in ($results | Group-Object -Property 'case','writer')) {
+        $values = @($group.Group.commandSeconds | Sort-Object)
+        [ordered]@{ case=$group.Group[0].case; writer=$group.Group[0].writer
+            medianSeconds=($values[[int][math]::Floor(($values.Count-1)/2)] + $values[[int][math]::Floor($values.Count/2)])/2
+            p95Seconds=$values[[int][math]::Ceiling(0.95*$values.Count)-1] }
+    }
+    $smb = try { @(Get-SmbConnection -ErrorAction Stop | Select-Object ServerName,ShareName,Dialect,Signed,Encrypted) } catch { @() }
+    [ordered]@{ source=$roots[0]; destination=$roots[1]; operation=$Operation; learning=$Learning; orderSeed=$Seed
+        os=[Environment]::OSVersion.Version.ToString(); nasDescription=$NasDescription; smb=$smb
+        binarySHA256=(Get-FileHash -LiteralPath $program).Hash; summary=$summary; runs=$results } |
+        ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Report -Encoding UTF8
+    Write-Host "Verified $($results.Count) runs. Report: $Report"
+} finally {
+    foreach ($folder in $created) { Remove-Item -LiteralPath $folder -Recurse -Force }
+}

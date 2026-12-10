@@ -318,8 +318,9 @@ fn one_large_file(data: &Path, scale: Scale) -> Vec<PathBuf> {
     fs::create_dir_all(data).unwrap();
     let mut written = fs::File::create(&file).unwrap();
     let block = contents(7, 4 * MIB);
-    for _ in 0..scale.large_mib.div_ceil(4) {
-        std::io::Write::write_all(&mut written, &block).unwrap();
+    for start in (0..scale.large_mib).step_by(4) {
+        let remaining = (scale.large_mib - start).min(4) * MIB;
+        std::io::Write::write_all(&mut written, &block[..remaining]).unwrap();
     }
     vec![file]
 }
@@ -603,7 +604,9 @@ fn transfer_benchmark() {
                 };
                 super::execute::test_faults::resumable_under(&destination, from, every);
                 (case.prepare)(&sources, &destination);
-                tuning::forget_learning().unwrap();
+                if std::env::var("SUMAFILE_BENCH_LEARNING").as_deref() != Ok("retained") {
+                    tuning::forget_learning().unwrap();
+                }
                 // One counter for a destination inside the root, which would
                 // otherwise be counted twice.
                 let roots: Vec<&Path> = if destination_root.starts_with(&root) {
@@ -896,4 +899,93 @@ fn every_benchmark_case_stays_within_its_budget() {
         }
     }
     assert!(over.is_empty(), "over budget:\n{}", over.join("\n"));
+}
+
+/// One timed copy of a caller-prepared corpus. The caller owns generation, ordering,
+/// verification, and cleanup. Accept only a new destination child for every writer.
+#[cfg(windows)]
+#[test]
+#[ignore = "run by the paired hardware benchmark kit"]
+fn paired_hardware_copy() {
+    let get = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+    let src = get("SUMAFILE_PAIR_SOURCE");
+    let dst = get("SUMAFILE_PAIR_DESTINATION");
+    fs::create_dir(&dst).expect("a fresh output directory is required");
+    let strategy = std::env::var("SUMAFILE_PAIR_WRITER").unwrap();
+    let moving = std::env::var("SUMAFILE_PAIR_OPERATION").as_deref() == Ok("move");
+    let operation = if moving { "move" } else { "copy" };
+    let start = Instant::now();
+    match strategy.as_str() {
+        "SumaFile" => {
+            super::adaptive::schedule_by_the_drives_of_this_machine();
+            let sources = vec![src.to_string_lossy().into_owned()];
+            let target = dst.to_string_lossy().into_owned();
+            let findings = crate::preflight::check(&sources, &target, operation);
+            std::hint::black_box(findings);
+            let first = std::sync::OnceLock::new();
+            transfer_with_policy_blocking(
+                operation,
+                Request::Selection {
+                    sources,
+                    conflict_action: "error".into(),
+                },
+                target,
+                super::generate_transfer_operation_id(),
+                Arc::new(AtomicBool::new(false)),
+                &|update| {
+                    if update.current_files > 0 {
+                        first.get_or_init(|| start.elapsed());
+                    }
+                },
+                &|_| {},
+                &Policy::default,
+            )
+            .expect("SumaFile transfer");
+            if let Some(elapsed) = first.get() {
+                println!("SUMAFILE_FIRST_COMMIT_SECONDS {:.9}", elapsed.as_secs_f64());
+            }
+        }
+        "Explorer" => shell_copy(&src, &dst, moving).expect("Shell operation"),
+        _ => panic!("unknown writer {strategy}"),
+    }
+    println!("SUMAFILE_PAIR_SECONDS {:.9}", start.elapsed().as_secs_f64());
+}
+
+#[cfg(windows)]
+fn shell_copy(src: &Path, dst: &Path, moving: bool) -> windows::core::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::{System::Com::*, UI::Shell::*};
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        // Release the COM interfaces before uninitializing this apartment, including on error.
+        let result = (|| {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+            let src: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(src).as_ptr()), None)?;
+            let dst: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(dst).as_ptr()), None)?;
+            op.SetOperationFlags(
+                FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOFX_EARLYFAILURE,
+            )?;
+            if moving {
+                op.MoveItem(&src, &dst, PCWSTR::null(), None)?;
+            } else {
+                op.CopyItem(&src, &dst, PCWSTR::null(), None)?;
+            }
+            op.PerformOperations()?;
+            if op.GetAnyOperationsAborted()?.as_bool() {
+                return Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_ABORT,
+                ));
+            }
+            Ok(())
+        })();
+        CoUninitialize();
+        result
+    }
 }

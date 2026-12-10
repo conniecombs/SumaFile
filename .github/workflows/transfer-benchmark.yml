@@ -6,6 +6,12 @@ name: Transfer benchmark kit
 # Started through CI: Actions, CI, Run workflow, with "Build the transfer benchmark kit" chosen (job benchmark-kit
 # there calls this workflow). Once this file is on the default branch it can also be started by itself.
 on:
+  push:
+    branches: [EngineRebuild]
+    paths:
+      - '.github/workflows/transfer-benchmark.yml'
+      - 'crates/**'
+      - 'scripts/*transfer*ps1'
   workflow_call:
   workflow_dispatch:
 
@@ -39,6 +45,14 @@ jobs:
       - name: Build the benchmark and gather the kit
         shell: pwsh
         run: ./scripts/build-transfer-benchmark-kit.ps1 -Output dist/transfer-benchmark
+
+      - name: Exercise paired copies and moves on hosted Windows
+        if: github.ref_name == 'EngineRebuild'
+        shell: pwsh
+        run: |
+          foreach ($op in 'copy','move') {
+            ./dist/transfer-benchmark/measure-paired-transfers.ps1 -Source $env:RUNNER_TEMP -Destination $env:RUNNER_TEMP -Operation $op -Runs 1 -SmallFiles 4 -MediumFiles 1 -LargeMiB 5 -Report "dist/transfer-benchmark/hosted-$op.json"
+          }
 
       - name: Upload the kit
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

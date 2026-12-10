@@ -269,6 +269,12 @@ pub fn copy_alternate_streams(
     destination_path: &Path,
     sync: bool,
 ) -> Result<usize, StreamsNotCopied> {
+    for batch in extended_attributes(source)
+        .map_err(|e| StreamsNotCopied::Failed(format!("Read extended attributes: {e}")))?
+    {
+        write_extended_attributes(destination, &batch)
+            .map_err(|e| StreamsNotCopied::Failed(format!("Preserve extended attributes: {e}")))?;
+    }
     let names = alternate_stream_names(source).map_err(|e| {
         StreamsNotCopied::Failed(format!("Failed to list the source's data streams: {e}"))
     })?;
@@ -305,22 +311,45 @@ pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Resu
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_READ_EA, FILE_WRITE_EA,
     };
-    let directory = |path: &Path| {
+    let directory = |path: &Path, access| {
         fs::OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
+            .access_mode(access)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
     };
-    let source = directory(src).map_err(|e| e.to_string())?;
+    let source = directory(src, FILE_READ_ATTRIBUTES | FILE_READ_EA).map_err(|e| e.to_string())?;
     let names = alternate_stream_names(&source).map_err(|e| e.to_string())?;
-    if names.is_empty() {
+    let attributes = extended_attributes(&source).map_err(|e| {
+        format!(
+            "Inspect folder extended attributes [{}]: {e}",
+            src.display()
+        )
+    })?;
+    if names.is_empty() && attributes.is_empty() {
         return Ok(());
     }
     if !created {
-        return Err(format!("The source folder contains named streams. Use a new destination folder to preserve them [{}]", src.display()));
+        return Err(format!("The source folder contains named streams or extended attributes. Use a new destination folder to preserve them [{}]", src.display()));
     }
-    let dest = directory(dst).map_err(|e| e.to_string())?;
+    let access = if attributes.is_empty() {
+        FILE_READ_ATTRIBUTES
+    } else {
+        FILE_READ_ATTRIBUTES | FILE_WRITE_EA
+    };
+    let dest = directory(dst, access).map_err(|e| e.to_string())?;
+    for batch in attributes {
+        write_extended_attributes(&dest, &batch).map_err(|e| {
+            format!(
+                "Preserve folder extended attributes [{}]: {e}",
+                dst.display()
+            )
+        })?;
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
     if holds_no_streams(&dest) {
         return Err(format!(
             "The destination cannot preserve the folder's named streams [{}]",
@@ -337,6 +366,93 @@ pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Resu
         })?;
     }
     Ok(())
+}
+
+/// Enumerate EA batches on the already-open object. The common empty case allocates nothing.
+/// NT can return a partial list on overflow. Restart with a larger buffer so no entry is lost.
+#[cfg(windows)]
+fn extended_attributes(file: &fs::File) -> std::io::Result<Vec<Vec<u8>>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::{Wdk::Storage::FileSystem::NtQueryEaFile, Win32::Foundation::*};
+    let mut short = [0u32; 64];
+    let mut large = Vec::new();
+    let mut batches = Vec::new();
+    let mut restart = true;
+    loop {
+        let buffer: &mut [u32] = if large.is_empty() {
+            &mut short
+        } else {
+            &mut large
+        };
+        let mut io = windows_sys::Win32::System::IO::IO_STATUS_BLOCK::default();
+        let size = std::mem::size_of_val(buffer);
+        let status = unsafe {
+            NtQueryEaFile(
+                file.as_raw_handle().cast(),
+                &mut io,
+                buffer.as_mut_ptr().cast(),
+                size as u32,
+                false,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                restart,
+            )
+        };
+        match status {
+            STATUS_NO_EAS_ON_FILE | STATUS_NO_MORE_EAS => return Ok(batches),
+            STATUS_EAS_NOT_SUPPORTED | STATUS_NOT_SUPPORTED | STATUS_INVALID_DEVICE_REQUEST
+                if restart =>
+            {
+                return Ok(batches)
+            }
+            STATUS_BUFFER_OVERFLOW | STATUS_BUFFER_TOO_SMALL if size < 128 * 1024 => {
+                large.resize(32 * 1024, 0);
+                batches.clear();
+                restart = true;
+            }
+            STATUS_SUCCESS if io.Information == 0 => return Ok(batches),
+            STATUS_SUCCESS if io.Information <= size => {
+                // NtQueryEaFile returned precisely this many initialized bytes.
+                batches.push(
+                    unsafe {
+                        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), io.Information)
+                    }
+                    .to_vec(),
+                );
+                restart = false;
+            }
+            _ => {
+                return Err(std::io::Error::from_raw_os_error(unsafe {
+                    RtlNtStatusToDosError(status)
+                } as i32))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn write_extended_attributes(file: &fs::File, batch: &[u8]) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::{
+        Wdk::Storage::FileSystem::NtSetEaFile, Win32::Foundation::RtlNtStatusToDosError,
+    };
+    let mut io = windows_sys::Win32::System::IO::IO_STATUS_BLOCK::default();
+    let status = unsafe {
+        NtSetEaFile(
+            file.as_raw_handle().cast(),
+            &mut io,
+            batch.as_ptr().cast(),
+            batch.len() as u32,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ))
+    }
 }
 
 /// Whether the volume of `file` says it holds no named streams. A volume
@@ -540,6 +656,34 @@ mod tests {
     thread_local! {
         static REFUSE_TIMES: Cell<bool> = const { Cell::new(false) };
         static REFUSE_SYSTEM: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn a_real_named_extended_attribute_survives_copy() {
+        let root = folder("ea-copy");
+        let incoming = root.join("incoming");
+        let outgoing = root.join("outgoing");
+        let open = |p: &Path| {
+            fs::OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(p)
+                .unwrap()
+        };
+        let source = open(&incoming);
+        let destination = open(&outgoing);
+        // FILE_FULL_EA_INFORMATION with one entry named SumaFile and three value bytes.
+        let mut ea = vec![0, 0, 0, 0, 0, 8, 3, 0];
+        ea.extend_from_slice(b"SumaFile\0abc");
+        super::write_extended_attributes(&source, &ea).unwrap();
+        super::copy_alternate_streams(&source, &incoming, &destination, &outgoing, true).unwrap();
+        assert_eq!(
+            super::extended_attributes(&source).unwrap(),
+            super::extended_attributes(&destination).unwrap()
+        );
+        drop((source, destination));
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Whether this thread's destination refuses every time it is given.
