@@ -65,7 +65,7 @@ fn create_directory(parent: &File, leaf: &OsStr) -> io::Result<File> {
 
 pub(super) fn copy_if_junction(src: &Path, dst: &Path) -> io::Result<bool> {
     let source = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .read(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(src)?;

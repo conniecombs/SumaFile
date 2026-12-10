@@ -2088,11 +2088,12 @@ pub fn guard_published_destination(
 ) -> Result<fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     };
-    let file = fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+    // Attribute-only opens do not participate in Windows data sharing checks.
+    // Read access is necessary to exclude competing writers and deletions.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
@@ -2102,16 +2103,20 @@ pub fn guard_published_destination(
                 path.display()
             )
         })?;
-    if file_id_from_handle(&file) != Some(expected) {
-        // A path-only promotion on FAT cannot carry the open handle across
-        // the rename. Verify both endpoints and keep the destination locked
-        // through source retirement, which rechecks this same hash.
-        if !(pretended_ids_change() || is_on_a_volume_that_changes_ids(&file))
-            || version.is_dir
-            || version.is_symlink
-        {
+    let unstable = pretended_ids_change() || is_on_a_volume_that_changes_ids(&file);
+    if !unstable && file_id_from_handle(&file) != Some(expected) {
+        return Err(format!(
+            "Copied, source retained: the published destination changed [{}]",
+            path.display()
+        ));
+    }
+    if unstable {
+        // FAT can also reuse the *same* directory-entry ID for another file.
+        // Prove what survived the gap between the writer and this lock even
+        // when the numeric ID matches. Retirement rechecks the source hash.
+        if version.is_dir || version.is_symlink {
             return Err(format!(
-                "Copied, source retained: the published destination changed [{}]",
+                "Copied, source retained: could not establish destination identity [{}]",
                 path.display()
             ));
         }
@@ -2119,14 +2124,7 @@ pub fn guard_published_destination(
             Some(hash) => hash,
             None => hash_file_contents(&mut open_source_for_verification(source_path)?)?,
         };
-        // The attribute handle holds this name stable while a second handle reads its data.
-        let mut reader = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-            .map_err(|e| format!("Read published destination [{}]: {e}", path.display()))?;
-        if hash_file_contents(&mut reader)? != source_hash {
+        if hash_file_contents(&mut file)? != source_hash {
             return Err(format!(
                 "Copied, source retained: destination contents changed [{}]",
                 path.display()
@@ -2984,7 +2982,7 @@ mod tests {
         fs::write(&src, b"original").unwrap();
         fs::write(&dst, b"modified").unwrap();
         let mut version = super::capture_source_version_for_path(&src).unwrap();
-        let previous = super::FileIdentity(0, 0);
+        let previous = super::file_id_from_handle(&fs::File::open(&dst).unwrap()).unwrap();
         super::pretend_ids_change_on_rename(true);
         let different = super::guard_published_destination(&dst, previous, &src, &mut version);
         assert!(different
@@ -2995,6 +2993,7 @@ mod tests {
         super::pretend_ids_change_on_rename(false);
         let guard = same.unwrap();
         assert!(version.content_hash.is_some());
+        assert!(fs::OpenOptions::new().write(true).open(&dst).is_err());
         assert!(fs::remove_file(&dst).is_err());
         drop(guard);
         fs::remove_dir_all(&root).unwrap();

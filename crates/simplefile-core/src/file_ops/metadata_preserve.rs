@@ -358,7 +358,7 @@ pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Resu
             EncryptFileW, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
         let target = fs::OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
+            .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(dst)
