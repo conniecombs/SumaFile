@@ -41,6 +41,16 @@ pub struct FileEntry {
     /// or empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub attributes: String,
+    /// What kind of link the entry is: `symbolic-file`, `symbolic-folder`,
+    /// `junction` or `mount-point` (a drive mounted into the folder); absent
+    /// for anything that is not a link. `is_symlink` is true for all four.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_kind: Option<String>,
+    /// Whether a link's target is there: `ok`, `broken` or `not-checked`
+    /// (a share, a removable or missing drive, or a link in a network
+    /// folder); absent for anything that is not a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_state: Option<String>,
 }
 
 /// Represents the result of a directory listing

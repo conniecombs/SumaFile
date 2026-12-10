@@ -153,6 +153,34 @@ pub fn link_kind_of(path: &Path) -> Option<LinkKind> {
     link_kind_from(tag, is_dir, target.as_deref())
 }
 
+/// The kind and the state of a link as the two `FileEntry` fields carry them.
+pub fn wire_fields(
+    kind: Option<LinkKind>,
+    state: Option<LinkState>,
+) -> (Option<String>, Option<String>) {
+    (
+        kind.map(|kind| kind.as_wire().to_string()),
+        state.map(|state| state.as_wire().to_string()),
+    )
+}
+
+/// The two `FileEntry` link fields of `link`, read from the link itself:
+/// its kind, and for a link that is one of the four kinds whether its target
+/// is there. Opens the link once; call it only for links.
+pub fn link_fields_of(
+    link: &Path,
+    target: Option<&Path>,
+    in_network_folder: bool,
+    drives: &mut DriveLooks,
+) -> (Option<String>, Option<String>) {
+    let kind = reparse_tag_of(link).and_then(|(tag, is_dir)| link_kind_from(tag, is_dir, target));
+    let state = match (kind, target) {
+        (Some(_), Some(target)) => Some(link_state_of(link, target, in_network_folder, drives)),
+        _ => None,
+    };
+    wire_fields(kind, state)
+}
+
 /// A target as a person writes it: `\\?\C:\x` and `\??\C:\x` become `C:\x`,
 /// `\\?\UNC\srv\s` becomes `\\srv\s`. A volume name keeps its prefix, which is
 /// the only way to write it.

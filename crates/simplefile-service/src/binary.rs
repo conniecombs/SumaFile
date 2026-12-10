@@ -317,6 +317,8 @@ mod tests {
             created: String::new(),
             accessed: String::new(),
             attributes: String::new(),
+            link_kind: None,
+            link_state: None,
         }
     }
 

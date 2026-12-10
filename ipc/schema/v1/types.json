@@ -11,7 +11,9 @@
     "DriveListMode": ["full", "light"],
     "ProgressStatus": ["running", "finalizing", "paused", "waiting", "completed", "error", "cancelled"],
     "FileChangeKind": ["create", "modify", "remove", "rename"],
-    "ArchiveFormat": ["zip", "7z", "tar", "tar.gz", "tgz", "rar"]
+    "ArchiveFormat": ["zip", "7z", "tar", "tar.gz", "tgz", "rar"],
+    "LinkKind": ["symbolic-file", "symbolic-folder", "junction", "mount-point"],
+    "LinkState": ["ok", "broken", "not-checked"]
   },
   "frontendOnlyFields": {
     "FileEntry": ["itemCount"],
@@ -29,9 +31,9 @@
     },
     "FileEntry": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["name", "path", "is_dir", "is_symlink", "is_hidden", "is_system", "size", "modified", "extension", "permissions", "symlink_target", "git_status", "created", "accessed", "attributes"],
-      "optional": ["is_hidden", "is_system", "permissions", "symlink_target", "git_status", "created", "accessed", "attributes"],
-      "notes": "git_status is retired and always absent: Git moved to the com.sumafile.git plugin in phase 4, whose row decorations replace it. The field stays so the v1 wire format and the binary listing frame keep their shape. created, accessed and attributes (Explorer's letters R H S A C E O T, L for a reparse point) arrived with binary frame version 2; JSON omits them when empty."
+      "fields": ["name", "path", "is_dir", "is_symlink", "is_hidden", "is_system", "size", "modified", "extension", "permissions", "symlink_target", "git_status", "created", "accessed", "attributes", "link_kind", "link_state"],
+      "optional": ["is_hidden", "is_system", "permissions", "symlink_target", "git_status", "created", "accessed", "attributes", "link_kind", "link_state"],
+      "notes": "git_status is retired and always absent: Git moved to the com.sumafile.git plugin in phase 4, whose row decorations replace it. The field stays so the v1 wire format and the binary listing frame keep their shape. created, accessed and attributes (Explorer's letters R H S A C E O T, L for a reparse point) arrived with binary frame version 2; JSON omits them when empty. link_kind (LinkKind) and link_state (LinkState) are present only for links (is_symlink true) and arrived with binary frame version 4; link_state is not-checked for a target on a share, a removable or missing drive, or a link in a network folder, which the listing never looks at."
     },
     "DirectoryListing": {
       "source": "crates/simplefile-core/src/models.rs",

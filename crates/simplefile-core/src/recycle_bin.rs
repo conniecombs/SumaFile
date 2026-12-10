@@ -31,6 +31,8 @@ pub fn recycle_bin_entry() -> FileEntry {
         created: String::new(),
         accessed: String::new(),
         attributes: String::new(),
+        link_kind: None,
+        link_state: None,
     }
 }
 
@@ -751,6 +753,8 @@ fn collect_sid_entries(recycle_root: &Path, entries: &mut Vec<FileEntry>) {
             created: String::new(),
             accessed: String::new(),
             attributes: String::new(),
+            link_kind: None,
+            link_state: None,
         });
     });
 }
@@ -847,6 +851,8 @@ mod tests {
             created: String::new(),
             accessed: String::new(),
             attributes: String::new(),
+            link_kind: None,
+            link_state: None,
         }
     }
 

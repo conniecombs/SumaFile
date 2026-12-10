@@ -642,6 +642,8 @@ fn same_entry(left: &FileEntry, right: &FileEntry) -> bool {
         && left.created == right.created
         && left.accessed == right.accessed
         && left.attributes == right.attributes
+        && left.link_kind == right.link_kind
+        && left.link_state == right.link_state
 }
 
 #[cfg(test)]
@@ -671,6 +673,8 @@ mod tests {
             created: String::new(),
             accessed: String::new(),
             attributes: String::new(),
+            link_kind: None,
+            link_state: None,
         }
     }
 
@@ -1312,5 +1316,23 @@ mod tests {
 
         let rebuilt = view(folder.into_values().collect(), options);
         assert_eq!(names(&rebuilt), names(&live));
+    }
+
+    /// A link whose target goes away is a change of its row, though nothing
+    /// else about the link changed.
+    #[test]
+    fn a_link_that_breaks_is_a_change() {
+        let mut ok = entry("link", true, 0);
+        ok.is_symlink = true;
+        ok.symlink_target = Some(r"C:\data".to_string());
+        ok.link_kind = Some("junction".to_string());
+        ok.link_state = Some("ok".to_string());
+        let mut broken = ok.clone();
+        broken.link_state = Some("broken".to_string());
+        assert!(same_entry(&ok, &ok.clone()));
+        assert!(!same_entry(&ok, &broken));
+        let mut folder_link = ok.clone();
+        folder_link.link_kind = Some("symbolic-folder".to_string());
+        assert!(!same_entry(&ok, &folder_link));
     }
 }

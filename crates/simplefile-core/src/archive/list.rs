@@ -400,6 +400,8 @@ fn file_entry_for_archive_child(
         created: String::new(),
         accessed: String::new(),
         attributes: String::new(),
+        link_kind: None,
+        link_state: None,
     }
 }
 

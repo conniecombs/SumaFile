@@ -925,6 +925,8 @@ fn estimate_file_entry_bytes(entry: &FileEntry) -> usize {
         .saturating_add(entry.permissions.as_ref().map_or(0, String::len))
         .saturating_add(entry.symlink_target.as_ref().map_or(0, String::len))
         .saturating_add(entry.git_status.as_ref().map_or(0, String::len))
+        .saturating_add(entry.link_kind.as_ref().map_or(0, String::len))
+        .saturating_add(entry.link_state.as_ref().map_or(0, String::len))
 }
 
 fn estimate_directory_listing_bytes(listing: &DirectoryListing) -> usize {
@@ -976,6 +978,39 @@ fn estimate_folder_metrics_bytes(metrics: &FolderMetrics) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cache's byte budget counts what a link entry carries about its link.
+    #[test]
+    fn a_link_entrys_fields_count_toward_its_size() {
+        let plain = FileEntry {
+            name: "link".to_string(),
+            path: r"C:\work\link".to_string(),
+            is_dir: true,
+            is_symlink: true,
+            is_hidden: false,
+            is_system: false,
+            size: 0,
+            modified: String::new(),
+            extension: String::new(),
+            permissions: None,
+            symlink_target: Some(r"C:\data".to_string()),
+            git_status: None,
+            created: String::new(),
+            accessed: String::new(),
+            attributes: String::new(),
+            link_kind: None,
+            link_state: None,
+        };
+        let link = FileEntry {
+            link_kind: Some("junction".to_string()),
+            link_state: Some("not-checked".to_string()),
+            ..plain.clone()
+        };
+        assert_eq!(
+            estimate_file_entry_bytes(&link),
+            estimate_file_entry_bytes(&plain) + "junction".len() + "not-checked".len()
+        );
+    }
 
     /// A thumbnail shows what a file holds. For a link that is what its
     /// target holds: the link itself does not change when the target does,

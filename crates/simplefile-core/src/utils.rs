@@ -45,13 +45,43 @@ pub fn hidden_system_from_metadata(name: &str, meta: &fs::Metadata) -> (bool, bo
     }
 }
 
+/// What an entry builder knows about a link: its target as written and the
+/// two link fields.
+#[derive(Default)]
+struct LinkRead {
+    target: Option<String>,
+    kind: Option<String>,
+    state: Option<String>,
+}
+
+/// Reads the target of a link and its kind and state, as the listing does;
+/// nothing for an entry that is not a link.
+fn read_link_facts(path: &Path, is_symlink: bool) -> LinkRead {
+    if !is_symlink {
+        return LinkRead::default();
+    }
+    let target = fs::read_link(path).ok();
+    let in_network_folder = path.parent().is_some_and(is_network_path);
+    let (kind, state) = crate::links::link_fields_of(
+        path,
+        target.as_deref(),
+        in_network_folder,
+        &mut crate::links::DriveLooks::new(),
+    );
+    LinkRead {
+        target: target.map(|t| t.to_string_lossy().to_string()),
+        kind,
+        state,
+    }
+}
+
 fn build_file_entry(
     path: &Path,
     is_dir: bool,
     is_symlink: bool,
     size: u64,
     modified: String,
-    symlink_target: Option<String>,
+    link: LinkRead,
     meta: Option<&fs::Metadata>,
 ) -> Option<FileEntry> {
     let name = path.file_name()?.to_string_lossy().to_string();
@@ -84,11 +114,13 @@ fn build_file_entry(
         modified,
         extension,
         permissions: None,
-        symlink_target,
+        symlink_target: link.target,
         git_status: None,
         created,
         accessed,
         attributes,
+        link_kind: link.kind,
+        link_state: link.state,
     })
 }
 
@@ -148,6 +180,8 @@ pub fn file_entry_from_watched_facts(path: &Path, facts: &WatchedEntryFacts) -> 
         created: time_or_empty(facts.created),
         accessed: time_or_empty(facts.accessed),
         attributes: crate::file_attributes::attribute_letters(facts.attributes),
+        link_kind: None,
+        link_state: None,
     })
 }
 
@@ -198,21 +232,13 @@ pub fn get_file_entry(path: &PathBuf) -> Option<FileEntry> {
         )
     };
 
-    let symlink_target = if is_symlink {
-        fs::read_link(path)
-            .ok()
-            .map(|t| t.to_string_lossy().to_string())
-    } else {
-        None
-    };
-
     build_file_entry(
         path,
         is_dir,
         is_symlink,
         size,
         modified,
-        symlink_target,
+        read_link_facts(path, is_symlink),
         Some(&symlink_meta),
     )
 }
@@ -255,21 +281,13 @@ pub fn get_file_entry_from_dir_entry(entry: &fs::DirEntry) -> Option<FileEntry> 
         file_type.is_dir() || meta.is_dir()
     };
 
-    let symlink_target = if is_symlink {
-        fs::read_link(&path)
-            .ok()
-            .map(|t| t.to_string_lossy().to_string())
-    } else {
-        None
-    };
-
     build_file_entry(
         &path,
         is_dir,
         is_symlink,
         meta.len(),
         format_modified(&meta),
-        symlink_target,
+        read_link_facts(&path, is_symlink),
         Some(&meta),
     )
 }
@@ -834,6 +852,54 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// An entry that is not a link says nothing about links on the wire.
+    #[test]
+    fn a_plain_entry_has_no_link_fields_in_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "sumafile-utils-plain-json-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plain.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let entry = super::get_file_entry(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(entry.link_kind, None);
+        assert_eq!(entry.link_state, None);
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(!json.contains("link_kind"), "{json}");
+        assert!(!json.contains("link_state"), "{json}");
+    }
+
+    /// Properties and the folder watcher read a junction as the listing does.
+    #[cfg(windows)]
+    #[test]
+    fn get_file_entry_gives_a_junction_the_listings_kind_and_state() {
+        let dir = scratch("junction-entry");
+        let link = junction(&dir);
+        let read = super::get_file_entry(&link).unwrap();
+        let listed = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.path() == link)
+            .map(|entry| super::get_file_entry_from_dir_entry(&entry).unwrap())
+            .unwrap();
+        std::fs::remove_dir(dir.join("target")).unwrap();
+        let broken = super::get_file_entry(&link).unwrap();
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read.link_kind.as_deref(), Some("junction"));
+        assert_eq!(read.link_state.as_deref(), Some("ok"));
+        assert_eq!(listed.link_kind, read.link_kind);
+        assert_eq!(listed.link_state, read.link_state);
+        assert_eq!(broken.link_kind.as_deref(), Some("junction"));
+        assert_eq!(broken.link_state.as_deref(), Some("broken"));
     }
 
     /// The slow listing, used where the fast one cannot be, lists a folder
