@@ -169,7 +169,8 @@ try {
     if ($NativeTrials -and $Operation -eq 'copy' -and $selected -contains 'one-large-file' -and $selected -notcontains 'sparse-file') { $selected += 'sparse-file' }
     foreach ($case in $selected) {
         $tree = New-Tree $case $work $block
-        $expected = Get-Manifest $tree.Path
+        $expected = @(Get-Manifest $tree.Path)
+        $originalEntries = [Collections.Generic.HashSet[string]]::new([string[]]$expected, [StringComparer]::Ordinal)
         for ($pair=1; $pair -le $Runs; $pair++) {
             $writers = @('SumaFile','Explorer','Robocopy')
             foreach ($count in $FilesAtOnce) {
@@ -197,7 +198,22 @@ try {
                 $actual = Get-Manifest (Join-Path $out $case)
                 if (Compare-Object $expected $actual -CaseSensitive) { throw "$case pair $pair $writer produced different files or contents" }
                 if ($Operation -eq 'copy' -and (Compare-Object $expected (Get-Manifest $tree.Path) -CaseSensitive)) { throw "$writer changed its copy source" }
-                if ($Operation -eq 'move' -and (Test-Path -LiteralPath $tree.Path)) { throw "$writer left the move source behind" }
+                $row['sourceRetired'] = $null
+                if ($Operation -eq 'move') {
+                    $row['sourceRetired'] = -not (Test-Path -LiteralPath $tree.Path)
+                    if (-not $row.sourceRetired) {
+                        if ($writer -notin 'Explorer','Robocopy' -or -not $seedPath) {
+                            throw "$case pair $pair $writer left the move source behind"
+                        }
+                        $remaining = @(Get-Manifest $tree.Path)
+                        foreach ($entry in $remaining) {
+                            if (-not $originalEntries.Contains($entry)) { throw "$case pair $pair $writer changed the retained source: $entry" }
+                        }
+                        $row['retainedSourceManifest'] = $remaining
+                        Write-Warning "$case pair $pair $writer left its source folder with $($remaining.Count) entries. Its time is excluded from completed-move results."
+                        Remove-Item -LiteralPath $tree.Path -Recurse -Force
+                    }
+                }
                 if ($case -in 'sparse-file','one-large-file') {
                     $copiedFile = @(Get-ChildItem -LiteralPath (Join-Path $out $case) -File)[0]
                     $row['destinationAllocatedBytes'] = [SumaFileBenchmarkAllocation]::Bytes($copiedFile.FullName)
@@ -212,10 +228,12 @@ try {
         if (Test-Path -LiteralPath $tree.Path) { Remove-Item -LiteralPath $tree.Path -Recurse -Force }
     }
     $summary = foreach ($group in ($results | Group-Object -Property 'case','writer')) {
-        $values = @($group.Group.commandSeconds | Sort-Object)
+        $eligible = @($group.Group | Where-Object { $_.sourceRetired -ne $false })
+        $values = @($eligible | ForEach-Object commandSeconds | Sort-Object)
         [ordered]@{ case=$group.Group[0].case; writer=$group.Group[0].writer
-            medianSeconds=($values[[int][math]::Floor(($values.Count-1)/2)] + $values[[int][math]::Floor($values.Count/2)])/2
-            p95Seconds=$values[[int][math]::Ceiling(0.95*$values.Count)-1] }
+            completedRuns=$values.Count; retainedSourceRuns=$group.Count-$values.Count
+            medianSeconds=$(if ($values.Count) { ($values[[int][math]::Floor(($values.Count-1)/2)] + $values[[int][math]::Floor($values.Count/2)])/2 })
+            p95Seconds=$(if ($values.Count) { $values[[int][math]::Ceiling(0.95*$values.Count)-1] }) }
     }
     $smb = try { @(Get-SmbConnection -ErrorAction Stop | Select-Object ServerName,ShareName,Dialect,Signed,Encrypted) } catch { @() }
     [ordered]@{ source=$roots[0]; destination=$roots[1]; operation=$Operation; learning=$Learning; orderSeed=$Seed
@@ -225,7 +243,8 @@ try {
         defenderRealTimeProtection=$(try { (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch { $null })
         binarySHA256=(Get-FileHash -LiteralPath $program).Hash; summary=$summary; runs=$results } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Report -Encoding UTF8
-    Write-Host "Verified $($results.Count) runs. Report: $Report"
+    $retained = @($results | Where-Object { $_.sourceRetired -eq $false }).Count
+    Write-Host "Verified $($results.Count) destination manifests; $retained runs retained a move source. Report: $Report"
 } finally {
     foreach ($folder in $created) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
