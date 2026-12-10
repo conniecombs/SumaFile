@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Media;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
 using Windows.Graphics;
+using Windows.System;
 
 namespace SimpleFile.App;
 
@@ -55,9 +56,42 @@ public sealed partial class AdvancedRenameDialog : Window
                 }
             });
 
+        // The divider between the options and the preview is a grip for the pointer and cannot take the
+        // keyboard's focus: these chords move and reset it, through the setter the pointer uses.
+        SecondaryWindowChrome.AddAccelerator(
+            this,
+            VirtualKey.Left,
+            VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu,
+            () => MoveOptionsPaneBy(-OptionsPaneKeyStep));
+        SecondaryWindowChrome.AddAccelerator(
+            this,
+            VirtualKey.Right,
+            VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu,
+            () => MoveOptionsPaneBy(OptionsPaneKeyStep));
+        SecondaryWindowChrome.AddAccelerator(
+            this,
+            VirtualKey.Number0,
+            VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu,
+            () => SetOptionsPaneWidth(DefaultOptionsPaneWidth));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(
+            RenamePaneDivider,
+            "Ctrl+Alt+Left and Ctrl+Alt+Right move the divider. Ctrl+Alt+0 puts it back.");
+        ToolTipService.SetToolTip(
+            RenamePaneDivider,
+            "Drag to resize, or Ctrl+Alt+Left and Ctrl+Alt+Right. Double-click or Ctrl+Alt+0 to reset.");
+
         PreviewList.ItemsSource = _previewRows;
         RenameButton.IsEnabled = false;
         Closed += OnClosed;
+    }
+
+    /// <summary>How far one press of a chord moves the divider, in DIPs.</summary>
+    private const double OptionsPaneKeyStep = 32;
+
+    private void MoveOptionsPaneBy(double delta)
+    {
+        var current = OptionsPaneColumn.ActualWidth > 0 ? OptionsPaneColumn.ActualWidth : DefaultOptionsPaneWidth;
+        SetOptionsPaneWidth(current + delta);
     }
 
     public IReadOnlyList<AdvancedRenamePreviewRow> AllRows { get; private set; } = [];

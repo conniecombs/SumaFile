@@ -307,7 +307,8 @@ public class UxShellTests
     {
         var jumps = Slice(Read("MainWindow.Shortcuts.cs"), "private void AddFixedTabJumpAccelerators()", "private async Task RunKeyboardShortcutAsync(");
 
-        var guard = jumps.IndexOf("if (DialogHost.IsDialogOpen)", StringComparison.Ordinal);
+        // An open dialog, and the command palette, which lies over the window in the same way.
+        var guard = jumps.IndexOf("if (DialogHost.IsDialogOpen || _commandPaletteOpen)", StringComparison.Ordinal);
         var claim = jumps.IndexOf("args.Handled = true;", StringComparison.Ordinal);
         Assert.True(guard >= 0 && guard < claim, "the dialog check must come before the key is claimed");
     }

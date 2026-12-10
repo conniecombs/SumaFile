@@ -402,6 +402,7 @@
             Visibility="Collapsed"
             PointerPressed="OnCommandPaletteOverlayPressed">
             <Border
+                TabFocusNavigation="Cycle"
                 Width="560"
                 MaxHeight="420"
                 Margin="0,72,0,0"

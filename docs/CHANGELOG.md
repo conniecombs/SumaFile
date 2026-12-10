@@ -17,6 +17,77 @@ under 1.2.0 below.
 
 See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
+### Fixed after the code audit of 2026-12-09
+
+Each item names its entry in [CODEBASE_AUDIT_2026-12-09.md](CODEBASE_AUDIT_2026-12-09.md),
+which lists all 85 findings and what became of each.
+
+- A move that is tried again or continued deletes its source only after it
+  compared the source as it is now with the whole destination, copied the
+  alternate streams and flushed the destination (F01, F02, F04, F06).
+- The custom thumbnail cache removes only files it wrote (F03).
+- A copy in several streams fails when a stream opens another file than the
+  copy did (F05). A replacing move whose old file cannot be cleared away is
+  reported as made (F21).
+- Archives: a built-in archive is written under a temporary name and is not
+  made without one of its inputs (F12, F13); a folder that holds a link is
+  not moved into one (F08); replacing a file from an archive keeps the old
+  file when it fails (F09); members that differ only by case are listed apart
+  (F61); Move to Recycle Bin no longer deletes archive members without their
+  own confirmation (F18); folders inside a tar open without reading the whole
+  archive again (F77).
+- Duplicates: the file service checks a group itself before it makes hard
+  links, and groups are checked again after every confirmation (F10, F11).
+- Recycle Bin: a restore that has to copy never replaces what is there (F17);
+  a partly finished trash or restore keeps Undo for what was done and says
+  how many items it reached (F29, F32).
+- Undo: Undo of a new file removes it only while it is still that file (F20);
+  an action made while Undo ran is not buried (F23); Pack into Folder keeps
+  its Undo step after a failure part-way (F30); the receipts of a very large
+  selection reach Undo whole (F33).
+- Advanced Rename returns the right paths for chains of sibling names (F19).
+- The NSIS setup refuses a folder that holds other files, and ends running
+  copies when the installation begins, not when the setup opens (F15, F16).
+  The in-app update is offered only to a copy the setup installed (F28).
+- Settings: a failed import puts back what it wrote (F26); import and its
+  Undo ask before they replace unsaved changes (F57, F64); whole-number
+  settings are validated (F66); the Settings window cannot be made smaller
+  than its content (F81).
+- Comparison: names that differ only by case are two entries (F22); a missing
+  folder is counted, also when empty (F47); a few selected items are asked
+  for by name instead of listing the whole folder (F67); Pause and Cancel take
+  effect inside the listing of a large folder (F68).
+- Compare Files calls files identical only when they are the same (F49).
+- Search: an index that cannot be asked is not a search without results (F54);
+  indexed results respect the depth (F53); leaving a search stops it in the
+  file service (F41); a left search's query is not saved later (F62).
+- Panes and tabs: Paste goes where it was asked for (F44); a late listing
+  chunk no longer restores the previous folder (F50); the hidden second pane
+  no longer disturbs the first, and is listed anew when shown (F51, F63);
+  Reopen Closed Tab brings the tab back with its history (F52); the preview
+  shows a changed file again (F58); a watcher change is no longer undone by a
+  refresh that read the folder earlier (F35).
+- Labels in a case-sensitive folder are kept apart by spelling (F31).
+- Thumbnails: an edit within the same second and a change of a link's target
+  give a new thumbnail (F48, F59).
+- Git plugin: a command run for the file list acts on those files (F45);
+  unstaging handles renames and the time before the first commit (F46, F60);
+  a status git could not read is not shown as a clean tree (F55).
+- FTP/SFTP plugin: Retry of a folder leaves alone what already arrived (F14);
+  a failed delete refreshes the list (F24); a folder whose name ends in a
+  space opens (F25); upload totals count files only (F56); uploads no longer
+  list the growing folder for every file (F72); the history is written in one
+  pass and capped (F73).
+- 7-Zip plugin: Cancel works during the size walk before packing (F74).
+- Keyboard and screen readers: contrast themes are followed again (F78); no
+  shortcut reaches the window behind the command palette (F79); the preview
+  button and the sidebar section buttons are named for what they do (F82,
+  F83); the Advanced Rename divider moves with Ctrl+Alt+Left and Right (F84).
+- Smaller costs removed in the file service and the app (F36 to F40, F65,
+  F69 to F71, F75, F76).
+
+Not changed: F42, F43 and F85; F80 is not decided. The document says why.
+
 ### Fixed after the code audit of 2026-12-05
 
 Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-12-05.md).

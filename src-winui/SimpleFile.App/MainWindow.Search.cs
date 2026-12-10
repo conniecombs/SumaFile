@@ -86,10 +86,31 @@ public sealed partial class MainWindow
         details.BeginUpdate();
         try
         {
-            ReplaceIfChanged(
-                rows,
-                _search.Results.Select(result => SearchRowFrom(result, pane)).ToList(),
-                SameFileRow);
+            // A batch that only adds results gets rows for those results alone. Every batch used to make a row
+            // of every result so far, to find that all but the last few were there: for a thousand results in
+            // batches of 32, seventeen thousand rows made to add a thousand.
+            var results = _search.Results;
+            var extends = rows.Count <= results.Count
+                && (rows.Count == 0 || SameFileRow(rows[0], SearchRowFrom(results[0], pane)));
+            for (var index = 1; extends && index < rows.Count; index++)
+            {
+                extends = string.Equals(rows[index].Path, results[index].Path, StringComparison.Ordinal);
+            }
+
+            if (extends)
+            {
+                for (var index = rows.Count; index < results.Count; index++)
+                {
+                    rows.Add(SearchRowFrom(results[index], pane));
+                }
+            }
+            else
+            {
+                ReplaceIfChanged(
+                    rows,
+                    results.Select(result => SearchRowFrom(result, pane)).ToList(),
+                    SameFileRow);
+            }
         }
         finally
         {

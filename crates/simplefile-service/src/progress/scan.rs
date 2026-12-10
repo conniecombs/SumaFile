@@ -163,6 +163,24 @@ impl<'a> Again<'a> {
     }
 }
 
+/// How many entries of one folder are read between two looks at whether the
+/// task was paused or cancelled.
+pub(crate) const PAUSE_POINT_EVERY: usize = 256;
+
+impl Again<'_> {
+    /// Between two stretches of one folder's entries: waits while the task
+    /// is paused, and fails once it is cancelled. A folder can hold a hundred
+    /// thousand entries on a share that is slow to list, and nobody is asked
+    /// anything inside the read of one entry.
+    pub(crate) fn pause_point(&self) -> Result<(), Failure> {
+        self.task.wait_while_paused(self.cancel);
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Failure::cancelled());
+        }
+        Ok(())
+    }
+}
+
 /// How long a taker waits before it asks again whether the pass has ended.
 const ENDED_POLL: Duration = Duration::from_millis(50);
 
@@ -246,6 +264,66 @@ impl Drop for Permit<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn many_files(name: &str, count: usize) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!(
+            "sumafile_scan_{name}_{}",
+            crate::progress::generate_transfer_operation_id()
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        for index in 0..count {
+            std::fs::write(folder.join(format!("{index}.bin")), b"x").unwrap();
+        }
+        folder
+    }
+
+    /// A destination folder may hold a hundred thousand files on a slow
+    /// share, and its listing asked nobody anything until it was through:
+    /// a cancel, or a pause, took as long as the folder took to list.
+    #[test]
+    fn a_cancel_ends_the_listing_of_a_large_destination_folder() {
+        let folder = many_files("cancelled", 3 * PAUSE_POINT_EVERY);
+        let sides = Sides::new((1, 1));
+        let task = sumafile_transfer::task::begin("scan-cancelled-listing");
+        let limiter = RateLimit::new(0);
+        let cancel = AtomicBool::new(true);
+        let mut again = Again::new(
+            (1, Duration::ZERO),
+            &sides.destination,
+            &task,
+            &cancel,
+            &limiter,
+        );
+
+        let listed =
+            crate::progress::parallel::list_destination(&folder, Path::new("source"), &mut again);
+
+        assert!(listed.is_err_and(|failure| failure.is_cancelled()));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A small folder is listed in one go, as before.
+    #[test]
+    fn a_folder_smaller_than_one_stretch_is_listed_without_asking() {
+        let folder = many_files("small", 3);
+        let sides = Sides::new((1, 1));
+        let task = sumafile_transfer::task::begin("scan-small-listing");
+        let limiter = RateLimit::new(0);
+        let cancel = AtomicBool::new(false);
+        let mut again = Again::new(
+            (1, Duration::ZERO),
+            &sides.destination,
+            &task,
+            &cancel,
+            &limiter,
+        );
+
+        let listed =
+            crate::progress::parallel::list_destination(&folder, Path::new("source"), &mut again);
+
+        assert!(listed.is_ok());
+        let _ = std::fs::remove_dir_all(folder);
+    }
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread;
 

@@ -124,4 +124,40 @@ public sealed class RemoteRetryAndListTests
 
         Assert.Equal([opened], listed);
     }
+
+    /// <summary>
+    /// A finished transfer adds one row for each item to the history, newest first. They are put in together:
+    /// put in one by one at the top, ten thousand rows moved fifty million places. And the history ends: it
+    /// kept every row of every transfer of the session.
+    /// </summary>
+    [Fact]
+    public async Task AFinishedTransfersRowsGoInNewestFirst_AndTheHistoryIsCapped()
+    {
+        var backend = Backend();
+        var count = 3;
+        backend.TransferHandler = sources => Task.FromResult(new RemoteTransferOutcome
+        {
+            Items = [.. Enumerable.Range(0, count).Select(index => new RemoteTransferItem
+            {
+                Source = $@"C:\up\{index}.bin", Destination = $"/up/{index}.bin", Status = "completed",
+            })],
+        });
+        var vm = await ConnectedAsync(backend);
+        var folder = new RemoteFileEntry { Path = @"C:\up", Name = "up", IsDir = true };
+
+        await vm.UploadLocalEntriesToRemoteAsync([folder]);
+        Assert.Equal(["/up/2.bin", "/up/1.bin", "/up/0.bin"], vm.Transfers.Select(record => record.RemotePath));
+
+        // The next transfer's rows come before those.
+        count = 2;
+        await vm.UploadLocalEntriesToRemoteAsync([folder]);
+        Assert.Equal(
+            ["/up/1.bin", "/up/0.bin", "/up/2.bin", "/up/1.bin", "/up/0.bin"],
+            vm.Transfers.Select(record => record.RemotePath));
+
+        count = RemoteManagerViewModel.TransferHistoryLimit + 500;
+        await vm.UploadLocalEntriesToRemoteAsync([folder]);
+        Assert.Equal(RemoteManagerViewModel.TransferHistoryLimit, vm.Transfers.Count);
+        Assert.Equal($"/up/{count - 1}.bin", vm.Transfers[0].RemotePath);
+    }
 }

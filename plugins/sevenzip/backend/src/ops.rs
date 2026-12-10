@@ -250,7 +250,9 @@ impl SevenZip {
         if std::fs::symlink_metadata(archive).is_ok() {
             return Err(format!("Archive already exists: {}", archive.display()));
         }
-        let total = source_bytes(paths.iter().map(PathBuf::as_path))?;
+        let total = source_bytes(paths.iter().map(PathBuf::as_path), &|| {
+            crate::run::is_cancelled(&*observer)
+        })?;
         observer.total(total);
         observer.progress(0, None);
         let listfile = Listfile::write_paths(paths.iter().map(PathBuf::as_path))?;
@@ -385,7 +387,9 @@ impl SevenZip {
             .iter()
             .map(|path| join_entry(base_dir, path))
             .collect();
-        let total = source_bytes(sources.iter().map(PathBuf::as_path))?;
+        let total = source_bytes(sources.iter().map(PathBuf::as_path), &|| {
+            crate::run::is_cancelled(&*observer)
+        })?;
         observer.total(total);
         observer.progress(0, None);
         let work = WorkDir::beside(archive)?;
@@ -511,13 +515,20 @@ fn check_no_links(root: &Path) -> Result<(), String> {
 
 /// The bytes of every file under `root`; links are not followed.
 fn written_bytes(root: &Path) -> Result<u64, String> {
-    source_bytes(std::iter::once(root))
+    source_bytes(std::iter::once(root), &|| false)
 }
 
 /// The bytes of every file at or under `paths`; links count nothing and
-/// are not followed.
-fn source_bytes<'a>(mut paths: impl Iterator<Item = &'a Path>) -> Result<u64, String> {
-    fn walk(path: &Path) -> Result<u64, String> {
+/// are not followed. `cancelled` is asked at every entry: a selected tree
+/// can take minutes to walk, and the walk comes before the first progress.
+fn source_bytes<'a>(
+    mut paths: impl Iterator<Item = &'a Path>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<u64, String> {
+    fn walk(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<u64, String> {
+        if cancelled() {
+            return Err(sumafile_plugin::CANCELLED_MESSAGE.to_string());
+        }
         let meta = std::fs::symlink_metadata(path)
             .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
         if is_link(&meta) {
@@ -531,11 +542,13 @@ fn source_bytes<'a>(mut paths: impl Iterator<Item = &'a Path>) -> Result<u64, St
             std::fs::read_dir(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
         for child in children {
             let child = child.map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-            sum = sum.saturating_add(walk(&child.path())?);
+            sum = sum.saturating_add(walk(&child.path(), cancelled)?);
         }
         Ok(sum)
     }
-    paths.try_fold(0u64, |sum, path| Ok(sum.saturating_add(walk(path)?)))
+    paths.try_fold(0u64, |sum, path| {
+        Ok(sum.saturating_add(walk(path, cancelled)?))
+    })
 }
 
 /// Clears read-only attributes on `path` and its descendants (never following
@@ -694,6 +707,42 @@ impl Drop for WorkDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sizes of what is to be packed are added up before 7-Zip starts,
+    /// by walking every selected tree. Nothing asked about a cancel on the
+    /// way, so a Cancel pressed meanwhile did nothing until the walk was over.
+    #[test]
+    fn adding_up_the_sources_stops_when_the_operation_is_cancelled() {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile-7z-source-bytes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("deep")).unwrap();
+        std::fs::write(root.join("a.bin"), [0u8; 10]).unwrap();
+        std::fs::write(root.join("deep").join("b.bin"), [0u8; 20]).unwrap();
+
+        assert_eq!(
+            source_bytes(std::iter::once(root.as_path()), &|| false),
+            Ok(30)
+        );
+        assert_eq!(
+            source_bytes(std::iter::once(root.as_path()), &|| true),
+            Err(sumafile_plugin::CANCELLED_MESSAGE.to_string())
+        );
+
+        // Cancelled part-way: asked again at every entry.
+        let asked = std::cell::Cell::new(0);
+        let after_two = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 2
+        };
+        assert!(source_bytes(std::iter::once(root.as_path()), &after_two).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn listfile_lines_are_quoted_so_7zip_keeps_leading_spaces() {

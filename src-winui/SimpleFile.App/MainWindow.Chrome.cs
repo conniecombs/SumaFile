@@ -499,11 +499,21 @@ public sealed partial class MainWindow
         }
     }
 
-    private static void SetExpandGlyph(Button button, bool collapsed)
+    /// <summary>
+    /// Shows whether a sidebar section is collapsed. With <paramref name="section"/>, the button is also named
+    /// for what a click does now: it kept the name "Collapse ..." while the section was collapsed, and a
+    /// screen reader has only the name to go by.
+    /// </summary>
+    private static void SetExpandGlyph(Button button, bool collapsed, string? section = null)
     {
         if (button.Content is FontIcon icon)
         {
             icon.Glyph = collapsed ? "\uE76C" : "\uE70D";
+        }
+
+        if (section is not null)
+        {
+            AutomationProperties.SetName(button, (collapsed ? "Expand " : "Collapse ") + section);
         }
     }
 

@@ -77,7 +77,8 @@ public class UiAuditSprint3Tests
     [Fact]
     public void StatusBarToggles_ExposeTheirState()
     {
-        Assert.Contains("SetToggleChromeState(PreviewToggleButton", Read("MainWindow.Commands.cs"));
+        // The call is laid out over several lines: the button's name depends on whether the rail is shown.
+        Assert.Matches(@"SetToggleChromeState\(\s*PreviewToggleButton", Read("MainWindow.Commands.cs"));
     }
 
     // F22: sort state and resize grips were invisible to assistive technology.

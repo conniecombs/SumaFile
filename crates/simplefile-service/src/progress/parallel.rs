@@ -132,16 +132,32 @@ pub(super) fn list_destination(
     source: &Path,
     again: &mut Again<'_>,
 ) -> Result<Listing, Failure> {
-    let list = || -> std::io::Result<Listing> {
+    // A listing ends early in one of two ways: the folder could not be read
+    // (tried again below), or the task was cancelled between two stretches
+    // of entries, which ends the listing for good.
+    enum Stopped {
+        Unread(std::io::Error),
+        Ended(Failure),
+    }
+    impl From<std::io::Error> for Stopped {
+        fn from(error: std::io::Error) -> Self {
+            Stopped::Unread(error)
+        }
+    }
+    let list = |again: &Again<'_>| -> Result<Listing, Stopped> {
         let mut listing = Listing {
             table: Table::new(),
             records: false,
         };
         #[cfg(test)]
         if let Some(error) = scan_seams::breaks(Side::Destination, folder, 0) {
-            return Err(error);
+            return Err(error.into());
         }
-        for entry in fs::read_dir(folder)? {
+        for (read, entry) in fs::read_dir(folder)?.enumerate() {
+            // Not before the first entry: a small folder is listed in one go.
+            if read > 0 && read % super::scan::PAUSE_POINT_EVERY == 0 {
+                again.pause_point().map_err(Stopped::Ended)?;
+            }
             let entry = entry?;
             let name = entry.file_name();
             listing.records |= crate::transfer_journal::names_a_record(&name);
@@ -153,12 +169,13 @@ pub(super) fn list_destination(
     };
     loop {
         sumafile_transfer::ops::record(sumafile_transfer::ops::Op::List, folder);
-        let listing = list();
+        let listing = list(again);
         #[cfg(test)]
         scan_seams::listed(folder);
         let error = match listing {
             Ok(listing) => return Ok(listing),
-            Err(error) => Failure::io("Read directory", folder, error),
+            Err(Stopped::Ended(failure)) => return Err(failure),
+            Err(Stopped::Unread(error)) => Failure::io("Read directory", folder, error),
         };
         again.wait(error, source, folder)?;
     }

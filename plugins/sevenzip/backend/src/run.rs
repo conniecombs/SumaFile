@@ -210,7 +210,7 @@ fn run_7za_inner(
     Err(format_failure(action, code, shown_stdout, &stderr))
 }
 
-fn is_cancelled(observer: &dyn RunObserver) -> bool {
+pub(crate) fn is_cancelled(observer: &dyn RunObserver) -> bool {
     SHUTDOWN.load(Ordering::SeqCst) || observer.is_cancelled()
 }
 

@@ -306,6 +306,49 @@ fn labelled_paths(connection: &rusqlite::Connection) -> Result<Vec<String>, Stri
         .map_err(|error| error.to_string())
 }
 
+/// The labelled paths that are one of `roots` or lie below one, read by the
+/// store's own order of paths and not by reading every labelled path there
+/// is. The callers still hold each path against the roots themselves: where
+/// case does not count, the store folds only ASCII letters and may leave a
+/// path out that they would take, so a root with any other letter is
+/// answered from all the paths, as before.
+fn labelled_paths_under(
+    connection: &rusqlite::Connection,
+    roots: &[String],
+) -> Result<Vec<String>, String> {
+    let fold = cfg!(windows);
+    if fold && roots.iter().any(|root| !root.is_ascii()) {
+        return labelled_paths(connection);
+    }
+    let sql = if fold {
+        "SELECT DISTINCT file_path FROM file_tags
+         WHERE file_path = ?1 COLLATE NOCASE
+            OR (file_path >= ?2 COLLATE NOCASE AND file_path < ?3 COLLATE NOCASE)"
+    } else {
+        "SELECT DISTINCT file_path FROM file_tags
+         WHERE file_path = ?1 OR (file_path >= ?2 AND file_path < ?3)"
+    };
+    let mut statement = connection
+        .prepare_cached(sql)
+        .map_err(|error| error.to_string())?;
+    let mut found = std::collections::BTreeSet::new();
+    for root in roots {
+        // Everything below `root` begins with it and a separator, and so
+        // lies between that and the same with the next character after the
+        // separator. A drive's root already ends with one.
+        let base = root.trim_end_matches(SEPARATOR);
+        let from = format!("{base}{SEPARATOR}");
+        let until = format!("{base}{}", (SEPARATOR as u8 + 1) as char);
+        let rows = statement
+            .query_map(params![root, from, until], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            found.insert(row.map_err(|error| error.to_string())?);
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
 #[cfg(windows)]
 const DELETE_PATH_SQL: &str = "DELETE FROM file_tags WHERE file_path = ?1 COLLATE NOCASE";
 #[cfg(not(windows))]
@@ -331,7 +374,8 @@ pub fn move_tags(moves: &[(String, String)]) -> Result<usize, String> {
     }
 
     let mut connection = open_metadata_db()?;
-    let carried: Vec<(String, String)> = labelled_paths(&connection)?
+    let roots: Vec<String> = moves.keys().cloned().collect();
+    let carried: Vec<(String, String)> = labelled_paths_under(&connection, &roots)?
         .into_iter()
         .filter_map(|path| {
             let moved_part = self_and_ancestors(&path)
@@ -400,7 +444,8 @@ pub fn remove_tags_under(paths: &[String]) -> Result<usize, String> {
     }
 
     let mut connection = open_metadata_db()?;
-    let gone: Vec<String> = labelled_paths(&connection)?
+    let roots: Vec<String> = removed.iter().cloned().collect();
+    let gone: Vec<String> = labelled_paths_under(&connection, &roots)?
         .into_iter()
         .filter(|path| {
             self_and_ancestors(path).any(|ancestor| removed.contains(&path_key(ancestor)))
@@ -732,6 +777,56 @@ mod tests {
 
         assert_eq!(ids("C:/work/Report"), vec![blue]);
         assert_eq!(get_all_file_tags().unwrap().len(), 1);
+        let _ = fs::remove_file(db);
+    }
+
+    /// After a move or a delete only the labels at and below the paths that
+    /// changed are read from the store, not every labelled path there is.
+    /// What is found is what the full read found: a neighbour whose name
+    /// only begins like the path is not below it, and a name outside ASCII
+    /// is matched as before.
+    #[test]
+    fn only_the_labels_at_and_below_a_path_are_read() {
+        let _lock = crate::test_support::env_lock().lock().expect("env lock");
+        let db = temp_db();
+        let _env = EnvVarGuard::set(&db);
+        let red = create_tag("Red".into(), "#ff0000".into()).unwrap().id;
+        for path in [
+            "C:/work/album",
+            "C:/work/album/a.jpg",
+            "C:/work/album/deep/b.jpg",
+            "C:/work/album2/c.jpg",
+            "C:/work/albums.txt",
+            "C:/work/other/d.jpg",
+            "C:/work/été/e.jpg",
+        ] {
+            tagged(path, &[red]);
+        }
+        let connection = open_metadata_db().unwrap();
+        let below = |root: &str| -> Vec<String> {
+            let mut found = labelled_paths_under(&connection, &[normalize_tag_path(root)]).unwrap();
+            found.sort();
+            found
+        };
+        let shown = |paths: &[&str]| -> Vec<String> {
+            let mut paths: Vec<String> =
+                paths.iter().map(|path| normalize_tag_path(path)).collect();
+            paths.sort();
+            paths
+        };
+
+        assert_eq!(
+            below("C:/work/album"),
+            shown(&[
+                "C:/work/album",
+                "C:/work/album/a.jpg",
+                "C:/work/album/deep/b.jpg"
+            ])
+        );
+        assert_eq!(below("C:/work/été"), shown(&["C:/work/été/e.jpg"]));
+        assert!(below("C:/work/alb").is_empty());
+        assert_eq!(below("C:/work").len(), 7);
+        drop(connection);
         let _ = fs::remove_file(db);
     }
 

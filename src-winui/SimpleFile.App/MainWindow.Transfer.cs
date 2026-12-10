@@ -696,9 +696,11 @@ public sealed partial class MainWindow
 
                     if (string.Equals(action, "skip", StringComparison.OrdinalIgnoreCase) && retryItems is null)
                     {
+                        // One set of what arrived, asked once for each selected item.
+                        var arrived = new PathSet(results.Select(item => item.Source));
                         foreach (var source in sources)
                         {
-                            if (!results.Any(item => PathRules.PathsEqual(item.Source, source))
+                            if (!arrived.Contains(source)
                                 && skippedSelections.Add(source))
                             {
                                 skippedCount++;
@@ -740,10 +742,10 @@ public sealed partial class MainWindow
                 {
                     var committed = exception.Outcome.Committed;
                     committedAll.AddRange(committed);
+                    var selected = new PathSet(sources);
                     foreach (var skippedItem in exception.Outcome.Skipped)
                     {
-                        var matched = sources.FirstOrDefault(source => PathRules.PathsEqual(source, skippedItem.Source));
-                        if (matched is not null && skippedSelections.Add(matched))
+                        if (selected.TryGetWritten(skippedItem.Source, out var matched) && skippedSelections.Add(matched))
                         {
                             skippedCount++;
                         }

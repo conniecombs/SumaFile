@@ -61,11 +61,13 @@ public static class TransferKeptFiles
         var items = row.KeptFiles
             .Select(kept => new TransferItemRequest { Source = kept.Source, Destination = kept.Destination, Action = "error" })
             .ToList();
+        // Asked of a set: looked for in the growing list, ten thousand failures took fifty million comparisons.
+        var taken = new PathSet(items.Select(item => item.Source));
         foreach (var failure in failed)
         {
             if (string.IsNullOrWhiteSpace(failure.Source)
                 || string.IsNullOrWhiteSpace(failure.Destination)
-                || items.Any(item => PathRules.PathsEqual(item.Source, failure.Source)))
+                || !taken.Add(failure.Source))
             {
                 continue;
             }

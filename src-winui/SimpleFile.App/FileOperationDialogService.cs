@@ -608,10 +608,7 @@ internal sealed partial class FileOperationDialogService
             var utilityCts = _beginUtilityOperation("DeleteSelectedAsync");
             try
             {
-                foreach (var path in paths)
-                {
-                    await workspace.DeleteSelectedAsync(path, utilityCts.Token);
-                }
+                await workspace.DeleteEachAsync(paths, utilityCts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -1218,24 +1215,21 @@ internal sealed partial class FileOperationDialogService
             return;
         }
 
-        var deleted = 0;
         try
         {
-            foreach (var path in paths)
-            {
-                token.ThrowIfCancellationRequested();
-                await workspace.DeleteSelectedAsync(path, token);
-                deleted++;
-            }
-
+            var deleted = await workspace.DeleteEachAsync(paths, token);
             _showMessage("Deleted permanently", $"Deleted {deleted:N0} copies.", InfoBarSeverity.Success);
         }
         catch (OperationCanceledException)
         {
         }
+        catch (DeleteStoppedException stopped)
+        {
+            _showMessage("Delete", $"{stopped.Deleted:N0} copies were deleted; then: {stopped.Message}", InfoBarSeverity.Error);
+        }
         catch (Exception exception)
         {
-            _showMessage("Delete", $"{deleted:N0} copies were deleted; then: {exception.Message}", InfoBarSeverity.Error);
+            _showMessage("Delete", exception.Message, InfoBarSeverity.Error);
         }
 
         if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
@@ -1521,11 +1515,7 @@ internal sealed partial class FileOperationDialogService
 
         try
         {
-            foreach (var path in paths)
-            {
-                await workspace.DeleteSelectedAsync(path, cancellationToken);
-            }
-
+            await workspace.DeleteEachAsync(paths, cancellationToken);
             _showMessage("Deleted permanently", $"Deleted {itemText}.", InfoBarSeverity.Success);
         }
         catch (OperationCanceledException)

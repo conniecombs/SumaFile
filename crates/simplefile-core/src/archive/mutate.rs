@@ -674,6 +674,9 @@ where
 {
     ensure_archive_can_modify(kind)?;
     ensure_archive_mutation_can_preserve_entries(archive_path, kind)?;
+    // The archive is about to be written anew: its members are not kept
+    // past this, also on a drive whose times would not show the change.
+    super::list::TAR_MEMBERS.forget(archive_path);
     let work_root = unique_work_dir("mutate")?;
     let new_archive = unique_temp_archive_path(archive_path)?;
     let result = (|| {
@@ -687,6 +690,7 @@ where
         }))
     })();
 
+    super::list::TAR_MEMBERS.forget(archive_path);
     let _ = fs::remove_dir_all(&work_root);
     let _ = fs::remove_file(&new_archive);
 

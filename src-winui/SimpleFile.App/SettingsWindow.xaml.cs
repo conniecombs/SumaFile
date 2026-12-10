@@ -111,6 +111,8 @@ public sealed partial class SettingsWindow : Window
         _initialCategory = NormalizeCategoryName(initialCategory);
         InitializeComponent();
         SecondaryWindowChrome.Apply(this, "Settings", 1120, 760);
+        // The root's minimum in the markup: below it Save and Cancel are outside the window.
+        SecondaryWindowChrome.ApplyMinimum(this, 920, 640);
 
         Closed += OnClosed;
         AppWindow.Closing += OnAppWindowClosing;

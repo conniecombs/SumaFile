@@ -217,6 +217,54 @@ internal sealed class WorkspaceFileOpsController
         await workspace.RefreshAffectedPanesAsync([path], cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Deletes <paramref name="paths"/> for good, in order, and lists the panes they were shown in again once,
+    /// when the deleting is over: also when it failed or was cancelled part-way, since what came before is
+    /// gone. Deleted one call at a time, each item listed its panes again, N listings for N items. Returns how
+    /// many were deleted; a failure is a <see cref="DeleteStoppedException"/> that says how many were.
+    /// </summary>
+    public async Task<int> DeleteEachAsync(
+        ExplorerWorkspace workspace,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(paths);
+        var ops = workspace.RequireFileOps();
+        var touched = new List<string>(paths.Count);
+        var deleted = 0;
+        try
+        {
+            foreach (var path in paths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                touched.Add(path);
+                await ops.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+                deleted++;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            throw new DeleteStoppedException(deleted, exception);
+        }
+        finally
+        {
+            if (touched.Count > 0)
+            {
+                try
+                {
+                    await workspace.RefreshAffectedPanesAsync([.. touched], CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    // What the deleting did or met is what is reported; the panes list again on the next change.
+                }
+            }
+        }
+
+        return deleted;
+    }
+
     public async Task<string> RenameSelectedAsync(
         ExplorerWorkspace workspace,
         string path,

@@ -30,7 +30,8 @@ test('F11: duplicate groups are checked again after every confirmation, and only
   assert.ok(act.indexOf('ConfirmRecycleAsync(') < act.indexOf('var trash = await StillAsScannedAsync();'), 'recycle');
   const remove = method(service, 'private async Task DeleteDuplicatesPermanentlyAsync(');
   assert.ok(remove.indexOf('DialogHost.ShowAsync(confirm)') < remove.indexOf('var paths = await stillAsScanned();'), 'delete');
-  assert.ok(remove.indexOf('var paths = await stillAsScanned();') < remove.indexOf('workspace.DeleteSelectedAsync(path, token)'));
+  assert.ok(remove.indexOf('var paths = await stillAsScanned();') < remove.indexOf('workspace.DeleteEachAsync(paths, token)'));
+  assert.ok(remove.indexOf('workspace.DeleteEachAsync(paths, token)') > 0, 'F71: deleted with one refresh');
   const check = method(service, 'private async Task<List<DuplicateGroupToCheck>> CheckDuplicatesAsync(');
   assert.match(check, /DuplicateResults\.Passing\(groups, checks\)/u);
 });
@@ -106,4 +107,72 @@ test('F36: an open takes its place among the opens of its view before its task i
   assert.ok(ticket >= 0, 'the ticket is taken in the function the session loop calls');
   assert.ok(ticket < spawn.indexOf('tokio::spawn('), 'before the task is spawned');
   assert.doesNotMatch(method(jobs, 'async fn open_listing_view('), /begin_open\(/u, 'and not inside the task');
+});
+
+test('F70: a streamed batch of search results adds rows for the new results only', () => {
+  const apply = method(read(`${app}/MainWindow.Search.cs`), 'private void ApplySearchRows(');
+  // The rows shown are the results' first rows: told by the first row in full and the rest by their paths.
+  assert.match(apply, /SameFileRow\(rows\[0\], SearchRowFrom\(results\[0\], pane\)\)/u);
+  assert.match(apply, /string\.Equals\(rows\[index\]\.Path, results\[index\]\.Path, StringComparison\.Ordinal\)/u);
+  assert.match(apply, /for \(var index = rows\.Count; index < results\.Count; index\+\+\)\s+\{\s+rows\.Add\(SearchRowFrom\(results\[index\], pane\)\);/u);
+  // Anything else (another order, another search, fewer results) is built whole, as before.
+  assert.match(apply, /ReplaceIfChanged\(\s+rows,\s+results\.Select\(result => SearchRowFrom\(result, pane\)\)\.ToList\(\),\s+SameFileRow\);/u);
+});
+
+test('F79: no shortcut reaches the window behind the open command palette, and Tab stays in it', () => {
+  const shortcuts = read(`${app}/MainWindow.Shortcuts.cs`);
+  const guard = method(shortcuts, 'private bool CanRunShortcutNow(');
+  assert.match(guard, /if \(DialogHost\.IsDialogOpen \|\| _commandPaletteOpen\)\s+\{\s+return false;/u);
+  // Ctrl+1..9 have a handler of their own.
+  assert.match(shortcuts, /Tabs do not change behind an open dialog[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s+if \(DialogHost\.IsDialogOpen \|\| _commandPaletteOpen\)\s+\{\s+return;/u);
+  const xaml = read(`${app}/MainWindow.xaml`);
+  const overlay = xaml.slice(xaml.indexOf('x:Name="CommandPaletteOverlay"'), xaml.indexOf('x:Name="CommandPaletteInput"'));
+  assert.match(overlay, /TabFocusNavigation="Cycle"/u);
+});
+
+test('F82: with the preview shown as a rail, the toolbar button says what a click does', () => {
+  const apply = method(read(`${app}/MainWindow.Commands.cs`), 'private void ApplyPreviewVisibility(');
+  assert.match(
+    apply,
+    /SetToggleChromeState\(\s*PreviewToggleButton,\s*visible && !collapsed,\s*"Hide preview pane",\s*visible && collapsed \? "Hide preview rail" : "Show preview pane"\);/u,
+  );
+});
+
+test('F83: a sidebar section button is named for what a click does now', () => {
+  const chrome = read(`${app}/MainWindow.Chrome.cs`);
+  const glyph = method(chrome, 'private static void SetExpandGlyph(');
+  assert.match(glyph, /AutomationProperties\.SetName\(button, \(collapsed \? "Expand " : "Collapse "\) \+ section\);/u);
+  const sources = [read(`${app}/MainWindow.FileListEvents.cs`), read(`${app}/MainWindow.xaml.cs`)].join('\n');
+  for (const [button, section] of [['QuickAccessCollapseButton', 'Quick access'], ['MyPcCollapseButton', 'This PC'], ['TagsCollapseButton', 'Labels']]) {
+    const calls = sources.match(new RegExp(`SetExpandGlyph\\(${button}, _\\w+, "${section}"\\);`, 'gu')) ?? [];
+    assert.equal(calls.length, 2, `${button} is named on toggle and on load`);
+  }
+});
+
+test('F81: the Settings window cannot be made smaller than its content', () => {
+  const chrome = read(`${app}/SecondaryWindowChrome.cs`);
+  const minimum = method(chrome, 'public static void ApplyMinimum(');
+  assert.match(minimum, /WindowMinimum\.Fit\(/u);
+  assert.match(minimum, /presenter\.PreferredMinimumWidth = fitted\.WindowWidth;/u);
+  assert.match(minimum, /presenter\.PreferredMinimumHeight = fitted\.WindowHeight;/u);
+  // On a display smaller than the content's minimum the content is told what it has.
+  assert.match(minimum, /root\.MinWidth = fitted\.ContentWidth;\s+root\.MinHeight = fitted\.ContentHeight;/u);
+  const settings = read(`${app}/SettingsWindow.xaml.cs`);
+  assert.match(settings, /SecondaryWindowChrome\.Apply\(this, "Settings", 1120, 760\);\s+(?:\/\/[^\n]*\n\s+)*SecondaryWindowChrome\.ApplyMinimum\(this, 920, 640\);/u);
+  // The same numbers as the root's minimum in the markup.
+  assert.match(read(`${app}/SettingsWindow.xaml`), /<Grid\s+MinWidth="920"\s+MinHeight="640"/u);
+});
+
+test('F84: the Advanced Rename divider moves and resets from the keyboard', () => {
+  const dialog = read(`${app}/AdvancedRenameDialog.xaml.cs`);
+  for (const key of ['VirtualKey.Left', 'VirtualKey.Right', 'VirtualKey.Number0']) {
+    assert.match(
+      dialog,
+      new RegExp(`SecondaryWindowChrome\\.AddAccelerator\\(\\s*this,\\s*${key.replace('.', '\\.')},\\s*VirtualKeyModifiers\\.Control \\| VirtualKeyModifiers\\.Menu,`, 'u'),
+      key,
+    );
+  }
+  // Through the same clamped setter the pointer uses, and said where a screen reader finds it.
+  assert.match(method(dialog, 'private void MoveOptionsPaneBy('), /SetOptionsPaneWidth\(/u);
+  assert.match(dialog, /AutomationProperties\.SetHelpText\(\s*RenamePaneDivider,/u);
 });

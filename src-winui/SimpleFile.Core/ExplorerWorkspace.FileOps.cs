@@ -56,6 +56,10 @@ public sealed partial class ExplorerWorkspace
     public Task DeleteSelectedAsync(string path, CancellationToken cancellationToken = default) =>
         _fileOpsController.DeleteSelectedAsync(this, path, cancellationToken);
 
+    /// <summary>Deletes several items for good with one refresh of the panes; see the controller.</summary>
+    public Task<int> DeleteEachAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken = default) =>
+        _fileOpsController.DeleteEachAsync(this, paths, cancellationToken);
+
     public Task<string> RenameSelectedAsync(string path, string newName, CancellationToken cancellationToken = default) =>
         _fileOpsController.RenameSelectedAsync(this, path, newName, cancellationToken);
 

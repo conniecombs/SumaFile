@@ -999,13 +999,17 @@ public sealed class RemoteManagerViewModel : ObservableObject
             // does not meet them as conflicts.
             foreach (var item in outcome.Items)
                 if (item.Status == "completed" && !item.IsDir) _retryFinished.Add(item.Source);
+            var records = new List<RemoteTransferRecord>(outcome.Items.Length);
             foreach (var item in outcome.Items)
             {
                 var remotePath = direction == "upload" ? item.Destination : item.Source;
                 var localPath = direction == "upload" ? item.Source : item.Destination;
-                var record = AddTransfer(direction == "upload" ? "Upload" : "Download", remotePath, localPath);
+                var record = new RemoteTransferRecord(direction == "upload" ? "Upload" : "Download", remotePath, localPath);
                 record.Apply(item.Status, item.Error ?? $"{item.Bytes:N0} bytes");
+                records.Add(record);
             }
+
+            AddTransfers(records);
             var completed = outcome.Items.Count(item => item.Status == "completed" && !item.IsDir);
             var skipped = outcome.Items.Count(item => item.Status == "skipped");
             StatusText = outcome.Cancelled
@@ -1151,11 +1155,42 @@ public sealed class RemoteManagerViewModel : ObservableObject
             : "/" + path;
     }
 
-    private RemoteTransferRecord AddTransfer(string direction, string remotePath, string localPath)
+    /// <summary>How many rows the transfer history keeps; older rows are let go.</summary>
+    public const int TransferHistoryLimit = 2000;
+
+    /// <summary>
+    /// Puts the rows of one finished transfer into the history, newest first, ahead of the rows that are there.
+    /// The list is written once: a row put in at the top moves every row below it, so ten thousand rows put in
+    /// one by one moved fifty million places.
+    /// </summary>
+    private void AddTransfers(IReadOnlyList<RemoteTransferRecord> oldestFirst)
     {
-        var record = new RemoteTransferRecord(direction, remotePath, localPath);
-        Transfers.Insert(0, record);
-        return record;
+        if (oldestFirst.Count == 0)
+        {
+            return;
+        }
+
+        var kept = new List<RemoteTransferRecord>(Math.Min(TransferHistoryLimit, oldestFirst.Count + Transfers.Count));
+        for (var index = oldestFirst.Count - 1; index >= 0 && kept.Count < TransferHistoryLimit; index--)
+        {
+            kept.Add(oldestFirst[index]);
+        }
+
+        foreach (var earlier in Transfers)
+        {
+            if (kept.Count >= TransferHistoryLimit)
+            {
+                break;
+            }
+
+            kept.Add(earlier);
+        }
+
+        Transfers.Clear();
+        foreach (var record in kept)
+        {
+            Transfers.Add(record);
+        }
     }
 
     private static bool IsSessionLost(Exception exception) =>

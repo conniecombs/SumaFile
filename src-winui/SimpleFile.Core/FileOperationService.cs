@@ -871,6 +871,7 @@ public sealed class FileOperationService : ISettingsBackend
     /// request is sent once <see cref="ThumbnailRouting.PreviewRequestDelay"/> has passed, and not at all when
     /// <paramref name="ct"/> is cancelled first: a video the selection only passed over never reaches the
     /// service, which would otherwise decode it to the end.
+    /// Once sent it is waited for, whatever <paramref name="ct"/> does.
     /// </summary>
     public Task<byte[]> GenerateVideoFramePictureAsync(string path, uint size, int positionPercent, CancellationToken ct)
     {
@@ -885,7 +886,10 @@ public sealed class FileOperationService : ISettingsBackend
         CancellationToken ct)
     {
         await Task.Delay(delay, ct).ConfigureAwait(false);
-        return await GenerateVideoThumbnailAsync(path, size, positionPercent, ct).ConfigureAwait(false);
+        // Sent, the request is waited for to its end: cancelling only stops the wait here, and the service
+        // decodes the frame all the same. With the wait dropped the pane's one slot was free again while the
+        // service still worked, and a selection moving over several videos had the service decode them at once.
+        return await GenerateVideoThumbnailAsync(path, size, positionPercent, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>The video thumbnails decoded since the file service started, and by whom.</summary>

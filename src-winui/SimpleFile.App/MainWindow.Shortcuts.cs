@@ -130,7 +130,9 @@ public sealed partial class MainWindow
     /// </summary>
     private bool CanRunShortcutNow(string commandId, VirtualKeyModifiers modifiers)
     {
-        if (DialogHost.IsDialogOpen)
+        // Nor behind the command palette, which lies over the window as a dialog does: a key pressed while
+        // it is open is for it, and what it runs is chosen from its list.
+        if (DialogHost.IsDialogOpen || _commandPaletteOpen)
         {
             return false;
         }
@@ -224,7 +226,8 @@ public sealed partial class MainWindow
             accelerator.Invoked += async (_, args) =>
             {
                 // Tabs do not change behind an open dialog; the key stays with the dialog.
-                if (DialogHost.IsDialogOpen)
+                // The command palette lies over the window in the same way.
+                if (DialogHost.IsDialogOpen || _commandPaletteOpen)
                 {
                     return;
                 }

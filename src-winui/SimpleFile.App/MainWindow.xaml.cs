@@ -804,9 +804,9 @@ public sealed partial class MainWindow : Window
         ApplyPrimaryOverflowVisibility(_primaryToolbarOverflow);
         ApplyToolbarState();
 
-        SetExpandGlyph(QuickAccessCollapseButton, _quickAccessCollapsed);
-        SetExpandGlyph(MyPcCollapseButton, _myPcCollapsed);
-        SetExpandGlyph(TagsCollapseButton, _tagsCollapsed);
+        SetExpandGlyph(QuickAccessCollapseButton, _quickAccessCollapsed, "Quick access");
+        SetExpandGlyph(MyPcCollapseButton, _myPcCollapsed, "This PC");
+        SetExpandGlyph(TagsCollapseButton, _tagsCollapsed, "Labels");
         RefreshSmartFolders();
         RefreshTags();
         BindItemsSource(FolderTreeList, _workspace.FolderTreeRows);

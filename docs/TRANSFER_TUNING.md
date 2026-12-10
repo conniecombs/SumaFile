@@ -936,8 +936,10 @@ cases read more:
   has its kept part read back from the destination and compared with those
   fingerprints; the source is not read again for it. A block that does not
   match is written again, with everything after it. The end check of such a
-  file compares each block with its fingerprint in the same way. A move
-  still reads the whole source once before it deletes it.
+  file compares each block with its fingerprint in the same way. A move is
+  not checked by blocks at its end: the fingerprints are of the source as it
+  was when each block was copied, so the whole destination is compared with
+  the source as it is now before the source is deleted.
 * **The partial file is no longer the recorded one.** A share that
   reconnected, or a sync program that put a copy in the file's place, gives
   the file another identity on its volume. The file is then the transfer's

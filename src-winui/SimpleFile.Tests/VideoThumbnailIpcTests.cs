@@ -136,9 +136,44 @@ public class VideoThumbnailIpcTests
         Assert.Equal(default, ipc.Asked);
     }
 
+    /// <summary>
+    /// The file service finishes every frame it is asked for; a cancel here only stops waiting for it. So a
+    /// frame that was asked for is waited for, whatever the selection does next: the pane's one slot stays
+    /// taken while the service works, and the selection can no longer pile several videos onto the service.
+    /// </summary>
+    [Fact]
+    public async Task AFrameThatWasAskedForIsWaitedForAfterTheSelectionMovedOn()
+    {
+        var ipc = new VideoIpc { Answer = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var service = new FileOperationService(ipc);
+        using var selection = new CancellationTokenSource();
+
+        var picture = service.GenerateVideoFramePictureAsync(@"C:\films\clip.mp4", 144, 25, TimeSpan.Zero, selection.Token);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (ipc.Asked == default)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the frame was never asked for");
+            await Task.Delay(5);
+        }
+
+        selection.Cancel();
+        await Task.Delay(50);
+        Assert.False(picture.IsCompleted, "the wait ended while the service still works on the frame");
+        Assert.False(ipc.AskedWith.IsCancellationRequested, "the request was sent with the selection's token");
+
+        ipc.Answer.SetResult([9]);
+        Assert.Equal(new byte[] { 9 }, await picture.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     private sealed class VideoIpc : NullIpc
     {
         public (string Path, uint Size, int PositionPercent) Asked { get; private set; }
+
+        /// <summary>When set, the frame is answered when this completes.</summary>
+        public TaskCompletionSource<byte[]>? Answer { get; init; }
+
+        /// <summary>The token the latest request came with.</summary>
+        public CancellationToken AskedWith { get; private set; }
 
         /// <summary>The <see cref="System.Diagnostics.Stopwatch"/> timestamp of the latest request.</summary>
         public long AskedAt { get; private set; }
@@ -150,8 +185,9 @@ public class VideoThumbnailIpcTests
             CancellationToken ct = default)
         {
             AskedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            AskedWith = ct;
             Asked = (path, size, positionPercent);
-            return Task.FromResult<byte[]>([7]);
+            return Answer is { } answer ? answer.Task.WaitAsync(ct) : Task.FromResult<byte[]>([7]);
         }
 
         public override Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default) =>

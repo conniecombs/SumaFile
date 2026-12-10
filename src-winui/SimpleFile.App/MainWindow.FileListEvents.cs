@@ -105,7 +105,7 @@ public sealed partial class MainWindow
             _workspace.Settings.QuickAccessCollapsed = _quickAccessCollapsed;
         }
 
-        SetExpandGlyph(QuickAccessCollapseButton, _quickAccessCollapsed);
+        SetExpandGlyph(QuickAccessCollapseButton, _quickAccessCollapsed, "Quick access");
         ApplySidebarSectionVisibility();
     }
 
@@ -117,7 +117,7 @@ public sealed partial class MainWindow
             _workspace.Settings.MyPcCollapsed = _myPcCollapsed;
         }
 
-        SetExpandGlyph(MyPcCollapseButton, _myPcCollapsed);
+        SetExpandGlyph(MyPcCollapseButton, _myPcCollapsed, "This PC");
         ApplySidebarSectionVisibility();
     }
 
@@ -129,7 +129,7 @@ public sealed partial class MainWindow
             _workspace.Settings.TagsCollapsed = _tagsCollapsed;
         }
 
-        SetExpandGlyph(TagsCollapseButton, _tagsCollapsed);
+        SetExpandGlyph(TagsCollapseButton, _tagsCollapsed, "Labels");
         ApplySidebarSectionVisibility();
     }
 

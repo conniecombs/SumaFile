@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use sumafile_transfer::compare::{classify, Class, Kind, Report, There};
+use sumafile_transfer::compare::{classify, Class, Kind, Report, Table, There};
 use sumafile_transfer::resources::RateLimit;
 use sumafile_transfer::saved_scan;
 use sumafile_transfer::task::Task;
@@ -252,13 +252,24 @@ pub(super) fn compare_with_policy_blocking(
     say("running");
 
     // The folder the selection is compared with says which of the selected
-    // items are there at all: one listing, and no look at any of them.
+    // items are there at all: a few are asked for by name, and more are
+    // answered from one listing of the folder.
     let first = selected.first().map_or(into.as_path(), |(path, _)| path);
-    let top = {
-        let mut again = Again::new(tries, &sides.destination, &task, &cancel, &limiter);
-        list_destination(&into, first, &mut again)
-            .map_err(|failure| failure.message)?
-            .table
+    let names: Vec<&std::ffi::OsStr> = selected
+        .iter()
+        .filter_map(|(path, _)| path.file_name())
+        .collect();
+    let asked = (names.len() == selected.len())
+        .then(|| asked_by_name(&into, &names))
+        .flatten();
+    let top = match asked {
+        Some(top) => top,
+        None => {
+            let mut again = Again::new(tries, &sides.destination, &task, &cancel, &limiter);
+            list_destination(&into, first, &mut again)
+                .map_err(|failure| failure.message)?
+                .table
+        }
     };
     for (item, (source, found)) in selected.iter().enumerate() {
         let name = source.file_name().unwrap_or(source.as_os_str());
@@ -516,9 +527,14 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
             }
             let entries = fs::read_dir(&folder.source)
                 .map_err(|error| Failure::io("Read directory", &folder.source, error))?;
-            for entry in entries {
+            for (read, entry) in entries.enumerate() {
                 if ended() {
                     return Err(Failure::cancelled());
+                }
+                // A pause is waited out between two stretches of a large
+                // folder's entries, and not only between two folders.
+                if read > 0 && read % crate::progress::scan::PAUSE_POINT_EVERY == 0 {
+                    again.pause_point()?;
                 }
                 let entry =
                     entry.map_err(|error| Failure::io("Read directory", &folder.source, error))?;
@@ -626,6 +642,44 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
         .merge(&report);
     shared.folders.fetch_add(1, Ordering::Relaxed);
     Some(below)
+}
+
+/// Up to this many selected items are asked for by name in the folder they
+/// are compared with; more are answered from one listing of it.
+const ASKED_BY_NAME: usize = 4;
+
+/// What `into` holds under `names`, each asked for by its name, for a
+/// selection of a few items: the folder may hold a hundred thousand entries
+/// on a slow share, and a listing of it answers for names nobody asked about.
+/// `None` when the listing has to answer after all:
+///
+/// - more names than a few;
+/// - a name could not be asked about, which the listing reports as it does;
+/// - a name is not there, where names are told apart by case: it may be
+///   there under another spelling, which only the listing shows. On Windows
+///   a name asked for is found under any spelling;
+/// - a name is not there and the folder itself is not: the listing says so.
+fn asked_by_name(into: &Path, names: &[&std::ffi::OsStr]) -> Option<Table> {
+    if names.is_empty() || names.len() > ASKED_BY_NAME {
+        return None;
+    }
+    let mut table = Table::new();
+    let mut absent = false;
+    for name in names {
+        let path = into.join(name);
+        sumafile_transfer::ops::record(sumafile_transfer::ops::Op::Stat, &path);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                table.insert(name.to_os_string(), listed(metadata.file_type(), &metadata));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => absent = true,
+            Err(_) => return None,
+        }
+    }
+    if absent && (!cfg!(windows) || !fs::metadata(into).is_ok_and(|folder| folder.is_dir())) {
+        return None;
+    }
+    Some(table)
 }
 
 #[cfg(test)]
@@ -844,8 +898,8 @@ mod tests {
     }
 
     /// One listing of each folder at each side, and no look at any file.
-    /// The folder the selection is compared with is listed once as well:
-    /// it says which of the selected items are there at all.
+    /// The folder the selection is compared with is not listed for one
+    /// selected item: the item is asked for by its name.
     #[test]
     fn a_folder_costs_one_listing_at_each_side_and_its_files_nothing() {
         let pair = Pair::new("requests");
@@ -864,7 +918,7 @@ mod tests {
         assert_eq!(found.total.same.files, 60);
         let (source, there) = (source.counts(), there.counts());
         assert_eq!((source.get(Op::List), source.get(Op::Stat)), (3, 0));
-        assert_eq!((there.get(Op::List), there.get(Op::Stat)), (4, 0));
+        assert_eq!((there.get(Op::List), there.get(Op::Stat)), (3, 1));
     }
 
     /// A folder the destination does not have is not asked for: what the
@@ -888,7 +942,11 @@ mod tests {
         assert_eq!(found.folders, 3);
         assert_eq!(source.counts().get(Op::List), 3);
         let there = there.counts();
-        assert_eq!((there.get(Op::List), there.get(Op::Stat)), (1, 0));
+        // The one selected item is asked for by name, and is not there. On
+        // Windows that is the answer; where names are told apart by case the
+        // folder is listed after all, for another spelling of the name.
+        let listed = if cfg!(windows) { 0 } else { 1 };
+        assert_eq!((there.get(Op::List), there.get(Op::Stat)), (listed, 1));
         assert!(!pair.root.join("out").join("album").exists());
     }
 
@@ -1209,6 +1267,48 @@ mod tests {
             assert_eq!(other.state("times"), State::Unknown, "{answer}");
             assert_eq!(other.state(&deep), State::Unknown, "{answer}");
         }
+    }
+
+    /// A few selected items are asked for by name in the folder they are
+    /// compared with. That folder used to be listed whole to answer for one
+    /// name, and it may hold a hundred thousand entries on a slow share.
+    #[test]
+    fn a_few_selected_items_are_asked_for_by_name_and_the_folder_is_not_listed() {
+        let pair = Pair::new("probed");
+        pair.file("src/a.jpg", 10, at(0));
+        pair.file("out/a.jpg", 10, at(0));
+        pair.file("src/b.jpg", 10, at(0));
+        pair.file("out/b.jpg", 20, at(0));
+        for index in 0..50 {
+            pair.file(&format!("out/other-{index}.jpg"), 10, at(0));
+        }
+        let there = Counter::under(&pair.root.join("out"));
+
+        let found = pair.compare(&["a.jpg", "b.jpg"]).unwrap();
+
+        assert_eq!(found.total.same.files, 1);
+        assert_eq!(found.total.different_size.files, 1);
+        let there = there.counts();
+        assert_eq!((there.get(Op::List), there.get(Op::Stat)), (0, 2));
+    }
+
+    /// More items than a few are answered from one listing, as before.
+    #[test]
+    fn many_selected_items_are_answered_from_one_listing() {
+        let pair = Pair::new("listed_top");
+        let names: Vec<String> = (0..12).map(|index| format!("{index}.jpg")).collect();
+        for name in &names {
+            pair.file(&format!("src/{name}"), 10, at(0));
+            pair.file(&format!("out/{name}"), 10, at(0));
+        }
+        let there = Counter::under(&pair.root.join("out"));
+        let selected: Vec<&str> = names.iter().map(String::as_str).collect();
+
+        let found = pair.compare(&selected).unwrap();
+
+        assert_eq!(found.total.same.files, 12);
+        let there = there.counts();
+        assert_eq!((there.get(Op::List), there.get(Op::Stat)), (1, 0));
     }
 
     /// A folder the destination does not have is something a copy would

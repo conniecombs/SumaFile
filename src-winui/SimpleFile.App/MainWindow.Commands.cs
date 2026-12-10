@@ -148,7 +148,12 @@ public sealed partial class MainWindow
             PreviewDividerColumn.Width = new GridLength(0);
         }
 
-        SetToggleChromeState(PreviewToggleButton, visible && !collapsed, "Hide preview pane", "Show preview pane");
+        // Shown as a rail, a click hides the rail (the rail's own button opens the pane): the button says so.
+        SetToggleChromeState(
+            PreviewToggleButton,
+            visible && !collapsed,
+            "Hide preview pane",
+            visible && collapsed ? "Hide preview rail" : "Show preview pane");
     }
 
     private void ApplyTheme(string? theme)

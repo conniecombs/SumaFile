@@ -64,6 +64,60 @@ internal static class SecondaryWindowChrome
         };
     }
 
+    /// <summary>
+    /// Keeps the window from being made smaller than its content's minimum, given in DIPs. A window dragged
+    /// below it cut its content off: the Settings window's Save and Cancel left the window. On a display
+    /// that cannot hold the minimum the window may be as small as the display's work area, and the content's
+    /// own minimum is lowered to what it then has, so that it scrolls. Call it after <see cref="Apply"/>.
+    /// </summary>
+    public static void ApplyMinimum(Window window, int contentWidth, int contentHeight)
+    {
+        try
+        {
+            var appWindow = window.AppWindow;
+            var size = appWindow.Size;
+            var client = appWindow.ClientSize;
+            var work = DisplayArea.GetFromWindowId(appWindow.Id, DisplayAreaFallback.Nearest)?.WorkArea;
+            var fitted = SimpleFile.Core.WindowMinimum.Fit(
+                contentWidth,
+                contentHeight,
+                ScaleFor(window),
+                size.Width - client.Width,
+                size.Height - client.Height,
+                work?.Width ?? 0,
+                work?.Height ?? 0);
+            if (appWindow.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.PreferredMinimumWidth = fitted.WindowWidth;
+                presenter.PreferredMinimumHeight = fitted.WindowHeight;
+            }
+
+            if (window.Content is FrameworkElement root)
+            {
+                root.MinWidth = fitted.ContentWidth;
+                root.MinHeight = fitted.ContentHeight;
+            }
+
+            // As it opens the window is no smaller than that, and no larger than the display holds.
+            var width = Math.Max(size.Width, fitted.WindowWidth);
+            var height = Math.Max(size.Height, fitted.WindowHeight);
+            if (work is { Width: > 0, Height: > 0 } area)
+            {
+                width = Math.Min(width, area.Width);
+                height = Math.Min(height, area.Height);
+            }
+
+            if (width != size.Width || height != size.Height)
+            {
+                appWindow.Resize(new SizeInt32(width, height));
+            }
+        }
+        catch (Exception)
+        {
+            // A window without a minimum is the window as it was.
+        }
+    }
+
     /// <summary>The secondary windows that are open: the UI smoke looks at each for controls it cuts off.</summary>
     public static IReadOnlyList<Window> OpenWindows()
     {
@@ -90,6 +144,19 @@ internal static class SecondaryWindowChrome
         if (primary is not null)
         {
             AddAccelerator(root, VirtualKey.Enter, VirtualKeyModifiers.Control, primary);
+        }
+    }
+
+    /// <summary>
+    /// Adds a key chord of the window's own, on its content root. It does not fire behind a popup open in
+    /// the window, as the window's Escape and Ctrl+Enter do not.
+    /// </summary>
+    public static void AddAccelerator(Window window, VirtualKey key, VirtualKeyModifiers modifiers, Action invoke)
+    {
+        if (window.Content is UIElement root)
+        {
+            root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+            AddAccelerator(root, key, modifiers, invoke);
         }
     }
 
