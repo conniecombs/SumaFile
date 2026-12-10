@@ -6,7 +6,8 @@
 mod make;
 
 pub use make::{
-    junction_refusal, make_junction, mount_point_reparse_buffer, JUNCTION_ON_A_SHARE,
+    create_link, junction_refusal, make_junction, mount_point_reparse_buffer,
+    symlink_error_message, NewLink, DEVELOPER_MODE_HINT, JUNCTION_ON_A_SHARE,
     MOUNTED_DRIVE_NOT_COPIED,
 };
 

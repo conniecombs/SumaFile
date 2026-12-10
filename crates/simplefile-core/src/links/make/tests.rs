@@ -66,6 +66,153 @@ fn junctions_are_refused_on_unc_paths() {
     assert_eq!(junction_refusal(&std::env::temp_dir()), None);
 }
 
+#[test]
+fn only_1314_asks_for_elevation() {
+    let missing_right = std::io::Error::from_raw_os_error(1314);
+    let message = symlink_error_message(&missing_right);
+    assert_eq!(message, format!("NEEDS_ELEVATION: {DEVELOPER_MODE_HINT}"));
+    for other in [
+        std::io::Error::from_raw_os_error(5),
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        std::io::Error::other("disk full"),
+    ] {
+        let message = symlink_error_message(&other);
+        assert!(!message.starts_with("NEEDS_ELEVATION"), "{message}");
+        assert!(
+            message.starts_with("The symbolic link could not be made"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn wire_kinds_round_trip() {
+    for (kind, wire) in [
+        (NewLink::Hard, "hard"),
+        (NewLink::Symbolic, "symbolic"),
+        (NewLink::Junction, "junction"),
+    ] {
+        assert_eq!(NewLink::from_wire(wire), Some(kind));
+    }
+    assert_eq!(NewLink::from_wire("mount-point"), None);
+}
+
+/// A folder with a file `a.txt` and a folder `data`, for create_link.
+fn workbench(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "sumafile-links-create-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("a.txt"), b"contents").unwrap();
+    dir
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn a_hard_link_is_another_name_of_the_file() {
+    let dir = workbench("hard");
+    let link = dir.join("b.txt");
+    let made = create_link(NewLink::Hard, &text(&dir.join("a.txt")), &text(&link)).unwrap();
+    assert_eq!(made, link);
+    std::fs::write(&link, b"changed").unwrap();
+    let first = std::fs::read(dir.join("a.txt")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(first, b"changed", "both names are the same file");
+}
+
+#[test]
+fn a_hard_link_to_a_folder_is_refused() {
+    let dir = workbench("hard-folder");
+    let error = create_link(
+        NewLink::Hard,
+        &text(&dir.join("data")),
+        &text(&dir.join("x")),
+    )
+    .unwrap_err();
+    let made = std::fs::symlink_metadata(dir.join("x")).is_ok();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(error, "Hard links are for files.");
+    assert!(!made);
+}
+
+#[test]
+fn a_taken_name_is_a_conflict_and_changes_nothing() {
+    let dir = workbench("taken");
+    std::fs::write(dir.join("b.txt"), b"other").unwrap();
+    let error = create_link(
+        NewLink::Hard,
+        &text(&dir.join("a.txt")),
+        &text(&dir.join("b.txt")),
+    )
+    .unwrap_err();
+    let kept = std::fs::read(dir.join("b.txt")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        error.starts_with("CONFLICT: destination already exists: "),
+        "{error}"
+    );
+    assert_eq!(kept, b"other");
+}
+
+#[test]
+fn a_missing_target_is_refused() {
+    let dir = workbench("missing");
+    let error = create_link(
+        NewLink::Symbolic,
+        &text(&dir.join("gone.txt")),
+        &text(&dir.join("x")),
+    )
+    .unwrap_err();
+    let made = std::fs::symlink_metadata(dir.join("x")).is_ok();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(error.starts_with("The target does not exist: "), "{error}");
+    assert!(!made);
+}
+
+#[test]
+fn a_link_in_a_folder_that_is_not_there_is_refused() {
+    let dir = workbench("no-folder");
+    let error = create_link(
+        NewLink::Hard,
+        &text(&dir.join("a.txt")),
+        &text(&dir.join("nope").join("b.txt")),
+    )
+    .unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(error.starts_with("The folder does not exist: "), "{error}");
+}
+
+#[test]
+fn a_symbolic_link_keeps_its_relative_target() {
+    let dir = workbench("symbolic");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let link = dir.join("sub").join("to-a.txt");
+    let relative = Path::new("..").join("a.txt");
+    match create_link(NewLink::Symbolic, &text(&relative), &text(&link)) {
+        Ok(_) => {}
+        Err(error) if error.starts_with("NEEDS_ELEVATION:") => {
+            // No right to make symbolic links here: nothing to check.
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        Err(error) => panic!("{error}"),
+    }
+    let written = std::fs::read_link(&link).unwrap();
+    let through = std::fs::read(&link).unwrap();
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(written, relative);
+    assert_eq!(through, b"contents");
+}
+
 #[cfg(windows)]
 mod on_windows {
     use super::super::super::{link_kind_of, plain_target, LinkKind};
@@ -126,5 +273,52 @@ mod on_windows {
             "the empty folder made for the junction is gone"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_junction_points_to_its_folder() {
+        let dir = scratch("create-junction");
+        let link = dir.join("link");
+        let made = create_link(
+            NewLink::Junction,
+            &dir.join("data").to_string_lossy(),
+            &link.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(made, link);
+        assert_eq!(link_kind_of(&link), Some(LinkKind::Junction));
+        assert!(link.join("inside.txt").exists());
+        std::fs::remove_dir(&link).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_junction_to_a_file_is_refused() {
+        let dir = scratch("create-junction-file");
+        let error = create_link(
+            NewLink::Junction,
+            &dir.join("data").join("inside.txt").to_string_lossy(),
+            &dir.join("link").to_string_lossy(),
+        )
+        .unwrap_err();
+        let made = std::fs::symlink_metadata(dir.join("link")).is_ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(error, "Junctions are for folders.");
+        assert!(!made);
+    }
+
+    #[test]
+    fn a_relative_junction_target_is_refused_by_create_link() {
+        let dir = scratch("create-junction-relative");
+        let error = create_link(
+            NewLink::Junction,
+            "data",
+            &dir.join("link").to_string_lossy(),
+        )
+        .unwrap_err();
+        let made = std::fs::symlink_metadata(dir.join("link")).is_ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(error, "A junction needs the full path of its folder.");
+        assert!(!made);
     }
 }
