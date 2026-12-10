@@ -6,6 +6,10 @@ One of three designs drawn up together on 2026-12-10, with [links](2026-12-10-li
 and [the context menu editor](2026-12-10-context-menu-editor-design.md). In the agreed order of the
 work, sync comes after links stages 1 to 4 and the menu editor's stages 1 and 2.
 
+A second reader went through this document as the one who would have to build it. The answers to
+their questions are worked in; the ones the author decided alone are under
+[Calls made in this design](#calls-made-in-this-design).
+
 ## What is wanted, and why
 
 The owner wants SumaFile to keep two folders the same:
@@ -114,7 +118,10 @@ SumaFile's own data folder, one database per pair. JSON was rejected for two mil
   * the mode: `mirror-left-to-right`, `mirror-right-to-left`, `two-way`;
   * filters: names or patterns to leave out (`*.tmp`, `Thumbs.db`, `node_modules\`), and whether
     hidden and system files are included;
-  * how files are compared: the four check modes the transfer engine has;
+  * how files are compared: **size and time** or **size only**. The transfer engine's checksum
+    and full-content modes are not offered for a sync: the plan would have to read every file of
+    the same size at both sides before showing anything, which over WebDAV could take days. A
+    run's copies are still checked by the transfer setting "Verify copies with a checksum";
   * where deleted and replaced files go: `auto` (Recycle Bin where the drive has one, else the
     versions folder) or `permanent`;
   * how many days the versions folder keeps a run (default 30);
@@ -208,6 +215,11 @@ A window like the comparison's result, for one plan:
   skipped.
 * **Run** starts the run.
 
+**Preview and Run in the Sync window.** Preview always makes a plan and shows it. Run makes a plan
+and starts it at once only when the plan does nothing but copy files that are missing on the
+other side; any replacement, deletion, conflict, unreadable folder or safeguard opens the preview
+instead, with Run in it.
+
 ### The run
 
 * **One row in Transfers**, "Sync <pair name>", with the engine's pause, cancel, resume and
@@ -215,6 +227,10 @@ A window like the comparison's result, for one plan:
 * **Each action checks its file first** against the plan's size and time on both sides. A file
   that changed since the plan is not touched and is reported as "changed since the preview". If
   the user starts the run again, a new plan is made.
+* **When the Recycle Bin refuses a file** (too large for it, or full), it goes to the versions
+  folder instead.
+* **Changing a pair's folders, filters or mode** clears its record; the next two-way run is a first
+  run again.
 * **Deleted and replaced files**, by the pair's option:
   * `auto`: to the Recycle Bin where `keeps_files` says that side's drive keeps files; otherwise
     moved to `<side root>\.sumafile-versions\<YYYY-MM-DD HHMM>\<relative path>` (a rename on the
@@ -234,8 +250,11 @@ A window like the comparison's result, for one plan:
 
 * **A window, Sync** (from the toolbar's Tools and the command palette): the saved pairs with
   their mode and last run, buttons New, Edit, Remove, Preview and Run, and the pair form.
-* **From the comparison's result:** a button "Mirror to the other pane" makes a plan for the two
-  compared folders, without saving a pair unless the user asks to.
+* **From the comparison's result:** a button "Mirror to the other pane" makes one plan with a root
+  for each compared item: each selected folder is mirrored onto the folder of its name in the other
+  pane's folder, and each selected file is copied there when it is missing or different. Nothing
+  else in the other pane's folder is touched. No pair is saved unless the user asks to. A plan can
+  therefore hold several roots, which stage 1 provides for.
 * **From Send to:** "Sync with the other pane…" opens the pair form filled with both panes'
   folders.
 
@@ -279,3 +298,9 @@ Decided by the author, not by the owner:
   exported.
 * "Keep both" renames the right side's version.
 * A pair's folders are paths the file service can reach; the FTP/SFTP plugin is not covered.
+* Sync offers "size and time" and "size only", not checksum or full-content comparison.
+* Run starts without the preview only for a plan that only copies missing files.
+* "Mirror to the other pane" mirrors each compared item onto its namesake, not the two panes'
+  folders.
+* A file the Recycle Bin refuses goes to the versions folder; changing a pair's folders, filters
+  or mode clears its record.

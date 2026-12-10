@@ -5,8 +5,12 @@ Date: 2026-12-10. Branch: `WorkingBranch`. Status: draft for the owner's approva
 One of three designs drawn up together on 2026-12-10. The other two are
 [the context menu editor](2026-12-10-context-menu-editor-design.md) and
 [folder sync](2026-12-10-folder-sync-design.md). The owner agreed the order of the work across all
-three: links stages 1 and 2 first, then the menu editor's first two stages, then links stage 3,
-then sync.
+three: links stages 1 and 2 first, then the menu editor's first two stages, then links stages 3 and
+4, then sync.
+
+A second reader went through this document as the one who would have to build it. The answers to
+their questions are worked in; the ones the author decided alone are under
+[Calls made in this design](#calls-made-in-this-design).
 
 ## What is wanted, and why
 
@@ -101,12 +105,18 @@ Read on 2026-12-10 at commit `af60ea4`.
 ### Stage 1: show links, go to the target, copy junctions as junctions
 
 * **Kind in the listing.** `FileEntry` gets `link_kind`: `symbolic-file`, `symbolic-folder`,
-  `junction`, or absent for anything else, from the reparse tag the listing already reads.
-  `is_symlink` stays for older readers and is true for all three. The IPC schema adds the field
-  as optional.
+  `junction`, `mount-point`, or absent for anything else, from the reparse tag the listing already
+  reads. A mount-point tag whose target starts with `\\?\Volume{` is a drive mounted into the
+  folder (`mount-point`); any other is a junction. `is_symlink` stays for older readers and is true
+  for all four. The IPC schema adds the field as optional, and the binary listing frame gets flag
+  bits for it.
 * **Broken links.** For entries that are links only, the listing asks whether the target exists
-  (one look per link, not per file) and sets `link_broken`. A folder of ten thousand files and two
-  links costs two looks.
+  (one look per link, not per file) and sets `link_state`: `ok`, `broken` or `not-checked`. Only
+  targets on local fixed drives are looked at; a target on a share, a removable drive or a drive
+  that is not there is `not-checked`, so that a listing never waits for a server or wakes a
+  sleeping disk. A folder of ten thousand files and two links costs at most two looks.
+* **Drives mounted into a folder** are shown as "Drive mounted here". Opening one shows the drive,
+  as today. They are never made again by a copy and never followed (see Stage 4).
 * **Display.** A link badge on the icon. A "Link" column, off by default, says "Symbolic link to
   …", "Junction to …", or "Broken link to …". The number of names of a hard-linked file is an
   on-demand column like the other columns that read file details (it opens each file), off by
@@ -115,10 +125,14 @@ Read on 2026-12-10 at commit `af60ea4`.
   is missing. Of a file: the number of names, and when more than one, the list of its other names
   on the drive (`FindFirstFileNameW`, local NTFS only; elsewhere "not known on this drive").
 * **Go to target.** A command and a menu item on links: a folder link opens its target folder; a
-  file link opens the target's folder with the target selected. A broken link says so.
+  file link opens the target's folder with the target selected. A broken link says so. Not offered
+  on a drive mounted into a folder.
 * **Junctions copied as junctions.** `recreate_symlink` reads the source's reparse tag. A
-  mount-point source is made again as a junction (see Stage 2 for how), pointing where the source
-  points. A symbolic link is made as today.
+  junction is made again as a junction (see Stage 2 for how), pointing where the source points. A
+  symbolic link is made as today. A junction cannot be made on a network share (the server would
+  resolve it on its own drives): there that item fails with "A junction cannot be made on a
+  network share. Choose 'Copy what they point to' to copy its contents." A drive mounted into a
+  folder is skipped and reported as "A mounted drive is not copied".
 
 ### Stage 2: make links
 
@@ -142,8 +156,9 @@ Read on 2026-12-10 at commit `af60ea4`.
 * **Create link dialog.** Kind, target (typed or browsed), name and folder (the current folder by
   default), and for a symbolic link "relative" or "absolute" (relative by default when both are on
   one drive). It shows the rules of the kind chosen and why the Create button is off when it is.
-* **Undo.** Each link made goes on the Undo stack with its identity. Undo removes the link only
-  while it is still that link, and removes it as a link, never its target.
+* **Undo.** Each link made goes on the Undo stack with its identity, as a new file does
+  (`src-winui/SimpleFile.Core/UndoStack.cs`): Undo checks that the name still holds that link and
+  sends the link to the Recycle Bin. That removes the link, never its target.
 
 ### Stage 3: the admin prompt for symbolic links
 
@@ -166,12 +181,18 @@ Read on 2026-12-10 at commit `af60ea4`.
 ### Stage 4: links in transfers, and folder sizes
 
 * **A setting, "Links when copying"**, in the transfer policy (`links`: `keep`, `follow`, `skip`),
-  on the Transfers settings page and in a task's own options:
+  on the Transfers settings page and in a task's own options. It applies to copies, including the
+  copies that follow a comparison. **A move always moves links as links**, whatever the setting: a
+  move that followed a link would delete the files it points to, which lie outside the selection.
+  The FTP/SFTP plugin keeps its own rule (it does not follow links) and is not changed here.
   * **Keep as links** (the default, today's behaviour): files and folders that are links are made
     again as links of the same kind.
-  * **Copy what they point to:** a link is copied as the file or folder it points to. Each folder
-    entered is noted by its identity for the pass, and one entered again is not followed (a
-    loop). A link whose target is missing is reported and skipped.
+  * **Copy what they point to:** a link is copied as the file or folder it points to. A loop is a
+    folder link that leads to one of the folders above it (told by identity along the chain of
+    folders that led there); such a link is made at the destination as a link, as "keep" would,
+    and reported. Two links to the same folder, or a link beside the folder it points to, are not
+    loops: both places are copied in full. A link whose target is missing is reported and skipped.
+    A drive mounted into a folder is never followed.
   * **Leave out:** links are skipped and counted as skipped.
 * **A symbolic link a copy cannot make** for lack of rights fails that item with "Symbolic links
   need Developer Mode on this PC (Settings > System > For developers)". The rest of the copy goes
@@ -215,3 +236,10 @@ Decided by the author, not by the owner:
 * No admin prompt during a transfer; a symbolic link the copy cannot make fails that item.
 * The helper is a separate Rust program, started once per batch, that makes symbolic links only.
 * Folder sizes count a file once only where the drive gives file IDs without opening files.
+* A move always moves links as links; "Links when copying" applies to copies only, and the
+  FTP/SFTP plugin keeps its own rule.
+* "Copy what they point to" stops only at real loops; a loop's link is made as a link.
+* Drives mounted into folders are shown as such, and never copied or followed.
+* The broken-link check looks only at targets on local fixed drives.
+* A junction that would land on a network share fails that item.
+* Undo of a made link follows the pattern of a new file: identity check, then the Recycle Bin.

@@ -7,6 +7,10 @@ and [folder sync](2026-12-10-folder-sync-design.md). Order of the work across th
 the owner: links stages 1 and 2, then this design's stages 1 and 2, then links stage 3 and 4, then
 sync, then this design's stages 3 and 4.
 
+A second reader went through this document as the one who would have to build it. The answers to
+their questions are worked in; the ones the author decided alone are under
+[Calls made in this design](#calls-made-in-this-design).
+
 ## What is wanted, and why
 
 The owner wants to arrange SumaFile's right-click menus: choose which items appear, in what order
@@ -29,7 +33,8 @@ Read on 2026-12-10 at commit `af60ea4`.
 * **Items** are `ContextMenuEntry` records with an ID such as `ctx-rename`, a label, a shortcut
   text, an icon and children. `CommandAliasCatalog` maps each ID to the app command it runs.
   Built-in submenus: Open with (filled with the apps for the file type), Send to (copy, move and
-  compare to the other pane), Tools, New.
+  compare to the other pane), Archive, Tools, New. The Details view adds a Columns submenu outside
+  the builder (`MainWindow.Columns.cs`); it stays there and is not part of the layout.
 * **Plugins** add groups (`PluginContextMenuGroup`, one per plugin) whose items carry a "when"
   condition.
 * **The toolbar is already editable.** Its layout is the setting `commandSurface.layout`
@@ -111,8 +116,8 @@ Read on 2026-12-10 at commit `af60ea4`.
 * **The default layout of each menu is today's menu**, generated from the builder's own output. A
   test builds every menu for a sweep of requests with and without the default layout and requires
   the same result.
-* **Built-in submenus** become ordinary submenus in the default layout (Send to, Tools, New), so
-  the user can change them. Open with stays one item whose children are the apps found.
+* **Built-in submenus** become ordinary submenus in the default layout (Send to, Archive, Tools,
+  New), so the user can change them. Open with stays one item whose children are the apps found.
 * **New items.** A built-in item or plugin group not in a saved layout is added once at its
   default place and noted in `OfferedMenuItems`, as new toolbar items are. Removed after that, it
   stays removed.
@@ -133,8 +138,11 @@ Read on 2026-12-10 at commit `af60ea4`.
   Add submenu, Rename (submenus and own commands), Remove, Reset this menu.
 * **A preview** of the menu as it would show, for a sample: "a .txt file", "a folder", "three
   items", "empty space", "the Recycle Bin".
-* **An app command placed in a menu** runs as it does from the palette, on the current selection,
-  and is greyed out when the palette would not offer it.
+* **App commands in menus.** The palette has no rules of when a command applies, so an app command
+  could not be greyed out where it cannot run. Each app command therefore declares whether it acts
+  on the selection. One that does (rename, delete, restore, copy path…) is offered only through its
+  built-in menu item, which carries the rules. One that does not (open a window, go to a folder,
+  toggle the second pane…) can be added to any menu and is always enabled.
 * The page is covered by the dialog visibility check in the UI smoke.
 
 ### Stage 3: commands of the user's own
@@ -142,9 +150,13 @@ Read on 2026-12-10 at commit `af60ea4`.
 * **Stored** in the setting `contextMenu.customCommands`: a list of commands, each with an ID,
   a name, a program, an argument line, a working folder, what it is for (files, folders, both,
   empty space) and optional file extensions.
-* **The program must be an `.exe`.** A script runs by naming its interpreter (for example
-  `powershell.exe` with `-File script.ps1`). Batch files are refused: Windows runs them through
-  `cmd.exe`, where a file name can carry commands.
+* **The program must be an `.exe`.** Programs that read a whole command line as commands are
+  refused, because a file name could carry commands to them: `cmd.exe`, `command.com`,
+  `wscript.exe`, `cscript.exe`, `mshta.exe`, `wsl.exe`, `bash.exe`, `sh.exe`. Batch files are
+  refused for the same reason (Windows runs them through `cmd.exe`).
+* **PowerShell** (`powershell.exe`, `pwsh.exe`) is allowed only as `-File <script>` followed by the
+  script's arguments, with no placeholder before the script; `-Command`, `-c` and
+  `-EncodedCommand` are refused. Arguments after the script reach it as plain values.
 * **Placeholders** in the argument line and the working folder: `{path}` (the first selected
   item), `{paths}` (each selected item as an argument of its own), `{folder}` (the folder shown),
   `{name}`, `{stem}` (the name without its extension), `{ext}`.
@@ -154,27 +166,41 @@ Read on 2026-12-10 at commit `af60ea4`.
   involved, so a file name cannot add a command.
 * **Editing** is on the Context menus page: a list of the commands and a form for one, with a
   "Try it" button on the current selection.
+* **They are app commands too**, registered in `AppCommandCatalog` as `custom:<ID>` with an ID that
+  never changes: they appear in the command palette, can get keys on the Shortcuts page and can be
+  put on the toolbar.
+* **Items that are not files on a drive** (entries inside an archive, Recycle Bin items) have no
+  path a program could open: there the user's own commands are greyed out, with the reason in the
+  tooltip.
 * **A settings import** that adds or changes commands of this kind lists them, program and
   arguments, and asks before keeping them. Declined, the rest of the import is kept without them.
 
 ### Stage 4: Windows' own items (an option)
 
-* **A setting**, "Show Windows' own menu items", off by default, on the Context menus page. On, a
-  `windows-items` entry appears in each menu where the user put it; by default a submenu "More
-  options" at the end, as Windows 11 does.
+* **A setting**, "Show Windows' own menu items", off by default, on the Context menus page.
+* **Which menus:** One file, One folder, Several items, and Empty space (the folder's own
+  background menu: New, Open in Terminal and the like). Not the Recycle Bin, whose items SumaFile
+  lists as the files Windows keeps them in. Greyed out, with the reason, for entries inside an
+  archive.
+* **Where:** the `windows-items` entry is always the only entry of a submenu of its own; the editor
+  does not let it sit directly in a menu or beside other entries, because its items arrive after
+  the menu has opened. By default that submenu is "More options" at the end of each menu, as
+  Windows 11 does; it is an ordinary submenu that can be renamed or moved.
 * **The helper.** A new program, `sumafile-shell-menu.exe`, started on demand and ended when idle,
   as the media helper is (`crates/sumafile-media-client` shows the pattern). It runs a
   single-threaded COM apartment. For a request with the selected paths it gets the shell's menu
-  for them (`IShellFolder::GetUIObjectOf` for `IContextMenu`), fills a hidden menu with
+  for them (`IShellFolder::GetUIObjectOf` for `IContextMenu`; for empty space, the folder's
+  background menu through `IShellFolder::CreateViewObject`), fills a hidden menu with
   `QueryContextMenu`, lets owner-drawn submenus fill themselves (`IContextMenu2`/`3` and
   `WM_INITMENUPOPUP`), and answers with the items: ID, text, verb, greyed out or not, children, and
   icon as PNG bytes. Asked to run an item, it calls `InvokeCommand` with SumaFile's window handle,
   so what the item shows belongs to SumaFile's window.
 * **Items SumaFile has itself** (by verb: open, cut, copy, paste, delete, rename, properties,
   link) are left out.
-* **The menu never waits for the helper.** It opens with SumaFile's items at once; the Windows
-  items fill their submenu when the answer comes, within one second, or the submenu says "Windows
-  items did not answer". A helper that crashes is started again for the next menu.
+* **The menu never waits for the helper.** It opens with SumaFile's items at once. The helper is
+  asked as the menu opens; its submenu shows "Loading…" until the answer comes, within one second,
+  or says "Windows items did not answer". A helper that crashes is started again for the next
+  menu.
 * **The 50 ms startup budget** is untouched: nothing of this runs before the first menu that
   shows Windows items.
 
@@ -205,4 +231,11 @@ Decided by the author, not by the owner:
 * Built-in items cannot be renamed.
 * Own commands start only `.exe` programs, without a command shell; batch files are refused.
 * Windows' own items go in a "More options" submenu by default, and run in a helper process with a
-  one-second limit.
+  one-second limit. They are only ever the sole entry of a submenu, and are offered in four menus,
+  not the Recycle Bin.
+* App commands that act on the selection are offered only through their built-in menu items;
+  the others are always enabled. No new rules are written for the palette.
+* Command interpreters are refused as the program of an own command, except PowerShell with
+  `-File`.
+* Own commands are app commands as well (palette, shortcuts, toolbar).
+* Own commands and Windows items are greyed out for items inside archives and the Recycle Bin.
