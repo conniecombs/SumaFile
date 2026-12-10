@@ -209,6 +209,10 @@ pub fn replace_with_hard_links(
             path: target.path.clone(),
             error: if ctx.cancelled() {
                 Some("cancelled".to_string())
+            } else if already_the_kept_file(Path::new(&target.path), kept.as_ref()) {
+                // Linked before, by this action on the same scan: it is the kept file, which was found
+                // unchanged above. It has the kept file's time now, so it is not held to its own as scanned.
+                None
             } else if let Some(why) = changed(target, &group.hash, &ctx) {
                 Some(why)
             } else {
@@ -216,6 +220,18 @@ pub fn replace_with_hard_links(
             },
         })
         .collect()
+}
+
+/// Whether `target` is another name of the kept file.
+fn already_the_kept_file(
+    target: &Path,
+    kept: Option<&sumafile_transfer::staging::FileIdentity>,
+) -> bool {
+    kept.is_some()
+        && sumafile_transfer::staging::file_identity(target)
+            .ok()
+            .as_ref()
+            == kept
 }
 
 fn link_over(
@@ -227,12 +243,7 @@ fn link_over(
         return Err("It is gone".to_string());
     }
     // Already a name of the same file.
-    if kept.is_some()
-        && sumafile_transfer::staging::file_identity(target)
-            .ok()
-            .as_ref()
-            == kept
-    {
+    if already_the_kept_file(target, kept) {
         return Ok(());
     }
     let temporary = beside(target)?;
@@ -472,6 +483,15 @@ mod tests {
         fs::create_dir_all(other.parent().unwrap()).unwrap();
         fs::write(&keep, b"picture").unwrap();
         fs::write(&other, b"picture").unwrap();
+        // The two copies were written at different times, as copies are. Linked, the copy takes the kept
+        // file's time, and a second action on the same scan found it "changed since the scan": on Windows,
+        // where the two writes above fall at different times, it failed so (CI run 48594750488).
+        fs::File::options()
+            .write(true)
+            .open(&keep)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
         let group = to_link(&[&keep], &[&other], b"picture");
         let outcomes = link(&group);
         assert_eq!(outcomes[0].error, None);
