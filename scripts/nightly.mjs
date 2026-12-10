@@ -117,6 +117,7 @@ function publish(directory) {
   const notesFile = join(directory, 'nightly-notes.md');
   writeFileSync(notesFile, nightlyNotes({ repository: repository(), branch: name, sha, previousSha, version, date: nightlyDate(new Date()) }));
 
+  const started = Date.now();
   const steps = publishSteps({
     repository: repository(), sha, title: releaseTitle(version), notesFile, files,
     releaseExists: Boolean(found(`repos/${repository()}/releases/tags/${NIGHTLY_TAG}`)),
@@ -130,6 +131,10 @@ function publish(directory) {
   // What must hold afterwards, read back from GitHub.
   const release = githubApi(`repos/${repository()}/releases/tags/${NIGHTLY_TAG}`);
   if (release.prerelease !== true || release.draft) throw new Error('The Nightly release is not a published prerelease.');
+  // Published by this run, so dated by it (a few minutes allow for the clocks of two machines).
+  if (!(Date.parse(release.published_at) >= started - 5 * 60 * 1000)) {
+    throw new Error(`The Nightly release is still dated ${String(release.published_at).slice(0, 10)}: it was not published again.`);
+  }
   if (found(`repos/${repository()}/releases/latest`)?.tag_name === NIGHTLY_TAG) throw new Error('The Nightly release is shown as the latest release.');
   const published = release.assets.map(asset => asset.name).sort();
   const expected = [...names.values()].sort();

@@ -122,7 +122,10 @@ table never change:
 | `SumaFile_nightly_x64-winui-portable.zip` | `releases/download/nightly/SumaFile_nightly_x64-winui-portable.zip` |
 
 It runs at 05:17 UTC each day, and from Actions -> Nightly -> Run workflow,
-where another branch can be named and a build can be forced. A schedule runs
+where another branch can be named and a build can be forced. Leave "Use
+workflow from" at `main`: the Nightly badge in the README shows the last run
+on `main` only, so a run started from `WorkingBranch` publishes without
+changing the badge, which then goes on showing an earlier night's failure. A schedule runs
 only from the default branch, so the workflow file lives on `main` and checks
 the development branch out. GitHub turns the schedules of a public repository
 off after 60 days without activity in it; Actions -> Nightly -> Enable
@@ -133,7 +136,7 @@ workflow turns this one on again.
 | Plan the nightly | Reads the branch's commit and version. When the `nightly` tag is already at that commit, the branch has not changed and nothing else runs |
 | CI passed for this commit | The gate. Takes a CI run of exactly this commit that was started by hand, by a nightly, or by a push to `WorkingBranch` (those include the installer verification) and passed. With none, it starts CI on the branch and waits for it. A failed run stops the nightly: that commit is not published |
 | Build the installers | Checks the commit out, writes the nightly version into it with the branch's own `scripts/release-version.mjs` (nothing is committed) and runs `scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller`, with the script's start-up, file-operation and MSI smokes |
-| Publish the Nightly prerelease | Renames the three files, uploads them over the old ones, moves the `nightly` tag to the commit and rewrites the release page. Then it reads the release back and fails unless it is a prerelease, is not the latest release, holds exactly the three files and is tagged at the commit |
+| Publish the Nightly prerelease | Renames the three files, uploads them over the old ones, rewrites the release page, publishes the release again so that it is dated that day, and moves the `nightly` tag to the commit. Then it reads the release back and fails unless it is a prerelease, is not the latest release, was published by this run, holds exactly the three files and is tagged at the commit |
 
 The rules are in `scripts/lib/nightly.mjs` and its tests; the commands the
 jobs run are in `scripts/nightly.mjs`.

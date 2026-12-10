@@ -174,16 +174,28 @@ test('the first nightly creates the prerelease and its tag at the built commit',
 // F27 of the audit of 2026-12-09. The tag is what the next night goes by: a tag on the branch's head means
 // "published, nothing to do". It moved before the title and the notes were written, so a publication that failed
 // at that last step was taken for done, and the page kept the old notes for as long as the branch stood still.
-test('a later nightly replaces the files and the notes, and moves the tag last', () => {
+test('a later nightly replaces the files and the notes, publishes the release anew, and moves the tag last', () => {
   const list = steps({ releaseExists: true, tagExists: true });
-  const [upload, edit] = ghArgs(list);
+  const [upload, edit, publish] = ghArgs(list);
   assert.match(upload, /^release upload nightly .* --clobber/u);
   for (const file of files) assert.ok(upload.includes(file), file);
-  assert.equal(list.length, 3);
-  assert.ok(list[0].gh && list[1].gh, 'the files, then the title and the notes');
-  assert.deepEqual(list[2].api, { endpoint: 'repos/conniecombs/SumaFile/git/refs/tags/nightly', method: 'PATCH', body: { sha, force: true } });
+  assert.equal(list.length, 4);
+  assert.ok(list[0].gh && list[1].gh && list[2].gh, 'the files, the title and the notes, then the publication');
+  assert.deepEqual(list[3].api, { endpoint: 'repos/conniecombs/SumaFile/git/refs/tags/nightly', method: 'PATCH', body: { sha, force: true } });
   assert.match(edit, /^release edit nightly --repo conniecombs\/SumaFile /u);
-  assert.equal(list.indexOf(list.find(step => step.api)), 2, 'the tag moves only after the new files and the notes are up');
+  assert.match(publish, /^release edit nightly --repo conniecombs\/SumaFile .*--draft=false/u);
+  assert.equal(list.indexOf(list.find(step => step.api)), 3, 'the tag moves only after the release is published again');
+});
+
+// Editing a release leaves its date where it was: the Nightly page went on saying 29 November while its files and
+// title were of the day's build, and the releases page showed it as a release of that day. GitHub dates a release
+// when it is published, so every nightly takes it back to a draft with its new notes and then publishes it again.
+// The tag still moves last: a run that fails before it leaves a draft that the next run publishes.
+test('a later nightly is dated the day it was published', () => {
+  const [, edit, publish] = ghArgs(steps({ releaseExists: true, tagExists: true }));
+  assert.match(edit, / --draft$/u);
+  assert.match(publish, / --draft=false$/u);
+  assert.doesNotMatch(publish, /--notes-file|--title/u, 'what the page says was written before');
 });
 
 // Marked as a prerelease, a release is never "the latest release": the stable channel and the app's updater do not
@@ -432,7 +444,7 @@ function built(box) {
     'SumaFile_1.2.0-nightly.1.gabc_x64-winui-portable.zip']) writeFileSync(join(assets, name), name);
   return assets;
 }
-const published = { prerelease: true, draft: false, html_url: 'https://github.com/conniecombs/SumaFile/releases/tag/nightly',
+const published = { prerelease: true, draft: false, published_at: new Date().toISOString(), html_url: 'https://github.com/conniecombs/SumaFile/releases/tag/nightly',
   assets: ['SumaFile_nightly_x64-winui-setup.exe', 'SumaFile_nightly_x64-winui.msi', 'SumaFile_nightly_x64-winui-portable.zip'].map(name => ({ name })) };
 const publishEnv = box => ({ NIGHTLY_SHA: box.head, NIGHTLY_VERSION: '1.2.0-nightly.20261128.gabc1234', NIGHTLY_PREVIOUS: box.first });
 
@@ -473,6 +485,18 @@ test('publish: a release that came out unmarked, or as the latest, fails the run
   assert.match(unmarked.stderr, /not a published prerelease/u);
   assert.equal(latest.status, 1);
   assert.match(latest.stderr, /shown as the latest release/u);
+});
+
+test('publish: a release still dated by an earlier night fails the run', offWindows, t => {
+  const box = sandbox(t);
+  box.sh(box.origin, 'tag', 'nightly', box.head);
+  const result = box.nightly(['publish', built(box)], publishEnv(box), [
+    { match: '^api repos/conniecombs/SumaFile/releases/tags/nightly ', replies: [{ stdout: { ...published, published_at: '2026-11-29T05:02:07Z' } }] },
+    latestIs('v1.1.4'),
+  ]);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /still dated 2026-11-29/u);
 });
 
 test('publish: a build without all three installers publishes nothing', offWindows, t => {

@@ -125,7 +125,9 @@ export function nightlyNotes({ repository, branch, sha, previousSha, version, da
  *
  * A release marked as a prerelease is never "the latest release", so the stable channel and the app's updater do
  * not see it; every publish sets the mark again. With a release already there, the new files go up first, then the
- * title and the notes, and the tag moves last. The tag is what the next run goes by (a tag on the branch's head is
+ * title and the notes, with the release taken back to a draft, then it is published again, and the tag moves last.
+ * An edit leaves a release's date where it was, and GitHub dates a release when it is published: without being
+ * published again, the Nightly page went on showing the day of the first nightly. The tag is what the next run goes by (a tag on the branch's head is
  * "published"), so it moves only when everything before it is done: a run that fails earlier leaves the tag where
  * it was, and the next run publishes again.
  */
@@ -140,7 +142,8 @@ export function publishSteps({ repository, sha, title, notesFile, files, release
   }
   return [
     { gh: ['release', 'upload', NIGHTLY_TAG, '--repo', repository, ...files, '--clobber'] },
-    { gh: ['release', 'edit', NIGHTLY_TAG, '--repo', repository, ...marks] },
+    { gh: ['release', 'edit', NIGHTLY_TAG, '--repo', repository, ...marks, '--draft'] },
+    { gh: ['release', 'edit', NIGHTLY_TAG, '--repo', repository, '--prerelease', '--latest=false', '--draft=false'] },
     moveTag,
   ];
 }
