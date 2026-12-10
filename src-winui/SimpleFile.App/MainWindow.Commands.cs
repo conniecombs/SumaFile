@@ -899,6 +899,27 @@ public sealed partial class MainWindow
     /// pane already has; building it never asks a provider. <paramref name="forWhenOnly"/> skips the shell queries
     /// (the Windows clipboard and Open with) that no <c>when</c> expression reads, for the toolbar's evaluation.
     /// </summary>
+    /// <summary>
+    /// Why Paste as <paramref name="kind"/> fits none of SumaFile's own copied items here, or null. Items copied in
+    /// another program are known only when pasted: they are checked then.
+    /// </summary>
+    private string? PasteAsReason(string kind, IReadOnlyList<FileRow> selected, bool forWhenOnly)
+    {
+        if (forWhenOnly || _workspace is not { Clipboard: { HasItems: true } clipboard } workspace)
+        {
+            return null;
+        }
+
+        var destination = selected.Count == 1 && selected[0].IsDir ? selected[0].Path : workspace.Active.Path;
+        return LinkPaste.MenuReason(
+            kind,
+            clipboard.Operation,
+            clipboard.SourcePaths,
+            clipboard.SourceIsFolder,
+            destination,
+            workspace.DrivesController.FindDriveForPath);
+    }
+
     private ContextMenuRequest BuildContextMenuRequest(
         IReadOnlyList<FileRow> selected,
         IReadOnlyCollection<string>? overflowedToolbarIds = null,
@@ -938,6 +959,10 @@ public sealed partial class MainWindow
             InRecycleBin = PathRules.IsRecycleBinPath(_workspace?.Active.Path),
             SelectedLinkKind = selected.Count == 1 ? selected[0].LinkKind : null,
             SelectedLinkState = selected.Count == 1 ? selected[0].LinkState : null,
+            ClipboardIsCopy = _workspace?.Clipboard is not { HasItems: true } own || own.Operation == ClipboardOperation.Copy,
+            PasteAsHardLinkReason = PasteAsReason("hard", selected, forWhenOnly),
+            PasteAsSymbolicLinkReason = PasteAsReason("symbolic", selected, forWhenOnly),
+            PasteAsJunctionReason = PasteAsReason("junction", selected, forWhenOnly),
             PluginMenus = _pluginMenus,
             FolderFlags = decorations.FolderFlags,
             SelectionDecorationPlugins = decorations.PluginsFor(selected.Select(row => row.Path)),
@@ -989,6 +1014,16 @@ public sealed partial class MainWindow
             item.Icon = CreateMenuIcon(entry.IconGlyph);
         }
 
+        if (entry.UnavailableReason is { } reason)
+        {
+            // WinUI shows no tooltip on a disabled item: it stays enabled but dimmed, hovering explains why, and a
+            // click says it in the status bar, as the toolbar does.
+            item.Opacity = 0.45;
+            ToolTipService.SetToolTip(item, reason);
+            item.Click += (_, _) => SetStatusText(reason);
+            return item;
+        }
+
         item.Click += OnContextMenuItemClick;
         return item;
     }
@@ -1020,6 +1055,15 @@ public sealed partial class MainWindow
         await RunUiActionAsync("Context menu", () => RunContextCommandAsync(id, entry?.CommandParameter));
     }
 
+    /// <summary>The kind of link a Paste as menu item makes, or null for any other item.</summary>
+    private static string? PasteAsKind(string id) => id switch
+    {
+        "ctx-paste-as-hard-link" => "hard",
+        "ctx-paste-as-symbolic-link" => "symbolic",
+        "ctx-paste-as-junction" => "junction",
+        _ => null,
+    };
+
     private async Task RunContextCommandAsync(string id, string? commandParameter = null)
     {
         if (PluginManager.TryParseHostCommandId(id, out _, out _))
@@ -1031,6 +1075,12 @@ public sealed partial class MainWindow
         if (id == "ctx-paste" && !string.IsNullOrWhiteSpace(commandParameter))
         {
             await PasteFromClipboard(commandParameter);
+            return;
+        }
+
+        if (PasteAsKind(id) is { } linkKind && !string.IsNullOrWhiteSpace(commandParameter))
+        {
+            await PasteAsLinksFromClipboard(linkKind, commandParameter);
             return;
         }
 

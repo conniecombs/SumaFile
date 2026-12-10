@@ -74,6 +74,8 @@ public sealed partial class ConflictDialog : ContentDialog
     {
         var text = TransferConflictPromptFormatter.Format(context);
         Title = text.Title;
+        // Paste as makes links, not a transfer.
+        CloseButtonText = context.Links ? "Stop" : "Stop transfer";
         OperationSummary.Text = text.OperationSummary;
         DestinationSummary.Text = text.DestinationSummary;
         ConflictMessage.Text = text.ConflictSummary;

@@ -40,3 +40,38 @@ test('every layout puts the link badge over its icon', () => {
   assert.equal(badges.length, icons.length + 1, 'one badge per icon, and its definition');
   assert.match(method(view, 'private void ApplyRow()'), /ApplyLinkBadge\(Row\)/u);
 });
+
+test('Paste as items are routed with their destination, and through the palette', () => {
+  const commands = read(`${app}/MainWindow.Commands.cs`);
+  const run = method(commands, 'private async Task RunContextCommandAsync(');
+  assert.match(run, /PasteAsKind\(id\) is \{ \} linkKind && !string\.IsNullOrWhiteSpace\(commandParameter\)/u);
+  assert.match(run, /PasteAsLinksFromClipboard\(linkKind, commandParameter\)/u);
+  for (const id of ['ctx-paste-as-hard-link', 'ctx-paste-as-symbolic-link', 'ctx-paste-as-junction']) {
+    assert.match(method(commands, 'private static string? PasteAsKind('), new RegExp(`"${id}" =>`, 'u'));
+  }
+  const routing = read(`${app}/MainWindow.CommandRouting.cs`);
+  for (const [id, kind] of [['paste-as-hard-link', 'hard'], ['paste-as-symbolic-link', 'symbolic'], ['paste-as-junction', 'junction']]) {
+    assert.match(routing, new RegExp(`\\["${id}"\\] = \\(\\) => PasteAsLinksFromClipboard\\("${kind}"\\)`, 'u'));
+  }
+});
+
+test('a menu item with a reason is dimmed, keeps its tooltip, and says why when clicked', () => {
+  const create = method(read(`${app}/MainWindow.Commands.cs`), 'private MenuFlyoutItemBase CreateMenuEntry(');
+  assert.match(create, /entry\.UnavailableReason is \{ \} reason/u);
+  assert.match(create, /item\.Opacity = 0\.45;/u);
+  assert.match(create, /ToolTipService\.SetToolTip\(item, reason\);/u);
+  assert.match(create, /item\.Click \+= \(_, _\) => SetStatusText\(reason\);/u);
+});
+
+test('Paste as leaves the clipboard, asks about a taken name without Replace, and Paste still checks its stamp', () => {
+  const ops = read(`${app}/MainWindow.FileOperations.cs`);
+  const pasteAs = method(ops, 'private async Task PasteAsLinksFromClipboard(');
+  assert.doesNotMatch(pasteAs, /clipboard\.Clear\(\)/u);
+  assert.match(pasteAs, /allowReplace: false/u);
+  assert.match(pasteAs, /links: true/u);
+  assert.match(pasteAs, /TransferConflictComparisonLoader\.NextName\(/u);
+  assert.match(pasteAs, /_workspace\.CreateLinksAsync\(/u);
+  assert.match(method(ops, 'private async Task PasteFromClipboard('), /clipboard\.Stamp == stamp/u);
+  assert.match(method(ops, 'private async Task CopyToClipboard('), /SetCopy\(paths, folders: ActiveSelectedRows\.Select\(row => row\.IsDir\)\.ToArray\(\)\)/u);
+  assert.match(method(read(`${app}/ConflictDialog.xaml.cs`), 'public void SetConflict(TransferConflictPromptContext context)'), /CloseButtonText = context\.Links \? "Stop" : "Stop transfer";/u);
+});

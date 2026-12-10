@@ -98,7 +98,8 @@ public sealed partial class MainWindow
         var paths = SelectedPaths;
         if (paths is not null && paths.Length > 0)
         {
-            _workspace?.Clipboard.SetCopy(paths);
+            // Which are folders, for Paste as: known now from the rows, without asking the disk later.
+            _workspace?.Clipboard.SetCopy(paths, folders: ActiveSelectedRows.Select(row => row.IsDir).ToArray());
             _workspace?.RememberClipboard();
             var stamp = _workspace?.Clipboard.Stamp ?? "";
             var exported = await TrySetWindowsFileClipboardAsync(
@@ -197,6 +198,111 @@ public sealed partial class MainWindow
             clipboard.Clear();
             RefreshView();
         }
+    }
+
+    /// <summary>
+    /// Paste as: a link of <paramref name="kind"/> (<c>hard</c>, <c>symbolic</c>, <c>junction</c>) to each copied item,
+    /// named after it, in <paramref name="destinationOverride"/> or the current folder. A taken name goes to the conflict
+    /// prompt with Skip and Keep both; items the kind does not fit, and links the file service refuses, are listed
+    /// after. The clipboard is left as it is.
+    /// </summary>
+    private async Task PasteAsLinksFromClipboard(string kind, string? destinationOverride = null)
+    {
+        if (_workspace is null) return;
+
+        var destination = destinationOverride ?? _workspace.Active.Path;
+        var clipboard = _workspace.Clipboard;
+        clipboard.ReconcileWith(await TryReadWindowsClipboardStampAsync());
+        var payload = clipboard.HasItems
+            ? new ClipboardTransferPayload(clipboard.Operation, clipboard.SourcePaths, IsInternal: true)
+            : await TryReadWindowsFileClipboardAsync();
+        if (payload is null || payload.SourcePaths.Length == 0)
+        {
+            SetStatusText("Clipboard does not contain files");
+            return;
+        }
+
+        if (payload.Operation == ClipboardOperation.Cut)
+        {
+            SetStatusText("Paste as needs copied items, not cut ones");
+            return;
+        }
+
+        var folders = payload.IsInternal ? clipboard.SourceIsFolder : null;
+        var planned = LinkPaste.Plan(kind, payload.SourcePaths, folders, destination, NativePath.ExistsNoFollow);
+        var notMade = planned
+            .Where(link => link.Refusal is not null)
+            .Select(link => $"{PathRules.Basename(link.Request.Target)}: {link.Refusal}")
+            .ToList();
+        var requests = new List<LinkRequest>();
+        var session = new TransferConflictSession();
+        var taken = new HashSet<string>(planned.Select(link => link.Request.LinkPath), StringComparer.OrdinalIgnoreCase);
+        foreach (var link in planned.Where(link => link.Refusal is null))
+        {
+            if (!link.NameTaken)
+            {
+                requests.Add(link.Request);
+                continue;
+            }
+
+            var name = PathRules.Basename(link.Request.LinkPath);
+            var action = await PromptConflictActionAsync(
+                destination,
+                [name],
+                move: false,
+                [link.Request.Target],
+                session,
+                CancellationToken.None,
+                existingConflictPath: link.Request.LinkPath,
+                allowReplace: false,
+                incomingConflictPath: link.Request.Target,
+                links: true);
+            if (action is null)
+            {
+                SetStatusText("Paste as stopped");
+                return;
+            }
+
+            if (action != TransferConflictActions.KeepBoth)
+            {
+                continue;
+            }
+
+            var other = TransferConflictComparisonLoader.NextName(
+                name,
+                candidate => NativePath.ExistsNoFollow($@"{destination.TrimEnd('\\')}\{candidate}")
+                    || taken.Contains($@"{destination.TrimEnd('\\')}\{candidate}"));
+            var otherPath = $@"{destination.TrimEnd('\\')}\{other}";
+            taken.Add(otherPath);
+            requests.Add(link.Request with { LinkPath = otherPath });
+        }
+
+        if (requests.Count > 0)
+        {
+            var outcome = await _workspace.CreateLinksAsync(PaneForDestination(destination) ?? _workspace.ActivePane, requests);
+            notMade.AddRange(outcome.NotMade.Select(link => $"{PathRules.Basename(link.Request.LinkPath)}: {link.Message}"));
+        }
+
+        if (notMade.Count > 0)
+        {
+            await ShowLinksNotMadeAsync(notMade);
+        }
+    }
+
+    private async Task ShowLinksNotMadeAsync(IReadOnlyList<string> notMade)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = notMade.Count == 1 ? "1 link was not made" : $"{notMade.Count} links were not made",
+            Content = new ScrollViewer
+            {
+                MaxHeight = 320,
+                Content = new TextBlock { Text = string.Join("\n", notMade), TextWrapping = TextWrapping.Wrap },
+            },
+            CloseButtonText = "Close",
+            XamlRoot = Content.XamlRoot,
+        };
+        await DialogHost.ShowAsync(dialog);
     }
 
     /// <summary>

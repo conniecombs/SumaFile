@@ -693,6 +693,50 @@ public class ContextMenuBuilderTests
         Assert.Equal("Go to link target", entries.Single(entry => entry.Id == "ctx-go-to-target").Label);
     }
 
+    [Fact]
+    public void Menu_OffersPasteAsAfterPaste_InBothMenus()
+    {
+        foreach (var request in new[]
+        {
+            new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true, HasClipboard = true, ClipboardIsCopy = true },
+            new ContextMenuRequest { SelectionCount = 0, HasClipboard = true, ClipboardIsCopy = true },
+        })
+        {
+            var entries = ContextMenuBuilder.Build(request);
+            var ids = entries.Select(entry => entry.Id).ToList();
+            Assert.Equal(ids.IndexOf("ctx-paste") + 1, ids.IndexOf("ctx-paste-as"));
+            var pasteAs = entries.Single(entry => entry.Id == "ctx-paste-as");
+            Assert.Equal("Paste as", pasteAs.Label);
+            Assert.Equal(
+                [("ctx-paste-as-hard-link", "Hard link"), ("ctx-paste-as-symbolic-link", "Symbolic link"), ("ctx-paste-as-junction", "Junction")],
+                pasteAs.Children.Select(child => (child.Id, child.Label)));
+        }
+
+        Assert.DoesNotContain(ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 0 }), entry => entry.Id == "ctx-paste-as");
+
+        // Into the one folder selected, as Paste into folder does.
+        var intoFolder = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedDirectoryPath = @"C:\Work\Sub", HasClipboard = true, ClipboardIsCopy = true });
+        Assert.All(intoFolder.Single(entry => entry.Id == "ctx-paste-as").Children, child => Assert.Equal(@"C:\Work\Sub", child.CommandParameter));
+    }
+
+    [Fact]
+    public void Menu_PasteAsItemsCarryTheirReason_AndVisibleEntriesKeepsIt()
+    {
+        var entries = ContextMenuBuilder.Build(new ContextMenuRequest
+        {
+            SelectionCount = 0,
+            HasClipboard = true,
+            ClipboardIsCopy = true,
+            PasteAsHardLinkReason = "Hard links are for files",
+            PasteAsJunctionReason = null,
+        });
+
+        var children = entries.Single(entry => entry.Id == "ctx-paste-as").Children;
+        Assert.Equal("Hard links are for files", children.Single(child => child.Id == "ctx-paste-as-hard-link").UnavailableReason);
+        Assert.Null(children.Single(child => child.Id == "ctx-paste-as-junction").UnavailableReason);
+        Assert.All(children, child => Assert.False(child.Disabled, "dimmed with a reason, not greyed out, so the reason can show"));
+    }
+
     private static IReadOnlyList<ContextMenuEntry> Flatten(IReadOnlyList<ContextMenuEntry> entries)
     {
         var result = new List<ContextMenuEntry>();

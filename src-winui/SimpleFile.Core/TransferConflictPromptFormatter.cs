@@ -5,7 +5,8 @@ public sealed record TransferConflictPromptContext(
     int SourceCount,
     string Destination,
     PaneId? TargetPane,
-    IReadOnlyList<string> Conflicts);
+    IReadOnlyList<string> Conflicts,
+    bool Links = false);
 
 public sealed record TransferConflictPromptText(
     string Title,
@@ -27,6 +28,16 @@ public static class TransferConflictPromptFormatter
         var destinationSummary = context.TargetPane is { } pane
             ? $"Destination: {CrossPaneTransferFormatter.TargetPaneName(pane)} - {destination}"
             : $"Destination: {destination}";
+
+        if (context.Links)
+        {
+            return new TransferConflictPromptText(
+                "Name already taken",
+                sourceCount == 1 ? "Make 1 link" : $"Make {sourceCount} links",
+                destinationSummary,
+                ConflictSummary(context.Conflicts),
+                "Choose what to do with this name.");
+        }
 
         return new TransferConflictPromptText(
             $"{verb} conflict",

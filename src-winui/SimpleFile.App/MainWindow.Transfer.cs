@@ -1427,7 +1427,8 @@ public sealed partial class MainWindow
         ConflictDialog? reuse = null,
         (int Index, int Count)? position = null,
         bool allowReplace = true,
-        string? incomingConflictPath = null)
+        string? incomingConflictPath = null,
+        bool links = false)
     {
         if (session.TryGetSticky(out var sticky) && (allowReplace || !TransferConflictActions.MayReplace(sticky)))
         {
@@ -1444,7 +1445,8 @@ public sealed partial class MainWindow
                 SourceCount: sources.Length,
                 Destination: destination,
                 TargetPane: PaneForDestination(destination),
-                Conflicts: conflicts));
+                Conflicts: conflicts,
+                Links: links));
             if (position is { } at)
             {
                 dialog.Title = $"{dialog.Title} ({at.Index} of {at.Count})";

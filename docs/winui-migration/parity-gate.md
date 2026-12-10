@@ -386,6 +386,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `quick-look` | Space | Handler | Catalog + source-shape guard | Space | `PASS` |
 | `open-selected-tab` `open-other-pane` `reopen-closed-tab` | Tab and pane open commands | Catalog + handlers | Tab workspace tests | Ctrl+Enter / reopen tab | `PASS` |
 | `go-to-link-target` | Open a link's target, selecting a file link's target | Catalog + handler + `ExplorerWorkspace.GoToLinkTargetAsync` | `GoToLinkTargetTests`, `LinkPresentationTests` | Select a junction, Go to link target | `MANUAL` |
+| `paste-as-hard-link` `paste-as-symbolic-link` `paste-as-junction` | Paste as from the palette | Catalog + handlers | `LinkPasteTests`, `UndoCreateLinkTests` | Copy a file, Paste as hard link | `MANUAL` |
 | `properties` | Properties | Dialog | Catalog + properties source-shape guard | — | `PASS` |
 | `folder-properties` | Current folder properties | Dialog (shared with `properties`) | Catalog + `ContextMenuBuilderTests` + source-shape guard | Blank-space menu > Properties | `PASS` |
 | `shortcut-for-selected` | Create shortcut to the selected item | Shortcut dialog with target pre-filled | Catalog + `ContextMenuBuilderTests` + source-shape guard | Right-click item > Create shortcut | `PASS` |
@@ -405,6 +406,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `ctx-open` | Context Open | `ContextMenuBuilder` | `ContextMenuBuilderTests` | Right-click | `PASS` |
 | `ctx-open-tab` `ctx-open-other-pane` | Context folder navigation | `ContextMenuBuilder` + handler | `ContextMenuBuilderTests` | Right-click folder | `PASS` |
 | `ctx-go-to-target` | Go to link target, on one link that is not a drive mounted here | `ContextMenuBuilder` + alias | `ContextMenuBuilderTests` | Right-click a junction | `MANUAL` |
+| `ctx-paste-as` `ctx-paste-as-hard-link` `ctx-paste-as-symbolic-link` `ctx-paste-as-junction` | Paste as a link of each copied item, a reason on an item that fits none | `ContextMenuBuilder` + aliases + `PasteAsLinksFromClipboard` | `ContextMenuBuilderTests`, `LinkPasteTests` | Copy a folder, Paste as junction | `MANUAL` |
 | `ctx-open-with` `ctx-open-with-app-` `ctx-open-with-choose` | Open With | Builder | `ContextMenuBuilderTests` | — | `PASS` |
 | `ctx-preview` | Quick Look | Builder | `ContextMenuBuilderTests` | — | `PASS` |
 | `ctx-send-to-menu` `ctx-tools-menu` `ctx-archive-menu` | Grouped context menu sections | Builder | `ContextMenuBuilderTests` | Right-click file/folder | `PASS` |

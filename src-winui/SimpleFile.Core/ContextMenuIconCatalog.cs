@@ -51,6 +51,7 @@ public static class ContextMenuIconCatalog
             "ctx-open-tab" => NewTab,
             "ctx-open-other-pane" => OpenPane,
             "ctx-go-to-target" => Link,
+            "ctx-paste-as" => Link,
             "ctx-open-with" or "ctx-open-with-choose" => OpenWith,
             "ctx-customize-toolbar" => Settings,
             "ctx-toggle-toolbar-labels" => ViewAll,

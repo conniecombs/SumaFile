@@ -16,6 +16,12 @@ public sealed class ContextMenuEntry
     public string? CommandParameter { get; init; }
     public bool Disabled { get; init; }
     public bool Hidden { get; init; }
+
+    /// <summary>
+    /// Why the item does nothing here, or null. An item with a reason is shown dimmed but enabled, with the reason as its
+    /// tooltip and in the status bar when clicked: a disabled item shows no tooltip.
+    /// </summary>
+    public string? UnavailableReason { get; init; }
     public IReadOnlyList<ContextMenuEntry> Children { get; init; } = [];
 }
 
@@ -56,6 +62,18 @@ public sealed class ContextMenuRequest
 
     /// <summary>Whether the one selected link's target is there (<c>ok</c>, <c>broken</c>, <c>not-checked</c>), or null.</summary>
     public string? SelectedLinkState { get; init; }
+
+    /// <summary>Whether the clipboard holds copied items (not cut ones); true when only another program's copy is known.</summary>
+    public bool ClipboardIsCopy { get; init; } = true;
+
+    /// <summary>Why Paste as hard link fits none of the copied items, or null.</summary>
+    public string? PasteAsHardLinkReason { get; init; }
+
+    /// <summary>Why Paste as symbolic link fits none of the copied items, or null.</summary>
+    public string? PasteAsSymbolicLinkReason { get; init; }
+
+    /// <summary>Why Paste as junction fits none of the copied items, or null.</summary>
+    public string? PasteAsJunctionReason { get; init; }
     public IReadOnlyList<PluginContextMenuGroup> PluginMenus { get; init; } = [];
 
     /// <summary>Flags set on the current folder, formatted <c>pluginId:flag</c>.</summary>
@@ -125,6 +143,7 @@ public static class ContextMenuBuilder
                 !request.HasClipboard,
                 "Ctrl+V",
                 commandParameter: request.SelectedIsDirectory ? request.SelectedDirectoryPath : null),
+            PasteAsMenu(request, request.SelectedIsDirectory ? request.SelectedDirectoryPath : null),
             SendToMenu(request, hasOtherPane),
             Divider(),
             Item("ctx-rename", "Rename", request.SelectionCount != 1, "F2"),
@@ -160,6 +179,7 @@ public static class ContextMenuBuilder
             NewItemMenu(),
             Divider(),
             Item("ctx-paste", "Paste", !request.HasClipboard, "Ctrl+V"),
+            PasteAsMenu(request, destination: null),
             Divider(),
             Item("ctx-refresh", "Refresh", false, "F5"),
             Divider(),
@@ -331,6 +351,7 @@ public static class ContextMenuBuilder
                     IconGlyph = entry.IconGlyph,
                     CommandParameter = entry.CommandParameter,
                     Disabled = entry.Disabled,
+                    UnavailableReason = entry.UnavailableReason,
                     Children = children,
                 });
                 continue;
@@ -367,6 +388,29 @@ public static class ContextMenuBuilder
             request.OtherPanePath);
     }
 
+    /// <summary>
+    /// Paste as, after Paste, while the clipboard holds files: a hard link, a symbolic link or a junction to each copied
+    /// item, into <paramref name="destination"/> (the one folder selected) or the current folder. An item that fits
+    /// none of the copied items carries its reason.
+    /// </summary>
+    private static ContextMenuEntry PasteAsMenu(ContextMenuRequest request, string? destination)
+    {
+        string? Reason(string? reason) => request.ClipboardIsCopy ? reason : "Paste as needs copied items, not cut ones";
+        return new ContextMenuEntry
+        {
+            Id = "ctx-paste-as",
+            Label = "Paste as",
+            IconGlyph = ContextMenuIconCatalog.GlyphFor("ctx-paste-as"),
+            Hidden = !request.HasClipboard,
+            Children =
+            [
+                Item("ctx-paste-as-hard-link", "Hard link", commandParameter: destination, showIcon: false, unavailableReason: Reason(request.PasteAsHardLinkReason)),
+                Item("ctx-paste-as-symbolic-link", "Symbolic link", commandParameter: destination, showIcon: false, unavailableReason: Reason(request.PasteAsSymbolicLinkReason)),
+                Item("ctx-paste-as-junction", "Junction", commandParameter: destination, showIcon: false, unavailableReason: Reason(request.PasteAsJunctionReason)),
+            ],
+        };
+    }
+
     private static ContextMenuEntry Item(
         string id,
         string label,
@@ -375,7 +419,8 @@ public static class ContextMenuBuilder
         string? iconGlyph = null,
         string? commandParameter = null,
         bool showIcon = true,
-        bool hidden = false)
+        bool hidden = false,
+        string? unavailableReason = null)
     {
         return new ContextMenuEntry
         {
@@ -387,6 +432,7 @@ public static class ContextMenuBuilder
             CommandParameter = commandParameter,
             Disabled = disabled,
             Hidden = hidden,
+            UnavailableReason = unavailableReason,
         };
     }
 

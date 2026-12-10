@@ -63,4 +63,21 @@ public class TransferConflictPromptFormatterTests
         Assert.Empty(TransferConflictPromptFormatter.Badges(incoming, unknown));
         Assert.Empty(TransferConflictPromptFormatter.Badges(incoming, incoming));
     }
+
+    [Fact]
+    public void Format_UsesTheLinksWording()
+    {
+        var text = TransferConflictPromptFormatter.Format(new TransferConflictPromptContext(
+            Move: false,
+            SourceCount: 2,
+            Destination: @"C:\Work",
+            TargetPane: null,
+            Conflicts: ["a.txt"],
+            Links: true));
+
+        Assert.Equal("Name already taken", text.Title);
+        Assert.Equal("Make 2 links", text.OperationSummary);
+        Assert.Equal("Choose what to do with this name.", text.ChoiceHint);
+        Assert.Equal("Make 1 link", TransferConflictPromptFormatter.Format(new TransferConflictPromptContext(false, 1, @"C:\Work", null, ["a.txt"], Links: true)).OperationSummary);
+    }
 }

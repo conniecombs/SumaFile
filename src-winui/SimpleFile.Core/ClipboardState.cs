@@ -13,6 +13,12 @@ public sealed class ClipboardState
     public bool HasItems => SourcePaths.Length > 0;
 
     /// <summary>
+    /// Which copied items are folders, in the order of <see cref="SourcePaths"/>, when SumaFile copied them from its own
+    /// rows; null when it is not known (a cut, or items copied in another program). Paste as goes by it.
+    /// </summary>
+    public IReadOnlyList<bool>? SourceIsFolder { get; private set; }
+
+    /// <summary>
     /// Identifies the export of this state to the system clipboard. When the system clipboard
     /// no longer carries this stamp, another application has replaced its contents and the
     /// internal state must not shadow it.
@@ -25,10 +31,11 @@ public sealed class ClipboardState
     /// </summary>
     public bool IsSystemSynced { get; private set; } = true;
 
-    public void SetCopy(string[] paths, bool systemSynced = true)
+    public void SetCopy(string[] paths, bool systemSynced = true, IReadOnlyList<bool>? folders = null)
     {
         Operation = ClipboardOperation.Copy;
         SourcePaths = paths;
+        SourceIsFolder = folders is not null && folders.Count == paths.Length ? [.. folders] : null;
         Stamp = Guid.NewGuid().ToString("N");
         IsSystemSynced = systemSynced;
     }
@@ -37,6 +44,7 @@ public sealed class ClipboardState
     {
         Operation = ClipboardOperation.Cut;
         SourcePaths = paths;
+        SourceIsFolder = null;
         Stamp = Guid.NewGuid().ToString("N");
         IsSystemSynced = systemSynced;
     }
@@ -63,6 +71,7 @@ public sealed class ClipboardState
     public void Clear()
     {
         SourcePaths = [];
+        SourceIsFolder = null;
         IsSystemSynced = true;
     }
 }
