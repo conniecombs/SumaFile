@@ -271,7 +271,15 @@ public class WatchedFolderChangeTests
         // The service let the folder go, so the watch is asked for again whatever happened.
         var afterLeave = leave[leave.IndexOf("finally", StringComparison.Ordinal)..];
         Assert.Contains("_watchTargetPath = null;", afterLeave);
-        Assert.Contains("QueueWatchActiveDirectory();", afterLeave);
+        // A folder made again is listed before the new watch is in place: what is made in between is seen only by
+        // listing it once more after the watch is there.
+        Assert.Contains("QueueWatchActiveDirectory(listAgainOnceWatched: true);", afterLeave);
+        var watch = window[window.IndexOf("private async Task WatchDirectoriesCoreAsync(", StringComparison.Ordinal)..];
+        watch = watch[..watch.IndexOf("private void OnFileChange(FileChangeEvent change)", StringComparison.Ordinal)];
+        var established = watch.IndexOf("_watchesEstablished++;", StringComparison.Ordinal);
+        var listAgain = watch.IndexOf("await _workspace.RefreshAffectedPanesAsync(paths);", StringComparison.Ordinal);
+        Assert.True(established > 0 && listAgain > established, "listed again once the watch is in place");
+        Assert.True(watch.IndexOf("_watchGate.Release();", StringComparison.Ordinal) < listAgain, "listed after the watch gate is let go");
 
         // The renames are handed over inside the update that brings the renamed rows.
         foreach (var (list, pane) in new[] { ("PrimaryDetailsFileList", "Primary"), ("SecondaryDetailsFileList", "Secondary") })

@@ -500,6 +500,9 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Folders that change while they are shown
 
+- A folder deleted and made again while it is shown (as a build does with
+  its output) is listed once more after its new watch is in place. A file
+  made in it between the listing and the new watch was never shown.
 - The part of the file service that notices changes in the folders shown
   was rewritten on Windows' own change notifications; the `notify` library
   is no longer used. One thread follows both panes, and going to another

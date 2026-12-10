@@ -1395,7 +1395,11 @@ public sealed partial class MainWindow : Window
         return list.ToArray();
     }
 
-    private void QueueWatchActiveDirectory()
+    /// <param name="listAgainOnceWatched">
+    /// List the panes again once the watch is in place: a folder made again was listed before its new watch, and what
+    /// changed in between is told by nothing else.
+    /// </param>
+    private void QueueWatchActiveDirectory(bool listAgainOnceWatched = false)
     {
         if (_workspace?.FileOps is null)
         {
@@ -1411,11 +1415,12 @@ public sealed partial class MainWindow : Window
 
         _watchTargetPath = targetSignature;
         var token = Interlocked.Increment(ref _watchRequestToken);
-        _ = WatchDirectoriesCoreAsync(paths, targetSignature, token);
+        _ = WatchDirectoriesCoreAsync(paths, targetSignature, token, listAgainOnceWatched);
     }
 
-    private async Task WatchDirectoriesCoreAsync(string[] paths, string targetSignature, int token)
+    private async Task WatchDirectoriesCoreAsync(string[] paths, string targetSignature, int token, bool listAgainOnceWatched = false)
     {
+        var watched = false;
         await _watchGate.WaitAsync();
         try
         {
@@ -1426,6 +1431,7 @@ public sealed partial class MainWindow : Window
 
             await _workspace.FileOps.WatchDirectoriesAsync(paths);
             _watchesEstablished++;
+            watched = token == _watchRequestToken;
             if (token == _watchRequestToken
                 && string.Equals(targetSignature, _watchTargetPath, StringComparison.OrdinalIgnoreCase))
             {
@@ -1452,6 +1458,18 @@ public sealed partial class MainWindow : Window
         finally
         {
             _watchGate.Release();
+        }
+
+        if (watched && listAgainOnceWatched && _workspace is not null && paths.Length > 0)
+        {
+            try
+            {
+                await _workspace.RefreshAffectedPanesAsync(paths);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                SetStatusText(exception.Message);
+            }
         }
     }
 
@@ -1538,9 +1556,10 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            // Also for a pane that stayed where it was (the folder was made again): its watch ended with the old one.
+            // Also for a pane that stayed where it was (the folder was made again): its watch ended with the old one,
+            // and what is made in it before the new watch is in place is seen only by listing it again after.
             _watchTargetPath = null;
-            QueueWatchActiveDirectory();
+            QueueWatchActiveDirectory(listAgainOnceWatched: true);
         }
     }
 
