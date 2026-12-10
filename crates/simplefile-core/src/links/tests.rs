@@ -183,6 +183,32 @@ fn one_look_per_drive_in_a_listing() {
     );
 }
 
+/// A link in a network folder that points to `C:\...` points to the
+/// server's drive: Properties does not look it up on this PC (review).
+#[test]
+fn properties_do_not_look_at_this_pcs_drive_for_a_link_in_a_network_folder() {
+    let looked = std::cell::Cell::new(false);
+    let exists = |_: &Path| {
+        looked.set(true);
+        true
+    };
+    assert_eq!(
+        properties_state(Path::new(r"C:\Windows"), true, exists),
+        LinkState::NotChecked
+    );
+    assert!(!looked.get(), "nothing on this PC is looked at");
+    // A share target from a network folder, and any target from a local
+    // folder, is looked at: Properties asks about one item.
+    assert_eq!(
+        properties_state(Path::new(r"\\srv\share\data"), true, |_| true),
+        LinkState::Ok
+    );
+    assert_eq!(
+        properties_state(Path::new(r"C:\Windows"), false, |_| false),
+        LinkState::Broken
+    );
+}
+
 #[test]
 fn link_info_of_a_plain_file_has_no_link_fields() {
     let root = std::env::temp_dir().join(format!(

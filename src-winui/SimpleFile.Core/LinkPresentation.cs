@@ -74,7 +74,12 @@ public static class LinkPresentation
     /// Where a link leads: a folder link opens its target folder; a file link opens the target's folder with the target
     /// selected. A broken link, a drive mounted into a folder and anything that is not a link go nowhere and say why.
     /// </summary>
-    public static GoToTargetPlan GoToTarget(string linkPath, string? linkKind, string? linkState, string? targetAsWritten)
+    public static GoToTargetPlan GoToTarget(
+        string linkPath,
+        string? linkKind,
+        string? linkState,
+        string? targetAsWritten,
+        bool linkInNetworkFolder = false)
     {
         if (linkKind is null || string.IsNullOrEmpty(targetAsWritten))
         {
@@ -87,6 +92,12 @@ public static class LinkPresentation
         }
 
         var target = ResolveTarget(linkPath, targetAsWritten);
+        // From a network folder, a drive letter is the server's drive: this PC's drive of that letter is another place.
+        if ((linkInNetworkFolder || LinkPaste.IsShare(linkPath)) && target.Length >= 2 && char.IsAsciiLetter(target[0]) && target[1] == ':')
+        {
+            return new GoToTargetPlan(null, null, "This link points to a folder on the server's own drive, which this PC cannot open.");
+        }
+
         if (linkState == "broken")
         {
             return new GoToTargetPlan(null, null, $"The link's target is missing: {target}");
@@ -94,8 +105,14 @@ public static class LinkPresentation
 
         if (linkKind == "symbolic-file")
         {
-            var cut = target.LastIndexOf('\\');
-            return new GoToTargetPlan(cut > 0 ? target[..cut] : target, target, null);
+            // A drive root keeps its backslash: "C:" alone is the drive's working folder.
+            var folder = PathRules.GetParentPath(target) ?? target;
+            if (folder.Length == 2 && folder[1] == ':')
+            {
+                folder += "\\";
+            }
+
+            return new GoToTargetPlan(folder, target, null);
         }
 
         return new GoToTargetPlan(target, null, null);

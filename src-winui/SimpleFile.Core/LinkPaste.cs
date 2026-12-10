@@ -94,6 +94,8 @@ public static class LinkPaste
             {
                 ("hard", true) => "Hard links are for files.",
                 ("junction", false) => "Junctions are for folders.",
+                _ when PathRules.PathsEqual(source, destination) || PathRules.PathContains(source, destination) =>
+                    "A link inside the folder it points to would make a loop.",
                 _ => null,
             };
             var taken = existsNoFollow(linkPath) || !given.Add(linkPath);

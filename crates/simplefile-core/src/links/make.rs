@@ -39,8 +39,10 @@ const MOST_NAMES: u32 = 1023;
 /// first and refused in words; a name that is taken is a `CONFLICT:`.
 pub fn create_link(kind: NewLink, target: &str, link_path: &str) -> Result<PathBuf, String> {
     let link = PathBuf::from(link_path);
-    if crate::archive::split_archive_path(link_path)?.is_some()
-        || crate::archive::split_archive_path(target)?.is_some()
+    // A path inside an archive, not an archive file: a link to `photos.zip`,
+    // or one named `copy.zip`, is an ordinary link.
+    if crate::archive::is_archive_virtual_path(link_path)
+        || crate::archive::is_archive_virtual_path(target)
     {
         return Err("Links cannot be made inside an archive.".to_string());
     }

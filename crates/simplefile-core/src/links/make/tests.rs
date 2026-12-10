@@ -128,6 +128,33 @@ fn a_hard_link_is_another_name_of_the_file() {
     assert_eq!(first, b"changed", "both names are the same file");
 }
 
+/// An archive file is a file: a link to it, or a link named like one, is
+/// not "inside an archive" (review).
+#[test]
+fn a_link_to_an_archive_file_is_made() {
+    let dir = workbench("archive");
+    std::fs::write(dir.join("photos.zip"), b"PK\x05\x06").unwrap();
+    let hard = create_link(
+        NewLink::Hard,
+        &text(&dir.join("photos.zip")),
+        &text(&dir.join("copy.zip")),
+    );
+    let symbolic = create_link(
+        NewLink::Symbolic,
+        &text(&dir.join("photos.zip")),
+        &text(&dir.join("link.zip")),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(hard.is_ok(), "{hard:?}");
+    assert!(
+        symbolic.is_ok()
+            || symbolic
+                .as_ref()
+                .is_err_and(|error| error.starts_with("NEEDS_ELEVATION:")),
+        "{symbolic:?}"
+    );
+}
+
 #[test]
 fn a_hard_link_to_a_folder_is_refused() {
     let dir = workbench("hard-folder");

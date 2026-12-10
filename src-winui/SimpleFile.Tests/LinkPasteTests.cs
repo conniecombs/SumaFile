@@ -89,6 +89,18 @@ public class LinkPasteTests
     }
 
     [Fact]
+    public void Plan_RefusesALinkInsideTheFolderItPointsTo()
+    {
+        var into = LinkPaste.Plan("junction", [@"C:\Data", @"C:\Other"], [true, true], @"C:\Data", _ => false);
+        Assert.Equal("A link inside the folder it points to would make a loop.", into[0].Refusal);
+        Assert.Null(into[1].Refusal);
+        var below = LinkPaste.Plan("symbolic", [@"C:\Data"], [true], @"C:\Data\Sub", _ => false);
+        Assert.Equal("A link inside the folder it points to would make a loop.", below[0].Refusal);
+        // A file's folder is no loop.
+        Assert.Null(LinkPaste.Plan("hard", [@"C:\Data\a.txt"], [false], @"C:\Data", _ => false)[0].Refusal);
+    }
+
+    [Fact]
     public async Task PasteAs_ReportsEachItemThatCannotBeLinked_AndMakesTheRest()
     {
         var made = new List<string>();

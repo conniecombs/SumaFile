@@ -380,12 +380,11 @@ pub fn link_info(path: &Path) -> crate::models::LinkInfo {
     if let Some(kind) = link_kind_of(path) {
         let target = fs::read_link(path).ok();
         let resolved = target.as_deref().map(|target| resolve_target(path, target));
+        let in_network_folder = path.parent().is_some_and(crate::utils::is_network_path);
         let state = resolved.as_deref().map(|resolved| {
-            if fs::symlink_metadata(resolved).is_ok() {
-                LinkState::Ok
-            } else {
-                LinkState::Broken
-            }
+            properties_state(resolved, in_network_folder, |there| {
+                fs::symlink_metadata(there).is_ok()
+            })
         });
         return crate::models::LinkInfo {
             kind: Some(kind.as_wire().to_string()),
@@ -403,6 +402,28 @@ pub fn link_info(path: &Path) -> crate::models::LinkInfo {
         name_count: names.count,
         other_names: names.others.filter(|others| !others.is_empty()),
         ..Default::default()
+    }
+}
+
+/// Whether Properties may say a link's target is there. It looks wherever
+/// the target is, since it asks about one item, except for a drive-letter
+/// target of a link in a network folder: that is the server's drive, and
+/// this PC's drive of the same letter says nothing about it.
+pub(crate) fn properties_state(
+    resolved: &Path,
+    in_network_folder: bool,
+    exists: impl Fn(&Path) -> bool,
+) -> LinkState {
+    let text = resolved.to_string_lossy();
+    let bytes = text.as_bytes();
+    let drive_letter = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if in_network_folder && drive_letter {
+        return LinkState::NotChecked;
+    }
+    if exists(resolved) {
+        LinkState::Ok
+    } else {
+        LinkState::Broken
     }
 }
 

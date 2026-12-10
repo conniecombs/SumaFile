@@ -114,6 +114,25 @@ public class LinkPresentationTests
     }
 
     [Fact]
+    public void GoToTarget_AFileLinkAtADriveRootOpensTheRoot()
+    {
+        Assert.Equal(new GoToTargetPlan(@"C:\", @"C:\a.txt", null), LinkPresentation.GoToTarget(@"D:\link.txt", "symbolic-file", "ok", @"C:\a.txt"));
+        // A share's root is written without its last backslash, as the app writes it everywhere.
+        Assert.Equal(new GoToTargetPlan(@"\\nas\share", @"\\nas\share\a.txt", null), LinkPresentation.GoToTarget(@"D:\link.txt", "symbolic-file", "not-checked", @"\\nas\share\a.txt"));
+    }
+
+    [Fact]
+    public void GoToTarget_ALinkInANetworkFolderDoesNotFollowALocalPath()
+    {
+        var plan = LinkPresentation.GoToTarget(@"Z:\Shared\link", "junction", "not-checked", @"C:\Data", linkInNetworkFolder: true);
+        Assert.Null(plan.FolderToOpen);
+        Assert.Equal("This link points to a folder on the server's own drive, which this PC cannot open.", plan.Problem);
+        Assert.NotNull(LinkPresentation.GoToTarget(@"\\nas\share\link", "junction", "not-checked", @"C:\Data").Problem);
+        // A link in a network folder to another share is followed.
+        Assert.Equal(@"\\nas\other", LinkPresentation.GoToTarget(@"\\nas\share\link", "symbolic-folder", "not-checked", @"\\nas\other").FolderToOpen);
+    }
+
+    [Fact]
     public void GoToTarget_SaysWhenTheTargetIsMissing()
     {
         Assert.Equal(

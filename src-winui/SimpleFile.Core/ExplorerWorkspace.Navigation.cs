@@ -46,9 +46,11 @@ public sealed partial class ExplorerWorkspace
         CancellationToken cancellationToken = default)
     {
         FileEntry? link;
+        bool inNetworkFolder;
         lock (Gate)
         {
             link = Pane(pane).Entries.FirstOrDefault(entry => PathRules.PathsEqual(entry.Path, linkPath));
+            inNetworkFolder = Pane(pane).PathIsNetwork;
         }
 
         if (link is null)
@@ -56,17 +58,36 @@ public sealed partial class ExplorerWorkspace
             return "The link is no longer in this folder.";
         }
 
-        var plan = LinkPresentation.GoToTarget(link.Path, link.LinkKind, link.LinkState, link.SymlinkTarget);
+        var plan = LinkPresentation.GoToTarget(link.Path, link.LinkKind, link.LinkState, link.SymlinkTarget, inNetworkFolder);
         if (plan.Problem is { } problem || plan.FolderToOpen is not { } folder)
         {
             return plan.Problem ?? "";
         }
 
         await NavigatePaneAsync(pane, folder, HistoryMode.Push, activate: true, cancellationToken).ConfigureAwait(false);
+        string? opened;
+        string? error;
+        lock (Gate)
+        {
+            opened = Pane(pane).Path;
+            error = ErrorMessage;
+        }
+
+        // A folder that could not be listed leaves the pane where it was, or empty with the error: say so.
+        if (!PathRules.PathsEqual(opened ?? "", folder) || error is not null)
+        {
+            return error is null
+                ? $"The link's target could not be opened: {folder}"
+                : $"The link's target could not be opened: {error}";
+        }
+
         var said = $"Opened the target of {link.Name}";
         if (plan.PathToSelect is { } select)
         {
-            SelectionController.MarkPathSelectedAfterRefresh(this, pane, select, said);
+            // Selected even when a large folder has not listed it yet: the rows that fill in later keep it.
+            SelectionController.SelectPathForRefresh(this, pane, select);
+            SetStatusMessageCore(said);
+            NotifyChanged();
         }
 
         return said;

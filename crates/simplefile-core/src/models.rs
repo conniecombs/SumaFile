@@ -74,7 +74,8 @@ pub struct LinkInfo {
     /// The target as a full path, a relative one read from the link's folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_target: Option<String>,
-    /// `ok` or `broken`.
+    /// `ok` or `broken`; `not-checked` for a drive-letter target of a link in
+    /// a network folder, which is the server's drive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// How many names a file that is not a link has; absent where the drive

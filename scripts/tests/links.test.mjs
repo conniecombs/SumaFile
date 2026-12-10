@@ -108,3 +108,17 @@ test('the links smoke scenario runs, and the verification document describes it'
   assert.match(doc, /`compare-to-pane`, `links`, `unpack-folders`/u);
   assert.match(doc, /\(the `links` scenario\)/u);
 });
+
+test('the Create link dialog follows the target with the name until the name is edited, whatever the order of events', () => {
+  const prompt = method(read(`${app}/FileOperationDialogService.cs`), 'public async Task PromptAndCreateLinkAsync(');
+  // TextChanged is raised after the text changed, so a flag set around the assignment is already cleared by then.
+  assert.match(prompt, /autoName = nameBox\.Text == suggestedName;/u);
+  assert.match(prompt, /relativeChosen \|= relativeBox\.SelectedIndex != suggestedRelative;/u);
+  assert.doesNotMatch(prompt, /if \(!updating\)/u);
+});
+
+test('Paste as refuses a link inside the folder it points to, as Paste refuses to paste a folder into itself', () => {
+  const pasteAs = method(read(`${app}/MainWindow.FileOperations.cs`), 'private async Task PasteAsLinksFromClipboard(');
+  assert.match(pasteAs, /LinkPaste\.Plan\(/u);
+  assert.match(pasteAs, /link\.Refusal is not null/u);
+});

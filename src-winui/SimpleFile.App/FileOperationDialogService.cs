@@ -165,9 +165,11 @@ internal sealed partial class FileOperationDialogService
             XamlRoot = _xamlRoot(),
         };
 
+        // TextChanged and SelectionChanged come after the change, so what was suggested is compared, not a flag.
         var autoName = true;
-        var updating = false;
+        var suggestedName = "";
         var relativeChosen = false;
+        var suggestedRelative = 0;
         string? refusal = null;
         string KindNow() => kinds[Math.Clamp(kindBox.SelectedIndex, 0, kinds.Length - 1)].Kind;
 
@@ -200,14 +202,13 @@ internal sealed partial class FileOperationDialogService
 
         void Refresh()
         {
-            updating = true;
             relativeBox.Visibility = KindNow() == "symbolic" ? Visibility.Visible : Visibility.Collapsed;
             if (!relativeChosen)
             {
-                relativeBox.SelectedIndex = LinkDialogRules.RelativeByDefault(folderBox.Text.Trim(), targetBox.Text.Trim()) ? 0 : 1;
+                suggestedRelative = LinkDialogRules.RelativeByDefault(folderBox.Text.Trim(), targetBox.Text.Trim()) ? 0 : 1;
+                relativeBox.SelectedIndex = suggestedRelative;
             }
 
-            updating = false;
             var check = Current();
             rules.Text = check.Rules;
             whyNot.Text = refusal ?? check.WhyNot ?? "";
@@ -230,32 +231,25 @@ internal sealed partial class FileOperationDialogService
             refusal = null;
             if (autoName)
             {
-                updating = true;
-                nameBox.Text = PathRules.Basename(targetBox.Text.Trim().TrimEnd('\\', '/'));
-                updating = false;
+                suggestedName = PathRules.Basename(targetBox.Text.Trim().TrimEnd('\\', '/'));
+                nameBox.Text = suggestedName;
             }
 
             Refresh();
         };
         nameBox.TextChanged += (_, _) =>
         {
-            if (!updating)
-            {
-                autoName = false;
-                refusal = null;
-                Refresh();
-            }
+            autoName = nameBox.Text == suggestedName;
+            refusal = null;
+            Refresh();
         };
         folderBox.TextChanged += (_, _) => { refusal = null; Refresh(); };
         kindBox.SelectionChanged += (_, _) => { refusal = null; Refresh(); };
         relativeBox.SelectionChanged += (_, _) =>
         {
-            if (!updating)
-            {
-                relativeChosen = true;
-                refusal = null;
-                Refresh();
-            }
+            relativeChosen |= relativeBox.SelectedIndex != suggestedRelative;
+            refusal = null;
+            Refresh();
         };
 
         if (!string.IsNullOrWhiteSpace(initialTarget))
