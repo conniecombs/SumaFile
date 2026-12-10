@@ -41,6 +41,8 @@
                         <TextBlock
                             FontSize="12"
                             Foreground="{ThemeResource SfTextMutedBrush}"
+                            x:Name="ReplaceConsequence"
+                            TextWrapping="Wrap"
                             Text="Replaced files cannot be undone." />
                     </StackPanel>
                 </RadioButton>

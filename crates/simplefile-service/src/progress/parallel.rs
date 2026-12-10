@@ -552,24 +552,71 @@ fn queue_order(
     }
 }
 
-/// Queue the file `index` (already in `tasks`) at its place in the chosen
-/// order. The queue stays sorted, so the place is found by bisection; sorting
-/// the whole queue again for each file the scan delivered cost a full sort of
-/// up to "Maximum queued items" entries per file.
+/// The coordinator bounds a lane by its backlog. Size ordering stores the scalar key once,
+/// so dispatch never shifts the backlog or looks up every comparison in the task map.
+#[derive(Default)]
+struct ReadyQueue {
+    sequence: VecDeque<usize>,
+    sizes: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize)>>,
+}
+
+impl ReadyQueue {
+    fn len(&self) -> usize {
+        self.sequence.len() + self.sizes.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.sequence.is_empty() && self.sizes.is_empty()
+    }
+    fn front(&self) -> Option<&usize> {
+        self.sizes
+            .peek()
+            .map(|std::cmp::Reverse((_, index))| index)
+            .or_else(|| self.sequence.front())
+    }
+    fn pop_front(&mut self) -> Option<usize> {
+        self.sizes
+            .pop()
+            .map(|std::cmp::Reverse((_, index))| index)
+            .or_else(|| self.sequence.pop_front())
+    }
+    fn iter(&self) -> impl Iterator<Item = &usize> {
+        self.sequence
+            .iter()
+            .chain(self.sizes.iter().map(|std::cmp::Reverse((_, index))| index))
+    }
+    fn drain(&mut self) -> impl Iterator<Item = usize> + '_ {
+        self.sequence.drain(..).chain(
+            self.sizes
+                .drain()
+                .map(|std::cmp::Reverse((_, index))| index),
+        )
+    }
+}
+
 fn enqueue_ready(
-    queue: &mut VecDeque<usize>,
+    queue: &mut ReadyQueue,
     tasks: &BTreeMap<usize, FileTask>,
     order_by: OrderBy,
     index: usize,
 ) {
-    if matches!(order_by, OrderBy::Default) {
-        queue.push_back(index);
-        return;
+    match order_by {
+        OrderBy::SizeAsc | OrderBy::SizeDesc => {
+            let size = tasks[&index].size;
+            let key = if order_by == OrderBy::SizeAsc {
+                size
+            } else {
+                u64::MAX - size
+            };
+            queue.sizes.push(std::cmp::Reverse((key, index)));
+        }
+        OrderBy::Default => queue.sequence.push_back(index),
+        OrderBy::Name => {
+            let at = queue
+                .sequence
+                .partition_point(|&queued| !queue_order(tasks, order_by, queued, index).is_gt());
+            queue.sequence.insert(at, index);
+        }
     }
-    let place = queue.partition_point(|&queued| {
-        queue_order(tasks, order_by, queued, index) != std::cmp::Ordering::Greater
-    });
-    queue.insert(place, index);
 }
 
 #[derive(Clone, Debug)]
@@ -1941,14 +1988,16 @@ fn copy_task_as(
                     );
                 }
             }
-            crate::transfer_staging::delete_verified_source(&task.source, version).map_err(
-                |error| {
-                    Failure::with_kind(
-                        format!("Copied but failed to delete source: {error}"),
-                        FailureKind::Permanent,
-                    )
-                },
-            )?;
+            measured!(
+                Retire,
+                crate::transfer_staging::delete_verified_source(&task.source, version)
+            )
+            .map_err(|error| {
+                Failure::with_kind(
+                    format!("Copied but failed to delete source: {error}"),
+                    FailureKind::Permanent,
+                )
+            })?;
         }
     }
     drop(matched_destination);
@@ -2055,7 +2104,7 @@ fn lane_load(active: &BTreeMap<usize, ActiveFile>, two_lanes: bool) -> ([usize; 
 fn open_lanes(
     session: &mut Session<'_>,
     open: &mut [bool; 2],
-    ready: &[VecDeque<usize>; 2],
+    ready: &[ReadyQueue; 2],
     tasks: &BTreeMap<usize, FileTask>,
     buffer_size: usize,
     moved: &[u64; 2],
@@ -2124,7 +2173,7 @@ fn copy_files_streaming_with_sink(
     let mut result = CopyResult::new();
     let mut tasks = BTreeMap::<usize, FileTask>::new();
     let mut next_index = 0usize;
-    let mut ready = [VecDeque::with_capacity(PRIME_COUNT), VecDeque::new()];
+    let mut ready = [ReadyQueue::default(), ReadyQueue::default()];
     // Bytes of finished files per lane; `result.bytes` stays the job's total.
     let mut lane_done = [0u64; 2];
     // Files copied per lane: the small-file lane is tuned on files per second.
@@ -2285,7 +2334,7 @@ fn copy_files_streaming_with_sink(
         let mut idle_since: Option<Instant> = None;
         let mut details_emptied = false;
         let mut last_retries = [(0u64, 0u64); 2];
-        if let Some(&first_idx) = ready.iter().filter_map(VecDeque::front).min() {
+        if let Some(&first_idx) = ready.iter().filter_map(ReadyQueue::front).min() {
             if let Some(first) = tasks.get(&first_idx) {
                 ctx.emit_now(
                     offset,
@@ -2629,7 +2678,7 @@ fn copy_files_streaming_with_sink(
             }
 
             if (producer_done || deferred_retries.len() >= backlog_limit)
-                && ready.iter().all(VecDeque::is_empty)
+                && ready.iter().all(ReadyQueue::is_empty)
                 && active.is_empty()
                 && !worker_cancel.load(Ordering::Relaxed)
                 && !deferred_retries.is_empty()
@@ -2716,7 +2765,7 @@ fn copy_files_streaming_with_sink(
             };
             if !producer_done
                 && !worker_cancel.load(Ordering::Relaxed)
-                && ready.iter().all(VecDeque::is_empty)
+                && ready.iter().all(ReadyQueue::is_empty)
                 && active.len() < room_for_more
             {
                 need_scan_wake.store(true, Ordering::Release);
@@ -2741,7 +2790,7 @@ fn copy_files_streaming_with_sink(
             }
             if active.is_empty()
                 && ((producer_done
-                    && ready.iter().all(VecDeque::is_empty)
+                    && ready.iter().all(ReadyQueue::is_empty)
                     && deferred_retries.is_empty())
                     || worker_cancel.load(Ordering::Relaxed))
             {
@@ -2762,7 +2811,7 @@ fn copy_files_streaming_with_sink(
             let (lane_active, _) = lane_load(&active, two_lanes);
             let saturated = [0, 1].map(|lane| lane_active[lane] >= session.concurrency(lane));
             let demand = [0, 1].map(|lane| lane_active[lane] > 0 || !ready[lane].is_empty());
-            let ready_empty = ready.iter().all(VecDeque::is_empty);
+            let ready_empty = ready.iter().all(ReadyQueue::is_empty);
             match event_rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(first_msg) => {
                     handle_event(
@@ -2926,8 +2975,7 @@ fn copy_files_streaming_with_sink(
         // Retry did not offer them.
         if let Some(error) = result.scan_error.clone() {
             if ctx.check_cancelled().is_ok() {
-                let mut left: Vec<usize> =
-                    ready.iter_mut().flat_map(|lane| lane.drain(..)).collect();
+                let mut left: Vec<usize> = ready.iter_mut().flat_map(ReadyQueue::drain).collect();
                 left.extend(deferred_retries.drain(..).map(|(index, _)| index));
                 left.sort_unstable();
                 for index in left {
@@ -3058,7 +3106,7 @@ mod tests {
                 vec![6, 5, 4, 3, 2, 1, 0],
                 vec![3, 0, 6, 1, 5, 2, 4],
             ] {
-                let mut queue = VecDeque::new();
+                let mut queue = ReadyQueue::default();
                 for &index in &arrival {
                     enqueue_ready(&mut queue, &tasks, order_by, index);
                 }
@@ -3067,7 +3115,7 @@ mod tests {
                     sorted.sort_by(|&a, &b| queue_order(&tasks, order_by, a, b));
                 }
                 assert_eq!(
-                    queue.iter().copied().collect::<Vec<_>>(),
+                    std::iter::from_fn(|| queue.pop_front()).collect::<Vec<_>>(),
                     sorted,
                     "{order_by:?}, arrival {arrival:?}"
                 );
@@ -3075,13 +3123,12 @@ mod tests {
         }
         // Spot checks of what the orders mean.
         let ordered = |order_by| {
-            let mut queue = VecDeque::new();
+            let mut queue = ReadyQueue::default();
             for index in 0..files.len() {
                 enqueue_ready(&mut queue, &tasks, order_by, index);
             }
-            queue
-                .iter()
-                .map(|index| files[*index].0)
+            std::iter::from_fn(|| queue.pop_front())
+                .map(|index| files[index].0)
                 .collect::<Vec<_>>()
         };
         assert_eq!(ordered(OrderBy::SizeAsc)[0], "c.bin");
@@ -3090,6 +3137,40 @@ mod tests {
             ordered(OrderBy::Name),
             ["a.bin", "a2.bin", "b.bin", "c.bin", "k.bin", "m.bin", "z.bin"]
         );
+    }
+
+    #[test]
+    #[ignore = "hardware kit queue comparison"]
+    fn benchmark_size_order_queue() {
+        use std::time::Instant;
+        for count in [128, 1_000, 10_000, 100_000] {
+            let tasks: BTreeMap<_, _> = (0..count)
+                .map(|i| (i, queued_task("entry", (i as u64 * 2_654_435_761) % 31_991)))
+                .collect();
+            let start = Instant::now();
+            let mut old = VecDeque::new();
+            for &index in tasks.keys() {
+                let at = old.partition_point(|&item| {
+                    !queue_order(&tasks, OrderBy::SizeAsc, item, index).is_gt()
+                });
+                old.insert(at, index);
+            }
+            let reference: Vec<_> = old.into_iter().collect();
+            let baseline = start.elapsed();
+            let start = Instant::now();
+            let mut queue = ReadyQueue::default();
+            for &index in tasks.keys() {
+                enqueue_ready(&mut queue, &tasks, OrderBy::SizeAsc, index);
+            }
+            let result: Vec<_> = std::iter::from_fn(|| queue.pop_front()).collect();
+            let elapsed = start.elapsed();
+            assert_eq!(result, reference);
+            println!(
+                "queue entries={count} sorted_deque_us={} size_heap_us={}",
+                baseline.as_micros(),
+                elapsed.as_micros()
+            );
+        }
     }
 
     /// Every created folder gets its source's times, on one thread or several.

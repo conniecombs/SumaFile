@@ -254,14 +254,24 @@ public sealed partial class MainWindow
         var bulkDestination = Path.Combine(root, "adaptive-bulk");
         Directory.CreateDirectory(bulkDestination);
         await checkpoint($"adaptive-bulk-copy-{Path.GetFileName(manyFiles)}");
-        clock.Restart();
-        var copies = await backend.CopyAsync([manyFiles], bulkDestination, "error");
-        var copiedFolder = Path.Combine(bulkDestination, Path.GetFileName(manyFiles));
         var inputs = Directory.GetFiles(manyFiles);
-        SmokeAssert(copies.Length == 1 && Directory.GetFiles(copiedFolder).Length == inputs.Length, "Bulk transfer count differs");
+        var copiedFolder = Path.Combine(bulkDestination, Path.GetFileName(manyFiles));
+        var expected = inputs.Select(path => Path.Combine(copiedFolder, Path.GetFileName(path))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        long firstCommitTicks = -1;
+        using var published = new FileSystemWatcher(bulkDestination) { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName };
+        published.Renamed += (_, e) =>
+        {
+            if (expected.Contains(e.FullPath)) Interlocked.CompareExchange(ref firstCommitTicks, clock.ElapsedTicks, -1);
+        };
+        published.EnableRaisingEvents = true;
+        clock.Restart();
+        var status = await TransferWithConflictAsync([manyFiles], bulkDestination, move: false);
+        clock.Stop();
+        published.EnableRaisingEvents = false;
+        SmokeAssert(status == TransferRunStatus.Completed && Directory.GetFiles(copiedFolder).Length == inputs.Length, "Bulk transfer count differs");
         foreach (var file in inputs)
             SmokeAssert(File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(Path.Combine(copiedFolder, Path.GetFileName(file)))), "Bulk file content differs");
-        results.Add(new { scenario = "adaptive-bulk-copy", files = inputs.Length, elapsedMs = clock.Elapsed.TotalMilliseconds, contentsMatch = true });
+        results.Add(new { scenario = "adaptive-bulk-copy", files = inputs.Length, elapsedMs = clock.Elapsed.TotalMilliseconds, firstPublishedMs = firstCommitTicks >= 0 ? firstCommitTicks * 1000.0 / Stopwatch.Frequency : (double?)null, contentsMatch = true });
     }
 }
 #endif

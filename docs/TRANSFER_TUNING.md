@@ -1892,15 +1892,14 @@ settings, and checks what the ten extra files cost:
 | Operation | Per file | What it is |
 | --- | --- | --- |
 | Open | 2 | the source, and the partial file created |
-| Query | 5 | the partial file's ID for its record; the source's size and times when it is opened and after the last read; the source's alternate data streams; the copy's attributes before they are set |
+| Query | 6 | the partial file's ID for its record; the source's size and times when it is opened and after the last read; the source's extended attributes and alternate streams; the copy's attributes before they are set |
 | Read | 1 | the source, in one read |
 | Write | 2 | the file's line in the folder's record, and the data |
 | Flush | 1 | the data, before the file gets its name |
 | Set | 1 | the copy's times and attributes |
 | Rename | 1 | the partial file to its final name, through its own handle |
 
-On Windows that is 15 calls for each file (an open costs a close too): it
-used to be 22, and the look for alternate data streams added one. Each stream
+On Windows this accounts for 16 operations per file, counting the two closes. The two Windows metadata queries cover extended attributes and alternate data streams. Each stream
 a source has costs two opens, two reads (the second finds its end), an
 emptying and a write more, and a flush when the file is flushed. Elsewhere
 there are no streams to look for, and the rename goes by path after one more
@@ -2168,3 +2167,19 @@ The transfer benchmark kit includes `measure-paired-transfers.ps1`. It runs Suma
 Use `-Learning retained` for a second series that keeps SumaFile scheduling history. Cold learning resets the application's history, while Windows and NAS filesystem caches follow their normal behavior. Each report records individual command times, median, p95, process CPU, peak working set, logical bytes, and system-wide adapter traffic where available. SumaFile also reports its first completed-file event when one is emitted. Shell and robocopy can use processes outside the measured client. Filesystem-specific stress and crash tests run separately from throughput measurements.
 
 Pass `-NativeTrials` on a copy to include the staged CopyFile2 comparator, a handle-based clone attempt on the large file, and a sparse-file corpus. Use a local NTFS or ReFS source for sparse creation. Clone and sparse experiments operate on the empty staging handle and take the normal metadata, flush and publication path. The JSON records a native success or its fallback. The path-based CopyFile2 comparator uses an exclusively created directory and a new file name. These experiments are available in the benchmark executable. Promotion to automatic application settings depends on paired local and Synology measurements and equivalent recovery results.
+
+For a local or Synology concurrency sweep, add `-FilesAtOnce 1,4,8,16 -BufferKiB 256,1024,4096`. Each selected configuration is paired against the same controls. The large and sparse cases report allocated bytes after publication. The WinUI smoke report's `adaptive-bulk-copy` row times the normal transfer command, including preflight and completion handling. It records the first observed rename to an expected final file when Windows delivers that notification.
+
+### Rebuild route validation
+
+| Route | Default behavior | Evidence to collect on the target machine |
+| --- | --- | --- |
+| Same-volume tree move with a free name | Rename the root. A refused rename triggers a bounded payload preflight. | Run `-Operation move -Cases small-one-folder -SmallFiles 100000` on a single volume, then repeat across volumes. |
+| Fresh cross-volume move | Stage, preserve metadata, flush, publish, recheck the source and delete. Full read-back is optional. | Cross-volume move and crash recovery, including named streams, read-only files and unsupported metadata. |
+| Retried or resumed move | Bind reusable output to a stable object and prove retained bytes before removing the source. | Replace a source while preserving length and last-write time, then retry. |
+| SMB copy offload | Negotiate per share pair. Fall back to a fresh staging identity after an ambiguous write. | Compare upload, download, same-share and cross-share results separately. Include negotiated signing and encryption. |
+| Explicit size order | Use a bounded heap with stable ties. Automatic arrival order and alphabetical ordering retain their existing algorithms. | The kit includes a reproducible queue comparison. This measures scheduling CPU, not disk throughput. |
+| Sparse ranges, ReFS cloning and staged CopyFile2 | Available as benchmark trials. A clone needs compatible local storage. | Compare full hashes, allocation, client traffic and interrupted recovery on eligible media. Record fallback explicitly. |
+| Replacement through the Windows Recycle Bin | Journal the intent. A refusal stops replacement. A successful recycle can temporarily free the original name. | Check a full bin, a competing name, and Undo. The native ReplaceFileW fixture also checks merging of pre-existing streams. |
+
+The paired reports distinguish process wall time from cumulative instrumented service time. Buffered reads and writes can overlap on different threads. The service also times final flush, read-back, publication and source retirement at the instrumented points. A zero counter can mean that a provider used a different data path. Run seven or more paired samples; investigate a repeatable 5% median regression on either priority route before promoting a change, and look for a repeatable 10% gain or a material reduction in latency, CPU or network traffic. A speed improvement cannot compensate for a failed safety case.

@@ -72,6 +72,7 @@ public sealed partial class ConflictDialog : ContentDialog
     /// </summary>
     public void SetConflict(TransferConflictPromptContext context)
     {
+        ReplaceConsequence.Text = ReplacementConsequence(context.Destination);
         var text = TransferConflictPromptFormatter.Format(context);
         Title = text.Title;
         OperationSummary.Text = text.OperationSummary;
@@ -88,6 +89,18 @@ public sealed partial class ConflictDialog : ContentDialog
         ReplaceIfNewerChoice.Visibility = ReplaceIfDifferentChoice.Visibility = Visibility.Collapsed;
         ChoiceButtons.SelectedIndex = SkipIndex;
         Result = ConflictResolution.Cancel;
+    }
+
+    private static string ReplacementConsequence(string destination)
+    {
+        try
+        {
+            var drive = Path.GetPathRoot(destination);
+            if (!string.IsNullOrEmpty(drive) && new DriveInfo(drive).DriveType == DriveType.Network)
+                return "Replace removes the existing file from this share. Windows cannot restore it from the Recycle Bin.";
+        }
+        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException) { }
+        return "Undo cannot restore a replaced file. Recovery depends on this drive's Recycle Bin and your transfer settings.";
     }
 
     private void MoreRules_Click(object sender, RoutedEventArgs args)

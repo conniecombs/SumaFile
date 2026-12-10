@@ -20,6 +20,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sumafile_transfer::ops::{Counter, Counts, Op};
 
+#[derive(Clone, Copy)]
+pub(super) enum Phase {
+    Read,
+    Write,
+    Flush,
+    Verify,
+    Publish,
+    Retire,
+}
+
+static MEASURING: AtomicBool = AtomicBool::new(false);
+static PHASE_NS: [std::sync::atomic::AtomicU64; 6] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+pub(super) struct Clock(Phase, Instant);
+impl Drop for Clock {
+    fn drop(&mut self) {
+        PHASE_NS[self.0 as usize].fetch_add(
+            self.1.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+pub(super) fn phase(which: Phase) -> Option<Clock> {
+    MEASURING
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .then(|| Clock(which, Instant::now()))
+}
+
 pub(super) fn unique_root(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "sumafile_bench_{name}_{}",
@@ -60,7 +89,7 @@ pub(super) fn transfer(
 /// | Operation | Count | What it is |
 /// | --- | --- | --- |
 /// | Open | 2 | the source, and the partial file created |
-/// | Query | 5 | the partial file's ID for its record; the source's size and times when it is opened and again after the last read; the source's alternate data streams (Windows only); the copy's attributes before they are set |
+/// | Query | 6 | the partial file's ID for its record; the source's size and times when it is opened and again after the last read; the source's extended attributes and alternate streams (Windows only); the copy's attributes before they are set |
 /// | Read | 1 | the source, in one read |
 /// | Write | 2 | the line in the folder's record, and the data |
 /// | Flush | 1 | the data, before the file gets its name |
@@ -69,7 +98,7 @@ pub(super) fn transfer(
 ///
 /// Elsewhere than on Windows there are no alternate data streams to look for,
 /// and the rename goes by path, after the partial file is checked to be the
-/// one recorded: one Query less and one Stat more.
+/// one recorded: two fewer Queries and one more Stat.
 ///
 /// The cost of the folder (creating it, its record, listing its source,
 /// setting its times) is the same however many files it holds, so it is left
@@ -80,7 +109,7 @@ fn a_small_file_copied_into_a_new_folder_costs_these_operations() {
         match op {
             Op::Stat => u64::from(!cfg!(windows)),
             Op::Open => 2,
-            Op::Query => 4 + u64::from(cfg!(windows)),
+            Op::Query => 4 + 2 * u64::from(cfg!(windows)),
             Op::Read => 1,
             Op::Write => 2,
             Op::Flush => 1,
@@ -914,6 +943,7 @@ fn paired_hardware_copy() {
     let strategy = std::env::var("SUMAFILE_PAIR_WRITER").unwrap();
     let moving = std::env::var("SUMAFILE_PAIR_OPERATION").as_deref() == Ok("move");
     let operation = if moving { "move" } else { "copy" };
+    MEASURING.store(true, std::sync::atomic::Ordering::Relaxed);
     let start = Instant::now();
     match strategy.as_str() {
         "SumaFile" | "SumaFile sparse" | "SumaFile clone" => {
@@ -925,6 +955,21 @@ fn paired_hardware_copy() {
             let target = dst.to_string_lossy().into_owned();
             let findings = crate::preflight::check(&sources, &target, operation);
             std::hint::black_box(findings);
+            let mut policy = Policy::default();
+            if let Some(n) = std::env::var("SUMAFILE_PAIR_CONCURRENCY")
+                .ok()
+                .and_then(|n| n.parse().ok())
+            {
+                policy.mode = Mode::Manual;
+                policy.max_concurrency = n;
+                policy.manual_concurrency = n;
+            }
+            if let Some(n) = std::env::var("SUMAFILE_PAIR_BUFFER_KIB")
+                .ok()
+                .and_then(|n| n.parse().ok())
+            {
+                policy.buffer_size_kib = n;
+            }
             let first = std::sync::OnceLock::new();
             transfer_with_policy_blocking(
                 operation,
@@ -941,7 +986,7 @@ fn paired_hardware_copy() {
                     }
                 },
                 &|_| {},
-                &Policy::default,
+                &|| policy.clone(),
             )
             .expect("SumaFile transfer");
             if let Some(elapsed) = first.get() {
@@ -953,7 +998,20 @@ fn paired_hardware_copy() {
         _ => panic!("unknown writer {strategy}"),
     }
     println!("SUMAFILE_PAIR_SECONDS {:.9}", start.elapsed().as_secs_f64());
+    for (name, total) in ["read", "write", "flush", "verify", "publish", "retire"]
+        .iter()
+        .zip(&PHASE_NS)
+    {
+        println!(
+            "SUMAFILE_PHASE_NS {name} {}",
+            total.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
 }
+
+#[cfg(windows)]
+#[path = "shell_progress.rs"]
+mod shell_progress;
 
 #[cfg(windows)]
 fn shell_copy(src: &Path, dst: &Path, moving: bool) -> windows::core::Result<()> {
@@ -976,12 +1034,18 @@ fn shell_copy(src: &Path, dst: &Path, moving: bool) -> windows::core::Result<()>
             op.SetOperationFlags(
                 FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOFX_EARLYFAILURE,
             )?;
+            let outcomes = shell_progress::Outcomes::default();
+            let sink: IFileOperationProgressSink = shell_progress::Sink(outcomes.clone()).into();
+            let cookie = op.Advise(&sink)?;
             if moving {
                 op.MoveItem(&src, &dst, PCWSTR::null(), None)?;
             } else {
                 op.CopyItem(&src, &dst, PCWSTR::null(), None)?;
             }
-            op.PerformOperations()?;
+            let performed = op.PerformOperations();
+            op.Unadvise(cookie)?;
+            performed?;
+            outcomes.check()?;
             if op.GetAnyOperationsAborted()?.as_bool() {
                 return Err(windows::core::Error::from_hresult(
                     windows::Win32::Foundation::E_ABORT,

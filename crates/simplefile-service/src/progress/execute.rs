@@ -1495,8 +1495,7 @@ pub(crate) fn copy_file_attempt_versioned(
     if must_sync || verify_checksum {
         count(Op::Flush, dst);
         crash_point(Op::Flush, dst);
-        dst_file
-            .sync_all()
+        measured!(Flush, dst_file.sync_all())
             .map_err(|e| Failure::io("Finalize temporary destination", dst, e).restart_file())?;
     }
     // Every byte is written, and on the drive if the file was flushed just
@@ -1515,6 +1514,8 @@ pub(crate) fn copy_file_attempt_versioned(
     // by then could not be opened for writing by the attempt that follows a
     // mismatch.
     if verify_checksum {
+        #[cfg(test)]
+        let _verification = super::bench::phase(super::bench::Phase::Verify);
         let mismatch = || {
             Failure::new(
                 format!(
@@ -1619,7 +1620,8 @@ fn copy_alternate_streams(
     verify: bool,
 ) -> Result<(), Failure> {
     use simplefile_core::file_ops::StreamsNotCopied;
-    count(Op::Query, src);
+    count(Op::Query, src); // NT extended attributes
+    count(Op::Query, src); // named data streams
     match simplefile_core::file_ops::copy_alternate_streams_checked(
         source,
         src,
@@ -1709,7 +1711,7 @@ fn copy_file_overlapped_with_hash(
                 };
                 let requested = buffer_size.min(usize::try_from(remaining).unwrap_or(usize::MAX));
                 count(Op::Read, src);
-                match src_file.read(&mut buf.as_mut_slice()[..requested]) {
+                match measured!(Read, src_file.read(&mut buf.as_mut_slice()[..requested])) {
                     Ok(0) => {
                         let _ = full_tx.send(Err(Failure::new(
                             format!("Source became shorter during transfer [{}]", src.display()),
@@ -1759,7 +1761,7 @@ fn copy_file_overlapped_with_hash(
                     let write_started = ctx.progress.write_started(read);
                     count(Op::Write, dst);
                     crash_point(Op::Write, dst);
-                    if let Err(error) = dst_file.write_all(&buf[..read]) {
+                    if let Err(error) = measured!(Write, dst_file.write_all(&buf[..read])) {
                         write_result =
                             Err(Failure::io("Write temporary destination", dst, error)
                                 .restart_file());
@@ -1889,8 +1891,12 @@ fn copy_file_on_its_server(
     while at < file_len {
         task.wait_while_paused(ctx.progress.cancel);
         ctx.progress.check_cancelled()?;
-        let ranges =
-            sumafile_transfer::server_copy::chunks(at, file_len, route.server_copy_ranges());
+        let ranges = sumafile_transfer::server_copy::chunks_with_limit(
+            at,
+            file_len,
+            route.server_copy_ranges(),
+            route.range_bytes(),
+        );
         let asked: u64 = ranges.iter().map(|range| u64::from(range.length)).sum();
         let paced = usize::try_from(asked).unwrap_or(usize::MAX);
         if let Some(limiter) = ctx.progress.rate_limit {
@@ -1911,6 +1917,15 @@ fn copy_file_on_its_server(
                     limiter.refund(paced);
                 }
                 route.ask_servers_for_one_range();
+                continue;
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::InvalidInput
+                    && route.reduce_range(asked) =>
+            {
+                if let Some(limiter) = ctx.progress.rate_limit {
+                    limiter.refund(paced);
+                }
                 continue;
             }
             unconfirmed => {
@@ -3490,24 +3505,27 @@ fn copy_file_once(
                 let refused = test_faults::naming_refused(dst);
                 #[cfg(not(test))]
                 let refused: Option<Failure> = None;
-                let promoted = match refused {
-                    Some(refused) => Err(refused),
-                    None => promote_leased_with_policy(
-                        &staged_path,
-                        dst,
-                        replace_existing,
-                        ctx.progress.cancel,
-                        &ctx.policy,
-                        lease.as_mut().expect("staged copy has an ownership lease"),
-                        ctx.progress.task.bin_for(dst, ctx.policy.recycle_replaced),
-                        written_file.take(),
-                        |delay, reason| {
-                            if let Some(limiter) = ctx.progress.rate_limit {
-                                limiter.retrying(delay, reason);
-                            }
-                        },
-                    ),
-                };
+                let promoted = measured!(
+                    Publish,
+                    match refused {
+                        Some(refused) => Err(refused),
+                        None => promote_leased_with_policy(
+                            &staged_path,
+                            dst,
+                            replace_existing,
+                            ctx.progress.cancel,
+                            &ctx.policy,
+                            lease.as_mut().expect("staged copy has an ownership lease"),
+                            ctx.progress.task.bin_for(dst, ctx.policy.recycle_replaced),
+                            written_file.take(),
+                            |delay, reason| {
+                                if let Some(limiter) = ctx.progress.rate_limit {
+                                    limiter.retrying(delay, reason);
+                                }
+                            },
+                        ),
+                    }
+                );
                 let renamed = match promoted {
                     Ok(renamed) => renamed,
                     Err(error) => {

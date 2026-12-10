@@ -10,6 +10,10 @@ param(
     [ValidateRange(1,100000)][int]$MediumFiles = 300,
     [ValidateRange(1,65536)][int]$LargeMiB = 1024,
     [switch]$NativeTrials,
+    [ValidateSet('small-one-folder','small-300-folders','medium-files','one-large-file','sparse-file')]
+    [string[]]$Cases = @('small-one-folder','small-300-folders','medium-files','one-large-file'),
+    [ValidateRange(1,32)][int[]]$FilesAtOnce = @(),
+    [ValidateRange(64,65536)][int[]]$BufferKiB = @(4096),
     [int]$Seed = 20261210,
     [string]$NasDescription = '',
     [string]$Benchmark = (Join-Path $PSScriptRoot 'sumafile-transfer-benchmark.exe'),
@@ -31,6 +35,19 @@ function Get-Manifest([string]$Root) {
         else { "F|$name|$($_.Length)|$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }
     } | Sort-Object)
 }
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SumaFileBenchmarkAllocation {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    public static extern uint GetCompressedFileSizeW(string name, out uint high);
+    public static long Bytes(string name) {
+        uint high;
+        uint low = GetCompressedFileSizeW(name, out high);
+        return low == uint.MaxValue && Marshal.GetLastWin32Error() != 0 ? -1 : (long)(((ulong)high << 32) | low);
+    }
+}
+'@
 function Get-NetworkBytes {
     try {
         $stats = @(Get-NetAdapterStatistics -ErrorAction Stop)
@@ -54,6 +71,11 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
         $info.EnvironmentVariables['SUMAFILE_PAIR_SOURCE'] = $InputPath
         $info.EnvironmentVariables['SUMAFILE_PAIR_DESTINATION'] = $OutputPath
         $info.EnvironmentVariables['SUMAFILE_PAIR_WRITER'] = $Writer
+        if ($Writer -match '^SumaFile tuning (\d+) files (\d+) KiB$') {
+            $info.EnvironmentVariables['SUMAFILE_PAIR_WRITER'] = 'SumaFile'
+            $info.EnvironmentVariables['SUMAFILE_PAIR_CONCURRENCY'] = $Matches[1]
+            $info.EnvironmentVariables['SUMAFILE_PAIR_BUFFER_KIB'] = $Matches[2]
+        }
         $info.EnvironmentVariables['SUMAFILE_PAIR_OPERATION'] = $Operation
         $info.EnvironmentVariables['SIMPLEFILE_APP_DATA_DIR'] = $AppData
     }
@@ -67,17 +89,23 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
         $time.Stop()
         $log = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
         $netAfter = Get-NetworkBytes
-        if ($child.ExitCode -gt $(if ($Writer -eq 'Robocopy') { 7 } else { 0 })) { throw "$Writer failed ($($child.ExitCode)): $log" }
+        if ($child.ExitCode -lt 0 -or $child.ExitCode -gt $(if ($Writer -eq 'Robocopy') { 7 } else { 0 })) { throw "$Writer failed ($($child.ExitCode)): $log" }
         $engineSeconds = $null
         $first = $null
+        $phaseNs = [ordered]@{}
+        $shellItems = $null
         $route = $null
         if ($Writer -ne 'Robocopy') {
             if ($log -notmatch 'SUMAFILE_PAIR_SECONDS ([\d.]+)') { throw "Missing completed transfer measurement: $log" }
             $engineSeconds = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+            foreach ($entry in [regex]::Matches($log, '(?m)^SUMAFILE_PHASE_NS ([a-z]+) (\d+)')) {
+                $phaseNs[$entry.Groups[1].Value] = [long]$entry.Groups[2].Value
+            }
+            if ($log -match '(?m)^SUMAFILE_SHELL_ITEMS (\d+)') { $shellItems = [long]$Matches[1] }
             if ($log -match '(?m)^SUMAFILE_NATIVE_(ROUTE|FALLBACK) ([^\r\n]+)') { $route = $Matches[1] + ' ' + $Matches[2] }
             if ($log -match 'SUMAFILE_FIRST_COMMIT_SECONDS ([\d.]+)') { $first = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) }
         }
-        [ordered]@{ writer=$Writer; nativeRoute=$route; commandSeconds=$time.Elapsed.TotalSeconds; engineSeconds=$engineSeconds
+        [ordered]@{ writer=$Writer; shellCompletedItems=$shellItems; nativeRoute=$route; measuredPhaseNanoseconds=$phaseNs; commandSeconds=$time.Elapsed.TotalSeconds; engineSeconds=$engineSeconds
             firstReportedCommitSeconds=$first; cpuSeconds=$child.TotalProcessorTime.TotalSeconds; peakWorkingSetBytes=$child.PeakWorkingSet64
             machineNetworkBytes=$(if ($null -ne $netBefore -and $null -ne $netAfter) { $netAfter - $netBefore }) }
     } finally { $child.Dispose() }
@@ -95,13 +123,16 @@ try {
         New-Item -ItemType Directory -Path $folder -ErrorAction Stop | Out-Null
         [void]$created.Add($folder)
     }
-    $cases = @('small-one-folder','small-300-folders','medium-files','one-large-file')
-    if ($NativeTrials -and $Operation -eq 'copy') { $cases += 'sparse-file' }
-    foreach ($case in $cases) {
+    $selected = @($Cases)
+    if ($NativeTrials -and $Operation -eq 'copy' -and $selected -contains 'one-large-file' -and $selected -notcontains 'sparse-file') { $selected += 'sparse-file' }
+    foreach ($case in $selected) {
         $tree = New-Tree $case $work $block
         $expected = Get-Manifest $tree.Path
         for ($pair=1; $pair -le $Runs; $pair++) {
             $writers = @('SumaFile','Explorer','Robocopy')
+            foreach ($count in $FilesAtOnce) {
+                foreach ($kib in $BufferKiB) { $writers += "SumaFile tuning $count files $kib KiB" }
+            }
             if ($NativeTrials -and $Operation -eq 'copy') {
                 if ($case -eq 'one-large-file') { $writers += 'SumaFile clone','CopyFile2' }
                 if ($case -eq 'sparse-file') { $writers += 'SumaFile sparse','CopyFile2' }
@@ -116,8 +147,12 @@ try {
                 $appData = Join-Path $work $(if ($Learning -eq 'retained') { 'learned' } else { "learning-$case-$pair-$writer" })
                 $row = Invoke-Run $writer $tree.Path $out $appData
                 $actual = Get-Manifest (Join-Path $out $case)
-                if (Compare-Object $expected $actual) { throw "$case pair $pair $writer produced different files or contents" }
+                if (Compare-Object $expected $actual -CaseSensitive) { throw "$case pair $pair $writer produced different files or contents" }
                 if ($Operation -eq 'move' -and (Test-Path -LiteralPath $tree.Path)) { throw "$writer left the move source behind" }
+                if ($case -in 'sparse-file','one-large-file') {
+                    $copiedFile = @(Get-ChildItem -LiteralPath (Join-Path $out $case) -File)[0]
+                    $row['destinationAllocatedBytes'] = [SumaFileBenchmarkAllocation]::Bytes($copiedFile.FullName)
+                }
                 $row['case']=$case
                 $row['pair']=$pair
                 $row['logicalBytes']=$tree.Bytes
@@ -135,7 +170,7 @@ try {
     }
     $smb = try { @(Get-SmbConnection -ErrorAction Stop | Select-Object ServerName,ShareName,Dialect,Signed,Encrypted) } catch { @() }
     [ordered]@{ source=$roots[0]; destination=$roots[1]; operation=$Operation; learning=$Learning; orderSeed=$Seed
-        os=[Environment]::OSVersion.Version.ToString(); nasDescription=$NasDescription; smb=$smb
+        adapters=@(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up' | Select-Object Name,LinkSpeed); os=[Environment]::OSVersion.Version.ToString(); nasDescription=$NasDescription; smb=$smb
         binarySHA256=(Get-FileHash -LiteralPath $program).Hash; summary=$summary; runs=$results } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Report -Encoding UTF8
     Write-Host "Verified $($results.Count) runs. Report: $Report"

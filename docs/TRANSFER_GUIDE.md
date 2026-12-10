@@ -445,9 +445,9 @@ Transfers window opens them as a dialog, where **Apply** saves them. Settings
 shows them on its **Transfers** page, where they are saved with **Save** like
 the other pages, and **Reset this page** puts them back to their defaults.
 
-![The Settings window on its Transfers page: Mode, the bandwidth limit, the two check boxes for checksums and the Recycle Bin, and the closed Advanced section](assets/screenshots/transfer-guide/settings-transfers.png)
+![The Settings window on its Transfers page: Transfer speed, recovery for replaced files and Advanced options](assets/screenshots/transfer-guide/settings-transfers.png)
 
-![The Transfer defaults dialog as it opens: Mode, the bandwidth limit, the two check boxes for checksums and the Recycle Bin, the closed Advanced section, and the buttons Forget learned settings, Apply and Cancel](assets/screenshots/transfer-guide/defaults.png)
+![The Transfer defaults dialog as it opens: Transfer speed and recovery for replaced files](assets/screenshots/transfer-guide/defaults.png)
 
 Choose **Transfer speed** and whether to keep replaced files recoverable. **Advanced options…** opens the second page. **Back** returns to the first page and keeps your edits until you apply or cancel. Performance limits are under **Engine tuning**.
 
@@ -481,7 +481,7 @@ that starts refusing work is not pushed harder.
 
 ### Advanced
 
-![The Advanced section of the Transfer defaults dialog: the ceiling for automatic modes, the transfer order, how a file is decided to be up to date, four check boxes with their notes, the tries for a failing file, and the closed Engine tuning section](assets/screenshots/transfer-guide/defaults-advanced.png)
+![The Advanced section of the Transfer defaults dialog: verification, existing-file comparison, performance controls and Back](assets/screenshots/transfer-guide/defaults-advanced.png)
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
@@ -523,10 +523,10 @@ These rarely need changing. The automatic modes work within them.
 | **Stream buffer size (KiB)** | 4096 | 64–65,536 | The size of one copy buffer. While it is 4096, a file with a network or cloud drive at either end uses 512 KiB. |
 | **Copy buffer budget (MiB)** | 256 | 16–512 | The memory one task may reserve for copy buffers. It also limits how many files can run at once. |
 | **Multi-thread cutoff (MiB)** | 64 | 1–16,384 | The smallest file that may be copied in several streams. |
-| **Streams per large file** | 0 | 0–16 | Parts of one large file copied in parallel. 0 or 1 turns this off. It is used only when both ends are local fixed disks and Checksum is off. |
+| **Streams per large file** | 0 | 0–16 | Parts of one large file copied in parallel. 0 or 1 turns this off. It is used only when both ends are local fixed disks and verification of copied contents is off. |
 | **Retry rounds for the whole task** | 3 | 1–20 | Rounds one failing file gets, the first included. |
 | **Wait before retrying (seconds)** | 1 | 0.01–60 | The wait after the first failed try. Later waits double, up to 16 times this value. |
-| **Let a file server copy between its own folders** | On | | When both ends of a copy are on the same file server (a NAS), the server copies the file itself instead of sending it through this PC. Checksum mode never uses it. Turn it off if a server copies files wrongly. |
+| **Let a file server copy between its own folders** | On | | When both ends of a copy are on the same file server (a NAS), the server copies the file itself instead of sending it through this PC. Verifying copied contents uses the client-side path. Turn it off if a server copies files wrongly. |
 
 A side never reads more than 32 folders at once, whatever these fields hold.
 

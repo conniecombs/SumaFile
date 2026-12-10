@@ -323,6 +323,17 @@ pub fn copy_alternate_streams_checked(
     }
 }
 
+#[cfg(windows)]
+fn checked_directory_attributes(file: &fs::File) -> Result<u32, String> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("Folder was replaced by a file or reparse point".to_string());
+    }
+    Ok(metadata.file_attributes())
+}
+
 /// Copy named directory data before any child of a moved directory can be retired.
 /// Merging into an existing directory must never overwrite its streams without a decision.
 #[cfg(windows)]
@@ -339,6 +350,28 @@ pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Resu
             .open(path)
     };
     let source = directory(src, FILE_READ_ATTRIBUTES | FILE_READ_EA).map_err(|e| e.to_string())?;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
+    if checked_directory_attributes(&source)? & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            EncryptFileW, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let target = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dst)
+            .map_err(|e| e.to_string())?;
+        if checked_directory_attributes(&target)? & FILE_ATTRIBUTE_ENCRYPTED == 0 {
+            let name: Vec<_> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+            if !created
+                || unsafe { EncryptFileW(name.as_ptr()) } == 0
+                || checked_directory_attributes(&target)? & FILE_ATTRIBUTE_ENCRYPTED == 0
+            {
+                return Err(format!("The destination cannot preserve the folder's encryption. Choose an encrypted destination. Source retained [{}]", src.display()));
+            }
+        }
+    }
     let names = alternate_stream_names(&source).map_err(|e| e.to_string())?;
     let attributes = extended_attributes(&source).map_err(|e| {
         format!(
@@ -350,7 +383,10 @@ pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Resu
         return Ok(());
     }
     if !created {
-        return Err(format!("The source folder contains named streams or extended attributes. Use a new destination folder to preserve them [{}]", src.display()));
+        // A resumed merge can find exactly the streams installed by its earlier pass.
+        // Verify them before allowing child sources to be retired.
+        return guard_folder_metadata(&source, src, dst).map(|_| ()).map_err(|e|
+            format!("Existing folder metadata could not be matched [{}]: {e}. Choose a new destination folder.", dst.display()));
     }
     let access = if attributes.is_empty() {
         FILE_READ_ATTRIBUTES
@@ -400,15 +436,20 @@ pub fn guard_folder_metadata(
     };
     let names = alternate_stream_names(source).map_err(|e| e.to_string())?;
     let attributes = extended_attributes(source).map_err(|e| e.to_string())?;
-    if names.is_empty() && attributes.is_empty() {
-        return Ok(None);
-    }
     let guard = fs::File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(dst)
         .map_err(|e| e.to_string())?;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
+    let protection = checked_directory_attributes(source)? & FILE_ATTRIBUTE_ENCRYPTED;
+    if checked_directory_attributes(&guard)? & protection != protection {
+        return Err(format!(
+            "Destination folder lost its encryption [{}]",
+            dst.display()
+        ));
+    }
     if !attributes.is_empty()
         && attributes != extended_attributes(&guard).map_err(|e| e.to_string())?
     {
@@ -888,6 +929,32 @@ mod tests {
             "the copy kept the Hidden attribute of its partial file"
         );
         remove(&root);
+    }
+
+    #[test]
+    fn an_empty_folder_move_requires_a_live_destination_directory() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        let root = folder("destination-folder-guard");
+        let src = root.join("source");
+        let dst = root.join("destination");
+        fs::create_dir(&src).unwrap();
+        let source = fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&src)
+            .unwrap();
+        assert!(super::guard_folder_metadata(&source, &src, &dst).is_err());
+        fs::write(&dst, b"other file").unwrap();
+        assert!(super::guard_folder_metadata(&source, &src, &dst).is_err());
+        fs::remove_file(&dst).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let guard = super::guard_folder_metadata(&source, &src, &dst)
+            .unwrap()
+            .unwrap();
+        assert!(fs::remove_dir(&dst).is_err());
+        drop((guard, source));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

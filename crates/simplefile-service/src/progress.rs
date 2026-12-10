@@ -1,5 +1,14 @@
 //! Progress tracking and cancellation for bulk file transfers.
 
+// Only the hardware benchmark collects phase timings. The application evaluates the expression directly.
+macro_rules! measured {
+    ($phase:ident, $work:expr) => {{
+        #[cfg(test)]
+        let _clock = crate::progress::bench::phase(crate::progress::bench::Phase::$phase);
+        $work
+    }};
+}
+
 mod adaptive;
 #[cfg(test)]
 mod bench;

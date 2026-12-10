@@ -89,6 +89,7 @@ pub struct Task {
 pub struct ServerCopyRoute {
     refused: AtomicBool,
     one_range: AtomicBool,
+    range_limit: AtomicU64,
 }
 
 impl ServerCopyRoute {
@@ -113,6 +114,29 @@ impl ServerCopyRoute {
         } else {
             crate::server_copy::CHUNKS_PER_REQUEST
         }
+    }
+
+    pub fn range_bytes(&self) -> u64 {
+        let limit = self.range_limit.load(Ordering::Relaxed);
+        if limit == 0 {
+            crate::server_copy::CHUNK
+        } else {
+            limit
+        }
+    }
+
+    pub fn reduce_range(&self, rejected: u64) -> bool {
+        if rejected <= 4096 {
+            return false;
+        }
+        let smaller = (rejected / 2).max(4096);
+        // Concurrent refusals of an older, larger request cannot raise the current limit.
+        let _ = self
+            .range_limit
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                (old == 0 || smaller < old).then_some(smaller)
+            });
+        true
     }
 
     /// The task's server refused a request of several ranges: from now on

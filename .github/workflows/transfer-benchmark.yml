@@ -50,6 +50,8 @@ jobs:
         if: github.ref_name == 'EngineRebuild'
         shell: pwsh
         run: |
+          & ./dist/transfer-benchmark/sumafile-transfer-benchmark.exe --ignored --nocapture benchmark_size_order_queue | Tee-Object -FilePath dist/transfer-benchmark/hosted-queue.txt
+          if ($LASTEXITCODE -ne 0) { throw "Queue benchmark validation failed" }
           foreach ($op in 'copy','move') {
             ./dist/transfer-benchmark/measure-paired-transfers.ps1 -Source $env:RUNNER_TEMP -Destination $env:RUNNER_TEMP -Operation $op -NativeTrials -Runs 1 -SmallFiles 4 -MediumFiles 1 -LargeMiB 5 -Report "dist/transfer-benchmark/hosted-$op.json"
           }
