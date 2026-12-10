@@ -41,6 +41,15 @@ function New-Tree([string]$Name, [string]$Root, [byte[]]$Block) {
             [IO.File]::WriteAllBytes($file + ':Zone.Identifier', [Text.Encoding]::ASCII.GetBytes("[ZoneTransfer]`r`nZoneId=3`r`n"))
             [IO.File]::WriteAllBytes($file + ':attachment', [byte[]](1,3,5,7))
         }
+        { $_ -in 'merge-unchanged','merge-changed' } {
+            for ($i = 0; $i -lt [math]::Max(10, $SmallFiles); $i++) { & $write (Join-Path $tree "file-$i.bin") 4096 $i }
+        }
+        'competing-jobs' {
+            foreach ($side in 'job-a','job-b') {
+                $folder = New-Item -ItemType Directory -Path (Join-Path $tree $side)
+                for ($i = 0; $i -lt $MediumFiles; $i++) { & $write (Join-Path $folder.FullName "file-$i.bin") (3 * 1MB) $i }
+            }
+        }
         'small-one-folder' {
             for ($index = 0; $index -lt $SmallFiles; $index++) { & $write (Join-Path $tree "file-$index.bin") 4096 $index }
         }

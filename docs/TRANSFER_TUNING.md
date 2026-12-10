@@ -2187,6 +2187,8 @@ The paired reports distinguish process wall time from cumulative instrumented se
 
 The paired kit accepts additional cases via `-Cases empty-files,deep-tree,mixed-files,named-streams`. The named-stream case compares the list and SHA-256 of every file stream independently. The report includes confirmed SMB offload bytes, reused contiguous prefix bytes, and the Windows Shell's per-item result count. Unsupported metadata or a failed Shell item fails that run.
 
+Use `-Cases merge-unchanged,merge-changed,competing-jobs` to measure a second pass and contention. The merge cases seed the destination with matching files and timestamps. In the changed case, every tenth destination file is shorter and older. SumaFile replaces those disposable fixtures with Recycle Bin recovery disabled. Robocopy moves include `/IS /IT` so that matching and tweaked move sources are removed. The competing case compares one SumaFile request with two operations running inside the same SumaFile service process. Each operation handles its own half of the tree. The report includes local volume capacity, Windows disk type and Defender real-time protection when the host exposes them.
+
 ### Validation on GitHub-hosted Windows
 
 | Environment or operation | Evidence |

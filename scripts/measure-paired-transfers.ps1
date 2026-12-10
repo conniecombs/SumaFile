@@ -10,7 +10,7 @@ param(
     [ValidateRange(1,100000)][int]$MediumFiles = 300,
     [ValidateRange(1,65536)][int]$LargeMiB = 1024,
     [switch]$NativeTrials,
-    [ValidateSet('small-one-folder','small-300-folders','medium-files','one-large-file','sparse-file','empty-files','deep-tree','mixed-files','named-streams')]
+    [ValidateSet('small-one-folder','small-300-folders','medium-files','one-large-file','sparse-file','empty-files','deep-tree','mixed-files','named-streams','merge-unchanged','merge-changed','competing-jobs')]
     [string[]]$Cases = @('small-one-folder','small-300-folders','medium-files','one-large-file'),
     [ValidateRange(1,32)][int[]]$FilesAtOnce = @(),
     [ValidateRange(64,65536)][int[]]$BufferKiB = @(4096),
@@ -59,13 +59,29 @@ public static class SumaFileBenchmarkAllocation {
     }
 }
 '@
+# A merge starts with the same relative names and times at each writer. One in ten
+# files in the changed case has an older timestamp and different bytes and length.
+function New-MergeSeed([string]$InputPath, [string]$SeedPath, [bool]$Changed) {
+    New-Item -ItemType Directory -Path $SeedPath -ErrorAction Stop | Out-Null
+    foreach ($file in [IO.Directory]::EnumerateFiles($InputPath)) {
+        $name = [IO.Path]::GetFileName($file)
+        $existing = Join-Path $SeedPath $name
+        if ($Changed -and $name -match '^file-\d*0\.bin$') {
+            [IO.File]::WriteAllBytes($existing, [byte[]](7,8,9))
+            [IO.File]::SetLastWriteTimeUtc($existing, [datetime]::new(2010,1,1,0,0,0,[DateTimeKind]::Utc))
+        } else {
+            [IO.File]::Copy($file, $existing)
+            [IO.File]::SetLastWriteTimeUtc($existing, [IO.File]::GetLastWriteTimeUtc($file))
+        }
+    }
+}
 function Get-NetworkBytes {
     try {
         $stats = @(Get-NetAdapterStatistics -ErrorAction Stop)
         [long]($stats | Measure-Object ReceivedBytes -Sum).Sum + [long]($stats | Measure-Object SentBytes -Sum).Sum
     } catch { $null }
 }
-function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [string]$AppData) {
+function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [string]$AppData, [string]$SeedPath) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
@@ -75,13 +91,22 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
         $leaf = Split-Path -Leaf $InputPath
         $targetTree = Join-Path $OutputPath $leaf
         $info.Arguments = '"{0}" "{1}" /E /COPY:DAT /DCOPY:DAT /MT:8 /R:0 /W:0 /NP /NFL /NDL /NJH /NJS' -f $InputPath,$targetTree
-        if ($Operation -eq 'move') { $info.Arguments += ' /MOVE' }
+        if ($Operation -eq 'move') {
+            $info.Arguments += ' /MOVE'
+            if ($SeedPath) { $info.Arguments += ' /IS /IT' }
+        }
+        if ($SeedPath) {
+            New-Item -ItemType Directory -Path $OutputPath -ErrorAction Stop | Out-Null
+            [IO.Directory]::Move($SeedPath, $targetTree)
+        }
     } else {
         $info.FileName = $program
         $info.Arguments = '--ignored --nocapture paired_hardware_copy'
         $info.EnvironmentVariables['SUMAFILE_PAIR_SOURCE'] = $InputPath
         $info.EnvironmentVariables['SUMAFILE_PAIR_DESTINATION'] = $OutputPath
         $info.EnvironmentVariables['SUMAFILE_PAIR_WRITER'] = $Writer
+        if ($SeedPath) { $info.EnvironmentVariables['SUMAFILE_PAIR_SEED'] = $SeedPath }
+        else { $info.EnvironmentVariables.Remove('SUMAFILE_PAIR_SEED') }
         if ($Writer -match '^SumaFile tuning (\d+) files (\d+) KiB$') {
             $info.EnvironmentVariables['SUMAFILE_PAIR_WRITER'] = 'SumaFile'
             $info.EnvironmentVariables['SUMAFILE_PAIR_CONCURRENCY'] = $Matches[1]
@@ -150,6 +175,7 @@ try {
             foreach ($count in $FilesAtOnce) {
                 foreach ($kib in $BufferKiB) { $writers += "SumaFile tuning $count files $kib KiB" }
             }
+            if ($case -eq 'competing-jobs') { $writers += 'SumaFile concurrent' }
             if ($NativeTrials -and $Operation -eq 'copy') {
                 if ($case -eq 'one-large-file') { $writers += 'SumaFile clone','CopyFile2' }
                 if ($case -eq 'sparse-file') { $writers += 'SumaFile sparse','CopyFile2' }
@@ -162,9 +188,15 @@ try {
                 if (-not (Test-Path -LiteralPath $tree.Path)) { $tree = New-Tree $case $work $block }
                 $out = Join-Path $target "$case-$pair-$writer"
                 $appData = Join-Path $work $(if ($Learning -eq 'retained') { 'learned' } else { "learning-$case-$pair-$writer" })
-                $row = Invoke-Run $writer $tree.Path $out $appData
+                $seedPath = ''
+                if ($case -in 'merge-unchanged','merge-changed') {
+                    $seedPath = Join-Path $target "seed-$pair-$writer"
+                    New-MergeSeed $tree.Path $seedPath ($case -eq 'merge-changed')
+                }
+                $row = Invoke-Run $writer $tree.Path $out $appData $seedPath
                 $actual = Get-Manifest (Join-Path $out $case)
                 if (Compare-Object $expected $actual -CaseSensitive) { throw "$case pair $pair $writer produced different files or contents" }
+                if ($Operation -eq 'copy' -and (Compare-Object $expected (Get-Manifest $tree.Path) -CaseSensitive)) { throw "$writer changed its copy source" }
                 if ($Operation -eq 'move' -and (Test-Path -LiteralPath $tree.Path)) { throw "$writer left the move source behind" }
                 if ($case -in 'sparse-file','one-large-file') {
                     $copiedFile = @(Get-ChildItem -LiteralPath (Join-Path $out $case) -File)[0]
@@ -188,6 +220,9 @@ try {
     $smb = try { @(Get-SmbConnection -ErrorAction Stop | Select-Object ServerName,ShareName,Dialect,Signed,Encrypted) } catch { @() }
     [ordered]@{ source=$roots[0]; destination=$roots[1]; operation=$Operation; learning=$Learning; orderSeed=$Seed
         adapters=@(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up' | Select-Object Name,LinkSpeed); os=[Environment]::OSVersion.Version.ToString(); nasDescription=$NasDescription; smb=$smb
+        volumes=$(try { @(Get-Volume -ErrorAction Stop | Select-Object DriveLetter,FileSystem,Size,SizeRemaining) } catch { @() })
+        disks=$(try { @(Get-PhysicalDisk -ErrorAction Stop | Select-Object FriendlyName,MediaType,BusType,Size) } catch { @() })
+        defenderRealTimeProtection=$(try { (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch { $null })
         binarySHA256=(Get-FileHash -LiteralPath $program).Hash; summary=$summary; runs=$results } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Report -Encoding UTF8
     Write-Host "Verified $($results.Count) runs. Report: $Report"

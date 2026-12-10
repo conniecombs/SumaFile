@@ -949,21 +949,21 @@ fn paired_hardware_copy() {
     let src = get("SUMAFILE_PAIR_SOURCE");
     let dst = get("SUMAFILE_PAIR_DESTINATION");
     fs::create_dir(&dst).expect("a fresh output directory is required");
+    let seed = std::env::var_os("SUMAFILE_PAIR_SEED").map(PathBuf::from);
+    if let Some(seed) = &seed {
+        fs::rename(seed, dst.join(src.file_name().unwrap())).expect("install merge fixture");
+    }
     let strategy = std::env::var("SUMAFILE_PAIR_WRITER").unwrap();
     let moving = std::env::var("SUMAFILE_PAIR_OPERATION").as_deref() == Ok("move");
     let operation = if moving { "move" } else { "copy" };
     MEASURING.store(true, std::sync::atomic::Ordering::Relaxed);
     let start = Instant::now();
     match strategy.as_str() {
-        "SumaFile" | "SumaFile sparse" | "SumaFile clone" => {
-            if let Some(route) = strategy.strip_prefix("SumaFile ") {
+        "SumaFile" | "SumaFile sparse" | "SumaFile clone" | "SumaFile concurrent" => {
+            if let Some(route @ ("sparse" | "clone")) = strategy.strip_prefix("SumaFile ") {
                 std::env::set_var("SUMAFILE_NATIVE_TRIAL", route);
             }
             super::adaptive::schedule_by_the_drives_of_this_machine();
-            let sources = vec![src.to_string_lossy().into_owned()];
-            let target = dst.to_string_lossy().into_owned();
-            let findings = crate::preflight::check(&sources, &target, operation);
-            std::hint::black_box(findings);
             let mut policy = Policy::default();
             if let Some(n) = std::env::var("SUMAFILE_PAIR_CONCURRENCY")
                 .ok()
@@ -980,24 +980,47 @@ fn paired_hardware_copy() {
                 policy.buffer_size_kib = n;
             }
             let first = std::sync::OnceLock::new();
-            transfer_with_policy_blocking(
-                operation,
-                Request::Selection {
-                    sources,
-                    conflict_action: "error".into(),
-                },
-                target,
-                super::generate_transfer_operation_id(),
-                Arc::new(AtomicBool::new(false)),
-                &|update| {
-                    if update.current_files > 0 {
-                        first.get_or_init(|| start.elapsed());
-                    }
-                },
-                &|_| {},
-                &|| policy.clone(),
-            )
-            .expect("SumaFile transfer");
+            // Replacement fixtures are disposable. Keep generated files out of the user's Recycle Bin.
+            if seed.is_some() {
+                policy.recycle_replaced = false;
+            }
+            let run = |source: &Path, target: &Path| {
+                let sources = vec![source.to_string_lossy().into_owned()];
+                let target = target.to_string_lossy().into_owned();
+                std::hint::black_box(crate::preflight::check(&sources, &target, operation));
+                transfer_with_policy_blocking(
+                    operation,
+                    Request::Selection {
+                        sources,
+                        conflict_action: if seed.is_some() { "replace" } else { "error" }.into(),
+                    },
+                    target,
+                    super::generate_transfer_operation_id(),
+                    Arc::new(AtomicBool::new(false)),
+                    &|update| {
+                        if update.current_files > 0 {
+                            first.get_or_init(|| start.elapsed());
+                        }
+                    },
+                    &|_| {},
+                    &|| policy.clone(),
+                )
+                .expect("SumaFile transfer");
+            };
+            if strategy == "SumaFile concurrent" {
+                let target = dst.join(src.file_name().unwrap());
+                fs::create_dir(&target).expect("new competing-job destination");
+                std::thread::scope(|scope| {
+                    let a = scope.spawn(|| run(&src.join("job-a"), &target));
+                    run(&src.join("job-b"), &target);
+                    a.join().expect("first competing job");
+                });
+                if moving {
+                    fs::remove_dir(&src).expect("only an empty fixture parent may remain");
+                }
+            } else {
+                run(&src, &dst);
+            }
             if let Some(elapsed) = first.get() {
                 println!("SUMAFILE_FIRST_COMMIT_SECONDS {:.9}", elapsed.as_secs_f64());
             }
