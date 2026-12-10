@@ -24,6 +24,16 @@ public sealed partial class ExplorerWorkspace
     public Task<string> CreateFileInCurrentPaneAsync(string name, CancellationToken cancellationToken = default) =>
         _fileOpsController.CreateEntryInCurrentPaneAsync(this, name, isDirectory: false, cancellationToken);
 
+    /// <summary>
+    /// Makes each link on its own, so one that is refused does not stop the rest; the links made are one Undo entry,
+    /// and the pane shows them selected.
+    /// </summary>
+    public Task<LinksOutcome> CreateLinksAsync(
+        PaneId pane,
+        IReadOnlyList<LinkRequest> requests,
+        CancellationToken cancellationToken = default) =>
+        _fileOpsController.CreateLinksAsync(this, pane, requests, cancellationToken);
+
     public Task<string> CreateShortcutInCurrentPaneAsync(
         string name,
         string targetPath,

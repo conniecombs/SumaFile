@@ -993,6 +993,28 @@ mod tests {
         path
     }
 
+    /// Undo of a made junction sends it to the Recycle Bin: the link goes, the
+    /// folder it points to and the files in it stay.
+    #[test]
+    fn recycling_a_junction_keeps_its_folder_and_files() {
+        let dir = temp_dir("junction-recycle");
+        let target = dir.join("target");
+        fs::create_dir_all(&target).expect("create target");
+        fs::write(target.join("kept.txt"), b"kept").expect("write file");
+        let link = dir.join("link");
+        crate::links::make_junction(&link, &target).expect("make the junction");
+
+        let recycled = move_to_trash(&[link.to_string_lossy().into_owned()]);
+
+        let link_gone = fs::symlink_metadata(&link).is_err();
+        let kept = fs::read(target.join("kept.txt")).ok();
+        let _ = fs::remove_dir(&link);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(recycled.is_ok(), "{recycled:?}");
+        assert!(link_gone, "the link went to the Recycle Bin");
+        assert_eq!(kept.as_deref(), Some(&b"kept"[..]), "its folder and files stay");
+    }
+
     /// Deleting a folder junction removes the link and leaves its folder. Taken
     /// for a file's link, it was removed with `remove_file`, which Windows
     /// refuses for a folder link: the delete always failed.

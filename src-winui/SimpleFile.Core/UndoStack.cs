@@ -228,6 +228,97 @@ public sealed class UndoStack
         });
     }
 
+    /// <summary>One made link while its batch is undone and redone.</summary>
+    private sealed class MadeLink(LinkRequest request, string path, string? identity)
+    {
+        public LinkRequest Request { get; } = request;
+        public string Path { get; set; } = path;
+        public string? Identity { get; set; } = identity;
+        public string? RecyclePath { get; set; }
+        public bool Removed { get; set; }
+    }
+
+    /// <summary>
+    /// The links of one paste or one dialog as one entry. Undo checks each name's identity and sends the link to the
+    /// Recycle Bin, which removes the link and never its target; a name that holds another item by now is left, and
+    /// the entry's notice says so. Redo brings each removed link back from the Recycle Bin, or makes it again.
+    /// </summary>
+    public void PushCreateLinks(IReadOnlyList<LinkMade> made, FileOperationService ops)
+    {
+        ArgumentNullException.ThrowIfNull(made);
+        ArgumentNullException.ThrowIfNull(ops);
+        if (made.Count == 0)
+        {
+            return;
+        }
+
+        var links = made.Select(link => new MadeLink(link.Request, link.Path, link.Identity)).ToList();
+        UndoEntry? self = null;
+        var entry = new UndoEntry
+        {
+            Description = links.Count == 1 ? "Create link" : $"Create {links.Count} links",
+            Undo = async ct =>
+            {
+                var left = new List<string>();
+                foreach (var link in links)
+                {
+                    link.Removed = false;
+                    link.RecyclePath = null;
+                    try
+                    {
+                        await RefuseAnotherItemAsync(ops, link.Path, link.Identity, ct).ConfigureAwait(false);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        left.Add(PathRules.Basename(link.Path));
+                        continue;
+                    }
+
+                    try
+                    {
+                        var recyclePaths = await ops.TrashAsync([link.Path], ct).ConfigureAwait(false);
+                        link.RecyclePath = recyclePaths.FirstOrDefault();
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException && Missing(link.Path))
+                    {
+                        // Gone by now: nothing to remove, and Redo makes it again.
+                    }
+
+                    link.Removed = true;
+                }
+
+                if (left.Count > 0 && self is not null)
+                {
+                    self.Notice = left.Count == 1
+                        ? $"{left[0]} was left where it is: another item has its name now."
+                        : $"{left.Count} names were left where they are: other items have them now.";
+                }
+            },
+            Redo = async ct =>
+            {
+                foreach (var link in links.Where(link => link.Removed))
+                {
+                    if (!string.IsNullOrEmpty(link.RecyclePath))
+                    {
+                        var restored = await ops.RestoreRecycleBinAsync([link.RecyclePath], ct).ConfigureAwait(false);
+                        link.Path = restored.FirstOrDefault() ?? link.Path;
+                    }
+                    else
+                    {
+                        var again = await ops.CreateLinkAsync(link.Request.Kind, link.Request.Target, link.Path, ct).ConfigureAwait(false);
+                        link.Path = again.Path;
+                    }
+
+                    link.Identity = await ops.GetFileIdentityAsync(link.Path, ct).ConfigureAwait(false);
+                    link.Removed = false;
+                    link.RecyclePath = null;
+                }
+            },
+        };
+        self = entry;
+        Push(entry);
+    }
+
     public void PushCreateShortcut(
         string parentPath,
         string name,

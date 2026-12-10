@@ -227,6 +227,8 @@ Held by:
 - `crates/simplefile-core/src/file_ops.rs` — `deleting_a_folder_junction_removes_the_link_and_keeps_its_folder`
 - `crates/simplefile-core/src/archive/tests.rs` — `a_folder_junction_is_removed_as_a_link`, `staging_drop_removes_a_junction_without_touching_its_target`
 - `crates/sumafile-transfer/src/staging.rs` — `removing_a_folder_link_removes_the_link_and_keeps_its_folder`
+- `crates/simplefile-core/src/file_ops.rs` — `recycling_a_junction_keeps_its_folder_and_files`
+- `src-winui/SimpleFile.Tests/UndoCreateLinkTests.cs` — `UndoCreateLinks_RecyclesEachLinkAfterItsIdentityCheck`, `UndoCreateLinks_LeavesANameThatHoldsAnotherItem`
 
 ## What is not on this list
 

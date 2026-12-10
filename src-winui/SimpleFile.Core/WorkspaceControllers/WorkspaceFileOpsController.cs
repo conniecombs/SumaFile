@@ -55,6 +55,60 @@ internal sealed class WorkspaceFileOpsController
             : CreateEntryInCurrentPaneAsync(workspace, name, isDirectory: false, cancellationToken);
     }
 
+    public async Task<LinksOutcome> CreateLinksAsync(
+        ExplorerWorkspace workspace,
+        PaneId pane,
+        IReadOnlyList<LinkRequest> requests,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(requests);
+        var ops = workspace.RequireFileOps();
+        var target = workspace.Normalize(pane);
+        var made = new List<LinkMade>();
+        var notMade = new List<LinkNotMade>();
+        foreach (var request in requests)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var link = await ops.CreateLinkAsync(request.Kind, request.Target, request.LinkPath, cancellationToken).ConfigureAwait(false);
+                made.Add(new LinkMade(request, link.Path, link.Identity));
+            }
+            catch (IpcException error)
+            {
+                notMade.Add(new LinkNotMade(
+                    request,
+                    LinkMessages.ForPerson(error.Message),
+                    FileOperationService.IsNeedsElevation(error),
+                    error.IsConflict));
+            }
+        }
+
+        if (made.Count == 0)
+        {
+            return new LinksOutcome(made, notMade);
+        }
+
+        workspace.Undo.PushCreateLinks(made, ops);
+        var last = made[^1].Path;
+        var affected = made
+            .Select(link => PathRules.GetParentPath(link.Path))
+            .Concat(made.Select(link => (string?)link.Path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        workspace.SelectionController.SelectPathForRefresh(workspace, target, last);
+        await workspace.RefreshAffectedPanesAsync(affected, cancellationToken).ConfigureAwait(false);
+        var said = made.Count == 1 ? $"Made {PathRules.Basename(last)}" : $"Made {made.Count} links";
+        if (notMade.Count > 0)
+        {
+            said += notMade.Count == 1 ? "; 1 was not made" : $"; {notMade.Count} were not made";
+        }
+
+        workspace.SelectionController.MarkPathSelectedAfterRefresh(workspace, target, last, said);
+        return new LinksOutcome(made, notMade);
+    }
+
     public async Task<string> CreateShortcutInCurrentPaneAsync(
         ExplorerWorkspace workspace,
         string name,
