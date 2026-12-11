@@ -20,6 +20,10 @@ enum Refuses {
     Keys,
     /// It refuses every request to copy.
     Copies,
+    /// It refuses every request to copy with this Windows error code, as a
+    /// real server's status reaches this PC (50: not supported, 1: a request
+    /// it does not know).
+    CopiesWith(i32),
     /// It takes one range a request, and says "invalid parameter" to more.
     MoreThanOneRange,
     SmallRanges,
@@ -132,6 +136,7 @@ impl Server for Nas {
         self.requests.lock().unwrap().push(chunks.len());
         match self.refuses {
             Refuses::Copies => return Err(io::ErrorKind::Unsupported.into()),
+            Refuses::CopiesWith(code) => return Err(io::Error::from_raw_os_error(code)),
             Refuses::MoreThanOneRange if chunks.len() > 1 => {
                 return Err(io::ErrorKind::InvalidInput.into())
             }
@@ -298,7 +303,12 @@ fn a_file_on_one_server_is_copied_by_the_server() {
 /// is asked once in a task, not once for every file.
 #[test]
 fn a_server_that_refuses_is_asked_once_and_the_files_are_copied_here() {
-    for refuses in [Refuses::Keys, Refuses::Copies] {
+    for refuses in [
+        Refuses::Keys,
+        Refuses::Copies,
+        Refuses::CopiesWith(50),
+        Refuses::CopiesWith(1),
+    ] {
         let shares = Shares::on("refused", refuses);
         for name in ["a.bin", "b.bin", "c.bin"] {
             shares.file(name, MIB + 3);
@@ -312,7 +322,7 @@ fn a_server_that_refuses_is_asked_once_and_the_files_are_copied_here() {
         assert_eq!(shares.nas.taken(), 0);
         assert_eq!(
             shares.nas.keys.load(Ordering::Relaxed),
-            usize::from(refuses == Refuses::Copies)
+            usize::from(refuses != Refuses::Keys)
         );
         assert!(
             shares.nas.requests().len() <= 2,
@@ -320,6 +330,103 @@ fn a_server_that_refuses_is_asked_once_and_the_files_are_copied_here() {
             shares.nas.requests()
         );
     }
+}
+
+/// A file kept to be continued, on a pair of shares whose server refuses to
+/// copy for its clients with the codes a real server's status becomes: this
+/// PC goes on from the checkpoint. The kept bytes used to be deleted and the
+/// file written again from its first byte.
+#[test]
+fn a_kept_file_is_continued_from_its_checkpoint_when_the_server_refuses() {
+    use super::kept::{assert_same, bytes_of, written, Copying};
+    const MIB: u64 = 1024 * 1024;
+    for code in [50, 1] {
+        let copying = Copying::new(&format!("server_refused_{code}"));
+        let name = format!("kept-refused-{code}.bin");
+        let source = copying.stop_at(&name, 4 * MIB, 5 * MIB / 2);
+        let nas = Nas::new(Refuses::CopiesWith(code));
+        test_faults::server_under(&copying.root, nas);
+
+        let (outcome, updates) = copying.retry(&[&source], Copying::policy());
+
+        outcome.unwrap_or_else(|e| panic!("{code}: {}", e.message));
+        assert_same(copying.there(&name), &bytes_of(4 * MIB));
+        assert_eq!(
+            written(&updates),
+            3 * MIB / 2,
+            "{code}: only the rest was written"
+        );
+        assert_eq!(nas.requests().len(), 1, "{code}: {:?}", nas.requests());
+        assert_eq!(nas.taken(), 0);
+        assert!(copying.left().is_empty(), "{code}: {:?}", copying.left());
+    }
+}
+
+/// A server that took a request and then failed may still write: the
+/// partial file it was given is deleted before this PC copies the file
+/// itself under a new name. While that partial cannot be deleted, the file
+/// is tried again like any other failure. It used to fail at once, for good.
+#[cfg(unix)]
+#[test]
+fn a_partial_the_server_was_given_that_cannot_be_deleted_at_once_is_tried_again() {
+    use std::sync::Arc;
+    let shares = Shares::on("restage", Refuses::After(1));
+    shares.file("large.bin", 40 * 1024 * 1024 + 11);
+    let films = shares.destination.join("films");
+    let stuck: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+    {
+        let (films, root, stuck) = (films.clone(), shares.root.clone(), stuck.clone());
+        shares.nas.after(1, move || {
+            let partial = fs::read_dir(&films)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.to_string_lossy().ends_with(".sumafile-partial"))
+                .expect("the partial the server writes");
+            // The partial cannot be deleted for a while: a folder with
+            // something in it has its name.
+            fs::rename(&partial, root.join("aside.bin")).unwrap();
+            fs::create_dir(&partial).unwrap();
+            fs::write(partial.join("held.txt"), b"held").unwrap();
+            *stuck.lock().unwrap() = Some(partial);
+        });
+    }
+    let tries = Arc::new(AtomicUsize::new(0));
+    {
+        let (stuck, tries) = (stuck.clone(), tries.clone());
+        test_faults::before_restaging(&shares.root, move |attempt| {
+            tries.store(attempt as usize, Ordering::Relaxed);
+            if attempt == 2 {
+                if let Some(partial) = stuck.lock().unwrap().take() {
+                    fs::remove_dir_all(partial).unwrap();
+                }
+            }
+        });
+    }
+
+    shares.copy(Policy {
+        low_level_retries: 3,
+        high_level_retries: 1,
+        retry_sleep_ms: 10,
+        ..one_at_a_time()
+    });
+
+    assert!(shares.arrived("large.bin"));
+    assert!(
+        tries.load(Ordering::Relaxed) >= 2,
+        "the switch was tried again"
+    );
+    let left: Vec<String> = fs::read_dir(&films)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".sumafile-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(
+        shares.nas.requests().len(),
+        2,
+        "{:?}",
+        shares.nas.requests()
+    );
 }
 
 /// A server may take fewer ranges in a request than the usual sixteen, and

@@ -570,6 +570,29 @@ pub(crate) mod test_faults {
         }
     }
 
+    type BeforeRestaging = Box<dyn Fn(u32) + Send>;
+    static BEFORE_RESTAGING: Mutex<Vec<(PathBuf, u32, BeforeRestaging)>> = Mutex::new(Vec::new());
+
+    /// What happens to a destination under `root` before each try to stage a
+    /// file again for this PC to copy, after its server failed: `then` is
+    /// given the number of the try, from 1.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn before_restaging(root: &Path, then: impl Fn(u32) + Send + 'static) {
+        BEFORE_RESTAGING
+            .lock()
+            .unwrap()
+            .push((root.to_path_buf(), 0, Box::new(then)));
+    }
+
+    pub(super) fn before_restaging_hook(dst: &Path) {
+        let mut hooks = BEFORE_RESTAGING.lock().unwrap();
+        if let Some((_, tries, then)) = hooks.iter_mut().find(|(root, _, _)| dst.starts_with(root))
+        {
+            *tries += 1;
+            then(*tries);
+        }
+    }
+
     static LARGE_FROM: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
 
     /// A file copied to a destination under `root` is large enough to go
@@ -1578,6 +1601,60 @@ pub(crate) fn copy_file_attempt_versioned(
     Ok((copied, version, dst_file))
 }
 
+/// Stages a file again for this PC to copy, after its server failed in a way
+/// that leaves in doubt what it may still write: the partial file named in
+/// its request is deleted, and the file gets a new partial name and record.
+/// A partial that cannot be deleted yet keeps its lease, and the failure is
+/// tried again like any other.
+fn restage_for_client(
+    lease: &mut Option<crate::transfer_journal::StagingLease>,
+    src: &Path,
+    dst: &Path,
+    ctx: &CopyContext,
+    resumable: Option<&sumafile_transfer::resume::Header>,
+    moved: Option<u64>,
+) -> Result<PathBuf, Failure> {
+    #[cfg(test)]
+    test_faults::before_restaging_hook(dst);
+    if let Some(owner) = lease.take() {
+        if let Err((kept, error)) = owner.abort_or_keep() {
+            *lease = kept.map(|kept| *kept);
+            return Err(Failure::new(
+                format!(
+                    "Could not delete the partial file the file server was asked to write [{}]: {error}",
+                    dst.display()
+                ),
+                true,
+            ));
+        }
+    }
+    let staged = staging_path_for(dst, &format!("{}-client", ctx.operation_id))?;
+    let fresh = match resumable {
+        Some(header) => crate::transfer_journal::StagingLease::begin_resumable(
+            &src.to_string_lossy(),
+            dst,
+            &staged,
+            moved,
+            header.clone(),
+        )
+        .map(|lease| lease.in_list(ctx.records.list())),
+        None => ctx
+            .records
+            .begin(&src.to_string_lossy(), dst, &staged, moved),
+    }
+    .map_err(|error| {
+        Failure::new(
+            format!(
+                "Could not stage the file again to copy it through this PC [{}]: {error}",
+                dst.display()
+            ),
+            true,
+        )
+    })?;
+    *lease = Some(fresh);
+    Ok(staged)
+}
+
 /// An EFS-encrypted source is never written as plaintext. A staging file its
 /// folder did not encrypt is encrypted while it is still empty, with no
 /// handle open on it (EncryptFile needs the file to itself), and opened again
@@ -2033,8 +2110,13 @@ fn copy_file_on_its_server(
                     limiter.refund(paced);
                 }
                 match unconfirmed {
+                    // The server refused this try's first request, so nothing
+                    // it does for it comes later: this PC writes every byte
+                    // from `at` itself, through this handle, and what an
+                    // earlier try kept before `at` stays.
                     Err(error)
-                        if error.kind() == std::io::ErrorKind::Unsupported && at == resume_from =>
+                        if at == resume_from
+                            && sumafile_transfer::server_copy::is_refusal(&error) =>
                     {
                         refused(&error);
                         return Ok(at);
@@ -3425,11 +3507,39 @@ fn copy_file_once(
     // that failed before it got there has proven nothing, and the try
     // after it compares.
     let mut unproven = taken_over == Some(false);
+    // Set when the file's server failed in a way that leaves what it was
+    // asked to do in doubt: the next try first stages the file again, under
+    // a new name, for this PC to copy.
+    let mut restage = false;
     let copy_result = loop {
         // A try is not begun while the task is paused.
         ctx.progress.task.wait_while_paused(ctx.progress.cancel);
         if ctx.progress.check_cancelled().is_err() {
             break Err(Failure::cancelled());
+        }
+        if restage {
+            match restage_for_client(
+                &mut lease,
+                src,
+                dst,
+                ctx,
+                resumable.as_ref(),
+                moving.then_some(file_len),
+            ) {
+                Ok(path) => {
+                    staged_path = path;
+                    restage = false;
+                    taken_over = None;
+                    distrusted = false;
+                    unproven = false;
+                }
+                Err(error) => {
+                    if let Err(error) = wait_to_retry(ctx, &mut retry, error, src, dst) {
+                        break Err(error);
+                    }
+                    continue;
+                }
+            }
         }
         if retry.failures > 0 && {
             count(Op::Stat, src);
@@ -3534,31 +3644,11 @@ fn copy_file_once(
             .as_ref()
             .is_err_and(|failure| failure.switch_to_client)
         {
-            // A server can have written despite its reply. Abort the object named in its
-            // request and acquire a fresh identity before any client write or checkpoint.
-            lease.take().expect("offload has an owner").abort()?;
-            staged_path = staging_path_for(dst, &format!("{}-client", ctx.operation_id))?;
-            let fresh = if let Some(header) = resumable.clone() {
-                crate::transfer_journal::StagingLease::begin_resumable(
-                    &src.to_string_lossy(),
-                    dst,
-                    &staged_path,
-                    moving.then_some(file_len),
-                    header,
-                )?
-                .in_list(ctx.records.list())
-            } else {
-                ctx.records.begin(
-                    &src.to_string_lossy(),
-                    dst,
-                    &staged_path,
-                    moving.then_some(file_len),
-                )?
-            };
-            lease = Some(fresh);
-            taken_over = None;
-            distrusted = false;
-            unproven = false;
+            // A server can have written despite its reply: the next try
+            // deletes the object named in its request and stages the file
+            // again before any write of this PC or any checkpoint. That uses
+            // no retry when it works.
+            restage = true;
             continue;
         }
         match attempt {
@@ -4056,7 +4146,7 @@ pub(crate) fn copy_symlink_with_progress(
 
 /// Whether a rename was refused because the two paths are on different
 /// volumes (`ERROR_NOT_SAME_DEVICE`, `EXDEV`).
-fn crosses_volumes(error: &std::io::Error) -> bool {
+pub(super) fn crosses_volumes(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::CrossesDevices
         || (cfg!(windows) && error.raw_os_error() == Some(17))
 }

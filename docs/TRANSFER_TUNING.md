@@ -824,8 +824,8 @@ server's disks.
   readout moves, and Pause and Cancel take effect between two requests. The
   bandwidth limit counts those bytes although they do not pass through this
   PC: a limit is a limit on what the task moves.
-* **Offload refused.** A clean refusal before any server writes falls back to client streaming. The refusal is cached for the source and destination share pair for five minutes. A server that rejects multiple ranges is retried with a single range.
-* **Unconfirmed writes.** A short reply, ambiguous failure, or wrong final length after an offload request invalidates the staging object. The client starts again from byte zero in a freshly owned staging file. This fallback does not consume a configured file retry.
+* **Offload refused.** When the server refuses a try's first request (not supported, access denied, a request it does not know, beyond its limits), this PC copies the file itself from where it stood, through the same partial file: a refusal ends the request, so nothing the server does for it comes later, and what an earlier try kept stays. The refusal is remembered for the source and destination share pair for five minutes; when the pair is asked again, it is with the usual request, as what made it refuse may have had nothing to do with the request's size. A server that rejects multiple ranges is retried with a single range.
+* **Unconfirmed writes.** A short reply, a failed connection, or a wrong final length after an offload request invalidates the staging object: the server may still write to it. The client starts again from byte zero in a freshly owned staging file. This fallback does not consume a configured file retry; a partial file that cannot be deleted at once is tried again like any other failure.
 * **A server's word is checked by the file's length.** After a server
   reported a complete copy, a file that has not the length of its source is
   written again through this PC, and the task asks no server again. For a
@@ -2185,10 +2185,10 @@ For a local or Synology concurrency sweep, add `-FilesAtOnce 1,4,8,16 -BufferKiB
 
 | Route | Default behavior | Evidence to collect on the target machine |
 | --- | --- | --- |
-| Same-volume tree move with a free name | Rename the root. A refused rename triggers a bounded payload preflight. | Run `-Operation move -Cases small-one-folder -SmallFiles 100000` on a single volume, then repeat across volumes. |
+| Same-volume tree move with a free name | Rename the root. A rename refused because the folder is on another drive than its path shows (a drive mounted in a folder) checks free space before the folder is copied; any other refusal (a file in it in use) moves each file by renaming it, which needs no room. | Run `-Operation move -Cases small-one-folder -SmallFiles 100000` on a single volume, then repeat across volumes. |
 | Fresh cross-volume move | Stage, preserve metadata, flush, publish, recheck the source and delete. Full read-back is optional. | Cross-volume move and crash recovery, including named streams, read-only files and unsupported metadata. |
 | Directory junction | Copy the original Windows junction record, including a dangling target. A mounted drive remains at its source. | Check the reparse type and target on the destination filesystem. |
-| FAT32 or exFAT move | Take the identity from the renamed handle. FAT-family directory entries can reuse the same ID for another file, so compare contents under a locked destination before source removal. | Hosted crash recovery runs on each filesystem. |
+| FAT32 or exFAT move | Take the identity from the renamed handle. FAT-family directory entries can reuse the same ID for another file, so compare contents under a locked destination before source removal. The source is read once more before it is deleted only when it has no change time or is itself on FAT or exFAT; otherwise its ID and change time prove it unchanged, as on any other move. | Hosted crash recovery runs on each filesystem. |
 | Retried or resumed move | Bind reusable output to a stable object and prove retained bytes before removing the source. | Replace a source while preserving length and last-write time, then retry. |
 | SMB copy offload | Negotiate per share pair and retry a refused route after five minutes. Fall back to a fresh staging identity after an ambiguous write. | Compare upload, download, same-share and cross-share results separately. Include negotiated signing and encryption. |
 | Explicit size order | Use a bounded heap with stable ties. Automatic arrival order and alphabetical ordering retain their existing algorithms. | The kit includes a reproducible queue comparison. This measures scheduling CPU, not disk throughput. |

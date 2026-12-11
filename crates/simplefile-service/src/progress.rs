@@ -647,7 +647,21 @@ enum RenameOutcome {
     Done(PathBuf),
     Conflict(String),
     Fallback,
-    Refused,
+    /// The rename was refused because the folder is on another volume than
+    /// its path shows (a drive mounted in a folder): it is copied.
+    OtherVolume,
+}
+
+/// What a refused rename of a whole folder on one drive leads to. Only a
+/// refusal that crossed volumes means the folder is copied, which needs room;
+/// any other (a file in it in use, access denied) leaves each file to its own
+/// rename, which needs none.
+fn after_folder_rename_error(error: &std::io::Error) -> RenameOutcome {
+    if execute::crosses_volumes(error) {
+        RenameOutcome::OtherVolume
+    } else {
+        RenameOutcome::Fallback
+    }
 }
 
 /// A whole selected directory moves by one rename when its destination is free.
@@ -680,7 +694,7 @@ fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) ->
                     Err(error) => return RenameOutcome::Conflict(error),
                 }
             }
-            Err(_) => return RenameOutcome::Refused,
+            Err(error) => return after_folder_rename_error(&error),
         }
     }
     RenameOutcome::Fallback
@@ -931,8 +945,8 @@ fn transfer_with_policy_blocking(
                         ));
                         continue;
                     }
-                    RenameOutcome::Refused => {
-                        if let Some(message) = crate::preflight::after_refused_rename(
+                    RenameOutcome::OtherVolume => {
+                        if let Some(message) = crate::preflight::room_for_folder_copy(
                             &plan.source_path,
                             &plan.final_dest,
                         ) {
@@ -1392,6 +1406,33 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    /// A whole folder moved on one drive whose rename is refused for any
+    /// reason but another volume (a file in it in use, access denied) moves
+    /// file by file, renaming each, as before the rebuild: that needs no room.
+    /// Only a rename refused because the folder is on another volume than its
+    /// path shows (a drive mounted in a folder) copies it, and checks room.
+    #[test]
+    fn a_folder_rename_refused_for_anything_but_another_volume_moves_file_by_file() {
+        use std::io::{Error, ErrorKind};
+        for error in [
+            Error::from(ErrorKind::PermissionDenied),
+            Error::from_raw_os_error(32),
+            Error::from(ErrorKind::Other),
+        ] {
+            assert!(
+                matches!(
+                    super::after_folder_rename_error(&error),
+                    super::RenameOutcome::Fallback
+                ),
+                "{error}"
+            );
+        }
+        assert!(matches!(
+            super::after_folder_rename_error(&Error::from(ErrorKind::CrossesDevices)),
+            super::RenameOutcome::OtherVolume
+        ));
+    }
 
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -2947,6 +2988,64 @@ mod tests {
         assert!(staging_artifacts_in(&dst_dir).is_empty());
         drop(holder);
         assert_eq!(fs::read(&source).unwrap(), b"in use");
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// A folder moved on one drive with a file in it held open: the folder's
+    /// rename is refused, and each file is then renamed on its own. The held
+    /// file is reported, the rest moves, and nothing is said of free space,
+    /// which renames do not need.
+    #[cfg(windows)]
+    #[test]
+    fn a_same_drive_folder_move_with_a_file_in_use_moves_the_rest_by_renaming() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+
+        let src_dir = unique_temp_path("rename_folder_busy_src");
+        let dst_dir = unique_temp_path("rename_folder_busy_dst");
+        let video = src_dir.join("Video");
+        fs::create_dir_all(&video).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        fs::write(video.join("open.bin"), b"in use").unwrap();
+        fs::write(video.join("other.bin"), b"free").unwrap();
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(video.join("open.bin"))
+            .unwrap();
+
+        let error = transfer_with_progress_blocking(
+            "move",
+            vec![video.to_string_lossy().to_string()],
+            dst_dir.to_string_lossy().to_string(),
+            "op_rename_folder_busy".to_string(),
+            "error".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+        )
+        .expect_err("the file in use cannot be moved");
+
+        drop(holder);
+        assert_eq!(error.outcome.failed.len(), 1, "{:?}", error.outcome.failed);
+        assert!(
+            error.outcome.failed[0].source.ends_with("open.bin"),
+            "{:?}",
+            error.outcome.failed
+        );
+        assert!(
+            !error.message.to_lowercase().contains("space"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            fs::read(dst_dir.join("Video").join("other.bin")).unwrap(),
+            b"free"
+        );
+        assert!(!video.join("other.bin").exists());
+        assert_eq!(fs::read(video.join("open.bin")).unwrap(), b"in use");
+        assert!(staging_artifacts_in(&dst_dir.join("Video")).is_empty());
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&dst_dir);

@@ -269,9 +269,50 @@ pub mod seam {
     }
 }
 
+/// Whether `error` is a server's answer that refused a copy request. Such an
+/// answer ends the request: nothing the server does for it comes later. A
+/// connection that failed does not end it, as the request may still be
+/// carried out. The codes are the Windows error codes `Smb::copy` gives for
+/// the server's status; on other systems only the test servers answer.
+pub fn is_refusal(error: &io::Error) -> bool {
+    const REFUSALS: [i32; 6] = [
+        1,   // ERROR_INVALID_FUNCTION: STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_IMPLEMENTED
+        2,   // ERROR_FILE_NOT_FOUND: a key the server does not know
+        5,   // ERROR_ACCESS_DENIED
+        50,  // ERROR_NOT_SUPPORTED
+        87,  // ERROR_INVALID_PARAMETER: beyond its limits
+        120, // ERROR_CALL_NOT_IMPLEMENTED
+    ];
+    error.kind() == io::ErrorKind::Unsupported
+        || error
+            .raw_os_error()
+            .is_some_and(|code| REFUSALS.contains(&code))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server's answer that refuses a request ends it; a connection that
+    /// failed does not, as the request may still be carried out later.
+    #[test]
+    fn a_refusal_is_told_from_a_connection_that_failed() {
+        assert!(is_refusal(&io::Error::from(io::ErrorKind::Unsupported)));
+        for code in [1, 2, 5, 50, 87, 120] {
+            assert!(is_refusal(&io::Error::from_raw_os_error(code)), "{code}");
+        }
+        for code in [59, 64, 121, 1231, 1236] {
+            assert!(!is_refusal(&io::Error::from_raw_os_error(code)), "{code}");
+        }
+        for kind in [
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::InvalidData,
+        ] {
+            assert!(!is_refusal(&io::Error::from(kind)), "{kind:?}");
+        }
+        assert!(!is_refusal(&io::Error::other("pending")));
+    }
 
     /// On a real share, Windows' own file server copies ranges between two
     /// of its files when asked as this module asks: the key of the source,

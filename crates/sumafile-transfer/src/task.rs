@@ -108,12 +108,18 @@ impl ServerCopyRoute {
         self.refused_until.load(Ordering::Relaxed) != 0 && self.refused_at(Self::elapsed_millis())
     }
 
+    /// The route's server is not asked to copy for five minutes. When it is
+    /// asked again, it is with the usual request: what made it refuse may
+    /// have had nothing to do with the request's size, and a server with
+    /// lower limits is found out again in a few requests.
     pub fn refuse_server_copy(&self) {
         const RETRY_AFTER_MS: u64 = 5 * 60 * 1000;
         self.refused_until.fetch_max(
             Self::elapsed_millis().saturating_add(RETRY_AFTER_MS),
             Ordering::Relaxed,
         );
+        self.one_range.store(false, Ordering::Relaxed);
+        self.range_limit.store(0, Ordering::Relaxed);
     }
 
     /// How many ranges a request to the task's server names:
@@ -601,6 +607,27 @@ pub fn cancelled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A route asked again after it refused starts from the usual request:
+    /// what made it refuse may have had nothing to do with the request's
+    /// size, and a server with lower limits is found out again in a few
+    /// requests. A refusal used to leave it at 4 KiB requests for good.
+    #[test]
+    fn a_refused_route_is_asked_again_with_the_usual_request() {
+        use crate::server_copy::{CHUNK, CHUNKS_PER_REQUEST};
+        let route = ServerCopyRoute::default();
+        route.ask_servers_for_one_range();
+        route.reduce_range(CHUNK);
+        route.reduce_range(8192);
+        assert_eq!(route.range_bytes(), 4096);
+        assert_eq!(route.server_copy_ranges(), 1);
+
+        route.refuse_server_copy();
+
+        assert!(route.server_copy_refused());
+        assert_eq!(route.server_copy_ranges(), CHUNKS_PER_REQUEST);
+        assert_eq!(route.range_bytes(), CHUNK);
+    }
 
     #[test]
     fn only_the_fat_family_has_a_limit_a_file_can_meet() {

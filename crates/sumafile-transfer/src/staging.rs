@@ -2328,16 +2328,26 @@ pub fn guard_published_destination(
     if unstable {
         // FAT can also reuse the *same* directory-entry ID for another file.
         // Prove what survived the gap between the writer and this lock even
-        // when the numeric ID matches. Retirement rechecks the source hash.
+        // when the numeric ID matches.
         if version.is_dir || version.is_symlink {
             return Err(format!(
                 "Copied, source retained: could not establish destination identity [{}]",
                 path.display()
             ));
         }
-        let source_hash = match version.content_hash {
-            Some(hash) => hash,
-            None => hash_file_contents(&mut open_source_for_verification(source_path)?)?,
+        let (source_hash, recheck) = match version.content_hash {
+            Some(hash) => (hash, true),
+            None => {
+                let mut source = open_source_for_verification(source_path)?;
+                let hash = hash_file_contents(&mut source)?;
+                // A source with a change time, on a volume whose IDs last, is
+                // proven unchanged at its deletion by its ID and change time,
+                // as on any other move. Only one without (itself on FAT or
+                // exFAT) is hashed again there.
+                let recheck =
+                    version.change_time.is_none() || is_on_a_volume_that_changes_ids(&source);
+                (hash, recheck)
+            }
         };
         if hash_file_contents(&mut file)? != source_hash {
             return Err(format!(
@@ -2345,7 +2355,9 @@ pub fn guard_published_destination(
                 path.display()
             ));
         }
-        version.content_hash = Some(source_hash);
+        if recheck {
+            version.content_hash = Some(source_hash);
+        }
     }
     Ok(file)
 }
@@ -3378,10 +3390,21 @@ mod tests {
         let same = super::guard_published_destination(&dst, previous, &src, &mut version);
         super::pretend_ids_change_on_rename(false);
         let guard = same.unwrap();
-        assert!(version.content_hash.is_some());
+        assert!(
+            version.content_hash.is_none(),
+            "a source with a change time is proven by it at its deletion"
+        );
         assert!(fs::OpenOptions::new().write(true).open(&dst).is_err());
         assert!(fs::remove_file(&dst).is_err());
         drop(guard);
+        // A source without a change time is hashed again at its deletion.
+        let mut timeless = super::capture_source_version_for_path(&src).unwrap();
+        timeless.change_time = None;
+        super::pretend_ids_change_on_rename(true);
+        let guard = super::guard_published_destination(&dst, previous, &src, &mut timeless);
+        super::pretend_ids_change_on_rename(false);
+        drop(guard.unwrap());
+        assert!(timeless.content_hash.is_some());
         fs::remove_dir_all(&root).unwrap();
     }
 
