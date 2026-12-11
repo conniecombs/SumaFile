@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 // hold it. This holds the list to the tests: a test that is renamed, removed or switched off fails here until the
 // rule names what holds it now. The tests themselves run in CI's Rust and WinUI jobs; this runs with the repo checks.
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = relative => readFileSync(path.join(root, relative), 'utf8');
+// Windows checks text files out with CRLF line endings; the patterns below are written with \n.
+const read = relative => readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/gu, '\n');
 const rulesFile = 'docs/INTEGRITY_RULES.md';
 
 // A rule: "## 3. A move never destroys the only copy of a file", some text, and "Held by:" with one line for each

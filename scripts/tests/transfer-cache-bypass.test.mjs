@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 // options dialog. The engine and the dialog have their own tests; these hold the name, the default and the size
 // together across the two languages and the guide.
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = relative => readFileSync(path.join(root, relative), 'utf8');
+// Windows checks text files out with CRLF line endings; the patterns below are written with \n.
+const read = relative => readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/gu, '\n');
 
 test('the field has one name and is off on both sides', () => {
   const policy = read('crates/sumafile-transfer/src/policy.rs');

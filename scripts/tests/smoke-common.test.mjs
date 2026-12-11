@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -39,7 +39,9 @@ const git = spawnSync('git', ['--version']).status === 0;
 
 // Runs `body` with the library loaded and returns what it wrote as JSON on its last line.
 function run(body) {
-  const work = mkdtempSync(path.join(tmpdir(), 'sumafile-smoke-common-'));
+  // By its long name: Windows' temporary folder can be given by its short one (RUNNER~1), and the paths the
+  // scripts find under it come back long.
+  const work = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'sumafile-smoke-common-')));
   try {
     const harness = path.join(work, 'harness.ps1');
     writeFileSync(harness, [

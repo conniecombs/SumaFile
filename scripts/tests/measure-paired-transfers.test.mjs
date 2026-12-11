@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 // checks every copy's files, streams and hashes. It runs on Windows only and no CI runs it, so these tests read it,
 // with the benchmark program's side in bench.rs and the reference's paired section.
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = relative => readFileSync(path.join(root, relative), 'utf8');
+// Windows checks text files out with CRLF line endings; the patterns below are written with \n.
+const read = relative => readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/gu, '\n');
 const script = () => read('scripts/measure-paired-transfers.ps1');
 const bench = () => read('crates/simplefile-service/src/progress/bench.rs');
 const tuning = () => read('docs/TRANSFER_TUNING.md');

@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 // files in two places, the outcome of a pass and the answer at start, and deletes them with one request. These are
 // the places that have to agree on the names: the schema, the service and the generated client.
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = relative => readFileSync(path.join(root, relative), 'utf8');
+// Windows checks text files out with CRLF line endings; the patterns below are written with \n.
+const read = relative => readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/gu, '\n');
 const json = relative => JSON.parse(read(relative));
 
 test('the schema has the request that deletes kept files, and what it answers', () => {

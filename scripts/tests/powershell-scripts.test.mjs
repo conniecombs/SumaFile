@@ -6,6 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+// On Windows the repository's text files are checked out with CRLF line endings, and PowerShell writes its files
+// with them too. The patterns below are written with \n.
+const readText = file => readFileSync(file, 'utf8').replace(/\r\n/gu, '\n');
+
 // The repository's PowerShell scripts, run by PowerShell 7 (`pwsh`), which is what CI uses and what runs on
 // Linux and macOS too. Without it these tests are skipped: Windows PowerShell 5.1 is another program.
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -69,7 +73,7 @@ test('the measuring script runs from its first line to its report', { skip: miss
     const run = pwsh(['-File', driver]);
     assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 
-    const text = readFileSync(report, 'utf8');
+    const text = readText(report);
     const section = name => {
       const from = text.indexOf(`## ${name}\n`);
       assert.ok(from >= 0, `the report has a section for ${name}`);
@@ -149,7 +153,7 @@ test('the share script tells the tests where the share is and takes it away agai
       out,
       /^cargo test --locked --all-features --no-fail-fast (-- )?--nocapture on_a_real_share a_real_server with \/\/localhost\/sumafile-test-1$/mu,
     );
-    assert.match(readFileSync(path.join(root, 'scripts', 'test-on-smb-share.ps1'), 'utf8'),
+    assert.match(readText(path.join(root, 'scripts', 'test-on-smb-share.ps1')),
       /& cargo test --locked --all-features --no-fail-fast -- --nocapture on_a_real_share a_real_server\n/u);
     assert.match(out, /^unshare -Name sumafile-test-1 -Force$/mu);
     assert.match(out, /^ended well$/mu);
@@ -182,17 +186,17 @@ test('the share script fails when no share can be made, and when a test fails', 
 });
 
 test('CI runs the server-side copy tests on a share of the runner', () => {
-  const workflow = readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const workflow = readText(path.join(root, '.github', 'workflows', 'ci.yml'));
   assert.match(workflow, /- name: Server-side copy on a share of the runner\n\s+if: [^\n]+\n\s+timeout-minutes: 20\n\s+run: \.\/scripts\/test-on-smb-share\.ps1\n/u);
   // The two tests it names are there, and ask for the share by the variable the script sets.
-  const engine = readFileSync(path.join(root, 'crates', 'simplefile-service', 'src', 'progress', 'on_server.rs'), 'utf8');
+  const engine = readText(path.join(root, 'crates', 'simplefile-service', 'src', 'progress', 'on_server.rs'));
   assert.match(engine, /fn on_a_real_share_the_server_copies_the_file\(\)/u);
   // The step runs every test with that in its name: also the one that has another handle hold a finished large
   // file, so that the server refuses its rename, and finds the file kept and named by the next pass.
-  const kept = readFileSync(path.join(root, 'crates', 'simplefile-service', 'src', 'progress', 'kept.rs'), 'utf8');
+  const kept = readText(path.join(root, 'crates', 'simplefile-service', 'src', 'progress', 'kept.rs'));
   assert.match(kept, /fn on_a_real_share_a_held_file_is_kept_and_named_later\(\)/u);
   assert.match(kept, /server_copy::seam::share\(\)/u);
-  const wire = readFileSync(path.join(root, 'crates', 'sumafile-transfer', 'src', 'server_copy.rs'), 'utf8');
+  const wire = readText(path.join(root, 'crates', 'sumafile-transfer', 'src', 'server_copy.rs'));
   assert.match(wire, /fn a_real_server_copies_ranges_between_two_of_its_files\(\)/u);
   assert.match(wire, /var_os\("SUMAFILE_SMB_SHARE"\)/u);
 });
