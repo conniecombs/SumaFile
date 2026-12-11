@@ -2,7 +2,7 @@
 //! thumbnails, and recursive folder metrics.
 //!
 //! Entries live strictly in process memory for the lifetime of the service
-//! session and are selectively invalidated on `notify` watcher events and on
+//! session and are selectively invalidated on watcher events and on
 //! mutating file/archive/trash operations.
 
 use simplefile_core::models::{
@@ -58,10 +58,26 @@ pub struct PathStamp {
 
 impl PathStamp {
     pub fn for_path(path: &Path) -> Option<Self> {
+        Self::of(path, false)
+    }
+
+    /// The stamp of what `path` holds: for a link, of the file it leads to.
+    /// What is made from a file's content (a thumbnail) is stamped with
+    /// this: a link does not change when its target does.
+    pub fn for_content(path: &Path) -> Option<Self> {
+        Self::of(path, true)
+    }
+
+    fn of(path: &Path, follow: bool) -> Option<Self> {
         if is_network_path(path) {
             return None;
         }
-        let metadata = fs::symlink_metadata(path).ok()?;
+        let metadata = if follow {
+            fs::metadata(path)
+        } else {
+            fs::symlink_metadata(path)
+        }
+        .ok()?;
         let modified_nanos = metadata
             .modified()
             .ok()
@@ -251,9 +267,10 @@ where
                 removed_count += 1;
             }
         }
-        if removed_count > 0 {
-            Self::rebuild_order(&mut guard);
-        }
+        // The order queue is not rebuilt here. An entry whose key is gone is
+        // skipped when eviction reaches it, and the queue is compacted when it
+        // grows; rebuilding it (clone and sort every key) on each removal made
+        // an invalidation cost more than the scan that found what to remove.
         removed_count
     }
 
@@ -480,6 +497,18 @@ impl SessionCache {
             },
             estimated_bytes,
         );
+        self.forget_times_without_listings();
+    }
+
+    /// Lets go of the times of listings that are no longer cached: one was
+    /// kept for every folder ever listed. Only once there are more times
+    /// than listings can be, so that a store does not walk the map each time.
+    fn forget_times_without_listings(&self) {
+        if let Ok(mut stored) = self.listing_stored_at.lock() {
+            if stored.len() > DEFAULT_DIR_LISTING_MAX_ENTRIES {
+                stored.retain(|key, _| self.directory_listings.contains_key(key));
+            }
+        }
     }
 
     pub fn get_entry_info(&self, path: &str) -> Option<FileEntry> {
@@ -656,8 +685,14 @@ impl SessionCache {
         );
     }
 
-    fn thumbnail_key(path: &str, size: Option<u32>) -> String {
-        format!("{}\u{1f}{}", Self::normalize_key(path), size.unwrap_or(0))
+    /// `position`: the frame of a video thumbnail, in percent. A picture
+    /// has none, and its key is the path and the size.
+    fn thumbnail_key(path: &str, size: Option<u32>, position: Option<u8>) -> String {
+        let key = format!("{}\u{1f}{}", Self::normalize_key(path), size.unwrap_or(0));
+        match position {
+            Some(position) => format!("{key}@{position}"),
+            None => key,
+        }
     }
 
     fn extract_thumbnail_path(cache_key: &str) -> &str {
@@ -668,12 +703,22 @@ impl SessionCache {
     }
 
     pub fn get_thumbnail(&self, path: &str, size: Option<u32>) -> Option<Vec<u8>> {
+        self.get_thumbnail_at(path, size, None)
+    }
+
+    /// As [`Self::get_thumbnail`], for a video's frame at `position` percent.
+    pub fn get_thumbnail_at(
+        &self,
+        path: &str,
+        size: Option<u32>,
+        position: Option<u8>,
+    ) -> Option<Vec<u8>> {
         let norm_path = Self::normalize_key(path);
         if norm_path.is_empty() {
             return None;
         }
-        let current_stamp = PathStamp::for_path(Path::new(path))?;
-        let key = Self::thumbnail_key(path, size);
+        let current_stamp = PathStamp::for_content(Path::new(path))?;
+        let key = Self::thumbnail_key(path, size, position);
         let cached = self.thumbnails.get(&key)?;
         if cached.stamp == current_stamp {
             Some(cached.value)
@@ -684,14 +729,25 @@ impl SessionCache {
     }
 
     pub fn put_thumbnail(&self, path: &str, size: Option<u32>, bytes: Vec<u8>) {
+        self.put_thumbnail_at(path, size, None, bytes);
+    }
+
+    /// As [`Self::put_thumbnail`], for a video's frame at `position` percent.
+    pub fn put_thumbnail_at(
+        &self,
+        path: &str,
+        size: Option<u32>,
+        position: Option<u8>,
+        bytes: Vec<u8>,
+    ) {
         let norm_path = Self::normalize_key(path);
         if norm_path.is_empty() {
             return;
         }
-        let Some(stamp) = PathStamp::for_path(Path::new(path)) else {
+        let Some(stamp) = PathStamp::for_content(Path::new(path)) else {
             return;
         };
-        let key = Self::thumbnail_key(path, size);
+        let key = Self::thumbnail_key(path, size, position);
         let estimated = bytes.len().saturating_add(key.len()).saturating_add(64);
         self.thumbnails.put(
             key,
@@ -708,55 +764,54 @@ impl SessionCache {
     /// - Evicts the parent directory from `directory_listings` and `subdirectories`.
     /// - Evicts all ancestor directories from `folder_metrics` since recursive size/count changed.
     pub fn invalidate_path(&self, path: &str) {
-        let target = Self::normalize_key(path);
-        if target.is_empty() {
-            return;
-        }
-        let parent = Self::parent_key(&target);
-
-        self.directory_listings.remove_where(|key, _| {
-            path_is_same_or_descendant(key, &target)
-                || parent
-                    .as_deref()
-                    .is_some_and(|parent_key| key == parent_key)
-        });
-
-        self.subdirectories.remove_where(|key, _| {
-            path_is_same_or_descendant(key, &target)
-                || parent
-                    .as_deref()
-                    .is_some_and(|parent_key| key == parent_key)
-        });
-
-        self.entry_info
-            .remove_where(|key, _| path_is_same_or_descendant(key, &target));
-        self.file_metadata
-            .remove_where(|key, _| path_is_same_or_descendant(key, &target));
-        self.image_metadata
-            .remove_where(|key, _| path_is_same_or_descendant(key, &target));
-        self.thumbnails.remove_where(|key, _| {
-            path_is_same_or_descendant(Self::extract_thumbnail_path(key), &target)
-        });
-
-        // Recursive folder metrics are affected if the cached folder is `target`,
-        // a descendant of `target`, OR an ancestor of `target`.
-        self.folder_metrics.remove_where(|key, _| {
-            path_is_same_or_descendant(key, &target) || path_is_same_or_descendant(&target, key)
-        });
+        self.invalidate_paths([path]);
     }
 
+    /// [`Self::invalidate_path`] for many paths in one pass over each cache.
+    /// Deleting ten thousand selected files used to scan every cache ten
+    /// thousand times; the scan now runs once, and a key is matched by
+    /// looking its own ancestors up in the set of invalidated paths.
     pub fn invalidate_paths<I, S>(&self, paths: I)
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        for path in paths {
-            self.invalidate_path(path.as_ref());
+        let targets = InvalidatedPaths::new(paths.into_iter().filter_map(|path| {
+            let target = Self::normalize_key(path.as_ref());
+            (!target.is_empty()).then(|| {
+                let parent = Self::parent_key(&target);
+                (target, parent)
+            })
+        }));
+        if targets.is_empty() {
+            return;
         }
+
+        self.directory_listings
+            .remove_where(|key, _| targets.covers(key) || targets.is_parent(key));
+        if let Ok(mut stored) = self.listing_stored_at.lock() {
+            stored.retain(|key, _| !(targets.covers(key) || targets.is_parent(key)));
+        }
+        self.subdirectories
+            .remove_where(|key, _| targets.covers(key) || targets.is_parent(key));
+        self.entry_info.remove_where(|key, _| targets.covers(key));
+        self.file_metadata
+            .remove_where(|key, _| targets.covers(key));
+        self.image_metadata
+            .remove_where(|key, _| targets.covers(key));
+        self.thumbnails
+            .remove_where(|key, _| targets.covers(Self::extract_thumbnail_path(key)));
+        // Recursive folder metrics are affected if the cached folder is a target,
+        // a descendant of a target, OR an ancestor of a target.
+        self.folder_metrics
+            .remove_where(|key, _| targets.covers(key) || targets.is_ancestor(key));
     }
 
     pub fn clear_all(&self) {
         self.directory_listings.clear();
+        if let Ok(mut stored) = self.listing_stored_at.lock() {
+            stored.clear();
+        }
         self.entry_info.clear();
         self.file_metadata.clear();
         self.image_metadata.clear();
@@ -786,6 +841,71 @@ impl SessionCache {
     }
 }
 
+/// The normalized paths of one invalidation, arranged so that a cache key is
+/// tested in time proportional to its own depth, however many paths there are.
+struct InvalidatedPaths {
+    targets: std::collections::HashSet<String>,
+    parents: std::collections::HashSet<String>,
+    /// Every prefix of a target that a cached folder key could be.
+    ancestors: std::collections::HashSet<String>,
+}
+
+impl InvalidatedPaths {
+    fn new(paths: impl Iterator<Item = (String, Option<String>)>) -> Self {
+        let mut invalidated = Self {
+            targets: Default::default(),
+            parents: Default::default(),
+            ancestors: Default::default(),
+        };
+        for (target, parent) in paths {
+            for prefix in path_prefixes(&target).skip(1) {
+                if !invalidated.ancestors.insert(prefix.to_string()) {
+                    // Its own prefixes went in with it.
+                    break;
+                }
+            }
+            if let Some(parent) = parent {
+                invalidated.parents.insert(parent);
+            }
+            invalidated.targets.insert(target);
+        }
+        invalidated
+    }
+
+    fn is_empty(&self) -> bool {
+        self.targets.is_empty()
+    }
+
+    /// `key` is a target or lies below one.
+    fn covers(&self, key: &str) -> bool {
+        path_prefixes(key).any(|prefix| self.targets.contains(prefix))
+    }
+
+    fn is_parent(&self, key: &str) -> bool {
+        self.parents.contains(key)
+    }
+
+    /// A target lies below `key`.
+    fn is_ancestor(&self, key: &str) -> bool {
+        self.ancestors.contains(key)
+    }
+}
+
+/// `path` itself, then each shorter path it lies below, longest first. A
+/// prefix is given both without and with its trailing separator, because a
+/// drive root is kept as `c:\` and every other folder without one.
+fn path_prefixes(path: &str) -> impl Iterator<Item = &str> {
+    let separators = path
+        .char_indices()
+        .rev()
+        .filter(|(_, ch)| *ch == '\\')
+        .flat_map(move |(index, _)| [&path[..=index], &path[..index]]);
+    std::iter::once(path)
+        .chain(separators)
+        .filter(|prefix| !prefix.is_empty())
+}
+
+#[cfg(test)]
 fn path_is_same_or_descendant(candidate: &str, root: &str) -> bool {
     if candidate == root {
         return true;
@@ -805,6 +925,8 @@ fn estimate_file_entry_bytes(entry: &FileEntry) -> usize {
         .saturating_add(entry.permissions.as_ref().map_or(0, String::len))
         .saturating_add(entry.symlink_target.as_ref().map_or(0, String::len))
         .saturating_add(entry.git_status.as_ref().map_or(0, String::len))
+        .saturating_add(entry.link_kind.as_ref().map_or(0, String::len))
+        .saturating_add(entry.link_state.as_ref().map_or(0, String::len))
 }
 
 fn estimate_directory_listing_bytes(listing: &DirectoryListing) -> usize {
@@ -856,6 +978,126 @@ fn estimate_folder_metrics_bytes(metrics: &FolderMetrics) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cache's byte budget counts what a link entry carries about its link.
+    #[test]
+    fn a_link_entrys_fields_count_toward_its_size() {
+        let plain = FileEntry {
+            name: "link".to_string(),
+            path: r"C:\work\link".to_string(),
+            is_dir: true,
+            is_symlink: true,
+            is_hidden: false,
+            is_system: false,
+            size: 0,
+            modified: String::new(),
+            extension: String::new(),
+            permissions: None,
+            symlink_target: Some(r"C:\data".to_string()),
+            git_status: None,
+            created: String::new(),
+            accessed: String::new(),
+            attributes: String::new(),
+            link_kind: None,
+            link_state: None,
+        };
+        let link = FileEntry {
+            link_kind: Some("junction".to_string()),
+            link_state: Some("not-checked".to_string()),
+            ..plain.clone()
+        };
+        assert_eq!(
+            estimate_file_entry_bytes(&link),
+            estimate_file_entry_bytes(&plain) + "junction".len() + "not-checked".len()
+        );
+    }
+
+    /// A thumbnail shows what a file holds. For a link that is what its
+    /// target holds: the link itself does not change when the target does,
+    /// and stamped by the link, the old picture was served for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_thumbnail_of_a_link_is_not_served_after_its_target_changed() {
+        let dir = unique_temp_dir("thumbnail-link");
+        let target = dir.join("picture.jpg");
+        let link = dir.join("shortcut.jpg");
+        std::fs::write(&target, b"first picture").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let cache = SessionCache::default();
+        let path = link.to_string_lossy().to_string();
+
+        cache.put_thumbnail(&path, Some(256), b"thumbnail of the first".to_vec());
+        assert_eq!(
+            cache.get_thumbnail(&path, Some(256)).as_deref(),
+            Some(&b"thumbnail of the first"[..])
+        );
+
+        std::fs::write(&target, b"a second, longer picture").unwrap();
+
+        assert_eq!(cache.get_thumbnail(&path, Some(256)), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The one-pass matcher must agree with the plain comparison it replaced,
+    /// for every pairing of a cache key with a set of invalidated paths.
+    #[test]
+    fn batched_invalidation_matches_the_per_path_comparison() {
+        let paths = [
+            r"c:\",
+            r"c:\users",
+            r"c:\users\test",
+            r"c:\users\test\notes.txt",
+            r"c:\users\tester",
+            r"c:\users\test\photos\2025\a.jpg",
+            r"d:\",
+            r"d:\media",
+            r"\\nas\share",
+            r"\\nas\share\films\a.mkv",
+            r"\\nas\shared",
+        ];
+        for mask in 1u32..(1 << paths.len()) {
+            // Sets of up to three paths cover every interaction that matters.
+            if mask.count_ones() > 3 {
+                continue;
+            }
+            let chosen: Vec<&str> = paths
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, path)| *path)
+                .collect();
+            let targets = InvalidatedPaths::new(chosen.iter().map(|path| (path.to_string(), None)));
+            for key in paths {
+                let covered = chosen
+                    .iter()
+                    .any(|target| path_is_same_or_descendant(key, target));
+                // Folder metrics go when the folder is a target, below one or above one.
+                let metrics = chosen.iter().any(|target| {
+                    path_is_same_or_descendant(key, target)
+                        || path_is_same_or_descendant(target, key)
+                });
+                assert_eq!(targets.covers(key), covered, "covers {key} for {chosen:?}");
+                assert_eq!(
+                    targets.covers(key) || targets.is_ancestor(key),
+                    metrics,
+                    "metrics {key} for {chosen:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn removal_leaves_the_cache_bounded_and_usable_without_rebuilding_its_order() {
+        let cache = BoundedByteLru::<String, u32>::new(4, 1024);
+        for round in 0..200u32 {
+            cache.put(format!("key-{round}"), round, 8);
+            cache.remove_where(|key, _| key.ends_with('7'));
+        }
+        let stats = cache.stats();
+        assert!(stats.count <= 4, "{} entries", stats.count);
+        assert_eq!(cache.get(&"key-199".to_string()), Some(199));
+        assert_eq!(cache.get(&"key-197".to_string()), None);
+    }
     use std::time::SystemTime;
 
     fn unique_temp_dir(label: &str) -> std::path::PathBuf {
@@ -889,6 +1131,44 @@ mod tests {
         assert_eq!(stats.count, 2);
         assert_eq!(stats.estimated_bytes, 80);
         assert_eq!(stats.evictions, 1);
+    }
+
+    /// When each listing was read is kept beside the listings, which are
+    /// limited in number. The times were not: one stayed for every folder
+    /// ever listed, also after its listing was dropped or everything was
+    /// cleared.
+    #[test]
+    fn the_times_of_listings_go_with_their_listings() {
+        let root = unique_temp_dir("stamps");
+        let cache = SessionCache::new();
+        let folders = DEFAULT_DIR_LISTING_MAX_ENTRIES + 40;
+        for index in 0..folders {
+            let folder = root.join(format!("f{index}"));
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.to_string_lossy().to_string();
+            cache.put_directory_listing(
+                &path,
+                DirectoryListing {
+                    path: path.clone(),
+                    parent: None,
+                    entries: vec![],
+                    is_network: false,
+                },
+            );
+        }
+        let times = |cache: &SessionCache| cache.listing_stored_at.lock().unwrap().len();
+        assert!(
+            times(&cache) <= DEFAULT_DIR_LISTING_MAX_ENTRIES,
+            "{} times for at most {DEFAULT_DIR_LISTING_MAX_ENTRIES} listings",
+            times(&cache)
+        );
+
+        cache.invalidate_path(&root.join(format!("f{}", folders - 1)).to_string_lossy());
+        assert!(times(&cache) < DEFAULT_DIR_LISTING_MAX_ENTRIES);
+
+        cache.clear_all();
+        assert_eq!(times(&cache), 0);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

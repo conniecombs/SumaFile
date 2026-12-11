@@ -56,6 +56,9 @@ public sealed partial class NamedPipeJsonClient
     public Task<string> CreateFileAsync(string path, string name, CancellationToken ct = default)
         => InvokeAsync<string>(Protocol.CreateFileMethod, new { path, name }, ct);
 
+    public Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default)
+        => InvokeAsync<CreatedLink>(Protocol.CreateLinkMethod, new { kind, target, linkPath }, ct);
+
     public Task<string> CreateShortcutAsync(string path, string name, string targetPath, string? arguments = null, string? workingDirectory = null, string? iconPath = null, CancellationToken ct = default)
         => InvokeAsync<string>(Protocol.CreateShortcutMethod, new { path, name, targetPath, arguments, workingDirectory, iconPath }, ct);
 
@@ -67,6 +70,12 @@ public sealed partial class NamedPipeJsonClient
 
     public Task<string[]> RestoreRecycleBinAsync(string[] paths, CancellationToken ct = default)
         => InvokeAsync<string[]>(Protocol.RestoreRecycleBinMethod, new { paths }, ct);
+
+    public Task<PathOutcome[]> MoveToTrashEachAsync(string[] paths, CancellationToken ct = default)
+        => InvokeAsync<PathOutcome[]>(Protocol.MoveToTrashEachMethod, new { paths }, ct);
+
+    public Task<PathOutcome[]> RestoreRecycleBinEachAsync(string[] paths, CancellationToken ct = default)
+        => InvokeAsync<PathOutcome[]>(Protocol.RestoreRecycleBinEachMethod, new { paths }, ct);
 
     public Task EmptyRecycleBinAsync(CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.EmptyRecycleBinMethod, new { }, ct);
@@ -107,6 +116,18 @@ public sealed partial class NamedPipeJsonClient
     public Task<ArchiveCapabilities> GetArchiveCapabilitiesAsync(CancellationToken ct = default)
         => InvokeAsync<ArchiveCapabilities>(Protocol.GetArchiveCapabilitiesMethod, new { }, ct);
 
+    public Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default)
+        => InvokeAsync<MediaStatus>(Protocol.GetMediaStatusMethod, new { }, ct);
+
+    public Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default)
+        => InvokeAsync<TransferPreflight>(Protocol.PreflightTransferMethod, new { sources, destination, operation }, ct);
+
+    public Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default)
+        => InvokeAsync<InterruptedTransfers>(Protocol.RecoverInterruptedTransfersMethod, new { }, ct);
+
+    public Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default)
+        => InvokeAsync<KeptFilesDiscarded>(Protocol.DiscardKeptFilesMethod, new { destinations }, ct);
+
     public Task ExtractArchiveAsync(string archivePath, string destination, string? operationId = null, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.ExtractArchiveMethod, new { archivePath, destination, operationId }, ct);
 
@@ -119,14 +140,26 @@ public sealed partial class NamedPipeJsonClient
     public Task<byte[]> GenerateThumbnailAsync(string path, uint size, CancellationToken ct = default)
         => InvokeAsync<byte[]>(Protocol.GenerateThumbnailMethod, new { path, size }, ct);
 
+    public Task<byte[]> GenerateVideoThumbnailAsync(string path, uint size, int positionPercent, CancellationToken ct = default)
+        => InvokeAsync<byte[]>(Protocol.GenerateThumbnailMethod, new { path, size, positionPercent }, ct);
+
     public Task<ThumbnailResult[]> GenerateThumbnailsAsync(string[] paths, uint size, CancellationToken ct = default)
         => InvokeAsync<ThumbnailResult[]>(Protocol.GenerateThumbnailsMethod, new { paths, size }, ct);
+
+    public Task<EncodedImage> RenderImagePreviewAsync(string path, uint maxDimension, CancellationToken ct = default)
+        => InvokeAsync<EncodedImage>(Protocol.RenderImagePreviewMethod, new { path, maxDimension }, ct);
 
     public Task OpenFileWithAsync(string path, string application, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.OpenFileWithMethod, new { path, application }, ct);
 
     public Task<FileComparison> CompareFilesAsync(string pathA, string pathB, CancellationToken ct = default)
         => InvokeAsync<FileComparison>(Protocol.CompareFilesMethod, new { pathA, pathB }, ct);
+
+    public Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default)
+        => InvokeAsync<LinkInfo>(Protocol.GetLinkInfoMethod, new { path }, ct);
+
+    public Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default)
+        => InvokeAsync<string?>(Protocol.FileIdentityMethod, new { path }, ct);
 
     public Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default)
         => InvokeAsync<Checksums>(Protocol.ComputeChecksumMethod, new { path }, ct);
@@ -167,11 +200,20 @@ public sealed partial class NamedPipeJsonClient
     public Task<ulong> CountFolderItemsAsync(string path, CancellationToken ct = default)
         => InvokeAsync<ulong>(Protocol.CountFolderItemsMethod, new { path }, ct);
 
+    public Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default)
+        => InvokeAsync<TransferComparison>(Protocol.CompareWithProgressMethod, new { sources, destination, operationId }, ct);
+
     public Task<TransferResult[]> CopyWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
         => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct);
 
     public Task<TransferResult[]> MoveWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
         => InvokeAsync<TransferResult[]>(Protocol.MoveWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct);
+
+    public Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
+        => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction, savedScan = "use" }, ct);
+
+    public Task<TransferResult[]> CopyItemsWithSavedScanAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default)
+        => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { items, destination, operationId, savedScan = "use" }, ct);
 
     public Task<TransferResult[]> CopyItemsWithProgressAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default)
         => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { items, destination, operationId }, ct);
@@ -182,6 +224,15 @@ public sealed partial class NamedPipeJsonClient
     public Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default)
         => InvokeAsync<bool>(Protocol.CancelOperationMethod, new { operationId }, ct);
 
+    public Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default)
+        => InvokeAsync<bool>(Protocol.PauseOperationMethod, new { operationId }, ct);
+
+    public Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default)
+        => InvokeAsync<bool>(Protocol.ResumeOperationMethod, new { operationId }, ct);
+
+    public Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default)
+        => InvokeAsync<TransferDrive[]>(Protocol.TransferDrivesMethod, new { sources, destination }, ct);
+
     public Task CancelSearchAsync(string searchId, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.CancelSearchMethod, new { searchId }, ct);
 
@@ -191,17 +242,17 @@ public sealed partial class NamedPipeJsonClient
     public Task UnwatchDirectoryAsync(CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.UnwatchDirectoryMethod, new { }, ct);
 
-    public Task CancelFolderSizeAsync(CancellationToken ct = default)
-        => InvokeAsync<object?>(Protocol.CancelFolderSizeMethod, new { }, ct);
+    public Task CancelFolderSizeAsync(string? path = null, CancellationToken ct = default)
+        => InvokeAsync<object?>(Protocol.CancelFolderSizeMethod, new { path }, ct);
 
-    public Task CancelFolderItemCountAsync(CancellationToken ct = default)
-        => InvokeAsync<object?>(Protocol.CancelFolderItemCountMethod, new { }, ct);
+    public Task CancelFolderItemCountAsync(string? path = null, CancellationToken ct = default)
+        => InvokeAsync<object?>(Protocol.CancelFolderItemCountMethod, new { path }, ct);
 
     public Task CancelCountItemsAsync(CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.CancelCountItemsMethod, new { }, ct);
 
-    public Task CancelFolderMetricsAsync(CancellationToken ct = default)
-        => InvokeAsync<object?>(Protocol.CancelFolderMetricsMethod, new { }, ct);
+    public Task CancelFolderMetricsAsync(string? path = null, CancellationToken ct = default)
+        => InvokeAsync<object?>(Protocol.CancelFolderMetricsMethod, new { path }, ct);
 
     public Task<CleanupResult> DiskCleanupAsync(string directory, ulong? sizeThreshold, string? operationId, CancellationToken ct = default)
         => InvokeAsync<CleanupResult>(Protocol.DiskCleanupMethod, new { directory, sizeThreshold, operationId }, ct);
@@ -210,10 +261,16 @@ public sealed partial class NamedPipeJsonClient
         => InvokeAsync<object?>(Protocol.CancelDiskCleanupMethod, new { operationId }, ct);
 
     public Task<DuplicateCheckResult> DuplicateCheckAsync(string directory, DuplicateScanOptions? options, string? operationId, CancellationToken ct = default)
-        => InvokeAsync<DuplicateCheckResult>(Protocol.DuplicateCheckMethod, new { directory, minSize = options?.MinSize, partialHashBytes = options?.PartialHashBytes, maxDepth = options?.MaxDepth, excludePatterns = options?.ExcludePatterns, networkMode = options?.NetworkMode, operationId }, ct);
+        => InvokeAsync<DuplicateCheckResult>(Protocol.DuplicateCheckMethod, new { directory, directories = options?.Directories, minSize = options?.MinSize, maxSize = options?.MaxSize, partialHashBytes = options?.PartialHashBytes, maxDepth = options?.MaxDepth, excludePatterns = options?.ExcludePatterns, includeExtensions = options?.IncludeExtensions, excludeExtensions = options?.ExcludeExtensions, skipHidden = options?.SkipHidden, followLinks = options?.FollowLinks, matchBy = options?.MatchBy, acrossFoldersOnly = options?.AcrossFoldersOnly, useCache = options?.UseCache, networkMode = options?.NetworkMode, operationId }, ct);
 
     public Task CancelDuplicateCheckAsync(string? operationId = null, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.CancelDuplicateCheckMethod, new { operationId }, ct);
+
+    public Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default)
+        => InvokeAsync<DuplicateGroupCheck[]>(Protocol.DuplicateVerifyMethod, new { groups }, ct);
+
+    public Task<HardLinkOutcome[]> DuplicateHardLinkAsync(DuplicateGroupToCheck group, CancellationToken ct = default)
+        => InvokeAsync<HardLinkOutcome[]>(Protocol.DuplicateHardLinkMethod, new { group }, ct);
 
     public Task<Tag[]> GetAllTagsAsync(CancellationToken ct = default)
         => InvokeAsync<Tag[]>(Protocol.GetAllTagsMethod, new { }, ct);

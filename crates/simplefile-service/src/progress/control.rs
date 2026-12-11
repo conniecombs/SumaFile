@@ -1,0 +1,675 @@
+//! Whole transfers, for what happens to a task while it runs: the user
+//! pauses it and lets it go on, and a drive drops out and comes back.
+
+use super::tuning::{Mode, Policy};
+use super::{transfer_with_policy_blocking, Request, TransferBatchError, TransferResult};
+use simplefile_core::models::ProgressUpdate;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use sumafile_transfer::task;
+
+fn unique_root(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_control_{name}_{}",
+        super::generate_transfer_operation_id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn one_at_a_time() -> Policy {
+    Policy {
+        mode: Mode::Manual,
+        manual_concurrency: 1,
+        ..Policy::default()
+    }
+}
+
+/// A copy that runs on a thread of its own, as a task of the service does,
+/// while the test does to it what the user would.
+struct Run {
+    id: String,
+    cancel: Arc<AtomicBool>,
+    events: Arc<Mutex<Vec<ProgressUpdate>>>,
+    thread: JoinHandle<Result<Vec<TransferResult>, TransferBatchError>>,
+}
+
+impl Run {
+    /// Copies `source` into `destination`. The task pauses itself, as if the
+    /// user had pressed Pause, at the first progress event `pause_at` says
+    /// yes to.
+    fn start(
+        source: &Path,
+        destination: &Path,
+        policy: Policy,
+        pause_at: impl Fn(&ProgressUpdate) -> bool + Send + 'static,
+    ) -> Self {
+        Self::start_and(source, destination, policy, pause_at, |id| {
+            assert!(task::pause(id), "the running task was not found");
+        })
+    }
+
+    /// Copies `source` into `destination`, and does `then`, once, at the
+    /// first progress event `at` says yes to; `then` is handed the task's ID.
+    fn start_and(
+        source: &Path,
+        destination: &Path,
+        policy: Policy,
+        at: impl Fn(&ProgressUpdate) -> bool + Send + 'static,
+        then: impl Fn(&str) + Send + 'static,
+    ) -> Self {
+        let id = super::generate_transfer_operation_id();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let thread = {
+            let (id, cancel, events) = (id.clone(), cancel.clone(), events.clone());
+            let source = source.to_string_lossy().into_owned();
+            let destination = destination.to_string_lossy().into_owned();
+            std::thread::spawn(move || {
+                let asked = AtomicBool::new(false);
+                let task_id = id.clone();
+                transfer_with_policy_blocking(
+                    "copy",
+                    Request::Selection {
+                        sources: vec![source],
+                        conflict_action: "error".into(),
+                    },
+                    destination,
+                    id,
+                    cancel,
+                    &|update: ProgressUpdate| {
+                        if at(&update) && !asked.swap(true, Ordering::SeqCst) {
+                            then(&task_id);
+                        }
+                        events.lock().unwrap().push(update);
+                    },
+                    &|_| {},
+                    &move || policy.clone(),
+                )
+            })
+        };
+        Self {
+            id,
+            cancel,
+            events,
+            thread,
+        }
+    }
+
+    fn statuses(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| event.status.clone())
+            .collect()
+    }
+
+    /// Waits until the task says that it is paused.
+    fn wait_until_paused(&self) {
+        self.wait_until_it_says("paused");
+    }
+
+    /// Waits until the task reports `status`.
+    fn wait_until_it_says(&self, status: &str) {
+        let started = Instant::now();
+        while !self.statuses().iter().any(|said| said == status) {
+            assert!(
+                !self.thread.is_finished(),
+                "the task ended without having said \"{status}\": {:?}",
+                self.statuses()
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the task did not say \"{status}\": {:?}",
+                self.statuses()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn finish(self) -> Result<Vec<TransferResult>, TransferBatchError> {
+        self.thread.join().expect("the transfer panicked")
+    }
+}
+
+fn files_in(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
+}
+
+fn copies_in(folder: &Path) -> usize {
+    files_in(folder)
+        .iter()
+        .filter(|path| path.extension().is_some_and(|end| end == "bin"))
+        .count()
+}
+
+/// A paused task starts no further file. It says that it is paused, stays
+/// as it is for as long as nobody resumes it, and then copies the rest.
+#[test]
+fn a_paused_task_starts_no_further_file_and_goes_on_when_resumed() {
+    const FILES: usize = 2_000;
+    let root = unique_root("between_files");
+    let source = root.join("album");
+    let destination = root.join("out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    for index in 0..FILES {
+        fs::write(
+            source.join(format!("{index:04}.bin")),
+            vec![index as u8; 600],
+        )
+        .unwrap();
+    }
+
+    let run = Run::start(&source, &destination, one_at_a_time(), |update| {
+        update.current_files >= 1
+    });
+    run.wait_until_paused();
+    // A file that was being copied when the task was paused may finish.
+    std::thread::sleep(Duration::from_millis(300));
+    let copied = copies_in(&destination.join("album"));
+    let said = run.statuses().len();
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(
+        copies_in(&destination.join("album")),
+        copied,
+        "a paused task went on copying"
+    );
+    assert!((1..FILES).contains(&copied), "{copied} of {FILES} files");
+    assert!(!run.thread.is_finished(), "a paused task ended");
+    let statuses = run.statuses();
+    assert!(
+        statuses[said..].iter().all(|status| status == "paused"),
+        "a paused task reported {:?}",
+        &statuses[said..]
+    );
+
+    assert!(task::resume(&run.id));
+    let events = run.events.clone();
+    run.finish().unwrap();
+
+    assert_eq!(copies_in(&destination.join("album")), FILES);
+    for index in [0, 1, FILES / 2, FILES - 1] {
+        assert_eq!(
+            fs::read(destination.join("album").join(format!("{index:04}.bin"))).unwrap(),
+            vec![index as u8; 600]
+        );
+    }
+    let statuses: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| event.status.clone())
+        .collect();
+    let paused = statuses
+        .iter()
+        .rposition(|status| status == "paused")
+        .unwrap();
+    assert!(
+        statuses[paused..].iter().any(|status| status == "running"),
+        "a resumed task did not say that it runs again: {:?}",
+        &statuses[paused..]
+    );
+    assert_eq!(statuses.last().map(String::as_str), Some("completed"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn partial_file_in(folder: &Path) -> Option<PathBuf> {
+    files_in(folder).into_iter().find(|path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".sumafile-partial"))
+    })
+}
+
+/// A large file is paused where it is: its partial file stops growing,
+/// stays, and is finished after the task is resumed.
+#[test]
+fn a_paused_task_stops_in_the_middle_of_a_large_file() {
+    const LENGTH: usize = 12 * 1024 * 1024;
+    let root = unique_root("within_a_file");
+    let source = root.join("film.bin");
+    let destination = root.join("out");
+    fs::create_dir_all(&destination).unwrap();
+    let contents: Vec<u8> = (0..LENGTH).map(|index| (index % 251) as u8).collect();
+    fs::write(&source, &contents).unwrap();
+
+    // Slow enough to be paused part-way, in buffers small enough to stop
+    // between, and with a partial file that is as long as what was written.
+    let slow = Policy {
+        bandwidth_mib: 8,
+        buffer_size_kib: 64,
+        preallocate: false,
+        ..one_at_a_time()
+    };
+    let run = Run::start(&source, &destination, slow, |update| update.current > 0);
+    run.wait_until_paused();
+    std::thread::sleep(Duration::from_millis(300));
+    let partial = partial_file_in(&destination).expect("the partial file of a paused copy stays");
+    let written = fs::metadata(&partial).unwrap().len();
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(
+        fs::metadata(&partial).unwrap().len(),
+        written,
+        "a paused task went on writing"
+    );
+    assert!(
+        (1..LENGTH as u64).contains(&written),
+        "{written} of {LENGTH} bytes were written when the task was paused"
+    );
+    assert!(!destination.join("film.bin").exists());
+
+    assert!(task::resume(&run.id));
+    run.finish().unwrap();
+
+    assert_eq!(fs::read(destination.join("film.bin")).unwrap(), contents);
+    assert!(partial_file_in(&destination).is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Cancel reaches a paused task: it ends as cancelled, without being
+/// resumed first, and takes its partial file with it.
+#[test]
+fn a_paused_task_can_be_cancelled() {
+    const LENGTH: usize = 12 * 1024 * 1024;
+    let root = unique_root("cancelled");
+    let source = root.join("film.bin");
+    let destination = root.join("out");
+    fs::create_dir_all(&destination).unwrap();
+    fs::write(&source, vec![3u8; LENGTH]).unwrap();
+
+    let slow = Policy {
+        bandwidth_mib: 8,
+        buffer_size_kib: 64,
+        preallocate: false,
+        ..one_at_a_time()
+    };
+    let run = Run::start(&source, &destination, slow, |update| update.current > 0);
+    run.wait_until_paused();
+    assert!(partial_file_in(&destination).is_some());
+
+    run.cancel.store(true, Ordering::Relaxed);
+    let cancelled_at = Instant::now();
+    let error = run.finish().unwrap_err();
+
+    assert_eq!(error.outcome.status, "cancelled");
+    assert!(
+        cancelled_at.elapsed() < Duration::from_secs(5),
+        "a paused task took {:?} to end after Cancel",
+        cancelled_at.elapsed()
+    );
+    assert!(!destination.join("film.bin").exists());
+    assert!(partial_file_in(&destination).is_none());
+    assert_eq!(fs::read(&source).unwrap(), vec![3u8; LENGTH]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+use super::execute::test_faults;
+
+/// A destination on a drive that a test can pull out and put back.
+struct Stick {
+    root: PathBuf,
+    source: PathBuf,
+    destination: PathBuf,
+}
+
+impl Stick {
+    /// `files` files of 600 bytes to copy onto a stick that is plugged in.
+    fn with_files(name: &str, files: usize) -> Self {
+        let root = unique_root(name);
+        let source = root.join("album");
+        let destination = root.join("stick");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        for index in 0..files {
+            fs::write(
+                source.join(format!("{index:04}.bin")),
+                vec![index as u8; 600],
+            )
+            .unwrap();
+        }
+        test_faults::plug_drive(&destination, "stick-1");
+        Self {
+            root,
+            source,
+            destination,
+        }
+    }
+
+    /// Starts the copy, and pulls the stick out when `files` files are done.
+    fn copy_and_unplug_after(&self, files: u64) -> Run {
+        let stick = self.destination.clone();
+        Run::start_and(
+            &self.source,
+            &self.destination,
+            one_at_a_time(),
+            move |update| update.current_files >= files,
+            move |_| test_faults::unplug_drive(&stick),
+        )
+    }
+
+    fn copies(&self) -> usize {
+        copies_in(&self.destination.join("album"))
+    }
+}
+
+impl Drop for Stick {
+    fn drop(&mut self) {
+        test_faults::forget_drive(&self.destination);
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A drive that drops out in the middle of a task is waited for. The task
+/// says which drive it waits for, fails no file meanwhile, and copies the
+/// rest when the drive is back.
+#[test]
+fn a_task_waits_for_a_drive_that_dropped_out_and_goes_on_when_it_is_back() {
+    const FILES: usize = 400;
+    let stick = Stick::with_files("drive_back", FILES);
+    let run = stick.copy_and_unplug_after(3);
+
+    run.wait_until_it_says("waiting");
+    std::thread::sleep(Duration::from_millis(300));
+    let copied = stick.copies();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        stick.copies(),
+        copied,
+        "files arrived on a drive that is away"
+    );
+    assert!((1..FILES).contains(&copied), "{copied} of {FILES} files");
+    assert!(
+        !run.thread.is_finished(),
+        "the task ended instead of waiting"
+    );
+    let waiting = run
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .rfind(|event| event.status == "waiting")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        Path::new(&waiting.current_item),
+        stick.destination,
+        "the task names the drive it waits for"
+    );
+
+    test_faults::plug_drive(&stick.destination, "stick-1");
+    let events = run.events.clone();
+    let done = run.finish().expect("no file fails because of the wait");
+
+    assert_eq!(done.len(), 1);
+    assert_eq!(stick.copies(), FILES);
+    for index in [0, 3, 4, FILES - 1] {
+        assert_eq!(
+            fs::read(
+                stick
+                    .destination
+                    .join("album")
+                    .join(format!("{index:04}.bin"))
+            )
+            .unwrap(),
+            vec![index as u8; 600]
+        );
+    }
+    let statuses: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| event.status.clone())
+        .collect();
+    let waited = statuses
+        .iter()
+        .rposition(|status| status == "waiting")
+        .unwrap();
+    assert!(
+        statuses[waited..].iter().any(|status| status == "running"),
+        "{:?}",
+        &statuses[waited..]
+    );
+    assert_eq!(statuses.last().map(String::as_str), Some("completed"));
+    assert!(
+        files_in(&stick.destination.join("album"))
+            .iter()
+            .all(|path| path.extension().is_some_and(|end| end == "bin")),
+        "nothing but the copies is left on the stick"
+    );
+}
+
+/// Another stick in the same socket is not the drive the task was writing
+/// to. The task stops: the file it was at fails with that reason, nothing is
+/// written to the other stick, and the rest is left for a retry.
+#[test]
+fn a_drive_that_comes_back_as_another_stops_the_task_and_gets_nothing() {
+    const FILES: usize = 400;
+    let stick = Stick::with_files("another_drive", FILES);
+    let run = stick.copy_and_unplug_after(3);
+    run.wait_until_it_says("waiting");
+    std::thread::sleep(Duration::from_millis(200));
+    let copied = stick.copies();
+
+    test_faults::plug_drive(&stick.destination, "stick-2");
+    let error = run.finish().unwrap_err();
+
+    assert_eq!(error.outcome.status, "failed");
+    assert!(
+        error.message.contains("another drive") && error.message.contains("stick"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        stick.copies(),
+        copied,
+        "files were written to the other stick"
+    );
+    assert_eq!(
+        error.outcome.failed.len(),
+        1,
+        "one file says why; the others are not failed one by one: {:?}",
+        error.outcome.failed
+    );
+    assert_eq!(
+        error.outcome.pending,
+        vec![stick.source.to_string_lossy().into_owned()],
+        "the folder is left for a retry"
+    );
+}
+
+/// A stick is pulled out and another put in while a file is being written.
+/// The write fails on the stick that left, and by the time the file is
+/// looked at, the other stick answers under the name. No thread waited for
+/// the drive, so none compared the two: the file must not be tried again on
+/// the other stick, and nothing more may go there.
+#[test]
+fn a_file_that_failed_on_a_swapped_drive_is_not_tried_on_the_other() {
+    const FILES: usize = 40;
+    // With one file at a time, and with several under way when it happens.
+    let several = Policy {
+        mode: Mode::Manual,
+        manual_concurrency: 4,
+        ..Policy::default()
+    };
+    for (name, policy) in [("swapped_one", one_at_a_time()), ("swapped_four", several)] {
+        let stick = Stick::with_files(name, FILES);
+        test_faults::swap_drive_while_writing(&stick.destination, "0007.bin", "stick-2");
+
+        let error = super::bench::transfer(
+            "copy",
+            vec![stick.source.clone()],
+            &stick.destination,
+            "error",
+            policy,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.outcome.status, "failed", "{name}");
+        assert!(
+            error.message.contains("another drive") && error.message.contains("stick"),
+            "{name}: {}",
+            error.message
+        );
+        assert!(
+            !stick.destination.join("album").join("0007.bin").exists(),
+            "{name}: the file was copied to the other stick"
+        );
+        // The files that were under way say why, and no other fails.
+        let failed = &error.outcome.failed;
+        assert!(
+            (1..=4).contains(&failed.len())
+                && failed
+                    .iter()
+                    .all(|failure| failure.error.contains("another drive")),
+            "{name}: {failed:?}"
+        );
+        assert_eq!(
+            error.outcome.pending,
+            vec![stick.source.to_string_lossy().into_owned()],
+            "{name}: the folder is left for a retry"
+        );
+    }
+}
+
+/// A drive that dropped out and came back while no file was being written
+/// (the task was paused, or was reading its source) was waited for by
+/// nobody, so nobody let go of the records of its folders, whose handles
+/// died with it. The next file of such a folder gets a fresh record: no file
+/// fails for it.
+#[test]
+fn a_folder_record_that_died_unnoticed_fails_no_file() {
+    const FILES: usize = 60;
+    let stick = Stick::with_files("record_died", FILES);
+    let drive = stick.destination.clone();
+    // One try, one round: a file that failed would stay failed.
+    let once = Policy {
+        low_level_retries: 1,
+        high_level_retries: 1,
+        ..one_at_a_time()
+    };
+    let run = Run::start_and(
+        &stick.source,
+        &stick.destination,
+        once,
+        |update| update.current_files >= 3,
+        move |_| sumafile_transfer::journal::kill_open_records_under(&drive),
+    );
+
+    run.finish().expect("no file fails for a record that died");
+
+    assert_eq!(stick.copies(), FILES);
+}
+
+/// The same swap between two files, where no write fails: the task looks at
+/// its drives as it goes, and stops when one of them is another.
+#[test]
+fn a_drive_swapped_between_two_files_gets_no_more_files() {
+    const FILES: usize = 400;
+    let stick = Stick::with_files("swapped_between_files", FILES);
+    let swapped = stick.destination.clone();
+    let run = Run::start_and(
+        &stick.source,
+        &stick.destination,
+        one_at_a_time(),
+        |update| update.current_files >= 3,
+        move |_| test_faults::plug_drive(&swapped, "stick-2"),
+    );
+
+    let error = run.finish().unwrap_err();
+
+    assert_eq!(error.outcome.status, "failed");
+    assert!(error.message.contains("another drive"), "{}", error.message);
+    let copied = stick.copies();
+    assert!(
+        (3..FILES).contains(&copied),
+        "{copied} of {FILES} files: the rest went to the other stick"
+    );
+    assert_eq!(
+        error.outcome.pending,
+        vec![stick.source.to_string_lossy().into_owned()]
+    );
+}
+
+/// Cancel reaches a task that waits for a drive.
+#[test]
+fn a_task_that_waits_for_a_drive_can_be_cancelled() {
+    let stick = Stick::with_files("drive_cancelled", 400);
+    let run = stick.copy_and_unplug_after(3);
+    run.wait_until_it_says("waiting");
+
+    run.cancel.store(true, Ordering::Relaxed);
+    let cancelled_at = Instant::now();
+    let error = run.finish().unwrap_err();
+
+    assert_eq!(error.outcome.status, "cancelled");
+    assert!(cancelled_at.elapsed() < Duration::from_secs(5));
+}
+
+/// A transfer that was cut short is continued as a pass of the items that
+/// are left, each with its own destination. What had arrived is recognized
+/// and neither copied again nor asked about; the rest is copied.
+#[test]
+fn a_continued_transfer_copies_what_was_left_and_asks_nothing_about_the_rest() {
+    let root = unique_root("continued");
+    let (album, destination) = (root.join("album"), root.join("out"));
+    fs::create_dir_all(album.join("disc 1")).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    let write = |name: &str| fs::write(album.join("disc 1").join(name), name.as_bytes()).unwrap();
+    // What the transfer had copied before it stopped.
+    write("01.bin");
+    write("02.bin");
+    super::bench::transfer(
+        "copy",
+        vec![album.clone()],
+        &destination,
+        "error",
+        one_at_a_time(),
+    )
+    .unwrap();
+    // What it had not reached.
+    write("03.bin");
+    write("04.bin");
+    fs::write(album.join("cover.bin"), "cover").unwrap();
+    let ops = sumafile_transfer::ops::Counter::under(&destination);
+
+    let continued = transfer_with_policy_blocking(
+        "copy",
+        Request::Items(vec![super::TransferItem {
+            source: album.to_string_lossy().into_owned(),
+            destination: destination.join("album").to_string_lossy().into_owned(),
+            action: "error".into(),
+        }]),
+        destination.to_string_lossy().into_owned(),
+        super::generate_transfer_operation_id(),
+        Arc::new(AtomicBool::new(false)),
+        &|_| {},
+        &|_| {},
+        &one_at_a_time,
+    )
+    .expect("nothing conflicts: what is there is what was copied");
+
+    assert_eq!(continued.len(), 1);
+    for name in ["01.bin", "02.bin", "03.bin", "04.bin"] {
+        assert_eq!(
+            fs::read(destination.join("album").join("disc 1").join(name)).unwrap(),
+            name.as_bytes()
+        );
+    }
+    assert_eq!(
+        fs::read(destination.join("album").join("cover.bin")).unwrap(),
+        b"cover"
+    );
+    // Three files were written and given their names; the two that had
+    // arrived were not written again.
+    assert_eq!(ops.counts().get(sumafile_transfer::ops::Op::Rename), 3);
+    fs::remove_dir_all(root).unwrap();
+}

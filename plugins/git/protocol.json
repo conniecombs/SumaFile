@@ -47,8 +47,9 @@
   },
   "types": {
     "GitRepositoryStatus": {
-      "fields": ["is_repo", "root", "branch", "upstream", "head", "ahead", "behind", "staged", "unstaged", "untracked", "conflicted", "changes"],
-      "optional": ["root", "branch", "upstream", "head"]
+      "fields": ["is_repo", "root", "branch", "upstream", "head", "ahead", "behind", "staged", "unstaged", "untracked", "conflicted", "changes", "error"],
+      "optional": ["root", "branch", "upstream", "head", "error"],
+      "notes": "error is set when git could not tell the status: the counts and changes are then empty because nothing is known, not because the tree is clean."
     },
     "GitFileStatus": {
       "fields": ["path", "absolute_path", "original_path", "status", "index_status", "worktree_status", "staged", "unstaged", "untracked", "conflicted"],

@@ -55,6 +55,54 @@ public class WorkspaceControllerTests
         Assert.Equal(2, controller.FilterEntries(entries).Count);
     }
 
+    // The service moves a label with its file; the app's map is by path and has to be read again.
+    [Fact]
+    public async Task WorkspaceTagController_ReadsLabelsAgainAfterFilesMoved()
+    {
+        var ipc = new ConfigurableIpc();
+        var fileOps = new FileOperationService(ipc);
+        var controller = new WorkspaceTagController();
+        await controller.LoadTagsAsync(fileOps);
+        var label = controller.AllTags[0];
+        await controller.SetColorLabelAsync(fileOps, [@"C:\Users\test\notes.txt"], label.Id);
+
+        // What the service does on a rename: the label is now under the new name.
+        ipc.FileTags.Remove(@"C:\Users\test\notes.txt");
+        ipc.FileTags[@"C:\Users\test\final.txt"] = [label];
+        await controller.RefreshFileTagsAsync(fileOps);
+
+        Assert.Equal([@"C:\Users\test\final.txt"], controller.FilesWithTag(label.Id));
+
+        // The last label gone (its file was deleted): the map empties, and with no labels left
+        // a later refresh asks the service nothing.
+        ipc.FileTags.Clear();
+        await controller.RefreshFileTagsAsync(fileOps);
+        Assert.Empty(controller.FileTags);
+        ipc.FileTags[@"C:\Users\test\late.txt"] = [label];
+        await controller.RefreshFileTagsAsync(fileOps);
+        Assert.Empty(controller.FileTags);
+
+        await controller.RefreshFileTagsAsync(null);
+    }
+
+    [Fact]
+    public async Task RefreshAffectedPanes_ReadsTheLabelsAgain()
+    {
+        var ipc = new ConfigurableIpc();
+        var workspace = new ExplorerWorkspace(FakeExplorerBackend.Typical(), new FileOperationService(ipc));
+        await workspace.InitializeAsync();
+        var label = workspace.AllTags[0];
+        await workspace.SetColorLabelAsync([@"C:\Users\test\notes.txt"], label.Id);
+        Assert.True(workspace.FileTags.ContainsKey(@"C:\Users\test\notes.txt"));
+
+        ipc.FileTags.Remove(@"C:\Users\test\notes.txt");
+        ipc.FileTags[@"C:\Users\test\final.txt"] = [label];
+        await workspace.RefreshAffectedPanesAsync([@"C:\Users\test\notes.txt", @"C:\Users\test\final.txt"]);
+
+        Assert.False(workspace.FileTags.ContainsKey(@"C:\Users\test\notes.txt"));
+        Assert.True(workspace.FileTags.ContainsKey(@"C:\Users\test\final.txt"));
+    }
+
     [Fact]
     public void ClosedTabController_EnforcesMaxCapacityAndRestoresTab()
     {
@@ -194,78 +242,11 @@ public class WorkspaceControllerTests
             }
         };
 
-        using var ui = new SingleThreadContext();
+        using var ui = new FakeUiThread();
         await ui.RunAsync(() => workspace.ApplyWorkspaceProfileAsync(WorkspaceProfileTemplates.DeveloperId))
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(WorkspaceProfileTemplates.DeveloperId, workspace.ActiveProfileId);
         Assert.Equal(ui.ThreadId, Assert.Single(themeWriteThreads));
-    }
-
-    /// <summary>One dedicated thread with its own synchronization context, so awaits resume on it as on a dispatcher.</summary>
-    private sealed class SingleThreadContext : IDisposable
-    {
-        private readonly System.Collections.Concurrent.BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = new();
-        private readonly Thread _thread;
-
-        public SingleThreadContext()
-        {
-            _thread = new Thread(() =>
-            {
-                SynchronizationContext.SetSynchronizationContext(new Context(this));
-                foreach (var (callback, state) in _queue.GetConsumingEnumerable())
-                {
-                    callback(state);
-                }
-            })
-            {
-                IsBackground = true,
-                Name = "Fake UI thread",
-            };
-            _thread.Start();
-        }
-
-        public int ThreadId => _thread.ManagedThreadId;
-
-        public Task RunAsync(Func<Task> work)
-        {
-            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            Post(async _ =>
-            {
-                try
-                {
-                    await work();
-                    completion.TrySetResult();
-                }
-                catch (Exception exception)
-                {
-                    completion.TrySetException(exception);
-                }
-            }, null);
-            return completion.Task;
-        }
-
-        public void Dispose() => _queue.CompleteAdding();
-
-        private void Post(SendOrPostCallback callback, object? state)
-        {
-            try
-            {
-                _queue.Add((callback, state));
-            }
-            catch (InvalidOperationException)
-            {
-                // Disposed: nothing runs any more.
-            }
-        }
-
-        private sealed class Context(SingleThreadContext owner) : SynchronizationContext
-        {
-            public override void Post(SendOrPostCallback d, object? state) => owner.Post(d, state);
-
-            public override void Send(SendOrPostCallback d, object? state) => throw new NotSupportedException();
-
-            public override SynchronizationContext CreateCopy() => this;
-        }
     }
 }

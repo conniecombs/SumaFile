@@ -31,6 +31,8 @@ impl FailureKind {
 pub const BUSY_ATTEMPTS: u32 = 3;
 pub const CANCELLED_MESSAGE: &str = "Operation cancelled";
 pub const CONFLICT_PREFIX: &str = "CONFLICT:";
+/// What the failure of a task says whose drive came back as another one.
+const ANOTHER_DRIVE: &str = "was replaced by another drive";
 /// Legacy marker used by resource errors that should be retried at a higher level.
 pub const RETRYABLE_PREFIX: &str = "RETRYABLE:";
 
@@ -38,6 +40,17 @@ pub const RETRYABLE_PREFIX: &str = "RETRYABLE:";
 pub struct Failure {
     pub message: String,
     pub kind: FailureKind,
+    /// The bytes already in the destination can no longer be trusted: a
+    /// write or a flush failed, or the checksum did not match. Another
+    /// attempt at this file must write it again from its first byte instead
+    /// of continuing where the failed attempt stopped.
+    pub restart: bool,
+    /// An ambiguous offload reply requires a different staging object before client I/O.
+    pub switch_to_client: bool,
+    /// The file was kept to be continued ([`crate::resume`]): for which
+    /// destination, under which name, and how many of its bytes are on the
+    /// drive.
+    pub kept: Option<Box<crate::journal::KeptFile>>,
 }
 
 impl Failure {
@@ -58,6 +71,9 @@ impl Failure {
             return Self {
                 message: rest.trim().to_string(),
                 kind: FailureKind::Retryable,
+                restart: false,
+                switch_to_client: false,
+                kept: None,
             };
         }
         let kind = if kind == FailureKind::Permanent && message.starts_with(CONFLICT_PREFIX) {
@@ -67,11 +83,73 @@ impl Failure {
         } else {
             kind
         };
-        Self { message, kind }
+        Self {
+            message,
+            kind,
+            restart: false,
+            switch_to_client: false,
+            kept: None,
+        }
+    }
+
+    /// Says that the file was kept to be continued.
+    pub fn keeping(mut self, file: crate::journal::KeptFile) -> Self {
+        self.kept = Some(Box::new(file));
+        self
+    }
+
+    /// Marks the failure as one that leaves the destination's bytes in
+    /// doubt; see [`Self::restart`].
+    pub fn through_client(mut self) -> Self {
+        self.restart = true;
+        self.switch_to_client = true;
+        self
+    }
+
+    pub fn restart_file(mut self) -> Self {
+        self.restart = true;
+        self
     }
 
     pub fn cancelled() -> Self {
         Self::with_kind(CANCELLED_MESSAGE, FailureKind::Cancelled)
+    }
+
+    /// Whether the failure is the drive being full, or the user's quota on
+    /// it. The next file would meet the same answer, so the task stops
+    /// instead of failing every file it has left.
+    ///
+    /// Told from the system's error code, which every failure made from an
+    /// I/O error carries in its text whatever layer worded the rest.
+    pub fn storage_full(&self) -> bool {
+        // Windows: ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL,
+        // ERROR_DISK_QUOTA_EXCEEDED. Elsewhere: ENOSPC, EDQUOT.
+        let codes: &[u32] = if cfg!(windows) {
+            &[39, 112, 1295]
+        } else {
+            &[28, 122]
+        };
+        codes
+            .iter()
+            .any(|code| self.message.contains(&format!("(os error {code})")))
+    }
+
+    /// The drive at `root` dropped out and another one answers in its
+    /// place: nothing is written to it, and the task stops.
+    pub fn another_drive(root: &Path) -> Self {
+        Self::with_kind(
+            format!(
+                "The drive at {} {ANOTHER_DRIVE}; nothing more is written to it",
+                root.display()
+            ),
+            FailureKind::Permanent,
+        )
+    }
+
+    /// Whether this is [`Self::another_drive`]: the next file would be told
+    /// the same, so the task stops instead of failing each of them.
+    pub fn is_another_drive(&self) -> bool {
+        self.message.contains(ANOTHER_DRIVE)
     }
 
     pub fn conflict(message: impl Into<String>) -> Self {
@@ -85,18 +163,41 @@ impl Failure {
     }
 
     pub fn io(phase: &str, path: impl AsRef<Path>, error: io::Error) -> Self {
-        let kind = error
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<Self>())
-            .map_or_else(|| classify_io(&error), |e| e.kind);
-        Self::with_kind(
+        let inner = error.get_ref().and_then(|e| e.downcast_ref::<Self>());
+        let kind = inner.map_or_else(|| classify_io(&error), |e| e.kind);
+        let restart = inner.is_some_and(|e| e.restart);
+        let mut failure = Self::with_kind(
             format!("{phase} [{}]: {error}", path.as_ref().display()),
             kind,
-        )
+        );
+        failure.restart = restart;
+        failure
     }
 
     pub fn context(self, phase: &str, path: &str) -> Self {
-        Self::with_kind(format!("{phase} [{path}]: {}", self.message), self.kind)
+        let mut failure = Self::with_kind(format!("{phase} [{path}]: {}", self.message), self.kind);
+        failure.restart = self.restart;
+        failure.kept = self.kept;
+        failure
+    }
+
+    /// The failure to report once the clean-up that followed it has run.
+    ///
+    /// A clean-up that failed is part of the report: the partial file is
+    /// still there. A conflict or a cancellation keeps its message, which
+    /// the app reads; there the clean-up's failure is logged.
+    pub fn after_cleanup(self, cleanup: Result<(), String>) -> Self {
+        let Err(cleanup) = cleanup else {
+            return self;
+        };
+        if matches!(self.kind, FailureKind::Conflict | FailureKind::Cancelled) {
+            log::warn!("Clean-up after \"{}\" failed: {cleanup}", self.message);
+            return self;
+        }
+        let mut failure = Self::with_kind(format!("{}; {cleanup}", self.message), self.kind);
+        failure.restart = self.restart;
+        failure.kept = self.kept;
+        failure
     }
 
     /// Kept for call sites that only distinguish "try again" from "give up".
@@ -187,6 +288,8 @@ pub struct Retry {
     /// Attempts a `Busy` failure gets; [`BUSY_ATTEMPTS`] unless the caller is
     /// willing to wait a file out (see [`Self::patient_with_busy`]).
     busy_attempts: u32,
+    /// A retry of this file has been told to the scheduler.
+    reported: bool,
 }
 
 impl Default for Retry {
@@ -197,6 +300,7 @@ impl Default for Retry {
             max_attempts: 6,
             base_sleep: Duration::from_secs(1),
             busy_attempts: BUSY_ATTEMPTS,
+            reported: false,
         }
     }
 }
@@ -209,7 +313,15 @@ impl Retry {
             max_attempts: max_attempts.clamp(1, 50),
             base_sleep: base_sleep.clamp(Duration::from_millis(10), Duration::from_secs(60)),
             busy_attempts: BUSY_ATTEMPTS,
+            reported: false,
         }
+    }
+
+    /// True the first time only: whether a retry of this file is the first
+    /// the scheduler hears of. Its later retries are about the file; the
+    /// first is evidence about the transport.
+    pub fn first_report(&mut self) -> bool {
+        !std::mem::replace(&mut self.reported, true)
     }
 
     /// Gives a `Busy` failure the full attempt budget instead of the quick
@@ -239,6 +351,7 @@ impl Retry {
         };
         if !error.kind.is_retryable() || self.failures >= limit {
             let kind = error.kind;
+            let restart = error.restart;
             let message = if self.failures == 1
                 || matches!(kind, FailureKind::Conflict | FailureKind::Cancelled)
             {
@@ -249,7 +362,9 @@ impl Retry {
                     first, self.failures, error
                 )
             };
-            return Err(Failure::with_kind(message, kind));
+            let mut failure = Failure::with_kind(message, kind);
+            failure.restart = restart;
+            return Err(failure);
         }
         let shift = (self.failures - 1).min(4);
         let factor = 1u32 << shift;
@@ -275,6 +390,80 @@ pub fn wait(duration: Duration, cancel: &AtomicBool) -> Result<(), String> {
             return Ok(());
         }
         std::thread::sleep(left.min(Duration::from_millis(25)));
+    }
+}
+
+#[cfg(test)]
+mod storage_full_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_drive_is_told_from_the_systems_error_code() {
+        let codes: &[i32] = if cfg!(windows) {
+            &[39, 112, 1295]
+        } else {
+            &[28, 122]
+        };
+        for code in codes {
+            let failure = Failure::io(
+                "Write destination",
+                "E:/stick/a.bin",
+                io::Error::from_raw_os_error(*code),
+            );
+            assert!(failure.storage_full(), "{}", failure.message);
+            assert_eq!(failure.kind, FailureKind::Permanent);
+            // Also when a layer in between kept only the text.
+            assert!(Failure::from(format!("Persist record: {}", failure.message)).storage_full());
+        }
+        let denied = Failure::io(
+            "Write destination",
+            "E:/stick/a.bin",
+            io::Error::from_raw_os_error(5),
+        );
+        assert!(!denied.storage_full());
+        assert!(!Failure::new("os error 112 without its brackets", false).storage_full());
+    }
+
+    /// What a failure says was kept goes with it through every layer that
+    /// words it anew: the pass reports the file from there.
+    #[test]
+    fn a_kept_file_stays_named_when_the_failure_is_worded_anew() {
+        let kept = crate::journal::KeptFile {
+            source: "C:/in/film.mkv".into(),
+            destination: "E:/out/film.mkv".into(),
+            staged: "E:/out/.film.mkv.0123456789abcdef.sumafile-partial".into(),
+            bytes: 7,
+            pass: "op_1".into(),
+        };
+        let failure = Failure::new("Read source", true).keeping(kept.clone());
+
+        let worded = failure
+            .context("Copy", "C:/in/film.mkv")
+            .after_cleanup(Err("Delete record: access denied".into()));
+
+        assert_eq!(worded.kept.as_deref(), Some(&kept));
+        assert_eq!(Failure::new("Read source", true).kept, None);
+    }
+
+    /// A drive that came back as another one stops the task, as a full
+    /// drive does: told from the failure's own words, whatever a layer above
+    /// puts around them.
+    #[test]
+    fn a_replaced_drive_is_told_from_any_other_failure() {
+        let failure = Failure::another_drive(Path::new(r"E:\"));
+        assert_eq!(
+            failure.message,
+            r"The drive at E:\ was replaced by another drive; nothing more is written to it"
+        );
+        assert!(failure.is_another_drive());
+        assert_eq!(failure.kind, FailureKind::Permanent);
+        assert!(!failure.storage_full());
+        assert!(Failure::from(format!("Copy [a.bin]: {}", failure.message)).is_another_drive());
+        assert!(!Failure::new("The drive at E: does not answer", false).is_another_drive());
+        assert!(
+            !Failure::io("Write", Path::new("a"), io::Error::from_raw_os_error(21))
+                .is_another_drive()
+        );
     }
 }
 
@@ -347,6 +536,68 @@ mod tests {
             "{}",
             reported.message
         );
+    }
+
+    #[test]
+    fn a_failure_asks_for_a_restart_only_when_marked() {
+        assert!(!Failure::new("timeout", true).restart);
+        assert!(!Failure::from("boom").restart);
+        assert!(
+            !Failure::io(
+                "Read source",
+                "a.bin",
+                io::Error::from(io::ErrorKind::TimedOut)
+            )
+            .restart
+        );
+        let marked = Failure::new("checksum mismatch", true).restart_file();
+        assert!(marked.restart);
+        assert_eq!(marked.kind, FailureKind::Retryable);
+        assert_eq!(marked.message, "checksum mismatch");
+    }
+
+    #[test]
+    fn the_restart_mark_survives_added_context_and_an_io_wrapper() {
+        let marked = Failure::new("write failed", true).restart_file();
+        assert!(marked.clone().context("Copy", "a.bin").restart);
+        let wrapped = io::Error::other(marked);
+        assert!(Failure::io("Write", "a.bin", wrapped).restart);
+    }
+
+    /// The clean-up after a failed final rename was discarded: the report
+    /// did not say that the partial file was still there.
+    #[test]
+    fn a_failed_clean_up_is_part_of_the_report() {
+        let failure = Failure::new("Finalize destination [a.bin]: access denied", false);
+        assert_eq!(
+            failure.clone().after_cleanup(Ok(())).message,
+            "Finalize destination [a.bin]: access denied"
+        );
+        let reported = failure.after_cleanup(Err("partial file is in use".into()));
+        assert_eq!(
+            reported.message,
+            "Finalize destination [a.bin]: access denied; partial file is in use"
+        );
+        assert_eq!(reported.kind, FailureKind::Permanent);
+
+        let marked = Failure::new("write failed", true)
+            .restart_file()
+            .after_cleanup(Err("left behind".into()));
+        assert!(marked.restart);
+        assert_eq!(marked.kind, FailureKind::Retryable);
+    }
+
+    /// The app reads the message of a conflict and of a cancellation, so
+    /// nothing is added to it.
+    #[test]
+    fn a_failed_clean_up_leaves_a_conflict_and_a_cancellation_as_they_are() {
+        let conflict = Failure::conflict("destination already exists: x")
+            .after_cleanup(Err("partial file is in use".into()));
+        assert_eq!(conflict.message, "CONFLICT: destination already exists: x");
+        assert!(conflict.is_conflict());
+        let cancelled = Failure::cancelled().after_cleanup(Err("partial file is in use".into()));
+        assert_eq!(cancelled.message, CANCELLED_MESSAGE);
+        assert!(cancelled.is_cancelled());
     }
 
     #[test]

@@ -132,16 +132,28 @@ public static class InspectionDetails
     /// details are known, then the file's metadata groups. The name is the dialog's heading.
     /// </summary>
     public static IReadOnlyList<InspectionDetailSection> PropertiesSections(
-        IInspectionEntryPresentation row, string currentPath, FileEntry? info, FileMetadata? metadata)
+        IInspectionEntryPresentation row, string currentPath, FileEntry? info, FileMetadata? metadata, LinkInfo? link = null)
     {
         var sections = new List<InspectionDetailSection>();
         AddSection(sections, "General", PropertiesRows(row, currentPath).Where(detail => detail.Label != "Name").ToList());
+        if (link is not null)
+        {
+            if (link.Kind is not null)
+            {
+                AddSection(sections, "Link", LinkRows(link));
+            }
+            else if (!row.IsDir)
+            {
+                AddSection(sections, "Names", NameRows(link));
+            }
+        }
+
         if (info is not null)
         {
             var flags = new List<string>();
             if (info.IsHidden) flags.Add("Hidden");
             if (info.IsSystem) flags.Add("System");
-            if (info.IsSymlink) flags.Add("Shortcut");
+            if (info.IsSymlink) flags.Add("Link");
             var attributes = new List<InspectionDetailRow>();
             Add(attributes, "Attributes", flags.Count == 0 ? "Normal" : string.Join(", ", flags));
             Add(attributes, "Permissions", info.Permissions);
@@ -154,6 +166,40 @@ public static class InspectionDetails
         }
 
         return sections;
+    }
+
+    /// <summary>A link's kind, its target as written and as a full path, and whether the target is missing.</summary>
+    private static List<InspectionDetailRow> LinkRows(LinkInfo link)
+    {
+        var rows = new List<InspectionDetailRow>();
+        Add(rows, "Kind", LinkPresentation.KindLabel(link.Kind));
+        Add(rows, "Target as written", link.Target);
+        Add(rows, "Target", link.ResolvedTarget);
+        if (link.State == "broken")
+        {
+            Add(rows, "Target is missing", "Yes");
+        }
+
+        return rows;
+    }
+
+    /// <summary>How many names a file has and, when more than one, the others; or that the drive does not say.</summary>
+    private static List<InspectionDetailRow> NameRows(LinkInfo link)
+    {
+        var rows = new List<InspectionDetailRow>();
+        if (link.NameCount is not { } count)
+        {
+            Add(rows, "Names", "Not known on this drive");
+            return rows;
+        }
+
+        Add(rows, "Names", count.ToString(System.Globalization.CultureInfo.CurrentCulture));
+        if (count > 1 && link.OtherNames is { Count: > 0 } others)
+        {
+            Add(rows, "Other names", string.Join("\n", others));
+        }
+
+        return rows;
     }
 
     /// <summary>A folder's totals, counted through every subfolder, then what sits directly inside it.</summary>

@@ -23,7 +23,8 @@ Run `npm ci --ignore-scripts` first.
   v3, 3.14.1 or later, with `WixUtilExtension`.
 
 The release workflow builds on GitHub-hosted `windows-2025` runners and
-installs WiX and NSIS with Chocolatey when the runner does not have them.
+installs WiX and NSIS with Chocolatey when the runner does not have them, with
+the shared action `.github/actions/setup-installer-tools`.
 
 ## Release Steps
 
@@ -246,7 +247,10 @@ artifact and never creates or publishes a GitHub release. It has no signing
 key, so its NSIS setup is unsigned and its `latest-winui.json` carries no
 signature. Its `run_smoke` input controls the extra packaged file-operation
 smoke; `full_installer_smoke` controls the NSIS upgrade, MSI lifecycle and
-baseline-upgrade smokes; `clean` has no effect.
+baseline-upgrade smokes; `clean` deletes `dist/winui` before the build (a
+fresh runner has nothing there). It also makes the release's software bill of
+materials, `SumaFile-sbom.spdx.json`, so that the list can be tried before a
+release.
 
 ## Release Artifacts
 
@@ -257,6 +261,29 @@ baseline-upgrade smokes; `clean` has no effect.
 | Portable zip of the staged payload (`SumaFile.exe`, `simplefile-service.exe`, the bundled plugins and the self-contained runtime) | `SumaFile_<version>_x64-winui-portable.zip` |
 | Updater manifest: version, download URL, size, SHA-256 and signature of the NSIS setup | `latest-winui.json` |
 | Updater signature of the NSIS setup | `SumaFile_<version>_x64-winui-setup.exe.sig` |
+| Software bill of materials: the Rust crates and NuGet packages the release is built from, in SPDX JSON | `SumaFile-sbom.spdx.json` |
+
+### Software bill of materials and attestation
+
+The release build lists the packages the program is built from with Syft
+(`.github/actions/make-sbom`, configured by `.github/syft.yaml`): the Rust
+crates of `Cargo.lock` and the NuGet packages of the shipped projects' lock
+files, leaving out the build and test tooling, the tests, the plugin template
+and build output. The step fails when the list misses either kind.
+
+It then attests every release asset, the list among them, with
+`actions/attest-build-provenance`: a statement, signed through GitHub's
+Sigstore service and kept by GitHub, that the file was built by `release.yml`
+from the tagged commit. Anyone can check a downloaded file against it with
+the GitHub CLI:
+
+```bash
+gh attestation verify SumaFile_1.2.0_x64-winui-setup.exe --repo conniecombs/SumaFile
+```
+
+An attestation is not a code signature: Windows SmartScreen does not read it,
+and the installers still show as from an unknown publisher (see
+[Signing](#signing)).
 
 ## Signing
 
@@ -282,9 +309,9 @@ executables or installers with a code-signing certificate.
 
 | File | Name | Trigger | Purpose |
 |------|------|---------|---------|
-| `ci.yml` | CI | Push or pull request to `main` or `C#`, manual dispatch | Rust formatting, Clippy, tests and a packaging dry run of the plugin crates; `npm run check` and `npm run test:maintenance`; Rust dependency audit; service release build; the WinUI host job (plugin build and staging, C# tests, SDK pack dry run, app build, release-hash check, UI smoke with and without plugins, startup budget, packaging check); installer verification for manual runs, Dependabot pull requests and maintenance branches; the `CI required` gate |
+| `ci.yml` | CI | Push or pull request to `main` or `C#`, push to `WorkingBranch`, manual dispatch | Rust formatting, Clippy, tests and a packaging dry run of the plugin crates; `npm run check` and `npm run test:maintenance`; Rust dependency audit; service release build; the WinUI host job (plugin build and staging, C# tests, SDK pack dry run, app build, release-hash check, UI smoke with and without plugins, startup budget, packaging check); installer verification for manual runs, pushes to `WorkingBranch`, Dependabot pull requests and maintenance branches; the `CI required` gate |
 | `installer-smoke.yml` | Installer smoke | Daily at 06:00 UTC, manual dispatch, called by CI | Builds unsigned installers and runs the startup, file-operation, UI, MSI, NSIS, MSI lifecycle and upgrade smokes |
-| `release.yml` | Release | Push of a `v*` tag, manual dispatch | Version validation, quality gates, signed build, smokes, draft upload and publishing |
+| `release.yml` | Release | Push of a `v*` tag, manual dispatch | Version validation, quality gates, signed build, smokes, software bill of materials, attestation of the assets, draft upload and publishing |
 | `release-build.yml` | Release build | Manual dispatch | Builds the release artifacts as an Actions artifact without a GitHub release |
 | `nightly.yml` | Nightly | Daily at 05:17 UTC, manual dispatch | Builds the development branch when it changed and its CI passed, and replaces the files of the `nightly` prerelease; see [Nightly builds](../docs/CI_MAINTENANCE.md#nightly-builds) |
 | `maintenance.yml` | Bounded maintenance | A failed CI or Installer smoke run, Mondays at 09:30 UTC, daily at 10:30 UTC, manual dispatch | Diagnoses failures, retries transport failures once and proposes bounded repair pull requests |

@@ -6,6 +6,11 @@
       "source": "crates/simplefile-service/src/session/jobs.rs",
       "notes": "Reliable ordered merge Undo receipt chunks preceding the terminal transfer response. result_index indexes result or error.data.committed."
     },
+    "transfer-results": {
+      "params": "TransferResultChunk",
+      "source": "crates/simplefile-service/src/session/jobs.rs",
+      "notes": "The receipts of a transfer whose reply would be too large for a frame, in order, preceding the terminal transfer response. The response's result, or error.data.committed, is then empty: the receipts are these pieces put together, and a transfer-changes result_index counts among them."
+    },
     "transfer-tuning": {
       "params": "TuningUpdate",
       "source": "crates/simplefile-service/src/progress/parallel.rs"
@@ -13,12 +18,14 @@
     "file-change": {
       "params": "FileChangeEvent",
       "source": "crates/simplefile-service/src/watcher.rs",
+      "kindValues": ["create", "modify", "remove", "rename", "gone"],
+      "notes": "Batched: told 150 ms after the last change of a batch, 500 ms after its first at the latest. A rename is told for the new name and then for the old one. gone and a folder-level modify carry the watched folder's own path.",
       "binaryFrameTag": 6
     },
     "operation-progress": {
       "params": "ProgressUpdate",
       "source": ["crates/simplefile-service/src/progress.rs", "crates/simplefile-service/src/session/jobs.rs"],
-      "statusValues": ["running", "finalizing", "completed", "error", "cancelled"],
+      "statusValues": ["running", "finalizing", "paused", "waiting", "completed", "error", "cancelled"],
       "binaryFrameTag": 5
     },
     "search-results-batch": {

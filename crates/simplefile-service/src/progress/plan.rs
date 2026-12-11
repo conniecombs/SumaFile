@@ -70,9 +70,34 @@ pub(crate) fn volume_key(path: &Path) -> String {
     trimmed.to_lowercase()
 }
 
-/// Whether a move between these paths can be a rename (same volume prefix).
+/// Whether a move between these paths can be a rename: whether they are on
+/// one volume. Paths that begin alike are; paths that begin with different
+/// drive letters or shares are when the letters stand for one volume (see
+/// [`simplefile_core::utils::volume_identity`]): a `subst` letter and the
+/// folder it was given, a mapped drive and its share, two letters of one
+/// volume. A wrong answer costs one refused rename, after which the item is
+/// copied.
 pub(crate) fn same_volume(source: &Path, destination: &Path) -> bool {
-    source.components().next() == destination.components().next()
+    use std::path::Component;
+    // The crash tests have one volume to work on, and a move within one
+    // volume is a rename: they name a folder that counts as another volume.
+    #[cfg(test)]
+    if super::crash::on_separate_volumes(source, destination) {
+        return false;
+    }
+    fn first(path: &Path) -> Option<Component<'_>> {
+        path.components().next()
+    }
+    if first(source) == first(destination) {
+        return true;
+    }
+    match (
+        simplefile_core::utils::volume_identity(source),
+        simplefile_core::utils::volume_identity(destination),
+    ) {
+        (Some(source), Some(destination)) => source == destination,
+        _ => false,
+    }
 }
 
 pub(super) fn ensure_dir_not_inside_itself(
@@ -128,6 +153,9 @@ pub(crate) fn resolve_destination(
     planned_destinations: &HashSet<String>,
 ) -> Result<Option<(PathBuf, ConflictAction)>, String> {
     let action = ConflictAction::parse(conflict_action);
+    // A rule ("replace if newer") is planned as Replace is: folders merge,
+    // and a file keeps the rule, which it settles when it is copied.
+    let planned = action.for_folders();
     let file_name = source_path
         .file_name()
         .ok_or_else(|| "Cannot get file name".to_string())?;
@@ -144,7 +172,7 @@ pub(crate) fn resolve_destination(
         .is_some_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink());
 
     if planned_conflict {
-        return match action {
+        return match planned {
             ConflictAction::KeepBoth => Ok(Some((
                 unique_destination_path(dest_dir, file_name, planned_destinations)?,
                 action,
@@ -160,7 +188,7 @@ pub(crate) fn resolve_destination(
     if source_is_dir
         && existing_is_dir
         && !matches!(
-            action,
+            planned,
             ConflictAction::KeepBoth | ConflictAction::CreateOnly
         )
     {
@@ -168,7 +196,7 @@ pub(crate) fn resolve_destination(
         return Ok(Some((final_dest, action)));
     }
     if source_is_dir != existing_is_dir
-        && matches!(action, ConflictAction::Replace | ConflictAction::Error)
+        && matches!(planned, ConflictAction::Replace | ConflictAction::Error)
     {
         return Err(format!(
             "CONFLICT: destination exists with a different type: {}",
@@ -176,9 +204,11 @@ pub(crate) fn resolve_destination(
         ));
     }
 
-    match action {
+    match planned {
         ConflictAction::Skip => Ok(None),
-        ConflictAction::Replace => {
+        ConflictAction::Replace
+        | ConflictAction::ReplaceOlder
+        | ConflictAction::ReplaceDifferent => {
             if paths_refer_to_same_entry(source_path, &final_dest) {
                 return Ok(None);
             }
@@ -198,9 +228,16 @@ pub(crate) fn resolve_destination(
 /// destination: `(source, destination, message)`.
 pub(crate) type PlanConflict = (PathBuf, PathBuf, String);
 
-/// A top-level item the user's conflict action left in place: `(source,
-/// destination)`. Reported so a skip never silently vanishes from the outcome.
-pub(crate) type PlanSkip = (PathBuf, PathBuf);
+/// A top-level item the user's conflict action left in place. Reported so a
+/// skip never silently vanishes from the outcome, and sized so progress counts
+/// the file as already complete at the destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlanSkip {
+    pub(crate) source: PathBuf,
+    pub(crate) destination: PathBuf,
+    pub(crate) byte_size: u64,
+    pub(crate) file_count: u64,
+}
 
 /// Plans, resolved destination root, per-item conflicts, per-item skips.
 pub(crate) type PlannedInputs = (Vec<TransferPlan>, PathBuf, Vec<PlanConflict>, Vec<PlanSkip>);
@@ -289,7 +326,12 @@ pub(crate) fn prepare_transfer_inputs_cached(
         };
         let Some((final_dest, conflict)) = resolved else {
             let name = source_path.file_name().unwrap_or_default();
-            skipped.push((source_path.clone(), dest_path.join(name)));
+            skipped.push(PlanSkip {
+                source: source_path.clone(),
+                destination: dest_path.join(name),
+                byte_size: if is_regular_file { meta.len() } else { 0 },
+                file_count: u64::from(!is_dir),
+            });
             continue;
         };
 
@@ -330,9 +372,38 @@ pub(crate) fn prime_transfer(
     Ok(total)
 }
 
+#[cfg(all(test, windows))]
+mod volume_tests {
+    use super::super::fidelity::Substituted;
+    use super::same_volume;
+    use std::path::Path;
+
+    #[test]
+    fn a_plain_and_a_verbatim_path_share_the_volume() {
+        assert!(same_volume(Path::new(r"\\?\C:\a"), Path::new(r"C:\a")));
+    }
+
+    /// A `subst` letter is the folder it was given: a move from it into that
+    /// folder's drive is a rename. Its first path component differs, so the
+    /// move used to copy every file and delete the source.
+    #[test]
+    fn a_substituted_drive_is_the_volume_of_its_folder() {
+        let folder = std::env::temp_dir();
+        let Some(letter) = Substituted::new(&folder) else {
+            eprintln!("skipped: no free drive letter for subst");
+            return;
+        };
+        assert!(same_volume(&letter.path("a.txt"), &folder.join("b.txt")));
+        assert!(!same_volume(
+            &letter.path("a.txt"),
+            Path::new(r"\\server\share\b.txt")
+        ));
+    }
+}
+
 #[cfg(test)]
 mod batch_tests {
-    use super::{prepare_transfer_inputs_cached, VolumeKindCache};
+    use super::{prepare_transfer_inputs_cached, PlanSkip, VolumeKindCache};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -410,7 +481,15 @@ mod batch_tests {
 
         assert_eq!(plans.len(), 1);
         assert!(conflicts.is_empty());
-        assert_eq!(skipped, vec![(clash.clone(), dst_dir.join("clash.txt"))]);
+        assert_eq!(
+            skipped,
+            vec![PlanSkip {
+                source: clash.clone(),
+                destination: dst_dir.join("clash.txt"),
+                byte_size: b"source".len() as u64,
+                file_count: 1,
+            }]
+        );
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&dst_dir);

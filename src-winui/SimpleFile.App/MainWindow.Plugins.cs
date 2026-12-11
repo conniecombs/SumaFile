@@ -41,7 +41,8 @@ public sealed partial class MainWindow
     /// </summary>
     private static PendingPluginScan PreparePluginScan()
     {
-        var roots = PluginDiscovery.DefaultRoots();
+        // No roots at all when started with --no-plugins: nothing is scanned, so nothing of a plugin is read or run.
+        var roots = PluginDiscovery.RootsFor(Environment.GetCommandLineArgs());
         var approvals = PluginApprovalStore.DefaultPath();
         var bundledRoot = PluginDiscovery.InstallRoot();
         var scan = Task.Run<PreparedScan?>(() =>

@@ -58,6 +58,54 @@ impl Drop for EnvVarGuard {
     }
 }
 
+/// The app asks for facts under a new request ID each time (a view, then a
+/// sequence number). A walk still running when the map of cancel flags
+/// filled up lost its flag: neither a cancel nor the end of the session could
+/// stop it. Flags of finished requests are let go instead, and a live one
+/// that must go is stopped first.
+#[test]
+fn a_running_facts_request_stays_cancellable_after_many_others() {
+    let mut state = SessionState::default();
+    let facts = |id: u64, request_id: &str| {
+        request(
+            "get_entry_facts",
+            id,
+            json!({ "requestId": request_id, "paths": ["/x"], "kinds": ["size"] }),
+        )
+    };
+    let Dispatch::GetEntryFacts {
+        cancel: running, ..
+    } = async_ops::get_entry_facts(&mut state, &facts(1, "view:facts:0"))
+    else {
+        panic!("not a facts job");
+    };
+    for seq in 1..=200u64 {
+        // Each of these finishes at once: its job lets go of its flag.
+        let job =
+            async_ops::get_entry_facts(&mut state, &facts(seq + 1, &format!("view:facts:{seq}")));
+        drop(job);
+    }
+
+    let _ = async_ops::cancel_entry_facts(
+        &mut state,
+        &request(
+            "cancel_entry_facts",
+            999,
+            json!({ "requestId": "view:facts:0" }),
+        ),
+    );
+
+    assert!(
+        running.load(std::sync::atomic::Ordering::Relaxed),
+        "the running walk can no longer be stopped"
+    );
+    assert!(
+        state.entry_facts_cancel.len() <= 64,
+        "{}",
+        state.entry_facts_cancel.len()
+    );
+}
+
 #[test]
 fn rejects_methods_before_handshake() {
     let mut state = SessionState::default();
@@ -108,6 +156,36 @@ fn move_to_trash_empty_selection_returns_tracked_paths_array() {
 
     let response = reply(outcome);
     assert_eq!(response.result.unwrap(), json!([]));
+}
+
+#[test]
+fn trash_and_restore_each_answer_one_outcome_per_path() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    for (id, method) in [(31, "move_to_trash_each"), (32, "restore_recycle_bin_each")] {
+        let empty = reply(dispatch(
+            &mut state,
+            &request(method, id, json!({ "paths": [] })),
+        ));
+        assert_eq!(empty.result.unwrap(), json!([]), "{method}");
+
+        let missing = std::env::temp_dir()
+            .join(format!("sumafile-each-missing-{}-{id}", std::process::id()))
+            .to_string_lossy()
+            .to_string();
+        let response = reply(dispatch(
+            &mut state,
+            &request(method, id, json!({ "paths": [missing.clone()] })),
+        ));
+        // The call itself succeeds; the path that could not be done says why.
+        let outcomes = response.result.unwrap();
+        assert_eq!(outcomes.as_array().map(Vec::len), Some(1), "{method}");
+        assert_eq!(outcomes[0]["path"], json!(missing), "{method}");
+        assert_eq!(outcomes[0]["result"], Value::Null, "{method}");
+        assert!(outcomes[0]["error"].is_string(), "{method}");
+    }
 }
 
 #[test]
@@ -187,25 +265,70 @@ fn duplicate_check_and_cleanup_are_dispatched() {
     );
     match duplicate {
         Dispatch::DuplicateCheck {
-            directory,
-            min_size,
-            partial_hash_bytes,
-            max_depth,
-            exclude_patterns,
-            network_mode,
+            options,
+            use_cache,
             operation_id,
             ..
         } => {
-            assert_eq!(directory, "C:\\");
-            assert_eq!(min_size, Some(1));
-            assert_eq!(partial_hash_bytes, Some(262144));
-            assert_eq!(max_depth, Some(4));
+            assert_eq!(options.roots, vec!["C:\\".to_string()]);
+            assert_eq!(options.min_size, Some(1));
+            assert_eq!(options.quick_check_bytes, Some(262144));
+            assert_eq!(options.max_depth, Some(4));
             assert_eq!(
-                exclude_patterns,
+                options.exclude_patterns,
                 vec!["@eaDir".to_string(), "#recycle".to_string()]
             );
-            assert_eq!(network_mode, Some(true));
+            assert_eq!(options.network_mode, Some(true));
+            // What a request from before the options does not say is as it was.
+            assert_eq!(
+                options.match_by,
+                simplefile_core::duplicates::MatchBy::Content
+            );
+            assert!(!options.skip_hidden && !options.follow_links && !options.across_roots_only);
+            assert!(options.include_extensions.is_empty() && options.max_size.is_none());
+            assert!(use_cache);
             assert_eq!(operation_id.as_deref(), Some("dup-1"));
+        }
+        other => panic!("expected DuplicateCheck, got {other:?}"),
+    }
+
+    // Every option the window sends.
+    let every = dispatch(
+        &mut state,
+        &request(
+            "duplicate_check",
+            6,
+            json!({
+                "directory": "C:\\Photos",
+                "directories": ["C:\\Photos", "D:\\Backup"],
+                "maxSize": 1000,
+                "includeExtensions": ["jpg"],
+                "excludeExtensions": ["tmp"],
+                "skipHidden": true,
+                "followLinks": true,
+                "matchBy": "size_and_name",
+                "acrossFoldersOnly": true,
+                "useCache": false
+            }),
+        ),
+    );
+    match every {
+        Dispatch::DuplicateCheck {
+            options, use_cache, ..
+        } => {
+            assert_eq!(
+                options.roots,
+                vec!["C:\\Photos".to_string(), "D:\\Backup".to_string()]
+            );
+            assert_eq!(options.max_size, Some(1000));
+            assert_eq!(options.include_extensions, vec!["jpg".to_string()]);
+            assert_eq!(options.exclude_extensions, vec!["tmp".to_string()]);
+            assert!(options.skip_hidden && options.follow_links && options.across_roots_only);
+            assert_eq!(
+                options.match_by,
+                simplefile_core::duplicates::MatchBy::SizeAndName
+            );
+            assert!(!use_cache);
         }
         other => panic!("expected DuplicateCheck, got {other:?}"),
     }
@@ -596,6 +719,33 @@ fn inspection_methods_use_core_logic() {
 
 /// Resolve a dispatch outcome to its JSON-RPC reply, running a deferred
 /// blocking job inline the way the session loop's scheduler would.
+/// Settings are a database, and the database can make its caller wait for
+/// another writer. The session loop that dispatches must not be that caller:
+/// while it waits, no cancel and no health check is read. So the three
+/// settings methods are handed to the lane that runs them one after another.
+#[test]
+fn settings_are_read_and_written_off_the_session_loop_and_in_order() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    for (method, params) in [
+        ("get_db_setting", json!({ "key": "winui.layout" })),
+        ("get_db_settings", json!({ "keys": ["winui.layout"] })),
+        (
+            "set_db_setting",
+            json!({ "key": "winui.layout", "value": "x" }),
+        ),
+    ] {
+        match dispatch(&mut state, &request(method, 1, params)) {
+            Dispatch::Blocking { job, .. } => {
+                assert_eq!(job.lane(), BlockingLane::InOrder, "{method}");
+            }
+            other => panic!("{method} ran on the session loop: {other:?}"),
+        }
+    }
+}
+
 fn reply(outcome: Dispatch) -> simplefile_ipc::rpc::JsonRpcResponse {
     match outcome {
         Dispatch::Reply(response) => response,
@@ -655,6 +805,11 @@ fn leftover_domain_methods_are_wired() {
         (21, "get_all_file_tags"),
         (22, "load_smart_folders"),
         (23, "get_archive_capabilities"),
+        (123, "get_media_status"),
+        (124, "recover_interrupted_transfers"),
+        (125, "preflight_transfer"),
+        (127, "compare_with_progress"),
+        (126, "discard_kept_files"),
         (24, "get_app_version"),
         (25, "get_app_about_info"),
         (26, "cancel_disk_cleanup"),
@@ -689,6 +844,154 @@ fn leftover_domain_methods_are_wired() {
     );
 
     let _ = fs::remove_file(db_path);
+}
+
+/// The app's queue asks which drives a transfer touches. The request runs
+/// off the session loop, beside the transfers, and answers a list.
+#[test]
+fn transfer_drives_answers_the_drives_of_the_paths() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    let outcome = dispatch(
+        &mut state,
+        &request(
+            "transfer_drives",
+            1,
+            json!({ "sources": [r"\\nas\media\Films", r"\\nas\media\Series"], "destination": r"\\backup\share\out" }),
+        ),
+    );
+    assert!(
+        matches!(outcome, Dispatch::Blocking { .. }),
+        "the drives are asked off the session loop"
+    );
+    let answer = reply(outcome).result.unwrap();
+    let drives = answer.as_array().unwrap();
+    assert_eq!(drives.len(), 2, "{answer}");
+    assert_eq!(drives[0]["kind"], "network");
+    assert_eq!(drives[0]["name"], r"\\nas\media");
+    assert_eq!(drives[1]["name"], r"\\backup\share");
+    assert!(drives[0]["id"].as_str().is_some_and(|id| !id.is_empty()));
+
+    let refused = reply(dispatch(
+        &mut state,
+        &request("transfer_drives", 2, json!({})),
+    ));
+    assert!(refused.error.is_some(), "a destination is required");
+}
+
+/// The app deletes what a transfer kept to be continued by naming the
+/// destinations: when its row is removed, when the task is cancelled, or
+/// from the message at start. The answer counts what was deleted. A
+/// destination nothing is kept for is passed over.
+#[test]
+fn discard_kept_files_deletes_what_is_kept_for_the_destinations() {
+    use sumafile_transfer::journal::{kept_files, StagingLease};
+    use sumafile_transfer::resume::{modified_nanos, Header};
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_discard_kept_{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    fs::create_dir_all(root.join("out")).unwrap();
+    let keep = |name: &str, bytes: usize| {
+        let source = root.join(name);
+        fs::write(&source, vec![7u8; 2 * bytes]).unwrap();
+        let destination = root.join("out").join(name);
+        let staged =
+            sumafile_transfer::staging::staging_path_for(&destination, "op_1700000000_1").unwrap();
+        let meta = fs::metadata(&source).unwrap();
+        let mut lease = StagingLease::begin_resumable(
+            &source.to_string_lossy(),
+            &destination,
+            &staged,
+            None,
+            Header {
+                pass: "op_1700000000_1".into(),
+                source_len: meta.len(),
+                source_id: None,
+                source_change: None,
+                source_modified: modified_nanos(meta.modified().unwrap()),
+            },
+        )
+        .unwrap();
+        fs::write(&staged, vec![7u8; bytes]).unwrap();
+        lease.checkpoint(bytes as u64, None, &[]).unwrap();
+        lease.keep().destination
+    };
+    let (first, second, stays) = (
+        keep("a.mkv", 3 * 1024),
+        keep("b.mkv", 5 * 1024),
+        keep("c.mkv", 1024),
+    );
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+
+    let outcome = dispatch(
+        &mut state,
+        &request(
+            "discard_kept_files",
+            1,
+            json!({ "destinations": [first, second, root.join("out").join("never.mkv")] }),
+        ),
+    );
+    assert!(
+        matches!(outcome, Dispatch::Blocking { .. }),
+        "files are deleted off the session loop"
+    );
+    assert_eq!(
+        reply(outcome).result,
+        Some(json!({ "files": 2, "bytes": 8 * 1024 }))
+    );
+    let left = kept_files(&root.join("out"), SystemTime::now());
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].destination, stays);
+    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 2);
+
+    let nothing = reply(dispatch(
+        &mut state,
+        &request("discard_kept_files", 2, json!({})),
+    ));
+    assert_eq!(nothing.result, Some(json!({ "files": 0, "bytes": 0 })));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Pause and Resume reach a running transfer by its ID, and say whether
+/// there was one. A task that is not there (its pass has not begun, or has
+/// ended) is not an error: the app then leaves its row as it is.
+#[test]
+fn pause_and_resume_reach_the_running_task_with_that_id() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    let id = format!(
+        "dispatch-pause-{}",
+        crate::progress::generate_transfer_operation_id()
+    );
+    let mut ask = |method: &str, number: u64, params: Value| {
+        reply(dispatch(&mut state, &request(method, number, params)))
+    };
+
+    let unknown = ask("pause_operation", 1, json!({ "operationId": id }));
+    assert_eq!(unknown.result, Some(json!(false)));
+    let unknown = ask("resume_operation", 2, json!({ "operationId": id }));
+    assert_eq!(unknown.result, Some(json!(false)));
+
+    let running = sumafile_transfer::task::begin(&id);
+    let paused = ask("pause_operation", 3, json!({ "operationId": id }));
+    assert_eq!(paused.result, Some(json!(true)));
+    assert!(running.is_paused());
+
+    let resumed = ask("resume_operation", 4, json!({ "operationId": id }));
+    assert_eq!(resumed.result, Some(json!(true)));
+    assert!(!running.is_paused());
+
+    // The ID is required.
+    assert!(ask("pause_operation", 5, json!({})).error.is_some());
+    assert!(ask("resume_operation", 6, json!({})).error.is_some());
 }
 
 #[test]
@@ -920,18 +1223,250 @@ fn archive_entry_shell_calls_and_mutations_run_on_the_general_lane() {
         }
     }
 
-    let missing = root.join("missing.txt");
-    let outcome = dispatch(
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A call that touches the disk runs off the session loop, local paths too:
+/// a path on a share that stopped answering, or a drive that sleeps, held
+/// the loop, and with it every other request of the session, Cancel
+/// included.
+#[test]
+fn filesystem_and_shell_calls_leave_the_session_loop() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    let root = std::env::temp_dir().join(format!(
+        "simplefile-service-dispatch-local-lanes-{}",
+        simplefile_core::utils::generate_operation_id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("a.txt");
+    fs::write(&file, b"a").unwrap();
+    let folder = root.to_string_lossy().into_owned();
+    let file = file.to_string_lossy().into_owned();
+
+    let cases = [
+        ("open_file", json!({ "path": file })),
+        ("reveal_in_folder", json!({ "path": file })),
+        (
+            "open_file_with",
+            json!({ "path": file, "application": "notepad.exe" }),
+        ),
+        (
+            "open_external_url",
+            json!({ "url": "https://example.com/" }),
+        ),
+        ("open_terminal", json!({ "path": folder })),
+        ("open_powershell_admin", json!({ "path": folder })),
+        ("create_directory", json!({ "path": folder, "name": "new" })),
+        ("create_file", json!({ "path": folder, "name": "n.txt" })),
+        ("get_link_info", json!({ "path": file })),
+        (
+            "create_link",
+            json!({ "kind": "hard", "target": file, "linkPath": format!("{folder}/b.txt") }),
+        ),
+        (
+            "create_shortcut",
+            json!({ "path": folder, "name": "s.lnk", "targetPath": file }),
+        ),
+        ("rename_entry", json!({ "path": file, "newName": "b.txt" })),
+        (
+            "batch_rename",
+            json!({ "entries": [{ "path": file, "new_name": "c.txt" }] }),
+        ),
+        ("get_entry_info", json!({ "path": file })),
+        ("list_subdirectories", json!({ "path": folder })),
+    ];
+    for (index, (method, params)) in cases.into_iter().enumerate() {
+        // The job is dropped unrun, so nothing is launched or changed.
+        match dispatch(&mut state, &request(method, 60 + index as u64, params)) {
+            Dispatch::Blocking { job, .. } => {
+                assert_eq!(job.lane(), BlockingLane::General, "{method}");
+            }
+            other => panic!("{method} must leave the session loop: {other:?}"),
+        }
+    }
+    assert!(std::path::Path::new(&file).exists(), "a job ran");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The core crate names the data folder and the protocol crate names the
+/// service to its clients. They are one identifier defined in two crates,
+/// because the published protocol crate cannot depend on the core.
+#[test]
+fn core_and_protocol_agree_on_the_app_identifier() {
+    assert_eq!(
+        simplefile_core::APP_IDENTIFIER,
+        simplefile_ipc::APP_IDENTIFIER
+    );
+}
+
+/// The flag of a dispatched folder metrics request.
+fn folder_metrics_flag(
+    state: &mut SessionState,
+    id: u64,
+    path: &str,
+) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    match dispatch(
+        state,
+        &request("get_folder_metrics", id, json!({ "path": path })),
+    ) {
+        Dispatch::GetFolderMetrics { cancel, .. } => cancel,
+        _ => panic!("get_folder_metrics dispatches a folder metrics job"),
+    }
+}
+
+fn authenticated_state() -> SessionState {
+    SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    }
+}
+
+#[test]
+fn cancelling_folder_metrics_for_one_folder_leaves_another_folders_request_running() {
+    use std::sync::atomic::Ordering;
+    let mut state = authenticated_state();
+    let photos = folder_metrics_flag(&mut state, 1, r"C:\Photos");
+    let music = folder_metrics_flag(&mut state, 2, r"C:\Music");
+
+    // The older request is the one the client gave up on.
+    let reply = dispatch(
+        &mut state,
+        &request("cancel_folder_metrics", 3, json!({ "path": r"C:\Photos" })),
+    );
+
+    assert!(matches!(reply, Dispatch::Reply(_)));
+    assert!(photos.load(Ordering::Relaxed));
+    assert!(!music.load(Ordering::Relaxed));
+}
+
+#[test]
+fn cancelling_folder_metrics_without_a_folder_stops_every_request() {
+    use std::sync::atomic::Ordering;
+    let mut state = authenticated_state();
+    let photos = folder_metrics_flag(&mut state, 1, r"C:\Photos");
+    let music = folder_metrics_flag(&mut state, 2, r"C:\Music");
+
+    // A client of an earlier version sends no parameters at all.
+    for (id, params) in [(3, Value::Null), (4, json!({}))] {
+        let reply = dispatch(&mut state, &request("cancel_folder_metrics", id, params));
+        assert!(matches!(reply, Dispatch::Reply(_)));
+    }
+
+    assert!(photos.load(Ordering::Relaxed));
+    assert!(music.load(Ordering::Relaxed));
+}
+
+fn label_ids(path: &std::path::Path) -> Vec<i64> {
+    simplefile_core::tags::get_tags_for_path(path.to_string_lossy().into_owned())
+        .expect("labels of a path")
+        .into_iter()
+        .map(|tag| tag.id)
+        .collect()
+}
+
+/// Labels are stored by path. A renamed file used to lose its labels, which
+/// stayed behind under the old name.
+#[test]
+fn a_rename_carries_the_labels_and_a_permanent_delete_removes_them() {
+    let _lock = metadata_db_env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let db_path = temp_file("labels-db", b"");
+    fs::remove_file(&db_path).expect("remove seed temp file");
+    let _env = EnvVarGuard::set("SIMPLEFILE_METADATA_DB", &db_path);
+    let mut state = authenticated_state();
+
+    let folder = db_path.with_extension("labels");
+    fs::create_dir_all(folder.join("album")).expect("create a folder");
+    let report = folder.join("report.txt");
+    let photo = folder.join("album").join("photo.jpg");
+    fs::write(&report, b"report").expect("write a file");
+    fs::write(&photo, b"photo").expect("write a file in the folder");
+    let label = simplefile_core::tags::create_tag("Red".into(), "#ff0000".into())
+        .expect("create a label")
+        .id;
+    for path in [&report, &photo] {
+        simplefile_core::tags::set_tags_for_path(path.to_string_lossy().into_owned(), vec![label])
+            .expect("label a file");
+    }
+
+    // A file, renamed.
+    let renamed = reply(dispatch(
         &mut state,
         &request(
-            "open_file",
-            50,
-            json!({ "path": missing.to_string_lossy() }),
+            "rename_entry",
+            1,
+            json!({ "path": report, "newName": "final.txt" }),
         ),
+    ));
+    assert!(renamed.error.is_none(), "{:?}", renamed.error);
+    assert_eq!(label_ids(&folder.join("final.txt")), vec![label]);
+    assert!(label_ids(&report).is_empty());
+
+    // A folder, renamed: the labelled file inside it follows.
+    let renamed = reply(dispatch(
+        &mut state,
+        &request(
+            "rename_entry",
+            2,
+            json!({ "path": folder.join("album"), "newName": "pictures" }),
+        ),
+    ));
+    assert!(renamed.error.is_none(), "{:?}", renamed.error);
+    let moved_photo = folder.join("pictures").join("photo.jpg");
+    assert_eq!(label_ids(&moved_photo), vec![label]);
+    assert!(label_ids(&photo).is_empty());
+
+    // Deleted for good: nothing is left for a later file of that name.
+    let deleted = reply(dispatch(
+        &mut state,
+        &request(
+            "delete_entry",
+            3,
+            json!({ "path": folder.join("pictures") }),
+        ),
+    ));
+    assert!(deleted.error.is_none(), "{:?}", deleted.error);
+    assert!(label_ids(&moved_photo).is_empty());
+    assert_eq!(label_ids(&folder.join("final.txt")), vec![label]);
+
+    let _ = fs::remove_dir_all(folder);
+    let _ = fs::remove_file(db_path);
+}
+
+#[test]
+fn a_move_result_names_the_paths_it_moved() {
+    use crate::progress::{TransferChanges, TransferResult};
+    let whole = TransferResult {
+        source: "/from/album".into(),
+        destination: "/to/album".into(),
+        changes: None,
+    };
+    assert_eq!(
+        whole.moved_paths(),
+        vec![("/from/album".to_string(), "/to/album".to_string())]
     );
-    assert!(
-        matches!(outcome, Dispatch::Reply(_)),
-        "a local path stays inline: {outcome:?}"
+
+    // A merge moved the files it lists and nothing else.
+    let merged = TransferResult {
+        source: "/from/album".into(),
+        destination: "/to/album".into(),
+        changes: Some(TransferChanges {
+            files: vec!["a.jpg".into(), "2025/b.jpg".into()],
+            ..TransferChanges::default()
+        }),
+    };
+    let moved = merged.moved_paths();
+    assert_eq!(moved.len(), 2);
+    assert_eq!(
+        std::path::Path::new(&moved[1].0),
+        std::path::Path::new("/from/album").join("2025/b.jpg")
     );
-    let _ = fs::remove_dir_all(root);
+    assert_eq!(
+        std::path::Path::new(&moved[1].1),
+        std::path::Path::new("/to/album").join("2025/b.jpg")
+    );
 }

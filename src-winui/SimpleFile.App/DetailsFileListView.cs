@@ -71,6 +71,7 @@ public sealed class DetailsFileListView : UserControl
     private readonly ListView _list;
     private readonly List<FileRow> _rows = [];
     private readonly List<FileRow> _selectedRows = [];
+    private readonly HashSet<string> _selectedPathSet = new(StringComparer.OrdinalIgnoreCase);
     private INotifyCollectionChanged? _observableItems;
     private IEnumerable? _itemsSource;
     private IReadOnlyList<FileListColumn> _columns = [];
@@ -111,6 +112,8 @@ public sealed class DetailsFileListView : UserControl
 
         _list.SelectionChanged += OnListSelectionChanged;
         _list.DoubleTapped += OnListDoubleTapped;
+        // Also when a row has handled the tap to select itself: the row is selected by then.
+        _list.AddHandler(TappedEvent, new TappedEventHandler(OnListTapped), handledEventsToo: true);
         _list.RightTapped += OnListRightTapped;
         _list.ContextRequested += OnListContextRequested;
         _list.DragItemsStarting += OnListDragItemsStarting;
@@ -238,11 +241,13 @@ public sealed class DetailsFileListView : UserControl
         _list.SelectAll();
     }
 
-    public void SelectPath(string? path)
+    public void SelectPath(string? path, bool replaceSelection = false)
     {
         // Workspace syncs run on every background change; they must not collapse a
         // multi-selection the user made in the view, nor jump the list to an unchanged selection.
-        if (_selectedRows.Count > 1)
+        // A deliberate move to one item (type-ahead) passes replaceSelection.
+        var several = _selectedRows.Count > 1;
+        if (several && !replaceSelection)
         {
             return;
         }
@@ -250,7 +255,7 @@ public sealed class DetailsFileListView : UserControl
         var row = path is null
             ? null
             : _rows.FirstOrDefault(candidate => PathRules.PathsEqual(candidate.Path, path));
-        if (row is not null && ContainsSelection(row))
+        if (row is not null && !several && ContainsSelection(row))
         {
             return;
         }
@@ -264,22 +269,118 @@ public sealed class DetailsFileListView : UserControl
     }
 
     public bool ContainsSelection(FileRow row) =>
-        _selectedRows.Any(selected => PathRules.PathsEqual(selected.Path, row.Path));
+        _selectedPathSet.Contains(row.Path);
+
+    internal static IEnumerable<(int Index, ListViewItem Container)> RealizedContainers(ListViewBase list)
+    {
+        var count = list.Items.Count;
+        if (count == 0)
+        {
+            yield break;
+        }
+
+        if (list.ItemsPanelRoot is ItemsStackPanel stack
+            && stack.FirstVisibleIndex >= 0
+            && stack.LastVisibleIndex >= stack.FirstVisibleIndex)
+        {
+            var last = Math.Min(stack.LastVisibleIndex, count - 1);
+            for (var index = stack.FirstVisibleIndex; index <= last; index++)
+            {
+                if (list.ContainerFromIndex(index) is ListViewItem container)
+                {
+                    yield return (index, container);
+                }
+            }
+
+            yield break;
+        }
+
+        if (list.ItemsPanelRoot is ItemsWrapGrid wrap
+            && wrap.FirstVisibleIndex >= 0
+            && wrap.LastVisibleIndex >= wrap.FirstVisibleIndex)
+        {
+            var last = Math.Min(wrap.LastVisibleIndex, count - 1);
+            for (var index = wrap.FirstVisibleIndex; index <= last; index++)
+            {
+                if (list.ContainerFromIndex(index) is ListViewItem container)
+                {
+                    yield return (index, container);
+                }
+            }
+
+            yield break;
+        }
+
+        if (list.ItemsPanelRoot is Panel panel)
+        {
+            foreach (var child in panel.Children)
+            {
+                if (child is ListViewItem container)
+                {
+                    var index = list.IndexFromContainer(container);
+                    if (index >= 0 && index < count)
+                    {
+                        yield return (index, container);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="source"/>, the original source of a pointer event, lies in one of the rows.</summary>
+    public bool IsInsideRow(DependencyObject? source)
+    {
+        for (var element = source; element is not null && !ReferenceEquals(element, this); element = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element))
+        {
+            if (element is ListViewItem)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The list the rows are in, for a drag-select: it selects rows by index, on screen or not, reads where the
+    /// rows on screen are, and scrolls the list while it is dragged.
+    /// </summary>
+    internal ListView MarqueeList => _list;
+
+    /// <summary>
+    /// Makes <paramref name="rows"/> the selection by removing and adding only the rows that differ, so
+    /// <see cref="SelectionChanged"/> reports each change as it does for a click. For a marquee, which changes the
+    /// selection a little on every pointer move.
+    /// </summary>
+    public void SelectRows(IReadOnlySet<FileRow> rows)
+    {
+        foreach (var selected in _selectedRows.Where(row => !rows.Contains(row)).ToArray())
+        {
+            _list.SelectedItems.Remove(selected);
+        }
+
+        foreach (var row in rows)
+        {
+            if (!_selectedRows.Contains(row))
+            {
+                _list.SelectedItems.Add(row);
+            }
+        }
+    }
+
+    /// <summary>The view of <paramref name="row"/> while it is on screen. Unlike <see cref="RowViewFor"/>, it scrolls nothing.</summary>
+    public FileRowView? RealizedRowView(FileRow row) =>
+        _list.ContainerFromItem(row) is ListViewItem item ? FindDescendant<FileRowView>(item) : null;
 
     public FileRow? RowFromPoint(Point point)
     {
-        foreach (var row in _rows)
+        foreach (var (index, container) in RealizedContainers(_list))
         {
-            if (_list.ContainerFromItem(row) is not ListViewItem container)
-            {
-                continue;
-            }
-
             var bounds = container.TransformToVisual(this)
                 .TransformBounds(new Rect(0, 0, container.ActualWidth, container.ActualHeight));
             if (bounds.Contains(point))
             {
-                return row;
+                return index < _rows.Count ? _rows[index] : container.Content as FileRow;
             }
         }
 
@@ -395,6 +496,26 @@ public sealed class DetailsFileListView : UserControl
         }
 
         _updateDepth++;
+    }
+
+    /// <summary>
+    /// Inside an update: the selected rows that were renamed from outside stay selected under their new paths.
+    /// The selection is kept by path across an update, so a renamed row would otherwise drop out of it.
+    /// </summary>
+    public void FollowRenames(IReadOnlyList<PathRename> renames)
+    {
+        if (renames.Count == 0 || _pendingUpdateSelectedPaths is not { Count: > 0 } selected)
+        {
+            return;
+        }
+
+        foreach (var rename in renames)
+        {
+            if (selected.Remove(rename.From))
+            {
+                selected.Add(rename.To);
+            }
+        }
     }
 
     public void EndUpdate()
@@ -517,22 +638,49 @@ public sealed class DetailsFileListView : UserControl
     }
 
     private HashSet<string> SelectedPathSet() =>
-        _selectedRows.Select(row => row.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        new(_selectedPathSet, StringComparer.OrdinalIgnoreCase);
 
     private void SetSelection(IEnumerable<FileRow> rows)
     {
-        var next = rows
-            .Where(row => _rows.Any(candidate => PathRules.PathsEqual(candidate.Path, row.Path)))
-            .DistinctBy(row => row.Path, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var wantedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        {
+            if (!string.IsNullOrEmpty(row.Path))
+            {
+                wantedPaths.Add(row.Path);
+            }
+        }
+
+        var next = new List<FileRow>(Math.Min(wantedPaths.Count, _rows.Count));
+        if (wantedPaths.Count > 0)
+        {
+            foreach (var candidate in _rows)
+            {
+                if (wantedPaths.Remove(candidate.Path))
+                {
+                    next.Add(candidate);
+                    if (wantedPaths.Count == 0)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
 
         _suppressSelectionChanged = true;
         try
         {
-            _list.SelectedItems.Clear();
-            foreach (var row in next)
+            if (next.Count == _rows.Count && _rows.Count > 0)
             {
-                _list.SelectedItems.Add(row);
+                _list.SelectAll();
+            }
+            else
+            {
+                _list.SelectedItems.Clear();
+                foreach (var row in next)
+                {
+                    _list.SelectedItems.Add(row);
+                }
             }
         }
         finally
@@ -543,8 +691,63 @@ public sealed class DetailsFileListView : UserControl
         SyncSelectedRowsFromList();
     }
 
+    /// <summary>
+    /// Changes the selection by runs of rows and tells of it once, for a drag-select: the list raises a change for
+    /// every run, and reading the whole selection back for each of them is what makes a long marquee slow.
+    /// <paramref name="first"/> is the row to select before the others, when there is one: a list with no
+    /// selection scrolls to the first row it is given.
+    /// </summary>
+    internal void ChangeSelection(IReadOnlyList<IndexRange> deselect, IReadOnlyList<IndexRange> select, int? first)
+    {
+        _changingSelectionByRuns = true;
+        try
+        {
+            foreach (var run in deselect)
+            {
+                _list.DeselectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(run.Start, (uint)run.Length));
+            }
+
+            if (first is { } index)
+            {
+                _list.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(index, 1));
+            }
+
+            foreach (var run in select)
+            {
+                _list.SelectRange(new Microsoft.UI.Xaml.Data.ItemIndexRange(run.Start, (uint)run.Length));
+            }
+        }
+        finally
+        {
+            _changingSelectionByRuns = false;
+        }
+
+        // The rows in the order they are listed, read from the runs: no call into the list for each row.
+        _selectedRows.Clear();
+        _selectedPathSet.Clear();
+        _anchorIndex = -1;
+        foreach (var range in _list.SelectedRanges)
+        {
+            for (var index = range.FirstIndex; index <= range.LastIndex && index < _rows.Count; index++)
+            {
+                _selectedRows.Add(_rows[index]);
+                _selectedPathSet.Add(_rows[index].Path);
+                _anchorIndex = index;
+            }
+        }
+
+        SelectionChanged?.Invoke(this, new DetailsFileSelectionChangedEventArgs([], []));
+    }
+
+    private bool _changingSelectionByRuns;
+
     private void OnListSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_changingSelectionByRuns)
+        {
+            return;
+        }
+
         SyncSelectedRowsFromList();
         if (_suppressSelectionChanged)
         {
@@ -561,14 +764,62 @@ public sealed class DetailsFileListView : UserControl
     private void SyncSelectedRowsFromList()
     {
         _selectedRows.Clear();
-        _selectedRows.AddRange(_list.SelectedItems.OfType<FileRow>());
-        _anchorIndex = _selectedRows.Count > 0 ? _rows.IndexOf(_selectedRows[^1]) : -1;
+        _selectedPathSet.Clear();
+        foreach (var row in _list.SelectedItems.OfType<FileRow>())
+        {
+            _selectedRows.Add(row);
+            _selectedPathSet.Add(row.Path);
+        }
+
+        if (_selectedRows.Count == 0)
+        {
+            _anchorIndex = -1;
+        }
+        else if (_selectedRows.Count == _rows.Count)
+        {
+            _anchorIndex = _rows.Count - 1;
+        }
+        else
+        {
+            _anchorIndex = _rows.IndexOf(_selectedRows[^1]);
+        }
+    }
+
+    /// <summary>
+    /// One click on a row opens it (Settings, Behavior). A double click then opens nothing more: its first click
+    /// already did.
+    /// </summary>
+    public bool SingleClickOpen { get; set; }
+
+    private void OnListTapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (!SingleClickOpen || RowFromSource(e.OriginalSource) is not { } row)
+        {
+            return;
+        }
+
+        var keys = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread;
+        bool Down(Windows.System.VirtualKey key) => keys(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var onTextBox = e.OriginalSource is DependencyObject source && FindAncestor<TextBox>(source) is not null;
+        if (!ItemActivation.OpensOnTap(
+                SingleClickOpen,
+                Down(Windows.System.VirtualKey.Control),
+                Down(Windows.System.VirtualKey.Shift),
+                Down(Windows.System.VirtualKey.Menu),
+                onTextBox,
+                _list.SelectedItems.Count)
+            || !ReferenceEquals(_list.SelectedItem, row))
+        {
+            return;
+        }
+
+        RowInvoked?.Invoke(this, new DetailsFileRowEventArgs(row));
     }
 
     private void OnListDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
         var row = RowFromSource(e.OriginalSource);
-        if (row is null)
+        if (row is null || SingleClickOpen)
         {
             return;
         }
@@ -673,17 +924,14 @@ public sealed class DetailsFileListView : UserControl
 
     private void UpdateRealizedContainers()
     {
-        foreach (var row in _rows)
+        foreach (var (_, item) in RealizedContainers(_list))
         {
-            if (_list.ContainerFromItem(row) is ListViewItem item)
+            item.Width = _viewportWidth;
+            item.MinWidth = 0;
+            if (FindDescendant<FileRowView>(item) is { } rowView)
             {
-                item.Width = _viewportWidth;
-                item.MinWidth = 0;
-                if (FindDescendant<FileRowView>(item) is { } rowView)
-                {
-                    rowView.Width = _viewportWidth;
-                    rowView.ApplyDetailsPresentation(_columns, _iconSize, _horizontalOffset);
-                }
+                rowView.Width = _viewportWidth;
+                rowView.ApplyDetailsPresentation(_columns, _iconSize, _horizontalOffset);
             }
         }
     }

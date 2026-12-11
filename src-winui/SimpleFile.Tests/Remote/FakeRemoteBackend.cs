@@ -113,6 +113,9 @@ internal sealed class FakeRemoteBackend(RemoteProfile[] profiles) : IRemoteBacke
         return Task.FromResult(TestResult);
     }
 
+    /// <summary>A connect that takes its time: what it returns, in place of <see cref="Session"/> at once.</summary>
+    public Func<Task<RemoteSession>>? ConnectHandler { get; set; }
+
     public Task<RemoteSession> ConnectAsync(string profileId, string? secret, CancellationToken ct)
     {
         ConnectedProfileId = profileId;
@@ -121,6 +124,11 @@ internal sealed class FakeRemoteBackend(RemoteProfile[] profiles) : IRemoteBacke
         if (ConnectFailures.Count > 0)
         {
             throw new InvalidOperationException(ConnectFailures.Dequeue());
+        }
+
+        if (ConnectHandler is { } handler)
+        {
+            return handler();
         }
 
         return Task.FromResult(Session);
@@ -150,8 +158,16 @@ internal sealed class FakeRemoteBackend(RemoteProfile[] profiles) : IRemoteBacke
         DisconnectedSessionId = remoteSessionId;
     }
 
+    /// <summary>What listing a folder of a session does, in place of returning <see cref="Listing"/>.</summary>
+    public Func<string, CancellationToken, Task<RemoteDirectoryListing>>? ListHandler { get; set; }
+
     public Task<RemoteDirectoryListing> ListDirectoryAsync(string remoteSessionId, string path, CancellationToken ct)
     {
+        if (ListHandler is { } handler)
+        {
+            return handler(path, ct);
+        }
+
         ThrowIfSessionLost(remoteSessionId);
         Assert.Equal(Session.SessionId, remoteSessionId);
         ListedPaths.Add(path);
@@ -190,11 +206,14 @@ internal sealed class FakeRemoteBackend(RemoteProfile[] profiles) : IRemoteBacke
         });
     }
 
+    /// <summary>What deleting does, in place of reporting every path deleted.</summary>
+    public Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>>? DeleteHandler { get; set; }
+
     public Task<IReadOnlyList<string>> DeleteEntriesAsync(string remoteSessionId, IReadOnlyList<string> paths, CancellationToken ct)
     {
         ThrowIfSessionLost(remoteSessionId);
         DeletedEntries = (remoteSessionId, paths.ToArray());
-        return Task.FromResult(paths);
+        return DeleteHandler is { } handler ? handler(paths) : Task.FromResult(paths);
     }
 
     public async Task<RemoteTransferOutcome> TransferAsync(

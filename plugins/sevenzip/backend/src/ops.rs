@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::entries::{is_within, parse_list_output, validate_entry_path, SevenZipEntry};
-use crate::run::{run_7za_as, RunObserver};
+use crate::run::{run_7za_as, run_7za_strict, RunObserver};
 
 /// Error text when a delete would leave a `.7z` with no entries, which
 /// 7-Zip writes as an empty, 32-byte archive.
@@ -128,6 +128,7 @@ impl SevenZip {
     ) -> Result<(), String> {
         prepare_destination(destination)?;
         let entries = self.validated(archive, observer)?;
+        refuse_links(entries.iter())?;
         let total = declared_bytes(entries.iter());
         observer.total(total);
         observer.progress(0, None);
@@ -163,6 +164,7 @@ impl SevenZip {
         if selected.is_empty() {
             return Err(format!("Archive entry not found: {entry}"));
         }
+        refuse_links(selected.iter().copied())?;
         if selected.len() as u64 > u64::from(limits.max_entries) {
             return Err(format!(
                 "Archive extract exceeds entry limit of {} entries",
@@ -231,7 +233,7 @@ impl SevenZip {
         }
         args.push("--".into());
         args.push(archive.into());
-        run_7za_as("7-Zip extraction", &self.binary, &args, None, observer).map(drop)
+        run_7za_strict("7-Zip extraction", &self.binary, &args, None, observer).map(drop)
     }
 
     /// A new `.7z` at `archive` holding each of `paths` (a file or a tree)
@@ -248,7 +250,9 @@ impl SevenZip {
         if std::fs::symlink_metadata(archive).is_ok() {
             return Err(format!("Archive already exists: {}", archive.display()));
         }
-        let total = source_bytes(paths.iter().map(PathBuf::as_path))?;
+        let total = source_bytes(paths.iter().map(PathBuf::as_path), &|| {
+            crate::run::is_cancelled(&*observer)
+        })?;
         observer.total(total);
         observer.progress(0, None);
         let listfile = Listfile::write_paths(paths.iter().map(PathBuf::as_path))?;
@@ -259,7 +263,7 @@ impl SevenZip {
         args.push(prefixed("-i@", listfile.path()));
         args.push("--".into());
         args.push(archive.into());
-        if let Err(error) = run_7za_as(
+        if let Err(error) = run_7za_strict(
             "7-Zip archive creation",
             &self.binary,
             &args,
@@ -311,7 +315,7 @@ impl SevenZip {
         args.push(archive.into());
         args.push(windows_path(&from).into());
         args.push(windows_path(&to).into());
-        run_7za_as("7-Zip rename", &self.binary, &args, None, observer)?;
+        run_7za_strict("7-Zip rename", &self.binary, &args, None, observer)?;
         drop(work);
         observer.progress(100, None);
         Ok(())
@@ -357,7 +361,7 @@ impl SevenZip {
         args.push(prefixed("-i@", listfile.path()));
         args.push("--".into());
         args.push(archive.into());
-        run_7za_as("7-Zip delete", &self.binary, &args, None, observer)?;
+        run_7za_strict("7-Zip delete", &self.binary, &args, None, observer)?;
         drop(work);
         observer.progress(100, None);
         Ok(())
@@ -383,7 +387,9 @@ impl SevenZip {
             .iter()
             .map(|path| join_entry(base_dir, path))
             .collect();
-        let total = source_bytes(sources.iter().map(PathBuf::as_path))?;
+        let total = source_bytes(sources.iter().map(PathBuf::as_path), &|| {
+            crate::run::is_cancelled(&*observer)
+        })?;
         observer.total(total);
         observer.progress(0, None);
         let work = WorkDir::beside(archive)?;
@@ -396,7 +402,7 @@ impl SevenZip {
         args.push(prefixed("-i@", listfile.path()));
         args.push("--".into());
         args.push(archive.into());
-        run_7za_as("7-Zip add", &self.binary, &args, Some(base_dir), observer)?;
+        run_7za_strict("7-Zip add", &self.binary, &args, Some(base_dir), observer)?;
         drop(work);
         observer.progress(100, None);
         Ok(())
@@ -436,6 +442,17 @@ fn size_limit(max_bytes: u64) -> String {
 
 fn declared_bytes<'a>(entries: impl Iterator<Item = &'a Listed>) -> u64 {
     entries.fold(0u64, |sum, listed| sum.saturating_add(listed.entry.size))
+}
+
+/// Fails on the first of `entries` the listing calls a link, with the text
+/// `check_no_links` gives for one found on disk. Asked before 7-Zip
+/// extracts, so that no link is written, not even for the moment until the
+/// check after it.
+fn refuse_links<'a>(mut entries: impl Iterator<Item = &'a Listed>) -> Result<(), String> {
+    match entries.find(|listed| listed.entry.is_link) {
+        Some(link) => Err(format!("Archive entry is a link: {}", link.path)),
+        None => Ok(()),
+    }
 }
 
 /// An empty folder; a missing one is created.
@@ -498,13 +515,20 @@ fn check_no_links(root: &Path) -> Result<(), String> {
 
 /// The bytes of every file under `root`; links are not followed.
 fn written_bytes(root: &Path) -> Result<u64, String> {
-    source_bytes(std::iter::once(root))
+    source_bytes(std::iter::once(root), &|| false)
 }
 
 /// The bytes of every file at or under `paths`; links count nothing and
-/// are not followed.
-fn source_bytes<'a>(mut paths: impl Iterator<Item = &'a Path>) -> Result<u64, String> {
-    fn walk(path: &Path) -> Result<u64, String> {
+/// are not followed. `cancelled` is asked at every entry: a selected tree
+/// can take minutes to walk, and the walk comes before the first progress.
+fn source_bytes<'a>(
+    mut paths: impl Iterator<Item = &'a Path>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<u64, String> {
+    fn walk(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<u64, String> {
+        if cancelled() {
+            return Err(sumafile_plugin::CANCELLED_MESSAGE.to_string());
+        }
         let meta = std::fs::symlink_metadata(path)
             .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
         if is_link(&meta) {
@@ -518,11 +542,38 @@ fn source_bytes<'a>(mut paths: impl Iterator<Item = &'a Path>) -> Result<u64, St
             std::fs::read_dir(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
         for child in children {
             let child = child.map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-            sum = sum.saturating_add(walk(&child.path())?);
+            sum = sum.saturating_add(walk(&child.path(), cancelled)?);
         }
         Ok(sum)
     }
-    paths.try_fold(0u64, |sum, path| Ok(sum.saturating_add(walk(path)?)))
+    paths.try_fold(0u64, |sum, path| {
+        Ok(sum.saturating_add(walk(path, cancelled)?))
+    })
+}
+
+/// Clears read-only attributes on `path` and its descendants (never following
+/// links) so Windows `remove_file` / `remove_dir_all` can clean up read-only
+/// archive entries.
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if is_link(&meta) {
+        return;
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+    if meta.is_dir() {
+        if let Ok(children) = std::fs::read_dir(path) {
+            for child in children.flatten() {
+                clear_readonly_recursive(&child.path());
+            }
+        }
+    }
 }
 
 /// Removes everything inside `root`, which stays. Links are removed, never
@@ -541,8 +592,11 @@ fn clear_dir(root: &Path) {
                 let _ = std::fs::remove_file(&path);
             }
         } else if meta.is_dir() {
+            clear_dir(&path);
+            clear_readonly_recursive(&path);
             let _ = std::fs::remove_dir_all(&path);
         } else {
+            clear_readonly_recursive(&path);
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -627,11 +681,11 @@ impl WorkDir {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let name = archive
+        let short_name: String = archive
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
+            .map(|name| name.to_string_lossy().chars().take(64).collect())
             .unwrap_or_default();
-        let path = parent.join(format!(".{name}.sumafile-{}", unique_suffix()));
+        let path = parent.join(format!(".{short_name}.sumafile-{}", unique_suffix()));
         std::fs::create_dir(&path)
             .map_err(|e| format!("Failed to create 7-Zip work folder {}: {e}", path.display()))?;
         Ok(WorkDir { path })
@@ -644,6 +698,8 @@ impl WorkDir {
 
 impl Drop for WorkDir {
     fn drop(&mut self) {
+        clear_dir(&self.path);
+        clear_readonly_recursive(&self.path);
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
@@ -651,6 +707,42 @@ impl Drop for WorkDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sizes of what is to be packed are added up before 7-Zip starts,
+    /// by walking every selected tree. Nothing asked about a cancel on the
+    /// way, so a Cancel pressed meanwhile did nothing until the walk was over.
+    #[test]
+    fn adding_up_the_sources_stops_when_the_operation_is_cancelled() {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile-7z-source-bytes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("deep")).unwrap();
+        std::fs::write(root.join("a.bin"), [0u8; 10]).unwrap();
+        std::fs::write(root.join("deep").join("b.bin"), [0u8; 20]).unwrap();
+
+        assert_eq!(
+            source_bytes(std::iter::once(root.as_path()), &|| false),
+            Ok(30)
+        );
+        assert_eq!(
+            source_bytes(std::iter::once(root.as_path()), &|| true),
+            Err(sumafile_plugin::CANCELLED_MESSAGE.to_string())
+        );
+
+        // Cancelled part-way: asked again at every entry.
+        let asked = std::cell::Cell::new(0);
+        let after_two = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 2
+        };
+        assert!(source_bytes(std::iter::once(root.as_path()), &after_two).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn listfile_lines_are_quoted_so_7zip_keeps_leading_spaces() {
@@ -664,6 +756,34 @@ mod tests {
             std::fs::read_to_string(listfile.path()).unwrap(),
             "\" a\"\n\"b\"\n"
         );
+    }
+
+    fn listed(path: &str, is_link: bool) -> Listed {
+        Listed {
+            path: path.to_string(),
+            entry: SevenZipEntry {
+                path: path.replace('/', "\\"),
+                is_dir: false,
+                is_link,
+                size: 0,
+                compressed_size: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn a_link_in_the_listing_is_refused_by_name() {
+        let entries = [
+            listed("docs/a.txt", false),
+            listed("docs/latest", true),
+            listed("other", true),
+        ];
+
+        assert_eq!(
+            refuse_links(entries.iter()),
+            Err("Archive entry is a link: docs/latest".to_string())
+        );
+        assert_eq!(refuse_links(entries[..1].iter()), Ok(()));
     }
 
     #[test]
@@ -709,19 +829,7 @@ mod tests {
         // bit (0x2000_0000).
         const TAG: u32 = 0x0000_5346;
 
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn DeviceIoControl(
-                device: *mut std::ffi::c_void,
-                control_code: u32,
-                in_buffer: *const std::ffi::c_void,
-                in_buffer_size: u32,
-                out_buffer: *mut std::ffi::c_void,
-                out_buffer_size: u32,
-                bytes_returned: *mut u32,
-                overlapped: *mut std::ffi::c_void,
-            ) -> i32;
-        }
+        use windows_sys::Win32::System::IO::DeviceIoControl;
 
         let file = std::fs::OpenOptions::new()
             .write(true)

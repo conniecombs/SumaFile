@@ -17,10 +17,12 @@ pub enum FactKind {
     DateTaken,
     Camera,
     Pages,
+    /// How many names a file has (hard links), read from the file each time.
+    Names,
 }
 
 impl FactKind {
-    pub const ALL: [FactKind; 7] = [
+    pub const ALL: [FactKind; 8] = [
         FactKind::FolderSize,
         FactKind::ItemCount,
         FactKind::Dimensions,
@@ -28,6 +30,7 @@ impl FactKind {
         FactKind::DateTaken,
         FactKind::Camera,
         FactKind::Pages,
+        FactKind::Names,
     ];
 
     pub fn as_wire(self) -> &'static str {
@@ -39,6 +42,7 @@ impl FactKind {
             FactKind::DateTaken => "date_taken",
             FactKind::Camera => "camera",
             FactKind::Pages => "pages",
+            FactKind::Names => "names",
         }
     }
 
@@ -49,6 +53,13 @@ impl FactKind {
     /// Folder size and item count come from one walk of the folder, not from a file read.
     pub fn is_folder_kind(self) -> bool {
         matches!(self, FactKind::FolderSize | FactKind::ItemCount)
+    }
+
+    /// Whether a value may be kept in the fact cache, which is keyed by the
+    /// file's size and time. A new name of a file changes neither, so the
+    /// number of names is read each time.
+    pub fn is_cached(self) -> bool {
+        self != FactKind::Names
     }
 }
 
@@ -99,12 +110,21 @@ pub fn read_file_fact(path: &Path, kind: FactKind) -> EntryFact {
         FactKind::DateTaken => exif_date_taken(path),
         FactKind::Camera => exif_camera(path),
         FactKind::Pages => pdf_pages(path),
+        FactKind::Names => name_count(path),
     }));
     match outcome.unwrap_or(Outcome::Failed) {
         Outcome::Ready(text, sort) => ready(path, kind, text, sort),
         Outcome::None => settled(path, kind, STATE_NONE),
         Outcome::Unsupported => settled(path, kind, STATE_UNSUPPORTED),
         Outcome::Failed => settled(path, kind, STATE_FAILED),
+    }
+}
+
+/// The number of names of a file, where the drive says.
+fn name_count(path: &Path) -> Outcome {
+    match crate::links::link_names(path).count {
+        Some(count) => Outcome::Ready(count.to_string(), Some(f64::from(count))),
+        None => Outcome::None,
     }
 }
 
@@ -518,6 +538,29 @@ mod tests {
         out.extend_from_slice(&tiff);
         out.extend_from_slice(&jpeg[2..]);
         out
+    }
+
+    #[test]
+    fn every_kind_has_a_wire_name_and_comes_back() {
+        assert_eq!(FactKind::ALL.len(), 8);
+        for kind in FactKind::ALL {
+            assert_eq!(FactKind::from_wire(kind.as_wire()), Some(kind));
+        }
+        assert_eq!(FactKind::Names.as_wire(), "names");
+        assert_eq!(FactKind::from_wire("colour"), None);
+    }
+
+    /// A new name of a file changes neither its size nor its time, which the
+    /// fact cache is keyed by: a cached count would never change.
+    #[test]
+    fn names_is_never_cached() {
+        assert!(!FactKind::Names.is_cached());
+        for kind in FactKind::ALL
+            .into_iter()
+            .filter(|kind| *kind != FactKind::Names)
+        {
+            assert!(kind.is_cached(), "{kind:?}");
+        }
     }
 
     #[test]

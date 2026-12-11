@@ -50,6 +50,8 @@ pub struct ListingViewOptions {
     pub filter: Option<String>,
     /// The culture whose order names sort in (for example `en-US`).
     pub locale: Option<String>,
+    /// Numbers in names sort by their value: `file2` before `file10`.
+    pub numeric_names: bool,
 }
 
 impl Default for ListingViewOptions {
@@ -61,6 +63,7 @@ impl Default for ListingViewOptions {
             include_hidden: true,
             filter: None,
             locale: None,
+            numeric_names: false,
         }
     }
 }
@@ -161,7 +164,7 @@ impl ListingView {
         clock: RevisionClock,
     ) -> Self {
         let options = options.normalized();
-        let collator = Collator::for_locale(options.locale.as_deref());
+        let collator = Collator::for_locale(options.locale.as_deref(), options.numeric_names);
         let mut view = Self {
             view_id: view_id.into(),
             path: listing.path,
@@ -248,9 +251,11 @@ impl ListingView {
             return false;
         }
 
-        let locale_changed = options.locale != self.options.locale;
+        // Either changes every name's key.
+        let locale_changed = options.locale != self.options.locale
+            || options.numeric_names != self.options.numeric_names;
         if locale_changed {
-            self.collator = Collator::for_locale(options.locale.as_deref());
+            self.collator = Collator::for_locale(options.locale.as_deref(), options.numeric_names);
         }
         self.options = options;
         for index in 0..self.slots.len() {
@@ -308,6 +313,41 @@ impl ListingView {
         let mut changes = Vec::new();
         if self.paths_follow_names {
             self.apply_keyed(fold_name(name), entry, &mut changes);
+        }
+        self.finish_delta(base_revision, changes, false)
+    }
+
+    /// Records that `old_name` in the folder became `new_name`, which is now
+    /// `entry` (`None` when it is already gone again). One delta carries both
+    /// halves, and the row that arrives says which name it had, so the host
+    /// keeps its selection on it. Only for a view that
+    /// [`Self::follows_names`].
+    pub fn apply_rename(
+        &mut self,
+        old_name: &str,
+        new_name: &str,
+        entry: Option<FileEntry>,
+    ) -> ListingViewDelta {
+        let base_revision = self.revision;
+        let mut changes = Vec::new();
+        if self.paths_follow_names {
+            let old_key = fold_name(old_name);
+            let had_name = self
+                .by_name
+                .get(&old_key)
+                .and_then(|&slot| self.slots[slot as usize].as_ref())
+                .map(|slot| slot.entry.name.clone());
+            self.apply_keyed(old_key, None, &mut changes);
+            let arrived_from = changes.len();
+            self.apply_keyed(fold_name(new_name), entry, &mut changes);
+            if let Some(had_name) = had_name {
+                if let Some(arrival) = changes[arrived_from..]
+                    .iter_mut()
+                    .find(|change| change.entry.is_some())
+                {
+                    arrival.renamed_from = Some(had_name);
+                }
+            }
         }
         self.finish_delta(base_revision, changes, false)
     }
@@ -599,6 +639,11 @@ fn same_entry(left: &FileEntry, right: &FileEntry) -> bool {
         && left.extension == right.extension
         && left.permissions == right.permissions
         && left.symlink_target == right.symlink_target
+        && left.created == right.created
+        && left.accessed == right.accessed
+        && left.attributes == right.attributes
+        && left.link_kind == right.link_kind
+        && left.link_state == right.link_state
 }
 
 #[cfg(test)]
@@ -628,6 +673,8 @@ mod tests {
             created: String::new(),
             accessed: String::new(),
             attributes: String::new(),
+            link_kind: None,
+            link_state: None,
         }
     }
 
@@ -811,6 +858,39 @@ mod tests {
         assert_eq!(
             vec!["alpha.TXT", "Archive", "beta.md", "notes.txt", "zeta"],
             names(&view)
+        );
+    }
+
+    #[test]
+    fn numbers_in_names_sort_by_value_when_the_view_is_asked_to() {
+        let entries = || {
+            vec![
+                entry("scan10.png", false, 1),
+                entry("scan2.png", false, 1),
+                entry("Take 12", true, 0),
+                entry("Take 3", true, 0),
+            ]
+        };
+        let numeric = ListingViewOptions {
+            numeric_names: true,
+            ..ListingViewOptions::default()
+        };
+        let mut shown = view(entries(), numeric.clone());
+        assert_eq!(
+            vec!["Take 3", "Take 12", "scan2.png", "scan10.png"],
+            names(&shown)
+        );
+
+        // Turned off for a view that is already open, the names are keyed again.
+        assert!(shown.set_options(ListingViewOptions::default()));
+        assert_eq!(
+            vec!["Take 12", "Take 3", "scan10.png", "scan2.png"],
+            names(&shown)
+        );
+        assert!(shown.set_options(numeric));
+        assert_eq!(
+            vec!["Take 3", "Take 12", "scan2.png", "scan10.png"],
+            names(&shown)
         );
     }
 
@@ -1033,6 +1113,88 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_is_one_delta_whose_arriving_row_names_the_name_it_had() {
+        let mut view = view(sample(), ListingViewOptions::default());
+        // Archive, zeta, .hidden, alpha.TXT, beta.md, notes.txt
+        let before = names(&view);
+        let renamed = view.apply_rename("beta.md", "omega.md", Some(entry("omega.md", false, 10)));
+        assert_eq!(
+            vec![("remove", 4, None), ("insert", 5, Some("beta.md"))],
+            renamed
+                .changes
+                .iter()
+                .map(|change| (
+                    change.kind.as_str(),
+                    change.index,
+                    change.renamed_from.as_deref()
+                ))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(names(&view), replay(before, &renamed));
+        assert!(!names(&view).contains(&"beta.md".to_string()));
+
+        // Only the letter case changes: the row stays where it is and is
+        // updated, and still says which name it had.
+        let cased = view.apply_rename("omega.md", "OMEGA.md", Some(entry("OMEGA.md", false, 10)));
+        assert_eq!(
+            vec![("remove", 5, None), ("insert", 5, Some("omega.md"))],
+            cased
+                .changes
+                .iter()
+                .map(|change| (
+                    change.kind.as_str(),
+                    change.index,
+                    change.renamed_from.as_deref()
+                ))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!("OMEGA.md", names(&view)[5]);
+    }
+
+    #[test]
+    fn a_rename_of_a_name_the_view_never_had_is_an_arrival_and_one_to_nothing_a_removal() {
+        let mut view = view(sample(), ListingViewOptions::default());
+        // The old name was created and renamed before the view heard of it.
+        let arrived = view.apply_rename("draft.tmp", "final.md", Some(entry("final.md", false, 1)));
+        assert_eq!(1, arrived.changes.len());
+        assert_eq!("insert", arrived.changes[0].kind);
+        assert_eq!(None, arrived.changes[0].renamed_from);
+
+        // Renamed and then deleted within one batch: the old row leaves, nothing arrives.
+        let left = view.apply_rename("notes.txt", "notes-old.txt", None);
+        assert_eq!(1, left.changes.len());
+        assert_eq!("remove", left.changes[0].kind);
+        assert!(!names(&view).contains(&"notes.txt".to_string()));
+
+        // Nothing the view shows changed: no delta, and the revision stays.
+        let revision = view.revision();
+        let nothing = view.apply_rename("ghost-a", "ghost-b", None);
+        assert!(nothing.changes.is_empty());
+        assert_eq!(revision, view.revision());
+    }
+
+    #[test]
+    fn a_rename_onto_a_name_that_exists_replaces_that_row() {
+        let mut view = view(sample(), ListingViewOptions::default());
+        let before = names(&view);
+        // Saved by renaming a new file over the old one.
+        let replaced =
+            view.apply_rename("beta.md", "notes.txt", Some(entry("notes.txt", false, 77)));
+        assert_eq!(names(&view), replay(before, &replaced));
+        assert_eq!(
+            vec!["Archive", "zeta", ".hidden", "alpha.TXT", "notes.txt"],
+            names(&view)
+        );
+        let arrival = replaced
+            .changes
+            .iter()
+            .find(|change| change.entry.is_some())
+            .unwrap();
+        assert_eq!(Some("beta.md"), arrival.renamed_from.as_deref());
+        assert_eq!(77, arrival.entry.as_ref().unwrap().size);
+    }
+
+    #[test]
     fn entries_the_filter_hides_change_the_folder_without_a_visible_change() {
         let mut view = view(
             sample(),
@@ -1154,5 +1316,23 @@ mod tests {
 
         let rebuilt = view(folder.into_values().collect(), options);
         assert_eq!(names(&rebuilt), names(&live));
+    }
+
+    /// A link whose target goes away is a change of its row, though nothing
+    /// else about the link changed.
+    #[test]
+    fn a_link_that_breaks_is_a_change() {
+        let mut ok = entry("link", true, 0);
+        ok.is_symlink = true;
+        ok.symlink_target = Some(r"C:\data".to_string());
+        ok.link_kind = Some("junction".to_string());
+        ok.link_state = Some("ok".to_string());
+        let mut broken = ok.clone();
+        broken.link_state = Some("broken".to_string());
+        assert!(same_entry(&ok, &ok.clone()));
+        assert!(!same_entry(&ok, &broken));
+        let mut folder_link = ok.clone();
+        folder_link.link_kind = Some("symbolic-folder".to_string());
+        assert!(!same_entry(&ok, &folder_link));
     }
 }

@@ -98,28 +98,6 @@ public static class AdvancedRename
 {
     public const int DefaultPreviewLimit = 500;
 
-    public static string Apply(string name, AdvancedRenamePlan plan, int index)
-    {
-        ArgumentNullException.ThrowIfNull(plan);
-        if (!UsesAdvancedOptions(plan))
-        {
-            return ApplyLegacy(name, plan, index);
-        }
-
-        return BuildName(new FileEntry { Name = name, Path = name }, index, plan);
-    }
-
-    public static RenameRequest[] Build(IReadOnlyList<FileEntry> entries, AdvancedRenamePlan plan)
-    {
-        ArgumentNullException.ThrowIfNull(entries);
-        ArgumentNullException.ThrowIfNull(plan);
-        return entries.Select((entry, index) => new RenameRequest
-        {
-            Path = entry.Path,
-            NewName = Apply(entry.Name, plan, index),
-        }).ToArray();
-    }
-
     public static (string Base, string Ext) SplitFileName(string name)
     {
         var dotIndex = name.LastIndexOf('.');
@@ -193,17 +171,17 @@ public static class AdvancedRename
                 var mode = string.IsNullOrEmpty(plan.TrimMode) ? "both" : plan.TrimMode;
                 if (mode is "start" or "both")
                 {
-                    next = Regex.Replace(next, @"^\s+", "");
+                    next = next.TrimStart();
                 }
 
                 if (mode is "end" or "both")
                 {
-                    next = Regex.Replace(next, @"\s+$", "");
+                    next = next.TrimEnd();
                 }
 
                 if (plan.TrimCollapse)
                 {
-                    next = Regex.Replace(next, @"\s+", " ");
+                    next = CollapseWhitespaceRegex.Replace(next, " ");
                 }
 
                 return next;
@@ -519,6 +497,9 @@ public static class AdvancedRename
         };
     }
 
+    private static readonly Regex CollapseWhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+    private static readonly Regex WordBoundaryRegex = new(@"(^|[^\p{L}\p{Nd}'])(\p{L})", RegexOptions.Compiled);
+
     public static string ReplaceWithOptions(
         string value,
         string find,
@@ -531,15 +512,16 @@ public static class AdvancedRename
             return value;
         }
 
-        var options = caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase;
         if (regex)
         {
+            var options = caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase;
             return Regex.Replace(value, find, replacement ?? "", options);
         }
 
-        return caseSensitive
-            ? value.Replace(find, replacement ?? "", StringComparison.Ordinal)
-            : Regex.Replace(value, Regex.Escape(find), _ => replacement ?? "", options);
+        return value.Replace(
+            find,
+            replacement ?? "",
+            caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
     }
 
     public static string CapitalizeValue(string value, string mode)
@@ -591,9 +573,8 @@ public static class AdvancedRename
         }
 
         var lower = value.ToLowerInvariant();
-        return Regex.Replace(
+        return WordBoundaryRegex.Replace(
             lower,
-            @"(^|[^\p{L}\p{Nd}'])(\p{L})",
             match => match.Groups[1].Value + match.Groups[2].Value.ToUpperInvariant());
     }
 
@@ -697,44 +678,6 @@ public static class AdvancedRename
 
         var dotIndex = name.LastIndexOf('.');
         return dotIndex >= 0 ? name[(dotIndex + 1)..] : "";
-    }
-
-    private static string ApplyLegacy(string name, AdvancedRenamePlan plan, int index)
-    {
-        var ext = "";
-        var stem = name;
-        var dot = name.LastIndexOf('.');
-        if (dot > 0)
-        {
-            ext = name[dot..];
-            stem = name[..dot];
-        }
-
-        if (!string.IsNullOrEmpty(plan.Find))
-        {
-            stem = stem.Replace(plan.Find, plan.Replace ?? "", StringComparison.OrdinalIgnoreCase);
-        }
-
-        var numbered = plan.StartNumber > 0 ? $"{plan.StartNumber + index}" : "";
-        return $"{plan.Prefix}{stem}{plan.Suffix}{numbered}{ext}";
-    }
-
-    private static bool UsesAdvancedOptions(AdvancedRenamePlan plan)
-    {
-        return plan.AddEnabled
-            || plan.CapitalizeEnabled
-            || plan.ExtensionEnabled
-            || plan.FilterEnabled
-            || plan.NumberEnabled
-            || plan.RemoveEnabled
-            || plan.ReplaceEnabled
-            || plan.ScopeHidden
-            || plan.ScopeRecursive
-            || plan.SeparatorEnabled
-            || plan.TemplateEnabled
-            || plan.TrimEnabled
-            || !plan.SanitizeEnabled
-            || !string.Equals(plan.SanitizeReplacement, "_", StringComparison.Ordinal);
     }
 
     private static string TargetKey(string parentPath, string newName)

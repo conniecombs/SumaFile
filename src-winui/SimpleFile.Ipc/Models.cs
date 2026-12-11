@@ -61,6 +61,17 @@ public sealed class FileEntry
     public string Attributes { get; set; } = "";
 
     /// <summary>
+    /// What kind of link the entry is: <c>symbolic-file</c>, <c>symbolic-folder</c>, <c>junction</c> or
+    /// <c>mount-point</c> (a drive mounted into the folder); null for anything that is not a link.
+    /// </summary>
+    [JsonPropertyName("link_kind")]
+    public string? LinkKind { get; set; }
+
+    /// <summary>Whether a link's target is there: <c>ok</c>, <c>broken</c> or <c>not-checked</c>; null for anything that is not a link.</summary>
+    [JsonPropertyName("link_state")]
+    public string? LinkState { get; set; }
+
+    /// <summary>
     /// The lazy column values read for this entry so far, by fact kind (see <c>get_entry_facts</c>); null until one
     /// arrives. Replaced whole on every write, so a reader never sees a dictionary being changed.
     /// </summary>
@@ -114,6 +125,9 @@ public sealed class ListingViewRequest
     /// <summary>The culture names sort in, for example <c>en-US</c>.</summary>
     public string Locale { get; init; } = "";
 
+    /// <summary>Numbers in names sort by their value: <c>file2</c> before <c>file10</c>.</summary>
+    public bool NumericNames { get; init; }
+
     /// <summary>The rows of the first page.</summary>
     public uint PageSize { get; init; }
 
@@ -138,6 +152,7 @@ public sealed class ListingViewRequest
         IncludeHidden = IncludeHidden,
         Filter = Filter,
         Locale = Locale,
+        NumericNames = NumericNames,
         PageSize = PageSize,
         Reuse = true,
     };
@@ -150,7 +165,8 @@ public sealed class ListingViewRequest
         && FoldersFirst == other.FoldersFirst
         && IncludeHidden == other.IncludeHidden
         && string.Equals(Filter.Trim(), other.Filter.Trim(), StringComparison.Ordinal)
-        && string.Equals(Locale, other.Locale, StringComparison.OrdinalIgnoreCase);
+        && string.Equals(Locale, other.Locale, StringComparison.OrdinalIgnoreCase)
+        && NumericNames == other.NumericNames;
 }
 
 /// <summary>Rows <c>Offset..Offset + Entries.Count</c> of the <c>Total</c> rows a listing view shows, as of <c>Revision</c>.</summary>
@@ -199,6 +215,15 @@ public sealed class ListingViewChange
 
     [JsonPropertyName("entry")]
     public FileEntry? Entry { get; set; }
+
+    /// <summary>
+    /// On the <c>insert</c> or <c>update</c> of an entry that was renamed inside the folder: the name it had. The
+    /// client makes it the path it had, as it does for the entry's own path, so what is held for that path (the
+    /// selection) moves to the entry.
+    /// </summary>
+    [JsonPropertyName("renamed_from")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RenamedFrom { get; set; }
 }
 
 /// <summary>
@@ -363,6 +388,14 @@ public sealed class ProgressUpdate
 
     [JsonPropertyName("error")]
     public string? Error { get; set; }
+
+    /// <summary>
+    /// Bytes written to destinations in this pass so far, a count that only grows: a file copied again is counted
+    /// again. The speed is measured on it. Files skipped, found already at the destination or moved by renaming them
+    /// count toward <see cref="Current"/>, not toward it.
+    /// </summary>
+    [JsonPropertyName("transferred")]
+    public ulong Transferred { get; set; }
 }
 
 public sealed class ActiveFile
@@ -387,13 +420,39 @@ public sealed class TuningUpdate
     public string Explanation { get; set; } = "";
     [JsonPropertyName("active_files")]
     public ActiveFile[] ActiveFiles { get; set; } = [];
+    /// <summary>
+    /// The folders being read at once at the source while the pass reads folders; 0 otherwise.
+    /// </summary>
+    [JsonPropertyName("scan_source")]
+    public int ScanSource { get; set; }
+    /// <summary>
+    /// The folders being read at once at the destination while the pass reads folders; 0 otherwise.
+    /// </summary>
+    [JsonPropertyName("scan_destination")]
+    public int ScanDestination { get; set; }
+    /// <summary>
+    /// The folders the pass has not read because an earlier pass finished them (its saved scan said so).
+    /// </summary>
+    [JsonPropertyName("scan_skipped")]
+    public ulong ScanSkipped { get; set; }
 }
 
 public sealed class FileChangeEvent
 {
+    /// <summary>
+    /// The kind that reports a watched folder itself, <see cref="Path"/>, as no longer there: deleted, renamed or
+    /// moved, or its volume left. The service has stopped watching it.
+    /// </summary>
+    public const string Gone = "gone";
+
     [JsonPropertyName("path")]
     public string Path { get; set; } = "";
 
+    /// <summary>
+    /// <c>create</c>, <c>modify</c>, <c>remove</c> or <c>rename</c> for an entry of a watched folder;
+    /// <c>modify</c> with the path of a watched folder itself when more changed there than is listed; or
+    /// <see cref="Gone"/>.
+    /// </summary>
     [JsonPropertyName("kind")]
     public string Kind { get; set; } = "";
 }
@@ -549,6 +608,14 @@ public sealed class TransferChanges
     public int StreamedPaths { get; set; }
 }
 
+public sealed class TransferResultChunk
+{
+    [JsonPropertyName("operation_id")]
+    public string OperationId { get; set; } = "";
+    [JsonPropertyName("results")]
+    public TransferResult[] Results { get; set; } = [];
+}
+
 public sealed class TransferChangeChunk
 {
     [JsonPropertyName("operation_id")]
@@ -559,6 +626,27 @@ public sealed class TransferChangeChunk
     public string Field { get; set; } = "";
     [JsonPropertyName("paths")]
     public string[] Paths { get; set; } = [];
+}
+
+/// <summary>
+/// One path of a call that goes on past a path it cannot handle (<c>move_to_trash_each</c>,
+/// <c>restore_recycle_bin_each</c>): the call answers one for each path, in the order given.
+/// </summary>
+public sealed class PathOutcome
+{
+    [JsonPropertyName("path")]
+    public string Path { get; set; } = "";
+
+    /// <summary>What the path became: its Recycle Bin item, or where it was restored. Null when not known.</summary>
+    [JsonPropertyName("result")]
+    public string? Result { get; set; }
+
+    /// <summary>Why the path was not done; null when it was.</summary>
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+
+    [JsonIgnore]
+    public bool Done => Error is null;
 }
 
 public sealed class TransferFailure
@@ -614,6 +702,33 @@ public sealed class TransferBatchOutcome
 
     [JsonPropertyName("pending")]
     public string[] Pending { get; set; } = [];
+
+    /// <summary>
+    /// The large files the pass did not finish and left on the drive to be continued. Absent, and so empty,
+    /// when it kept none.
+    /// </summary>
+    [JsonPropertyName("kept_files")]
+    public TransferKept[] KeptFiles { get; set; } = [];
+}
+
+/// <summary>
+/// A file that was kept to be continued: <see cref="Bytes"/> of it are on the drive under a temporary name,
+/// and the next transfer of <see cref="Source"/> to <see cref="Destination"/> goes on from there.
+/// </summary>
+public sealed class TransferKept
+{
+    [JsonPropertyName("source")]
+    public string Source { get; set; } = "";
+
+    /// <summary>
+    /// The path the file is written for, as its record has it. For Keep both that is the free name it was
+    /// given, not the name that was taken. <c>discard_kept_files</c> deletes the file by this path.
+    /// </summary>
+    [JsonPropertyName("destination")]
+    public string Destination { get; set; } = "";
+
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
 }
 
 public sealed class FilePreview
@@ -644,6 +759,385 @@ public sealed class ThumbnailResult
 
     [JsonPropertyName("error")]
     public string? Error { get; set; }
+}
+
+/// <summary>An encoded picture for the preview pane, from the file service's media process.</summary>
+public sealed class EncodedImage
+{
+    /// <summary><c>jpeg</c> or <c>png</c>.</summary>
+    [JsonPropertyName("format")]
+    public string Format { get; set; } = "";
+
+    [JsonPropertyName("width")]
+    public uint Width { get; set; }
+
+    [JsonPropertyName("height")]
+    public uint Height { get; set; }
+
+    [JsonPropertyName("data")]
+    public byte[] Data { get; set; } = [];
+}
+
+/// <summary>
+/// The video thumbnails the file service's video process has decoded since the service started. A thumbnail
+/// that came from the disk cache was not decoded and is not counted.
+/// </summary>
+public sealed class MediaStatus
+{
+    /// <summary>Thumbnails whose frame the graphics card decoded.</summary>
+    [JsonPropertyName("videoHardware")]
+    public ulong VideoHardware { get; set; }
+
+    /// <summary>Thumbnails whose frame the processor decoded.</summary>
+    [JsonPropertyName("videoSoftware")]
+    public ulong VideoSoftware { get; set; }
+
+    /// <summary>
+    /// Why the processor last decoded one: <c>turned_off</c>, <c>no_device</c>, <c>no_hardware_decoder</c> or
+    /// <c>hardware_failed</c>. Null when it never has.
+    /// </summary>
+    [JsonPropertyName("lastSoftwareReason")]
+    public string? LastSoftwareReason { get; set; }
+}
+
+/// <summary>
+/// What the file service cleaned up, at its start, from transfers that were cut short: by a crash, a kill or
+/// a power cut. All zero and empty when there was nothing to do, and on every request after the first.
+/// </summary>
+public sealed class InterruptedTransfers
+{
+    /// <summary>Moved files whose last step was lost, now under their final names.</summary>
+    [JsonPropertyName("finishedMoves")]
+    public int FinishedMoves { get; set; }
+
+    /// <summary>Partial files, and files a finished Replace had moved aside, that were deleted.</summary>
+    [JsonPropertyName("removed")]
+    public int Removed { get; set; }
+
+    /// <summary>Files an interrupted Replace had moved aside, put back under their names.</summary>
+    [JsonPropertyName("restored")]
+    public int Restored { get; set; }
+
+    /// <summary>
+    /// The first of the files left where they are because they may be the only copy: at most twenty.
+    /// <see cref="KeptCount"/> counts them all.
+    /// </summary>
+    [JsonPropertyName("kept")]
+    public string[] Kept { get; set; } = [];
+
+    /// <summary>How many files were kept.</summary>
+    [JsonPropertyName("keptCount")]
+    public int KeptCount { get; set; }
+
+    /// <summary>
+    /// Where the first of the interrupted transfers went whose folders cannot be reached now: at most twenty.
+    /// The service looks again at every start and names each transfer at one start only.
+    /// </summary>
+    [JsonPropertyName("unreachable")]
+    public string[] Unreachable { get; set; } = [];
+
+    /// <summary>How many interrupted transfers' folders cannot be reached.</summary>
+    [JsonPropertyName("unreachableCount")]
+    public int UnreachableCount { get; set; }
+
+    /// <summary>
+    /// The first of the folders that are there and could not be cleaned up, at most twenty; service.log says
+    /// why. Each transfer's are named at one start only.
+    /// </summary>
+    [JsonPropertyName("failed")]
+    public string[] Failed { get; set; } = [];
+
+    /// <summary>How many folders could not be cleaned up.</summary>
+    [JsonPropertyName("failedCount")]
+    public int FailedCount { get; set; }
+
+    /// <summary>
+    /// The first of the names a Replace left empty when it stopped: the file that had the name is in the
+    /// Recycle Bin, and the new file did not get there. At most twenty; <see cref="RecycledCount"/> counts
+    /// them all.
+    /// </summary>
+    [JsonPropertyName("recycled")]
+    public string[] Recycled { get; set; } = [];
+
+    /// <summary>How many replaced files are in the Recycle Bin with nothing under their names.</summary>
+    [JsonPropertyName("recycledCount")]
+    public int RecycledCount { get; set; }
+
+    /// <summary>
+    /// The transfers that can be continued, at most twenty: those that were cut short (a crash, a kill, a
+    /// power cut) and were cleaned up now, each told at one start only, and those with large files that were
+    /// kept to be continued, told at every start for as long as one of the files is there.
+    /// </summary>
+    [JsonPropertyName("resumable")]
+    public ResumableTransfer[] Resumable { get; set; } = [];
+}
+
+/// <summary>
+/// One drive a transfer reads from or writes to, as <c>transfer_drives</c> answers it. The queue of the
+/// Transfers window starts tasks by these: a hard disk takes one task at a time.
+/// </summary>
+public sealed class TransferDrive
+{
+    /// <summary>What tells the drive from every other: tasks with a drive of the same ID share it.</summary>
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+
+    /// <summary>"ssd", "hdd", "removable", "optical", "network" or "unknown".</summary>
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "";
+
+    /// <summary>The drive as the user names it: <c>E:\</c>, <c>\\nas\media</c>.</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+}
+
+/// <summary>
+/// A transfer that can be continued: what the app sends to start it, with the selected items that are left
+/// and the large files that were kept to be continued.
+/// </summary>
+public sealed class ResumableTransfer
+{
+    /// <summary>"copy" or "move".</summary>
+    [JsonPropertyName("operation")]
+    public string Operation { get; set; } = "";
+
+    /// <summary>The folder the transfer went into.</summary>
+    [JsonPropertyName("destination")]
+    public string Destination { get; set; } = "";
+
+    /// <summary>
+    /// Each selected item whose source is still there, with the path it goes to. Empty for a transfer that is
+    /// continued for its kept files only.
+    /// </summary>
+    [JsonPropertyName("items")]
+    public TransferItemRequest[] Items { get; set; } = [];
+
+    /// <summary>
+    /// The large files of the transfer that were kept to be continued, each with the path it is written for
+    /// and how much of it is on the drive.
+    /// </summary>
+    [JsonPropertyName("keptFiles")]
+    public TransferKept[] KeptFiles { get; set; } = [];
+
+    /// <summary>How many bytes of the kept files are on the drive.</summary>
+    [JsonPropertyName("keptBytes")]
+    public ulong KeptBytes { get; set; }
+
+    /// <summary>
+    /// The transfer was not cut short, or was offered as cut short at an earlier start: it is continued for
+    /// its kept files alone.
+    /// </summary>
+    [JsonPropertyName("ended")]
+    public bool Ended { get; set; }
+}
+
+/// <summary>What <c>discard_kept_files</c> answers: how many kept files were deleted, and their bytes.</summary>
+public sealed class KeptFilesDiscarded
+{
+    [JsonPropertyName("files")]
+    public int Files { get; set; }
+
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
+}
+
+/// <summary>
+/// What <c>compare_with_progress</c> answers: every selected item compared with what the destination holds
+/// under its name, through its subfolders, from the listings of both sides. Nothing was copied or changed.
+/// </summary>
+public sealed class TransferComparison
+{
+    /// <summary>One for each selected item, in the order they were given.</summary>
+    [JsonPropertyName("items")]
+    public ComparedItem[] Items { get; set; } = [];
+
+    /// <summary>All of them together.</summary>
+    [JsonPropertyName("total")]
+    public ComparisonCounts Total { get; set; } = new();
+
+    /// <summary>The folders read at the source.</summary>
+    [JsonPropertyName("folders")]
+    public ulong Folders { get; set; }
+
+    /// <summary>The files read at the source.</summary>
+    [JsonPropertyName("files")]
+    public ulong Files { get; set; }
+}
+
+/// <summary>One selected item of a comparison, with the path it was compared with.</summary>
+public sealed class ComparedItem
+{
+    [JsonPropertyName("source")]
+    public string Source { get; set; } = "";
+
+    [JsonPropertyName("destination")]
+    public string Destination { get; set; } = "";
+
+    [JsonPropertyName("counts")]
+    public ComparisonCounts Counts { get; set; } = new();
+}
+
+/// <summary>
+/// The entries of a source by class, by size and modification time, and what the destination holds besides.
+/// </summary>
+public sealed class ComparisonCounts
+{
+    /// <summary>No entry of the name at the destination.</summary>
+    [JsonPropertyName("missing")]
+    public ComparisonClass Missing { get; set; } = new();
+
+    /// <summary>A file of the name, of another size.</summary>
+    [JsonPropertyName("differentSize")]
+    public ComparisonClass DifferentSize { get; set; } = new();
+
+    /// <summary>The same size, and times more than two seconds apart.</summary>
+    [JsonPropertyName("otherTime")]
+    public ComparisonClass OtherTime { get; set; } = new();
+
+    /// <summary>The same size, and times within two seconds.</summary>
+    [JsonPropertyName("same")]
+    public ComparisonClass Same { get; set; } = new();
+
+    /// <summary>A folder where the source has a file, a file where it has a folder, or a link at either side.</summary>
+    [JsonPropertyName("inTheWay")]
+    public ComparisonClass InTheWay { get; set; } = new();
+
+    /// <summary>Files the source does not have.</summary>
+    [JsonPropertyName("onlyThere")]
+    public ComparisonClass OnlyThere { get; set; } = new();
+
+    /// <summary>Folders of the source the destination does not have, empty ones too. A copy would make them.</summary>
+    [JsonPropertyName("missingFolders")]
+    public ulong MissingFolders { get; set; }
+
+    /// <summary>Folders the source does not have. They are counted, and not looked into.</summary>
+    [JsonPropertyName("foldersOnlyThere")]
+    public ulong FoldersOnlyThere { get; set; }
+
+    /// <summary>The folders, at either side, whose listing failed.</summary>
+    [JsonPropertyName("unreadable")]
+    public ComparisonUnreadable Unreadable { get; set; } = new();
+}
+
+/// <summary>The files of one class of a comparison: how many, how large together, and up to 100 of their paths.</summary>
+public sealed class ComparisonClass
+{
+    [JsonPropertyName("files")]
+    public ulong Files { get; set; }
+
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
+
+    [JsonPropertyName("examples")]
+    public string[] Examples { get; set; } = [];
+}
+
+/// <summary>The folders a comparison could not list, and the first of them with its reason.</summary>
+public sealed class ComparisonUnreadable
+{
+    [JsonPropertyName("folders")]
+    public ulong Folders { get; set; }
+
+    [JsonPropertyName("first")]
+    public string? First { get; set; }
+}
+
+/// <summary>
+/// What <c>preflight_transfer</c> answers: the sources counted, the destination's volume described, and what
+/// is in the way of the transfer.
+/// </summary>
+public sealed class TransferPreflight
+{
+    /// <summary>Files found in the sources.</summary>
+    [JsonPropertyName("files")]
+    public ulong Files { get; set; }
+
+    /// <summary>Their bytes.</summary>
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
+
+    /// <summary>Whether the sources were walked to the end; when not, the figures are of what was seen.</summary>
+    [JsonPropertyName("complete")]
+    public bool Complete { get; set; }
+
+    /// <summary>The bytes the destination's volume has to take: none for what a move within one volume renames.</summary>
+    [JsonPropertyName("neededBytes")]
+    public ulong NeededBytes { get; set; }
+
+    /// <summary>The bytes free to the user there; null when the volume did not say.</summary>
+    [JsonPropertyName("freeBytes")]
+    public ulong? FreeBytes { get; set; }
+
+    /// <summary>The destination's file system ("NTFS", "FAT32"); empty when the volume did not say.</summary>
+    [JsonPropertyName("fileSystem")]
+    public string FileSystem { get; set; } = "";
+
+    /// <summary>The largest file that file system holds, when it has such a limit.</summary>
+    [JsonPropertyName("maxFileBytes")]
+    public ulong? MaxFileBytes { get; set; }
+
+    /// <summary>What is in the way; empty when nothing is.</summary>
+    [JsonPropertyName("findings")]
+    public TransferFinding[] Findings { get; set; } = [];
+
+    /// <summary>
+    /// What earlier passes over these sources and this destination saved of the folders they finished: one
+    /// entry for each answer under which a copy that begins now would go by it. Empty for a move, and when
+    /// nothing is saved.
+    /// </summary>
+    [JsonPropertyName("savedScans")]
+    public SavedScans[] SavedScans { get; set; } = [];
+}
+
+/// <summary>What the scans earlier passes saved say of a copy that begins under one answer, in short.</summary>
+public sealed class SavedScans
+{
+    /// <summary>The answer for files that are there (the copy's conflictAction) this entry is for.</summary>
+    [JsonPropertyName("answer")]
+    public string Answer { get; set; } = "";
+
+    /// <summary>How many of the selected folders have a saved scan such a copy would go by.</summary>
+    [JsonPropertyName("selected")]
+    public ulong Selected { get; set; }
+
+    /// <summary>How many of those are whole: a copy that goes by the scan reads nothing of them.</summary>
+    [JsonPropertyName("whole")]
+    public ulong Whole { get; set; }
+
+    /// <summary>The folders the scans call finished or whole.</summary>
+    [JsonPropertyName("folders")]
+    public ulong Folders { get; set; }
+
+    /// <summary>
+    /// When the oldest of their marks was made, in seconds since 1970. A copy that goes by an earlier scan
+    /// carries its marks, and their age, into its own.
+    /// </summary>
+    [JsonPropertyName("since")]
+    public ulong Since { get; set; }
+}
+
+/// <summary>One thing in the way of a transfer.</summary>
+public sealed class TransferFinding
+{
+    /// <summary>"no_space", "too_large" or "not_writable".</summary>
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = "";
+
+    /// <summary>The files concerned.</summary>
+    [JsonPropertyName("count")]
+    public ulong Count { get; set; }
+
+    /// <summary>Their bytes.</summary>
+    [JsonPropertyName("bytes")]
+    public ulong Bytes { get; set; }
+
+    /// <summary>The first of them, as paths.</summary>
+    [JsonPropertyName("examples")]
+    public string[] Examples { get; set; } = [];
+
+    /// <summary>For "not_writable", the system's reason.</summary>
+    [JsonPropertyName("detail")]
+    public string Detail { get; set; } = "";
 }
 
 public sealed class Checksums
@@ -883,10 +1377,22 @@ public sealed class CleanupResult
 
 public sealed class DuplicateScanOptions
 {
+    /// <summary>Every folder to scan, the first of them included; the scan's directory alone when null.</summary>
+    [JsonPropertyName("directories")] public string[]? Directories { get; set; }
     [JsonPropertyName("minSize")] public ulong? MinSize { get; set; }
+    [JsonPropertyName("maxSize")] public ulong? MaxSize { get; set; }
+    /// <summary>The bytes read at each end of a file for the quick look.</summary>
     [JsonPropertyName("partialHashBytes")] public ulong? PartialHashBytes { get; set; }
     [JsonPropertyName("maxDepth")] public int? MaxDepth { get; set; }
     [JsonPropertyName("excludePatterns")] public string[]? ExcludePatterns { get; set; }
+    [JsonPropertyName("includeExtensions")] public string[]? IncludeExtensions { get; set; }
+    [JsonPropertyName("excludeExtensions")] public string[]? ExcludeExtensions { get; set; }
+    [JsonPropertyName("skipHidden")] public bool? SkipHidden { get; set; }
+    [JsonPropertyName("followLinks")] public bool? FollowLinks { get; set; }
+    /// <summary><c>content</c> (the default), <c>size_and_name</c> or <c>name</c>.</summary>
+    [JsonPropertyName("matchBy")] public string? MatchBy { get; set; }
+    [JsonPropertyName("acrossFoldersOnly")] public bool? AcrossFoldersOnly { get; set; }
+    [JsonPropertyName("useCache")] public bool? UseCache { get; set; }
     [JsonPropertyName("networkMode")] public bool? NetworkMode { get; set; }
 }
 
@@ -896,6 +1402,12 @@ public sealed class DuplicateCheckFile
     [JsonPropertyName("name")] public string Name { get; set; } = "";
     [JsonPropertyName("size")] public ulong Size { get; set; }
     [JsonPropertyName("modified")] public string Modified { get; set; } = "";
+    /// <summary>Milliseconds since 1970; 0 when unknown.</summary>
+    [JsonPropertyName("modified_ms")] public ulong ModifiedMs { get; set; }
+    /// <summary>Which of the scan's folders (<see cref="DuplicateCheckResult.Roots"/>) it is in.</summary>
+    [JsonPropertyName("root")] public uint Root { get; set; }
+    /// <summary>Its hash came from the hash cache: it is read again before an action.</summary>
+    [JsonPropertyName("from_cache")] public bool FromCache { get; set; }
 }
 
 public sealed class DuplicateCheckGroup
@@ -905,6 +1417,8 @@ public sealed class DuplicateCheckGroup
     [JsonPropertyName("size")] public ulong Size { get; set; }
     [JsonPropertyName("files")] public List<DuplicateCheckFile> Files { get; set; } = [];
     [JsonPropertyName("wasted_bytes")] public ulong WastedBytes { get; set; }
+    /// <summary>Compared by content. A group matched by name is not, and no action is taken on it.</summary>
+    [JsonPropertyName("confirmed")] public bool Confirmed { get; set; }
 }
 
 public sealed class DuplicateCheckResult
@@ -916,6 +1430,56 @@ public sealed class DuplicateCheckResult
     [JsonPropertyName("skipped_files")] public ulong SkippedFiles { get; set; }
     [JsonPropertyName("errors")] public List<string> Errors { get; set; } = [];
     [JsonPropertyName("total_reclaimable_bytes")] public ulong TotalReclaimableBytes { get; set; }
+    [JsonPropertyName("cached_files")] public ulong CachedFiles { get; set; }
+    [JsonPropertyName("roots")] public List<string> Roots { get; set; } = [];
+    [JsonPropertyName("match_by")] public string MatchBy { get; set; } = "content";
+}
+
+/// <summary>A file of a group as the scan found it, for the check before an action.</summary>
+public sealed class DuplicateFileAsScanned
+{
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("size")] public ulong Size { get; set; }
+    [JsonPropertyName("modifiedMs")] public ulong ModifiedMs { get; set; }
+    [JsonPropertyName("checkContent")] public bool CheckContent { get; set; }
+}
+
+/// <summary>A group of copies: the ones that stay and the ones an action is for.</summary>
+public sealed class DuplicateGroupToCheck
+{
+    [JsonPropertyName("hash")] public string Hash { get; set; } = "";
+    [JsonPropertyName("keep")] public List<DuplicateFileAsScanned> Keep { get; set; } = [];
+    [JsonPropertyName("actOn")] public List<DuplicateFileAsScanned> ActOn { get; set; } = [];
+}
+
+public sealed class DuplicateGroupCheck
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+}
+
+/// <summary>A link the file service made: its path, and its own identity for Undo.</summary>
+public sealed class CreatedLink
+{
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("identity")] public string? Identity { get; set; }
+}
+
+/// <summary>What Properties says about a link (kind, targets, state) or about a file's names.</summary>
+public sealed class LinkInfo
+{
+    [JsonPropertyName("kind")] public string? Kind { get; set; }
+    [JsonPropertyName("target")] public string? Target { get; set; }
+    [JsonPropertyName("resolved_target")] public string? ResolvedTarget { get; set; }
+    [JsonPropertyName("state")] public string? State { get; set; }
+    [JsonPropertyName("name_count")] public uint? NameCount { get; set; }
+    [JsonPropertyName("other_names")] public List<string>? OtherNames { get; set; }
+}
+
+public sealed class HardLinkOutcome
+{
+    [JsonPropertyName("path")] public string Path { get; set; } = "";
+    [JsonPropertyName("error")] public string? Error { get; set; }
 }
 
 public sealed class AppAboutInfo

@@ -13,10 +13,10 @@
     "fs.rename": { "params": { "remoteSessionId": "string", "path": "string", "newName": "string" }, "result": "FileEntry" },
     "fs.delete": { "params": { "remoteSessionId": "string", "paths": "string[]" }, "result": "string[]" },
     "transfer.run": {
-      "params": { "remoteSessionId": "string", "direction": "string", "sources": "string[]", "destination": "string", "conflictAction": "string", "operationId": "string" },
+      "params": { "remoteSessionId": "string", "direction": "string", "sources": "string[]", "destination": "string", "conflictAction": "string", "operationId": "string", "finishedSources": "string[]" },
       "result": "RemoteTransferOutcome",
       "progressEvent": "remote.transfer-progress",
-      "notes": "Opens a Transfers row with host.progress_begin. A cancel naming either operationId or the row's id stops it; the reply is then an outcome with cancelled true, not an error."
+      "notes": "Opens a Transfers row with host.progress_begin. A cancel naming either operationId or the row's id stops it; the reply is then an outcome with cancelled true, not an error. finishedSources is for a retry: the files an earlier try of the same request brought. One found at its destination is left as it is whatever conflictAction says. It may be left out."
     }
   },
   "events": {

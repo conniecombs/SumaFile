@@ -1,6 +1,11 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  activeServiceCommands,
+  readDispatchSource,
+  rustMethodConstants,
+} from './lib/service-dispatch.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const schemaDir = join(repoRoot, 'ipc', 'schema', 'v1');
@@ -21,12 +26,6 @@ function readJson(relativePath) {
 
 function readRepo(relativePath) {
   return readFileSync(join(repoRoot, relativePath), 'utf8');
-}
-
-function readDispatchSource() {
-  return ['mod.rs', 'handlers.rs', 'async_ops.rs', 'params.rs']
-    .map((file) => readRepo(`crates/simplefile-service/src/dispatch/${file}`))
-    .join('\n');
 }
 
 function repoFiles(relativeRoot, extension) {
@@ -54,32 +53,6 @@ function setDifference(left, right) {
   return [...left].filter((value) => !right.has(value)).sort();
 }
 
-function rustMethodConstants(source) {
-  return new Map(
-    [...source.matchAll(/pub const (METHOD_[A-Z0-9_]+):\s*&str\s*=\s*"([a-z0-9_]+)"/g)].map(
-      (match) => [match[1], match[2]],
-    ),
-  );
-}
-
-function activeServiceCommands(source, rustConstants) {
-  const commands = [
-    ...source.matchAll(/^\s*"([a-z0-9_]+)"\s*=>/gm),
-  ].map((match) => match[1]);
-  const constantArms = [...source.matchAll(/^\s*(METHOD_[A-Z0-9_]+)\s*=>/gm)].map((match) => {
-    const method = rustConstants.get(match[1]);
-    if (!method) {
-      throw new Error(`Unknown generated method constant in service dispatcher: ${match[1]}`);
-    }
-    return method;
-  });
-  commands.push(...constantArms);
-  if (commands.length === 0) {
-    throw new Error('Could not find JSON-RPC method arms in crates/simplefile-service/src/dispatch');
-  }
-  return new Set(commands);
-}
-
 function rustStructFields(source, structName) {
   const start = source.search(new RegExp(`pub(?:\\(crate\\))? struct ${structName}\\b`, 'u'));
   if (start === -1) return null;
@@ -97,22 +70,38 @@ if (!protocol || !types || !commands || !events) {
   process.exit(1);
 }
 
-const serviceDispatch = readDispatchSource();
+// One binary frame version, stated in four places: an app and a service that disagree drop the connection
+// on the first binary frame.
+{
+  const declared = protocol.transport?.binaryFrames?.version;
+  const rust = readRepo('crates/simplefile-ipc/src/lib.rs').match(/pub const BINARY_FRAME_VERSION: u8 = (\d+);/);
+  const csharp = readRepo('src-winui/SimpleFile.Ipc/Protocol.cs').match(/public const byte BinaryFrameVersion = (\d+);/);
+  const handshake = readJson('goldens/ipc.handshake.result.json')?.result?.binaryFrameVersion;
+  if (!rust || !csharp) {
+    fail('cannot find BINARY_FRAME_VERSION in simplefile-ipc or BinaryFrameVersion in Protocol.cs');
+  } else if (![Number(rust[1]), Number(csharp[1]), handshake].every((version) => version === declared)) {
+    fail(
+      `binary frame version differs: protocol.json ${declared}, Rust ${rust[1]}, C# ${csharp[1]}, handshake golden ${handshake}`,
+    );
+  }
+}
+
+const serviceDispatch = readDispatchSource(repoRoot);
 const protocolCs = readRepo('src-winui/SimpleFile.Ipc/Protocol.Generated.cs');
 const protocolGeneratedRs = readRepo('crates/simplefile-ipc/src/protocol_generated.rs');
 const models = readRepo('crates/simplefile-core/src/models.rs');
 
 const rustConstants = rustMethodConstants(protocolGeneratedRs);
-const handlers = activeServiceCommands(serviceDispatch, rustConstants);
+const handlers = new Set(activeServiceCommands(serviceDispatch, rustConstants));
 const schemaMethods = new Set(
   Object.keys(commands.methods || {}).filter((name) => !name.startsWith('ipc.')),
 );
 
-if (handlers.size !== 82) {
-  fail(`expected 82 domain handlers, found ${handlers.size}`);
+if (handlers.size !== 98) {
+  fail(`expected 98 domain handlers, found ${handlers.size}`);
 }
-if (commands.domainMethodCount !== 82) {
-  fail(`commands.json domainMethodCount must be 82, found ${commands.domainMethodCount}`);
+if (commands.domainMethodCount !== 98) {
+  fail(`commands.json domainMethodCount must be 98, found ${commands.domainMethodCount}`);
 }
 if (protocol.protocolVersion !== 1 || commands.protocolVersion !== 1) {
   fail('schema protocolVersion must be 1');
@@ -251,6 +240,11 @@ const rustCheckedTypes = [
   'ArchiveCapabilities',
   'AppAboutInfo',
   'UpdateInfo',
+  'PathOutcome',
+  'TransferComparison',
+  'ComparedItem',
+  'LinkInfo',
+  'CreatedLink',
 ];
 for (const typeName of rustCheckedTypes) {
   const schemaFields = types.types?.[typeName]?.fields;
@@ -275,10 +269,12 @@ const requiredGoldens = [
   'conflict.error.json',
   'trash_unavailable.error.json',
   'host_owned.error.json',
+  'needs_elevation.error.json',
   'operation-progress.event.json',
   'list_directory.chunk.event.json',
   'update-chunk.event.json',
   'file-entry.result.json',
+  'move_to_trash_each.result.json',
 ];
 for (const file of requiredGoldens) {
   if (!existsSync(join(schemaDir, 'goldens', file))) {

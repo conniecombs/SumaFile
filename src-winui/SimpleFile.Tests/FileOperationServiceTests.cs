@@ -150,6 +150,13 @@ public class FileOperationServiceTests
     }
 
     [Fact]
+    public void FileOperationService_IsNeedsElevation()
+    {
+        Assert.True(FileOperationService.IsNeedsElevation(new IpcException(Protocol.ErrApplication, "NEEDS_ELEVATION: turn on Developer Mode")));
+        Assert.False(FileOperationService.IsNeedsElevation(new IpcException(Protocol.ErrApplication, "Access is denied. (os error 5)")));
+    }
+
+    [Fact]
     public void IsTrashUnavailable_CorrectlyDetectsTrashUnavailablePrefix()
     {
         var trashEx = new IpcException(Protocol.ErrApplication, "TRASH_UNAVAILABLE: no trash on this drive");
@@ -195,6 +202,66 @@ public class FileOperationServiceTests
 
         Assert.NotNull(capturedOpId);
         Assert.Matches(@"^op_\d+_\d+$", capturedOpId);
+    }
+
+    /// <summary>
+    /// A very large selection's receipts arrive in pieces ahead of the reply, which then holds none. They are put
+    /// together in order, so Undo has every item; pieces of another operation are not this one's.
+    /// </summary>
+    [Fact]
+    public async Task CopyAsync_PutsTogetherReceiptsThatArrivedInPieces()
+    {
+        var ipc = new ConfigurableIpc();
+        ipc.CopyWithProgressHandler = (_, _, id, _, _) =>
+        {
+            void Piece(string operation, params string[] sources) =>
+                ipc.Emit(Protocol.TransferResultsEvent, new TransferResultChunk
+                {
+                    OperationId = operation,
+                    Results = [.. sources.Select(source => new TransferResult { Source = source, Destination = "dst/" + source })],
+                });
+            Piece("another-copy", "unrelated");
+            Piece(id!, "a", "b");
+            Piece(id!, "c");
+            // The merge receipt of the second item names it by its place among all the receipts.
+            ipc.Emit(Protocol.TransferChangesEvent, new TransferChangeChunk
+            {
+                OperationId = id!, ResultIndex = 1, Field = "files", Paths = ["inner"],
+            });
+            return Task.FromResult(Array.Empty<TransferResult>());
+        };
+
+        var copied = await new FileOperationService(ipc).CopyAsync(["a", "b", "c"], "dst", "error");
+
+        Assert.Equal(["a", "b", "c"], copied.Select(result => result.Source));
+        Assert.Equal(0, ipc.SubscriptionCount(Protocol.TransferResultsEvent));
+    }
+
+    /// <summary>The same for a transfer that failed part-way: what it committed arrived in pieces.</summary>
+    [Fact]
+    public async Task CopyAsync_AFailedTransferKeepsTheCommittedReceiptsThatArrivedInPieces()
+    {
+        var ipc = new ConfigurableIpc();
+        ipc.CopyWithProgressHandler = (_, _, id, _, _) =>
+        {
+            ipc.Emit(Protocol.TransferResultsEvent, new TransferResultChunk
+            {
+                OperationId = id!,
+                Results = [new TransferResult { Source = "a", Destination = "dst/a" }],
+            });
+            var outcome = new TransferBatchOutcome
+            {
+                OperationId = id!, Status = "failed", Committed = [], Skipped = [], Pending = [],
+                Failed = [new TransferFailure { Source = "b", Error = "Access is denied" }],
+            };
+            throw new IpcException(Protocol.ErrApplication, "1 item could not be copied",
+                System.Text.Json.JsonSerializer.SerializeToElement(outcome));
+        };
+
+        var error = await Assert.ThrowsAsync<TransferOperationException>(
+            () => new FileOperationService(ipc).CopyAsync(["a", "b"], "dst", "error"));
+
+        Assert.Equal(["a"], error.Outcome.Committed.Select(result => result.Source));
     }
 
     [Fact]
@@ -368,6 +435,8 @@ public class FileOperationServiceTests
             service.CalculateFolderSizeAsync(@"S:\Movies", cts.Token));
 
         Assert.Equal(1, stub.CancelFolderSizeCalls);
+        // The cancel names its folder, so it cannot stop another folder's request.
+        Assert.Equal([@"S:\Movies"], stub.CancelFolderSizePaths);
     }
 
     [Fact]
@@ -388,6 +457,7 @@ public class FileOperationServiceTests
             service.CountFolderItemsAsync(@"S:\Movies", cts.Token));
 
         Assert.Equal(1, stub.CancelFolderItemCountCalls);
+        Assert.Equal([@"S:\Movies"], stub.CancelFolderItemCountPaths);
     }
 
     [Fact]
@@ -408,6 +478,7 @@ public class FileOperationServiceTests
             service.GetFolderMetricsAsync(@"S:\Movies", cts.Token));
 
         Assert.Equal(1, stub.CancelFolderMetricsCalls);
+        Assert.Equal([@"S:\Movies"], stub.CancelFolderMetricsPaths);
     }
 
     [Fact]
@@ -1250,52 +1321,6 @@ public class FileOperationServiceTests
         Assert.Equal([@"C:\b.txt", @"C:\c.txt"], canceled.Pending);
         Assert.Equal(canceled.Committed, canceled.Outcome.Committed);
         Assert.Equal(canceled.Pending, canceled.Outcome.Pending);
-    }
-
-    [Fact]
-    public async Task WorkspaceMove_CancelAfterSomeFilesCommit_RegistersEligibleUndoForCommittedItems()
-    {
-        var backend = FakeExplorerBackend.Typical();
-        using var cts = new CancellationTokenSource();
-        var movedBack = new List<(string Source, string Destination)>();
-        var stub = new ConfigurableIpc
-        {
-            MoveWithProgressHandler = (sources, destination, operationId, conflictAction, ct) =>
-            {
-                cts.Cancel();
-                return Task.FromResult(new[]
-                {
-                    new TransferResult
-                    {
-                        Source = @"C:\Users\test\notes.txt",
-                        Destination = @"C:\Users\test\Desktop\notes.txt",
-                    },
-                });
-            },
-            MoveEntryResolvedHandler = (source, destination, conflictAction, ct) =>
-            {
-                movedBack.Add((source, destination));
-                return Task.FromResult(Path.Combine(destination, Path.GetFileName(source)));
-            },
-        };
-        var workspace = new ExplorerWorkspace(backend, new FileOperationService(stub));
-        await workspace.InitializeAsync();
-        await workspace.ToggleDualPaneAsync();
-        await workspace.NavigatePaneAsync(PaneId.Secondary, @"C:\Users\test\Desktop");
-        workspace.ActivatePane(PaneId.Primary);
-
-        await Assert.ThrowsAsync<TransferCanceledException>(() =>
-            workspace.CopyOrMoveToOtherPaneAsync(
-                [@"C:\Users\test\notes.txt", @"C:\Users\test\todo.txt"],
-                move: true,
-                conflictAction: "keep-both",
-                cancellationToken: cts.Token));
-
-        Assert.True(workspace.Undo.CanUndo);
-        await workspace.Undo.UndoAsync();
-        var undone = Assert.Single(movedBack);
-        Assert.Equal(@"C:\Users\test\Desktop\notes.txt", undone.Source);
-        Assert.Equal(@"C:\Users\test", undone.Destination);
     }
 
     private static OperationJournal TempJournal()

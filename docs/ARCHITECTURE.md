@@ -28,9 +28,8 @@ enumeration, sorting and filtering, file operations, transfers, archives, search
 watcher, thumbnails, metadata, tags, the settings database and the updater. The C# side owns what
 is on screen and the state behind it: panes, tabs, selection, commands, menus, dialogs, preview
 rendering and the plugin host; its settings go through the service. The app keeps a few jobs that
-need the UI process or WinRT: shell icons (`ShellIconLoader`), video thumbnail frames
-(`VideoThumbnailExtractor`), the Windows Search index (`WindowsSearchService`), Open With
-discovery, the Windows clipboard and the folder picker.
+need the UI process or WinRT: shell icons (`ShellIconLoader`), the Windows Search index
+(`WindowsSearchService`), Open With discovery, the Windows clipboard and the folder picker.
 
 The split and the transport come from the August 2026 design,
 [winui-migration/architecture.md](winui-migration/architecture.md), kept as history; it no longer
@@ -135,7 +134,11 @@ start the real service and the staged plugins, which must be built first.
 | Crate | Owns | Depends on |
 | --- | --- | --- |
 | `crates/simplefile-ipc` | Protocol constants (`PROTOCOL_VERSION`, `MAX_FRAME_BYTES`, error codes, prefixes), `frame`, the `rpc` types, generated method and event names | none |
-| `crates/sumafile-transfer` | Transfer primitives: `staging`, `journal`, `manifest`, `reliability`, `policy`, `resources`, `tuning`, `ids`, `paths`, `path_conflict`. A leaf crate: it never depends on `simplefile-core` or `simplefile-service` | none |
+| `crates/sumafile-transfer` | Transfer primitives: `staging`, `journal`, `reliability`, `policy`, `resources`, `tuning`, `ids`, `paths`, `path_conflict`. A leaf crate: it never depends on `simplefile-core` or `simplefile-service` | none |
+| `crates/sumafile-imaging` | The thumbnail pipeline (`thumbnail`: decode, fit, scale, encode as JPEG) and the generated list of formats the media process decodes (`formats`). A leaf crate | none |
+| `crates/sumafile-media-client` | The file service's side of the media process: the wire format (`protocol`), and the client that starts the process, gates and times its requests and isolates files that crash it. Standard library and `serde` only | none |
+| `crates/sumafile-media` | The media process, `sumafile-media.exe`: the decoders (`decoders/`), the render functions and the request loop. It ships beside the service | `sumafile-imaging`, `sumafile-media-client` |
+| `crates/sumafile-video` | The video process, `sumafile-video.exe`: video thumbnails through Windows' Media Foundation (`mf.rs`), and the rules that need no Windows (`rules`, `pixels`, `attempt`). It ships beside the service | `sumafile-imaging`, `sumafile-media-client`, `sumafile-media` |
 | `crates/simplefile-core` | The domain, with no transport: `dir_list`, `listing_view`, `collation`, `file_ops`, `archive`, `preview`, thumbnails, `metadata`, `entry_facts`, `fact_cache`, `drives`, `recycle_bin`, `tags`, `smart_folders`, `settings_store`, `cleanup`, `checksum`, `compare`, `open_with`, `terminal`, `updater`, and the wire types in `models.rs` | `sumafile-transfer` |
 | `crates/simplefile-service` | The process: the pipe (`main.rs`), the session loop (`session/`), `dispatch/`, `scheduler.rs`, `binary.rs`, `listing_views.rs`, `session_cache.rs`, the transfer engine (`progress.rs`, `progress/`), `search.rs`, `watcher.rs`, `shell.rs`, `plugin_archive/` | `simplefile-core`, `simplefile-ipc`, `sumafile-transfer` |
 | `crates/sumafile-plugin` | The helper crate for backends: the pipe server, `plugin.handshake`, request routing, cancel flags, `HostClient` | `simplefile-ipc` |
@@ -178,7 +181,7 @@ service speaks 1 and answers any other with an application error), the token, an
 service may send binary frames. `ipc.health` and `ipc.shutdown` are the other control methods.
 
 The largest payloads skip JSON when the client asked for binary frames, as `HandshakeParams` does
-by default. A binary frame is `SFB1`, a version byte (2), a tag byte and a payload. The tags, 1 to
+by default. A binary frame is `SFB1`, a version byte (4), a tag byte and a payload. The tags, 1 to
 9 in `protocol.json`, cover `list_directory` chunks and results, search batches and results,
 `operation-progress`, `file-change`, thumbnail results and listing view pages.
 `crates/simplefile-service/src/binary.rs` encodes and `BinaryFrameCodec.cs` decodes, so a change to
@@ -231,9 +234,12 @@ caller waiting; the service keeps working. Work is stopped with a named command.
 `cancel_operation` (transfers and archive jobs, by `operationId`), `cancel_search` (`searchId`) and
 `cancel_entry_facts` (`requestId`) name the work they stop. `cancel_disk_cleanup` and
 `cancel_duplicate_check` take an optional `operationId` and stop every such scan without one.
-`cancel_folder_size`, `cancel_folder_item_count` and `cancel_folder_metrics` take no id. The
+`cancel_folder_size`, `cancel_folder_item_count` and `cancel_folder_metrics` take an optional
+`path`: with it they stop the requests for that folder, without it every running request of the
+kind. The
 service registers an id before it starts the work, so a cancel sent straight after the request
-finds it. When the connection ends, it cancels the session's transfers, searches and scans.
+finds it. When the connection ends, it cancels the session's transfers, searches, scans and folder size
+and count requests.
 
 ### Adding a method
 
@@ -280,11 +286,42 @@ Network paths are never cached. A cached listing older than 10 s (`DIRECTORY_LIS
 shown at once and enumerated again behind the view. Watcher events and mutating commands
 invalidate the affected paths.
 
-The watcher (`watcher.rs`) follows one folder per session, without subfolders. The app points it at
-the active pane's folder with `watch_directory` and skips network paths. Changes are coalesced for
-150 ms; more than 512 pending paths collapse into one change of the folder itself. Each change is
-sent as `file-change` and applied to the open views of that folder. A folder that is not watched
-changes on screen only when the app refreshes it, as it does after its own operations.
+The watcher (`watcher.rs`, `watcher/engine.rs`, `watcher/coalesce.rs`) follows the folders of the
+visible panes, without subfolders. The app names them with `watch_directory` (`paths`) each time
+they change and skips network paths, archives and the Recycle Bin. One thread per session reads
+every watched folder from one I/O completion port; it starts with the first request and ends with
+the session. A request names the whole set: folders already watched stay watched without a gap, new
+ones are opened on that thread and the others are let go, and the session awaits the answer
+instead of waiting on a disk. A folder that cannot be watched fails the request and leaves the set
+as it was.
+
+- Each folder has one `ReadDirectoryChangesExW` request outstanding, with a 64 KB buffer. Its
+  extended records carry each entry's size, dates and attributes, so a changed row is built from
+  the record (`file_entry_from_watched_facts`) and the entry is not opened. A reparse point (a
+  link, a cloud placeholder) is still read, as the record does not say what it points to. A file
+  system without the extended records is asked in the plain form, and then every changed entry is
+  read.
+- Changes are gathered for 150 ms after the last one, 500 ms after the first at the latest. The
+  last state of each path is told, as `file-change` and as a delta of the open views of its
+  folder. The names `.tmp`, `.part`, `.crdownload`, `desktop.ini`, `Thumbs.db` and `.DS_Store`
+  are not told.
+- The two records of a rename become one change. The views get one delta for it, whose arriving
+  row carries `renamed_from` (the name it had); the app moves its selection from the old path to
+  the new one. `file-change` still names both paths, the new one first.
+- More than 512 pending paths in one folder, or a buffer the system reports as run over, become
+  one `modify` of that folder itself. The service then enumerates the folder again for its views
+  and sends what differs. Only that folder is read again.
+- A watched folder that is deleted, renamed or moved, or whose volume leaves, is told as `gone`
+  with its own path, and is no longer watched. A deleted folder fails its pending read at once. A
+  renamed or moved one keeps its handle and reports nothing about itself, so each folder is asked
+  every two seconds whether it is still at the path it was opened at. The app then shows the
+  nearest folder above that still exists (`ExplorerWorkspace.LeaveGoneFolderAsync`), or the same
+  folder again when it was removed and made again. The views of a gone folder keep their rows,
+  but the next open of each enumerates (`ListingViews::mark_folder_gone`): the rows are not
+  shown again as they are, and are not handed to the cache.
+
+A folder that is not watched changes on screen only when the app refreshes it, as it does after
+its own operations.
 `list_directory`, which streams a whole folder in chunks, remains for backends without views.
 
 ## On-demand column values
@@ -310,6 +347,195 @@ Columns that cost a read per entry are **entry facts**: `folder_size`, `item_cou
   Windows property system (`MainWindow.LazyColumns.cs`), two reads at a time, and stores a result
   with `put_entry_facts`.
 
+## The media process
+
+SumaFile decodes some picture formats itself, for thumbnails and for the preview pane, so that
+they show whatever codecs Windows has. Six common formats (JPEG, PNG, GIF, WebP, BMP) are decoded
+inside the file service, by `sumafile-imaging`. The rest are decoded by a second program,
+`sumafile-media.exe`, which the file service starts and owns. A file that crashes a decoder,
+hangs it or exhausts memory then costs the service nothing.
+
+**Formats.** `ipc/schema/v1/media-formats.json` lists them: Photoshop (PSD, PSB), OpenEXR,
+Radiance HDR, JPEG XL, TIFF, SVG, DDS, Targa, QOI, the portable anymap family, Krita, OpenRaster
+and camera RAW. `npm run generate:media-formats` writes the Rust list
+(`sumafile_imaging::formats`) and the C# one (`MediaFormats`); `npm run check` fails when either is
+stale. A test in `sumafile-media` fails when a listed extension has no decoder. HEIC, AVIF and
+JPEG 2000 are not here: they are left to Windows' own codecs.
+
+**Decoders** (`crates/sumafile-media/src/decoders`), one per format, picked by the file's
+extension. EXR, TIFF and SVG are ported from [Oculante](https://github.com/woelper/oculante) (MIT;
+its licence text ships as `LICENSE-oculante.txt`). Photoshop documents and camera RAW files are
+read by SumaFile's own readers:
+
+- A Photoshop document gives the JPEG thumbnail Photoshop saved when that is large enough, else
+  its flattened image. The layers are skipped, never loaded.
+- A camera RAW file gives the largest JPEG preview the camera embedded, turned the way the camera
+  was held. Sensor data is not developed. The reader walks a TIFF file's directories and reads
+  Fujifilm's RAF header and Canon's CR3 boxes; it does not read maker notes. A thumbnail takes a
+  preview of at least half its size; the preview pane needs at least 1,000 pixels.
+
+No decoder is a C or C++ library, and none is LGPL or GPL.
+
+**The pixel budget.** A decoded picture may take at most 1 GiB (`limits::PIXEL_BUDGET_BYTES`):
+its width times its height times its channels times the bytes of a sample. A decoder works this
+out from the file's header and answers `too_large` before it reads or allocates the pixels. What
+is counted, format by format:
+
+- Targa, QOI, the anymap family, Radiance HDR, and the PNG inside a Krita or OpenRaster file: the
+  picture as the `image` library returns it. The library's own allocation limit is set to the
+  same 1 GiB. The PNG may be at most 512 MiB long.
+- TIFF: the picture with its samples at 8, 16 or 32 bits. The `tiff` library's limits on its two
+  buffers are set to 1 GiB each.
+- JPEG XL: the picture as the decoder returns it. The decoder works in buffers several times that
+  size. It counts them itself, against a second 1 GiB; by its own account the count is not strict.
+- OpenEXR: every layer, as four float channels. A file with no colour channels is shown by its
+  first channel, and the library loads every channel to get it. Before that, every layer is
+  counted with all of its channels.
+- DDS: the first picture at full size, as RGBA. The headers are read alone first. Then at most 16
+  bytes a pixel are read from the file, and never more than 1 GiB. The other faces of a cube map,
+  the other layers of an array, the other slices of a volume and the smaller mipmaps are not read.
+- Photoshop: the flattened image at 8 bits a channel.
+- SVG: the size the drawing is drawn at. A file longer than 16 MiB is refused unread. A
+  gzip-compressed SVG is refused too: `usvg` is built without its `svgz` feature.
+- Camera RAW: an embedded JPEG, by the size in the JPEG's own header. A preview over the budget,
+  or longer than 64 MiB, is passed over for the next one.
+
+The budget counts the decoded picture and nothing more. It does not count the bytes of the file a
+decoder holds while it works. It does not count a library's working buffers, except where said
+above: OpenEXR, for one, unpacks every channel of a block at once. It does not count the parsed
+form of an SVG (`usvg` stops at one million elements) or the pictures embedded in one. It does
+not count the copies made to convert, scale and encode a picture: scaling a preview that has
+transparency copies the picture once. The job object's limit, below, is the guard for all of
+these.
+
+**The process.** The service finds `sumafile-media.exe` beside its own executable
+(`SUMAFILE_MEDIA_HELPER` names another, for tests and development). `media_provider::install`
+registers a provider with the core at service start and starts nothing; the process starts with
+the first thumbnail or preview that needs it. Requests and replies cross its standard input and
+output:
+
+```text
+u32 LE header length | header (UTF-8 JSON) | u32 LE body length | body
+```
+
+`{ id, method: "thumbnail", path, size }` and `{ id, method: "preview", path, maxDimension }` are
+answered with `{ id, ok: true, format, width, height }` and the encoded picture as the body, or
+with `{ id, ok: false, kind, error }` where `kind` is `unsupported`, `too_large`, `decode` or
+`io`. A picture whose encoded bytes are over the wire's 256 MiB is answered with `too_large`.
+Each request runs on its own thread, and a decoder that panics fails only its own request. The
+process leaves when its input closes.
+
+Before it reads its first request, the process sends one message with the id 0 and no body: it is
+running. No request has that id.
+
+**The client** (`sumafile-media-client`) keeps one bad file from costing more than itself:
+
+- At most four thumbnail requests and two preview requests are with the process at a time. A
+  request's timeout (20 s for a thumbnail, 60 s for a preview) therefore measures its decode.
+- A request that outlasts its timeout ends the process, and its file is recorded as bad.
+- When the process stops with one request in flight, that file is recorded as bad. With several,
+  each is sent again with nothing else in flight, and a file that fails alone is recorded as bad.
+- A bad file answers at once, without starting the process, until its size or modified time
+  changes. At most 1,024 are remembered, for the life of the service.
+- A process that ends, or stays silent for 15 s, before it says it is running never started. No
+  request was sent to it, so no file is recorded as bad, and starting is tried again after 30 s.
+  Until then these formats fall back to Windows, as they do when the process is not installed.
+- The client ends the process after 120 s with nothing to do. On Windows the process runs at
+  below-normal priority in a job object that limits it to 3 GiB and ends it with the service. If
+  Windows refuses the job object, the process runs without the limit and the service logs it.
+
+**In the service.** `simplefile_core::media` holds the provider registry, shaped like the archive
+engine registry. `preview::generate_thumbnail` asks the provider for a media-process format and
+keeps the disk thumbnail cache for both kinds. Such a thumbnail waits on another process, not on a
+core, so it runs on the scheduler's media lane (`run_media`: four thumbnail permits, two preview
+permits) and never holds a background permit. `render_image_preview` answers the preview pane on
+the preview permits.
+
+**In the app.** `ThumbnailRouting` (`SimpleFile.Core`) says which extensions the service makes
+thumbnails for. Media-process formats load through their own gate in `FileListThumbnailHost`, two
+at a time. Windows' thumbnail stays the fallback for every format. The preview pane asks the
+service first for these formats, except SVG, which WinUI draws as vectors.
+
+To add a format: add it to `media-formats.json`, run the generator, write the decoder with its
+tests in `crates/sumafile-media/src/decoders`, and add its extension to the dispatch in
+`decoders/mod.rs`.
+
+## The video process
+
+Video thumbnails are made by a second helper, `sumafile-video.exe` (`crates/sumafile-video`). It
+speaks the media process's wire format, runs its request loop, and is owned by a second
+`MediaClient` in the service's provider. The client's rules are the same: timeouts, bad files, a
+failed start, the idle exit, the job object.
+
+**Why a program of its own.** A video that hangs a decoder or crashes a graphics driver ends only
+this process, and picture thumbnails carry on. And it needs Media Foundation, which some Windows
+editions (the "N" editions) ship without. A program that needs it does not start there. Were the
+picture decoders in the same program, those PCs would lose the picture formats too. So
+`sumafile-media` must never depend on the `windows` crate or on `sumafile-video`; a maintenance test
+(`scripts/tests/video-program.test.mjs`) holds it to that. On such a PC the video process fails to
+start, the client treats that as a failed start, and video thumbnails fall back to Windows' own.
+The service turns Windows' error boxes off for itself and the programs it starts
+(`media_provider::quiet_error_boxes`), or each attempt there would put up a "DLL was not found" box.
+
+**The request.** `{ id, method: "video_thumbnail", path, size, positionPercent, hardware }` is
+answered with `{ id, ok: true, format: "jpeg", width, height, decoder, reason }` and the JPEG.
+`decoder` is `hardware` or `software`. `reason`, present with `software`, is `turned_off`,
+`no_device`, `no_hardware_decoder` or `hardware_failed`. A device that fails on three videos in a
+row is rested for the next 16 requests, and for longer when it fails again, so a folder of videos
+it cannot decode does not pay for two attempts a thumbnail. Which attempts are made and what
+counts against the device is `attempt::run`, which is tested on every platform; `mf.rs` only
+supplies the two attempts.
+
+**One thumbnail** (`mf.rs`, Windows only). The file is opened with Media Foundation's source
+reader. The reader is asked for frames in the decoder's own pixel format, with its converters off,
+so a frame that is only stepped over is never converted. It seeks to the position
+(`rules::position_for`: the percent of the duration, at most 250 ms before the end), and steps
+forward to the first frame at or past it (`rules::choose_frame`; after three seconds the frame
+reached is used). That one frame is converted to 32-bit RGB and scaled by Windows' video processor,
+copied out, turned upright (`pixels::upright_rgb`) and encoded by the thumbnail pipeline. A decoder
+pads a frame to its block size (1080 rows are decoded into 1088) and states which part is the
+picture; only that part is taken, and the thumbnail has its shape (`rules::visible_area`).
+
+**What "hardware" means.** A thumbnail is tried with a Direct3D 11 device first, when the request
+allows it and Windows has one on a graphics card, and without it second (`attempt`). Windows'
+own adapters (vendor 0x1414: its software renderer, the Basic Display Adapter, a virtual
+machine's or a remote session's) are refused, flagged as software or not: on a virtual machine
+without a graphics card, and on a PC whose display driver is off, the software renderer is the
+main adapter and has no software flag (`attempt::decodes_video`). Windows decodes on the processor without any error when it has no hardware decoder
+for a file, so the attempt alone says nothing. A frame the graphics card decoded arrives as a
+Direct3D texture; one the processor decoded arrives in ordinary memory. Only the first is reported
+as `hardware`. A frame the processor decoded is also converted on the processor: nothing is gained
+by sending it to the graphics card and back.
+
+**In the service.** A video extension (the `video` list of `media-formats.json`) takes the video
+route in `preview::generate_thumbnail_at`. The position is part of the disk cache's key for a
+video; a picture's key is unchanged. A video inside an archive is refused before its path is
+resolved, so it is never unpacked for a thumbnail. `videoThumbnailsUseGpu` (on unless it holds
+`false`) is read for every request and sent as `hardware`. Video thumbnails wait in their own lane
+(`MediaLane::Video`, four permits: two local list thumbnails, one from a network drive, one for the
+preview pane), and do not wait for foreground work.
+
+**The counts.** The provider counts each decode by who made it and keeps the last reason for a
+processor decode (`media_status.rs`). `get_media_status` answers from those counts without asking
+the video process. A thumbnail that comes from the cache was not decoded and is not counted. The
+log gets a line the first time each kind of decode happens: the graphics card, and the processor
+for each reason. It is written as a note (`logging::note`): the service's logger keeps only
+warnings and errors.
+
+**In the app.** `FileListThumbnailHost` asks the service for a video's thumbnail with the position
+of its frame, then Windows' own thumbnail. Local videos load two at a time; videos on a network
+drive (`NetworkPaths`) one at a time, through a slot of their own. A video thumbnail that reaches
+the front of its queue with nobody waiting (`WantedRequests`) is dropped. The preview pane's frame
+picker makes the same request at 144 pixels, outside those queues: after the selection has rested
+150 ms, and never more than one at a time (`LatestRequest`), so it takes one of the lane's four
+permits at most. Settings shows the counts under
+"Use the graphics card for video thumbnails" (`MediaStatusText`).
+
+**What only a real PC can prove.** The test machines have no graphics card, and the test video is
+uncompressed, so every automated run takes the processor path. The hardware path, a phone video's
+turn, and non-square pixels are checked by hand: see
+[`WINUI_RUNTIME_VERIFICATION.md`](WINUI_RUNTIME_VERIFICATION.md#video-thumbnails-on-a-real-pc).
+
 ## Plugins
 
 A plugin is a folder with a `plugin.json` and up to two halves. `SimpleFile.PluginHost` runs in the
@@ -324,10 +550,13 @@ stored in `plugin-approvals.json` against the manifest's hash. Plugins listed in
 
 The backend is a separate process. `PluginBackendHost` starts it with
 `--pipe-name SumaFile.Plugin.{session}.{pid}.{pluginId} --data-dir {folder}` in its own job object
-(`JobObject.CreateKillOnCloseOnly`: no breakaway, so the backend's children die with it). The
-backend creates the pipe. The host connects with `PipeOptions.CurrentUserOnly`, checks that the
-pipe's server is the process it started, and sends `plugin.handshake`, allowing 5 s to connect and
-5 s for the reply.
+(`JobObject.CreateKillOnCloseOnly`: no breakaway, so the backend's children die with it). It
+writes a new random 32-byte token, as hex, to the backend's standard input and sets
+`SUMAFILE_PLUGIN_AUTH_STDIN=1`; a backend that reads it answers only a handshake that carries it.
+The backend creates the pipe. The host connects with `PipeOptions.CurrentUserOnly`, checks that the
+pipe's server is the process it started, and sends `plugin.handshake` with the token, allowing 5 s
+to connect and 5 s for the reply. The token goes to the file service with the pipe name when the
+backend's archive formats are registered.
 
 Archive formats take a second route. The host registers a backend's formats with the service
 (`register_archive_engine`). The service then connects to that backend's pipe itself, with up to
@@ -361,7 +590,37 @@ backend uses the same code. Unless the policy asks for in-place writes, a file i
 `.{name}.{hash}.sumafile-partial` beside its destination and moved into place when complete.
 `journal.rs` keeps a locked ownership record next to each staged file (`.state`), and
 `recover_directory` cleans up what an interrupted transfer left, touching only files whose recorded
-identity matches and never a source. The adaptive scheduler is split the same way:
+identity matches and never a source. On FAT and exFAT, where a rename gives a file a new ID, the
+record of a Replace also notes what its two files look like (`ReplaceLook`).
+
+A running task keeps a list of the folders it writes into (`open_list.rs`:
+`transfers\<task ID>.open` in the application data folder), which is deleted when the task ends
+and has left nothing behind. `interrupted.rs` reads the lists that are still there:
+`recover_interrupted` recovers the folders of each task that did not end, removes what no record
+names when it is provably that task's and not an only copy, and reports what it did. The app asks
+for this once, after its first folder is shown: the request `recover_interrupted_transfers` is
+answered on the transfer lane (`interrupted_transfers.rs`), the service does the work once in its
+life, and `MainWindow.ReportInterruptedTransfersAsync` puts the report in the message bar
+(`InterruptedTransfersText`).
+
+A file of 64 MiB or more keeps a record of its own with checkpoints (`resume.rs`: record version 3,
+whose first line names the source's length and modified time and whose later lines say how many
+bytes of the partial file were flushed, with a BLAKE3 fingerprint of each block in Checksum mode and
+each stream's range for a file copied in several streams). `progress/checkpoint.rs` takes them. A
+file that stops is kept, not deleted (`journal/kept.rs`): the next pass that copies the same source
+to the same destination takes the file over by its record and goes on, recovery leaves it alone for
+seven days, and the outcome of a pass and the answer at start name what was kept. Only a cancel by
+the user deletes it: the end of a client session tells each transfer that it is stopped before it
+sets its cancel flag (`OperationRegistry::stop_all`). The app's side is `TransferKeptFiles`, the
+row's Retry, and the request `discard_kept_files`.
+
+Every call in these modules that changes the file system has a crash point before it
+(`ops::crash_point`, compiled for tests only; `tests/crash_point_coverage.rs` fails when one is
+missing). `progress/crash.rs` runs each kind of transfer in a child process, stops it at each crash
+point in turn, runs recovery and checks what is left: no file lost, no half-written file under a
+final name, nothing left behind, and a second run that finishes the job.
+[CI maintenance](CI_MAINTENANCE.md#ci) says how CI runs them, and [INTEGRITY_RULES.md](INTEGRITY_RULES.md)
+lists what must hold for a user's files with the tests that hold each rule. The adaptive scheduler is split the same way:
 `sumafile_transfer::tuning` holds the decisions as pure functions (the starting concurrency, how
 throughput and write latency are read, when to try more or fewer simultaneous files), and
 `progress/adaptive.rs` and `progress/tuning.rs` supply the drive kinds, the clock, the stored
@@ -402,8 +661,13 @@ rows named `plugin.<plugin id>.<key>`.
 | `operations.jsonl` | `%LOCALAPPDATA%\SumaFile` | `OperationJournal`: started, completed, cancelled and failed operations |
 | `plugins.log` | Beside the executable | The app: plugin load errors, plugin log lines, each backend's standard error |
 
-All of them except `operations.jsonl` rotate to `<name>.1` at 1 MB. The service installs no
-backend for the `log` crate, so only `eprintln!` output reaches `service.log`.
+The same folder holds `window.json`: where the main window was when it was last closed. The app
+reads it before the window is shown, which is before the file service and its settings are
+there, and writes it when the window closes.
+
+All of the logs rotate to `<name>.1`: `operations.jsonl` at 4 MiB, the others at 1 MB. The service
+sends the warnings and errors of the `log` crate to its error stream (`logging.rs`), so they reach
+`service.log` beside its `eprintln!` output.
 
 Environment overrides not named above: `SIMPLEFILE_SERVICE_PATH` (the service executable),
 `SIMPLEFILE_UPDATE_MANIFEST_JSON` and `SIMPLEFILE_UPDATE_MANIFEST_PATH` (the updater's manifest),
@@ -467,6 +731,8 @@ session loop; the data folder keeps its identifier; the startup limits hold. Thr
 | --- | --- | --- |
 | An IPC method, event or wire type | [Adding a method](#adding-a-method) | `npm run check`, `npm run check:rust`, `npm run check:winui` |
 | File-system behaviour: listing, file operations, archives, previews, metadata | `crates/simplefile-core/src` | `npm run check:rust` |
+| Video thumbnails | [The video process](#the-video-process): `crates/sumafile-video`, `ipc/schema/v1/media-formats.json` (`video`) | `npm run check`, `npm run check:rust`, `npm run check:winui`, then the real-PC check |
+| A picture format SumaFile decodes itself | [The media process](#the-media-process): `ipc/schema/v1/media-formats.json`, `crates/sumafile-media/src/decoders` | `npm run check`, `npm run check:rust`, `npm run check:winui` |
 | How a request is scheduled, streamed or cancelled | `crates/simplefile-service/src/session`, `dispatch`, `scheduler.rs` | `npm run check:rust` |
 | Transfers | `crates/simplefile-service/src/progress*`, `crates/sumafile-transfer`; in the app `TransferManagerViewModel` (the queue), `TransferPolicy` (options) and `TransferConflictSession` (conflicts); [TRANSFER_TUNING.md](TRANSFER_TUNING.md) | `npm run check:rust`, `npm run check:winui` |
 | Navigation, tabs, selection, sorting | `SimpleFile.Core/WorkspaceControllers`, `ExplorerWorkspace.*.cs` | `npm run check:winui` |

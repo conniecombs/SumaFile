@@ -25,6 +25,33 @@ public class BackendSessionTests
             flags.Value & JobObject.JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK);
     }
 
+    /// <summary>
+    /// The file service's pipe has a name another user on the PC can guess. Created first by them, it was
+    /// connected to as the service: the auth token and every path the user browsed went to them, and their
+    /// answers came back as the service's. The session refuses a pipe served by any process but the service it
+    /// launched. (Where Windows cannot say which process serves it, null, CurrentUserOnly alone guards it.)
+    /// </summary>
+    [Fact]
+    public void ThePipeMustBeServedByTheServiceTheSessionLaunched()
+    {
+        BackendSession.RequireServer(4321, launchedProcessId: 4321);
+        BackendSession.RequireServer(null, launchedProcessId: 4321);
+
+        var refused = Assert.Throws<UnauthorizedAccessException>(() => BackendSession.RequireServer(999, launchedProcessId: 4321));
+        Assert.Contains("999", refused.Message);
+    }
+
+    [Fact]
+    public void TheSessionConnectsToItsOwnUsersPipeAndChecksWhoServesIt()
+    {
+        var session = File.ReadAllText(FindCoreSource("BackendSession.cs")).ReplaceLineEndings("\n");
+        var connect = session[session.IndexOf("_client = await NamedPipeJsonClient.ConnectAsync(", StringComparison.Ordinal)..];
+        connect = connect[..connect.IndexOf(".ConfigureAwait(false);", StringComparison.Ordinal)];
+
+        Assert.Contains("PipeOptions.CurrentUserOnly", connect);
+        Assert.Contains("RequireServer(", connect);
+    }
+
     [Fact]
     public void JobObject_CreateAndAssignApisAreHardFail()
     {
@@ -134,6 +161,58 @@ public class BackendSessionTests
         await session.ReconnectAsync();
         Assert.NotNull(session.ServiceProcessId);
         Assert.NotEqual(first, session.ServiceProcessId);
+    }
+
+    /// <summary>
+    /// F34 of the audit of 2026-12-09. Two callers find the file service gone and both ask for a restart. The
+    /// second waits while the first restarts it, and must then leave the new service alone: it used to stop it
+    /// and start a third, under the requests that had just been sent to the second.
+    /// </summary>
+    [Fact]
+    public void ARestartIsNotDoneAgainForACallerThatSawTheServiceThatIsAlreadyReplaced()
+    {
+        object dead = new(), fresh = new();
+
+        // The one that was seen dead is still the one there: restart.
+        Assert.True(BackendSession.StillNeedsRestart(observed: dead, current: dead, currentConnected: false));
+        // Nothing was there, and nothing is: start.
+        Assert.True(BackendSession.StillNeedsRestart(observed: null, current: null, currentConnected: false));
+        // Another caller has put a working one in its place meanwhile: leave it.
+        Assert.False(BackendSession.StillNeedsRestart(observed: dead, current: fresh, currentConnected: true));
+        Assert.False(BackendSession.StillNeedsRestart(observed: null, current: fresh, currentConnected: true));
+        // The replacement died as well: restart.
+        Assert.True(BackendSession.StillNeedsRestart(observed: dead, current: fresh, currentConnected: false));
+        // A restart asked for while the service works (the app's own "reconnect") is still a restart.
+        Assert.True(BackendSession.StillNeedsRestart(observed: fresh, current: fresh, currentConnected: true));
+    }
+
+    [Fact]
+    public void BothWaysToARestartGoByTheServiceTheCallerSaw()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepoRoot(), "src-winui", "SimpleFile.Core", "BackendSession.cs"));
+        var reconnect = source[source.IndexOf("public async Task ReconnectAsync(", StringComparison.Ordinal)..];
+        reconnect = reconnect[..reconnect.IndexOf("\n    }", StringComparison.Ordinal)];
+        var observed = reconnect.IndexOf("var observed = _client;", StringComparison.Ordinal);
+        var locked = reconnect.IndexOf("await _lifecycle.WaitAsync(", StringComparison.Ordinal);
+        var decided = reconnect.IndexOf("if (!StillNeedsRestart(observed, _client, _client is { IsConnected: true }))", StringComparison.Ordinal);
+        var stopped = reconnect.IndexOf("await StopUnlockedAsync(", StringComparison.Ordinal);
+        Assert.True(observed >= 0 && observed < locked, "what the caller saw is noted before it waits its turn");
+        Assert.True(decided > locked && decided < stopped, "and looked at again, in its turn, before anything is stopped");
+        // A request that finds no client restarts through the same method, not past it.
+        Assert.Contains("await ReconnectAsync(cancellationToken).ConfigureAwait(false);", source);
+    }
+
+    private static string FindRepoRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "Cargo.toml")) && Directory.Exists(Path.Combine(dir.FullName, "src-winui")))
+            {
+                return dir.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("No folder above " + AppContext.BaseDirectory + " holds both Cargo.toml and src-winui.");
     }
 
     [Fact]

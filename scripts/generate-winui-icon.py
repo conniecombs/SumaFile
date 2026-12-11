@@ -2,154 +2,186 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_ICON = ROOT / "base_icon.png"
 WINUI_ICON = ROOT / "packaging" / "winui" / "icon.ico"
 SIZE = 1024
-SCALE = 4
-CANVAS = SIZE * SCALE
+GRID = 128.0
+SCALE = 32  # 128 * 32 = 4096x4096 supersampled canvas
+CANVAS = int(GRID * SCALE)
 
 
-def c(value: str) -> tuple[int, int, int, int]:
-    value = value.lstrip("#")
+def rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    value = hex_color.lstrip("#")
     return (
         int(value[0:2], 16),
         int(value[2:4], 16),
         int(value[4:6], 16),
-        255,
+        alpha,
     )
 
 
-def sc(value: int | float) -> int:
+def sc(value: float) -> int:
     return int(round(value * SCALE))
 
 
-def rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
-    mask = Image.new("L", size, 0)
+def linear_gradient(
+    size: tuple[int, int],
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    stops: list[tuple[float, tuple[int, int, int, int]]],
+) -> Image.Image:
+    """Render a smooth diagonal linear gradient across `size`."""
+    w, h = size
+    dx = p1[0] - p0[0]
+    dy = p1[1] - p0[1]
+    denom = max(1e-6, dx * dx + dy * dy)
+
+    # Compute at 1/8th resolution and bicubic-upscale for fast, band-free gradients.
+    gw = max(2, w // 8)
+    gh = max(2, h // 8)
+    small = Image.new("RGBA", (gw, gh))
+    px = small.load()
+    sx = w / gw
+    sy = h / gh
+
+    for y in range(gh):
+        cy = (y + 0.5) * sy
+        for x in range(gw):
+            cx = (x + 0.5) * sx
+            t = ((cx - p0[0]) * dx + (cy - p0[1]) * dy) / denom
+            t = max(0.0, min(1.0, t))
+            color = stops[-1][1]
+            for idx in range(len(stops) - 1):
+                t0, c0 = stops[idx]
+                t1, c1 = stops[idx + 1]
+                if t <= t1:
+                    local = 0.0 if t1 <= t0 else (t - t0) / (t1 - t0)
+                    color = tuple(
+                        int(round(c0[ch] * (1.0 - local) + c1[ch] * local))
+                        for ch in range(4)
+                    )
+                    break
+            px[x, y] = color
+
+    return small.resize((w, h), Image.Resampling.BICUBIC)
+
+
+def build_upper_pane_mask() -> Image.Image:
+    """Upper interlocking S-pane on the 128x128 design grid."""
+    mask = Image.new("L", (CANVAS, CANVAS), 0)
     draw = ImageDraw.Draw(mask)
-    draw.rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
+
+    # Outer silhouette: top-left R=24 curve (14,16..60), top bar (14..108, 16..50)
+    draw.pieslice((sc(14), sc(16), sc(62), sc(64)), 180, 270, fill=255)
+    draw.rounded_rectangle((sc(30), sc(16), sc(108), sc(50)), radius=sc(13), fill=255)
+    draw.rounded_rectangle((sc(14), sc(34), sc(38), sc(60)), radius=sc(8), fill=255)
+    draw.rectangle((sc(14), sc(38), sc(46), sc(50)), fill=255)
+
+    # Smooth concave inner fillet around (38, 50) with radius 8:
+    # Fill corner wedge (38..46, 50..58) then punch circle at (46, 58) r=8.
+    wedge = Image.new("L", (CANVAS, CANVAS), 0)
+    wdraw = ImageDraw.Draw(wedge)
+    wdraw.rectangle((sc(38), sc(50), sc(46), sc(58)), fill=255)
+    wdraw.ellipse((sc(38), sc(50), sc(54), sc(66)), fill=0)
+    mask = ImageChops.lighter(mask, wedge)
     return mask
 
 
-def vertical_gradient(
-    size: tuple[int, int],
-    top: tuple[int, int, int, int],
-    bottom: tuple[int, int, int, int],
-) -> Image.Image:
-    image = Image.new("RGBA", size)
-    pixels = image.load()
-    height = max(1, size[1] - 1)
-    for y in range(size[1]):
-        ratio = y / height
-        row = tuple(
-            int(top[index] * (1.0 - ratio) + bottom[index] * ratio)
-            for index in range(4)
-        )
-        for x in range(size[0]):
-            pixels[x, y] = row
-    return image
+def rotate_180(mask: Image.Image) -> Image.Image:
+    return mask.transpose(Image.Transpose.ROTATE_180)
 
 
-def paste_round(
-    base: Image.Image,
-    box: tuple[int, int, int, int],
-    radius: int,
-    top: str,
-    bottom: str,
-    outline: str | None = None,
-    outline_width: int = 1,
+def build_copper_bar_mask() -> Image.Image:
+    mask = Image.new("L", (CANVAS, CANVAS), 0)
+    draw = ImageDraw.Draw(mask)
+    draw.rounded_rectangle((sc(34), sc(56), sc(94), sc(72)), radius=sc(8), fill=255)
+    return mask
+
+
+def composite_shape(
+    canvas: Image.Image,
+    mask: Image.Image,
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    stops: list[tuple[float, tuple[int, int, int, int]]],
+    shadow_offset: float = 3.5,
+    shadow_blur: float = 4.2,
+    shadow_alpha: int = 72,
 ) -> None:
-    x1, y1, x2, y2 = [sc(value) for value in box]
-    width = x2 - x1
-    height = y2 - y1
-    mask = rounded_mask((width, height), sc(radius))
-    shape = vertical_gradient((width, height), c(top), c(bottom))
-    base.alpha_composite(Image.composite(shape, Image.new("RGBA", (width, height)), mask), (x1, y1))
-    if outline:
-        draw = ImageDraw.Draw(base)
-        draw.rounded_rectangle(
-            (x1, y1, x2, y2),
-            radius=sc(radius),
-            outline=c(outline),
-            width=sc(outline_width),
-        )
+    # Unclipped soft drop shadow on full-size padded canvas.
+    shadow_alpha_mask = mask.point(lambda a: (a * shadow_alpha) // 255)
+    blurred = shadow_alpha_mask.filter(ImageFilter.GaussianBlur(sc(shadow_blur)))
+    shadow_layer = Image.new("RGBA", (CANVAS, CANVAS), (8, 12, 22, 255))
+    shadow_layer.putalpha(blurred)
+    shifted = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
+    shifted.paste(shadow_layer, (0, sc(shadow_offset)))
+    canvas.alpha_composite(shifted)
 
-
-def add_shadow(
-    base: Image.Image,
-    box: tuple[int, int, int, int],
-    radius: int,
-    opacity: int,
-    blur: int,
-    offset: tuple[int, int],
-) -> None:
-    x1, y1, x2, y2 = [sc(value) for value in box]
-    width = x2 - x1
-    height = y2 - y1
-    shadow = Image.new("RGBA", (width, height), (0, 0, 0, opacity))
-    mask = rounded_mask((width, height), sc(radius))
-    shadow.putalpha(mask)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(sc(blur)))
-    base.alpha_composite(shadow, (x1 + sc(offset[0]), y1 + sc(offset[1])))
+    # Main gradient fill.
+    grad = linear_gradient(
+        (CANVAS, CANVAS),
+        (sc(p0[0]), sc(p0[1])),
+        (sc(p1[0]), sc(p1[1])),
+        stops,
+    )
+    grad.putalpha(mask)
+    canvas.alpha_composite(grad)
 
 
 def draw_icon() -> Image.Image:
-    image = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
+    canvas = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
 
-    tile = (96, 96, 928, 928)
-    add_shadow(image, tile, 184, 90, 34, (0, 26))
-    paste_round(image, tile, 184, "#27313c", "#111820", outline="#3a4654", outline_width=2)
+    upper_mask = build_upper_pane_mask()
+    lower_mask = rotate_180(upper_mask)
+    bar_mask = build_copper_bar_mask()
 
-    # Quiet blue top-left sheen, clipped into the app tile.
-    sheen = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
-    sheen_draw = ImageDraw.Draw(sheen)
-    sheen_draw.ellipse(
-        (sc(126), sc(120), sc(650), sc(590)),
-        fill=(49, 142, 190, 46),
-    )
-    tile_mask = Image.new("L", (CANVAS, CANVAS), 0)
-    tile_mask_draw = ImageDraw.Draw(tile_mask)
-    tile_mask_draw.rounded_rectangle(
-        tuple(sc(value) for value in tile),
-        radius=sc(184),
-        fill=255,
-    )
-    image.alpha_composite(Image.composite(sheen, Image.new("RGBA", (CANVAS, CANVAS)), tile_mask))
-
-    # Folder back and tab.
-    add_shadow(image, (216, 318, 818, 782), 58, 110, 20, (0, 18))
-    paste_round(image, (250, 282, 492, 396), 34, "#ffe07b", "#f9bd31", outline="#ffe596", outline_width=2)
-    paste_round(image, (212, 340, 820, 758), 58, "#f8bc31", "#d9820c", outline="#ffdc68", outline_width=2)
-
-    # Folder front, slightly taller and cleaner for small-size recognition.
-    paste_round(image, (184, 414, 840, 790), 64, "#ffd44c", "#ee9f13", outline="#ffe38a", outline_width=2)
-    draw.rounded_rectangle(
-        (sc(224), sc(446), sc(800), sc(520)),
-        radius=sc(34),
-        fill=(255, 235, 143, 92),
+    # Upper S-pane: luminous WinUI sky -> rich cobalt blue
+    composite_shape(
+        canvas,
+        upper_mask,
+        (16.0, 16.0),
+        (104.0, 62.0),
+        [
+            (0.0, rgba("#93C5FD")),
+            (0.45, rgba("#3B82F6")),
+            (1.0, rgba("#1D4ED8")),
+        ],
     )
 
-    font_path = Path("C:/Windows/Fonts/segoeuib.ttf")
-    if not font_path.exists():
-        font_path = Path("C:/Windows/Fonts/arialbd.ttf")
-    font = ImageFont.truetype(str(font_path), sc(520))
-    text = "S"
-    bbox = draw.textbbox((0, 0), text, font=font)
-    text_width = bbox[2] - bbox[0]
-    text_height = bbox[3] - bbox[1]
-    x = (CANVAS - text_width) // 2 - bbox[0] + sc(6)
-    y = sc(218) - bbox[1]
+    # Lower S-pane: electric blue -> deep midnight sapphire
+    composite_shape(
+        canvas,
+        lower_mask,
+        (24.0, 66.0),
+        (112.0, 112.0),
+        [
+            (0.0, rgba("#60A5FA")),
+            (0.5, rgba("#2563EB")),
+            (1.0, rgba("#172554")),
+        ],
+    )
 
-    # Shadow and highlight make the S readable against both tile and folder.
-    draw.text((x + sc(8), y + sc(10)), text, font=font, fill=(32, 23, 7, 118))
-    draw.text((x - sc(2), y - sc(2)), text, font=font, fill=(255, 255, 255, 62))
-    draw.text((x, y), text, font=font, fill=(255, 255, 255, 250))
+    # Interlocking Rust copper transfer bar
+    composite_shape(
+        canvas,
+        bar_mask,
+        (34.0, 56.0),
+        (94.0, 72.0),
+        [
+            (0.0, rgba("#FDBA74")),
+            (0.48, rgba("#F97316")),
+            (1.0, rgba("#C2410C")),
+        ],
+        shadow_offset=2.6,
+        shadow_blur=3.2,
+        shadow_alpha=92,
+    )
 
-    return image.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
+    return canvas.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
 
 
 def main() -> None:

@@ -5,7 +5,7 @@ public static partial class Protocol
     public const int Version = 1;
     public const string JsonRpc = "2.0";
     public const uint MaxFrameBytes = 80 * 1024 * 1024;
-    public const byte BinaryFrameVersion = 2;
+    public const byte BinaryFrameVersion = 4;
 
     public const int ErrParse = -32700;
     public const int ErrInvalidRequest = -32600;
@@ -20,6 +20,9 @@ public static partial class Protocol
     public const string PrefixTrashUnavailable = "TRASH_UNAVAILABLE:";
     public const string PrefixResultTooLarge = "RESULT_TOO_LARGE:";
     public const string PrefixHostOwned = "HOST_OWNED:";
+
+    /// <summary>A symbolic link could not be made for want of the right; the app can offer the admin prompt.</summary>
+    public const string PrefixNeedsElevation = "NEEDS_ELEVATION:";
 
     public const string ClientName = "SumaFile.App";
     public const string Identifier = "com.simplefile.desktop";

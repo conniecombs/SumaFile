@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "domainMethodCount": 82,
+  "domainMethodCount": 98,
   "methods": {
     "ipc.handshake": {
       "kind": "handshake",
@@ -54,6 +54,7 @@
         "includeHidden": "boolean optional",
         "filter": "string optional",
         "locale": "string optional",
+        "numericNames": "boolean optional",
         "pageSize": "number optional",
         "reload": "boolean optional",
         "reuse": "boolean optional"
@@ -75,7 +76,7 @@
       "notes": "Enumerates the view's folder again and returns only what changed; reset=true means the pages must be read again."
     },
     "close_listing_view": { "params": { "viewId": "string" }, "result": "null" },
-    "get_entry_facts": { "params": { "requestId": "string", "paths": "string[]", "kinds": "string[]" }, "result": "EntryFactsResult", "notes": "Lazy column values for paths, kinds among folder_size, item_count, dimensions, duration, date_taken, camera, pages. Facts stream back as entry-facts notifications (visible rows first, as the app ordered them) and the reply says how many settled; a cancelled request replies with what it had. A request id already in flight is cancelled by the new one." },
+    "get_entry_facts": { "params": { "requestId": "string", "paths": "string[]", "kinds": "string[]" }, "result": "EntryFactsResult", "notes": "Lazy column values for paths, kinds among folder_size, item_count, dimensions, duration, date_taken, camera, pages, names (a file's number of names, read each time and never cached). Facts stream back as entry-facts notifications (visible rows first, as the app ordered them) and the reply says how many settled; a cancelled request replies with what it had. A request id already in flight is cancelled by the new one." },
     "cancel_entry_facts": { "params": { "requestId": "string" }, "result": "null", "cancellation": true },
     "put_entry_facts": { "params": { "facts": "EntryFact[]" }, "result": "null", "notes": "Caches values the app found itself (the Windows property system's duration), keyed by each file's current size and modified time." },
     "list_subdirectories": { "params": { "path": "string" }, "result": "TreeNode[]" },
@@ -92,9 +93,24 @@
       },
       "result": "string"
     },
+    "create_link": {
+      "params": { "kind": "string", "target": "string", "linkPath": "string" },
+      "result": "CreatedLink",
+      "notes": "Makes a hard link (kind hard), a symbolic link (symbolic, target kept as written) or a junction (junction, target a folder by its full path on a local drive) at linkPath. Each rule is refused in words before anything is made; a taken name is CONFLICT:, and a symbolic link that needs a right this PC has not given is NEEDS_ELEVATION:. Returns the link's path and its own identity, as file_identity gives it."
+    },
     "delete_entry": { "params": { "path": "string" }, "result": "null" },
     "move_to_trash": { "params": { "paths": "string[]" }, "result": "string[]" },
     "restore_recycle_bin": { "params": { "paths": "string[]" }, "result": "string[]" },
+    "move_to_trash_each": {
+      "params": { "paths": "string[]" },
+      "result": "PathOutcome[]",
+      "notes": "move_to_trash that goes on past a path it cannot move and answers one PathOutcome per path, in order; result is the Recycle Bin item when it is found. The call fails only when its params are invalid."
+    },
+    "restore_recycle_bin_each": {
+      "params": { "paths": "string[]" },
+      "result": "PathOutcome[]",
+      "notes": "restore_recycle_bin that goes on past an item it cannot restore and answers one PathOutcome per item, in order; result is the path the item was restored to. The call fails only when its params are invalid."
+    },
     "empty_recycle_bin": { "params": null, "result": "null" },
     "rename_entry": { "params": { "path": "string", "newName": "string" }, "result": "string" },
     "batch_rename": { "params": { "entries": "RenameRequest[]" }, "result": "string[]" },
@@ -127,10 +143,12 @@
         "destination": "string",
         "operationId": "string?",
         "conflictAction": "ConflictAction",
-      "items": "TransferItemRequest[]?"
+      "items": "TransferItemRequest[]?",
+        "savedScan": "string?"
       },
       "result": "TransferResult[]",
-      "progressEvent": "operation-progress"
+      "progressEvent": "operation-progress",
+      "notes": "`savedScan` is `use` or `ignore`; absent means `ignore`. A copy keeps, for each selected folder, a saved scan in the service's data folder (`scans`): which folders below it are finished (every file directly in the folder had its outcome and was at the destination) and which are whole (finished, with everything below). With `use`, a later copy of the same folder into the same folder goes by the scan when it would do nothing in a folder the scan calls finished, none of its marks is older than seven days, and the selected folder is still at the destination. Every scan holds for a copy that skips what is there. One made with nothing decided, by Replace, by Replace different or by a comparison says that the files are the same, and holds for each of those answers under the same check mode and under size alone; made by size and time it holds for Replace older as well. Any other scan holds under the answer and check mode it was made under. A comparison also notes the folders in which no file was missing, though some were of another size or time: such a folder counts as finished for a copy that skips what is there, and for no other. Of the folders a scan names, a whole folder is not read at either side, and of a finished one only the source is listed, for its subfolders. Files added to such a folder at the source since, or removed from it at the destination, are not noticed. With `ignore` everything is read and a new scan is saved. `preflight_transfer` says what is saved for a copy, for each answer it can begin under. A move saves and uses none."
     },
     "move_with_progress": {
       "params": {
@@ -144,19 +162,45 @@
       "progressEvent": "operation-progress"
     },
     "cancel_operation": { "params": { "operationId": "string" }, "result": "bool", "cancellation": true },
+    "pause_operation": {
+      "params": { "operationId": "string" },
+      "result": "bool",
+      "notes": "Pauses the running copy or move with this ID: it starts no further file, and each file in flight stops before its next buffer, open as it is. The task then reports `operation-progress` with the status `paused`. Answers false when no transfer with this ID runs (its pass has not begun, or has ended), which is not an error. `cancel_operation` ends a paused task."
+    },
+    "transfer_drives": {
+      "params": { "sources": "string[]", "destination": "string" },
+      "result": "TransferDrive[]",
+      "notes": "The drives a transfer of `sources` into `destination` touches, each once: `id` tells a drive from every other (two paths on one volume have the same), `kind` is `ssd`, `hdd`, `removable`, `optical`, `network` or `unknown`, and `name` is the drive as the user names it. The app's queue starts tasks by these: one task at a time on a hard disk, a removable drive or an optical disc, two on any other drive. The answer is made from what Windows knows of the drives, not from their contents. The app waits five seconds for it at most, and then counts the task on a drive of unknown kind."
+    },
+    "resume_operation": {
+      "params": { "operationId": "string" },
+      "result": "bool",
+      "notes": "Lets a paused transfer go on from where it stopped; it reports `operation-progress` with the status `running` again. Answers false when no transfer with this ID runs."
+    },
     "watch_directory": { "params": { "path": "string" }, "result": "null" },
     "unwatch_directory": { "params": null, "result": "null" },
     "read_file_preview": { "params": { "path": "string", "maxSize": "number?" }, "result": "FilePreview" },
-    "generate_thumbnail": { "params": { "path": "string", "size": "number" }, "result": "string", "binaryFrameTag": 7 },
+    "generate_thumbnail": {
+      "params": { "path": "string", "size": "number", "positionPercent": "number?" },
+      "result": "string",
+      "binaryFrameTag": 7,
+      "notes": "positionPercent is for a video: how far into it the thumbnail's frame is, 1 to 99, and 25 when absent. A picture ignores it. A video's thumbnail is made by the video process (sumafile-video)."
+    },
     "generate_thumbnails": { "params": { "paths": "string[]", "size": "number" }, "result": "ThumbnailResult[]", "binaryFrameTag": 8 },
+    "render_image_preview": {
+      "params": { "path": "string", "maxDimension": "number?" },
+      "result": "EncodedImage",
+      "binaryFrameTag": 10,
+      "notes": "A picture for the preview pane, in a format the media process (sumafile-media) decodes. maxDimension is the long side: 2560 when absent, kept between 64 and 8192. JSON form: data is base64."
+    },
     "calculate_folder_size": { "params": { "path": "string" }, "result": "number" },
     "count_folder_items": { "params": { "path": "string" }, "result": "number" },
     "get_folder_metrics": {
       "params": { "path": "string" },
       "result": "FolderMetrics"
     },
-    "cancel_folder_size": { "params": null, "result": "null", "cancellation": true },
-    "cancel_folder_item_count": { "params": null, "result": "null", "cancellation": true },
+    "cancel_folder_size": { "params": { "path": "string?" }, "result": "null", "cancellation": true, "notes": "Cancels the running requests for that folder; without a path, every running request of the kind." },
+    "cancel_folder_item_count": { "params": { "path": "string?" }, "result": "null", "cancellation": true, "notes": "Cancels the running requests for that folder; without a path, every running request of the kind." },
     "cancel_count_items": {
       "params": null,
       "result": "null",
@@ -164,12 +208,38 @@
       "compatOnly": true,
       "replacement": "cancel_folder_item_count"
     },
-    "cancel_folder_metrics": { "params": null, "result": "null", "cancellation": true },
+    "cancel_folder_metrics": { "params": { "path": "string?" }, "result": "null", "cancellation": true, "notes": "Cancels the running requests for that folder; without a path, every running request of the kind." },
     "open_file": { "params": { "path": "string" }, "result": "null" },
     "reveal_in_folder": { "params": { "path": "string" }, "result": "null" },
     "open_external_url": { "params": { "url": "string" }, "result": "null" },
     "list_archive": { "params": { "path": "string" }, "result": "ArchiveInfo" },
     "get_archive_capabilities": { "params": null, "result": "ArchiveCapabilities" },
+    "get_media_status": {
+      "params": null,
+      "result": "MediaStatus",
+      "notes": "The video thumbnails decoded since the service started, by who decoded them. Answered from the service's own counts, without asking the video process. A thumbnail that came from the disk cache was not decoded and is not counted."
+    },
+    "compare_with_progress": {
+      "params": { "sources": "string[]", "destination": "string", "operationId": "string?" },
+      "result": "TransferComparison",
+      "progressEvent": "operation-progress",
+      "notes": "Compares the selected `sources` with what the folder `destination` holds under their names, through their subfolders, from the listings of the folders at both sides: the scan of a copy, with its limits, tuning and retried listings, and no worker. Nothing is created, written, renamed or deleted at either side. Every entry of a source is in one class by size and modification time, whatever the check mode: `missing`, `differentSize`, `otherTime` (the same size, times more than two seconds apart), `same`, `inTheWay` (a folder where the source has a file, or the reverse, or a link); `onlyThere` are files the source does not have, `foldersOnlyThere` counts folders it does not have (they are not looked into), and `unreadable` counts folders whose listing failed, with the first of them and its reason. A class keeps at most 100 example paths. `items` has one entry for each selected source, in order; `total` is their sum; `folders` and `files` are what was read at the source. Progress events have the operation type `compare`, with the bytes and files read so far as both the done and the total; `cancel_operation`, `pause_operation` and `resume_operation` work on it as on a transfer, and a cancelled comparison fails with `Operation cancelled`."
+    },
+    "preflight_transfer": {
+      "params": { "sources": "string[]", "destination": "string", "operation": "string" },
+      "result": "TransferPreflight",
+      "notes": "What can be told about a transfer before its first byte: `operation` is `copy` or `move`. The service walks the sources for at most two seconds (`complete` says whether it reached the end), asks the destination's volume for its file system and free space, and lists what is in the way as `findings`: `no_space`, `too_large` (files larger than the file system holds; `maxFileBytes` is its limit) and `not_writable` (`detail` is the system's reason). `neededBytes` leaves out what a move within one volume renames. Nothing is changed, apart from a probe file created and deleted in the destination."
+    },
+    "recover_interrupted_transfers": {
+      "params": null,
+      "result": "InterruptedTransfers",
+      "notes": "Cleans up what transfers that were cut short left in their destination folders, from the lists the service keeps while a transfer runs, and answers what was done. The app asks once, after its first folder is shown. The service does the work once in its life: every later request answers that nothing was done. `kept` names at most twenty files; `keptCount` counts them all. `unreachable` names where interrupted transfers went whose folders cannot be reached now, and `failed` the folders that are there and could not be cleaned up (`service.log` says why), at most twenty each beside their counts; each transfer's are named at one start only, and recovery tries again at every start. `recycled` names, at most twenty beside `recycledCount`, the names a Replace left empty when it stopped: the file that had the name is in the Recycle Bin, and the new file did not get there. `resumable` holds, at most twenty, the transfers that were cut short (SumaFile closing while they ran, a crash, a kill, a power loss), were cleaned up now and can be continued: `operation` (`copy` or `move`), `destination`, and `items` with the `source` and `destination` of each selected item whose source is still there. The app starts one as a pass of exact items with the action `error`, which recognizes what was already transferred. A transfer is offered as cut short at one start only, and not when more than 200 items were selected or while one of its folders cannot be reached. One that kept large files to be continued (`keptFiles`) is offered at every start for as long as one of them is there, also when it ran to its end or was offered as cut short before: it is then `ended`, with no `items`, and is continued for its kept files only."
+    },
+    "discard_kept_files": {
+      "params": { "destinations": "string[]" },
+      "result": "KeptFilesDiscarded",
+      "notes": "Deletes the large files that were kept to be continued for these destination paths, each with its record, and answers how many were deleted and how many bytes they had on the drive. A destination nothing is kept for is passed over; so is one whose file a running pass holds, and one that may be the only copy of a moved file. The app sends it when a row with kept files is removed, when a task with kept files is cancelled, and from the message at start. Kept files nobody deletes are cleaned up seven days after their last checkpoint."
+    },
     "extract_archive": {
       "params": { "archivePath": "string", "destination": "string", "operationId": "string?" },
       "result": "null",
@@ -181,7 +251,7 @@
       "progressEvent": "operation-progress"
     },
     "register_archive_engine": {
-      "params": { "pluginId": "string", "pipeName": "string", "formats": "ArchiveEngineFormat[]" },
+      "params": { "pluginId": "string", "pipeName": "string", "authToken": "string optional", "formats": "ArchiveEngineFormat[]" },
       "result": "null",
       "notes": "Connects to the plugin backend pipe and handshakes before registering; a failed connection registers nothing."
     },
@@ -203,15 +273,45 @@
     "duplicate_check": {
       "params": {
         "directory": "string",
+        "directories": "string[]?",
         "minSize": "number?",
+        "maxSize": "number?",
         "partialHashBytes": "number?",
         "maxDepth": "number?",
         "excludePatterns": "string[]?",
+        "includeExtensions": "string[]?",
+        "excludeExtensions": "string[]?",
+        "skipHidden": "bool?",
+        "followLinks": "bool?",
+        "matchBy": "string?",
+        "acrossFoldersOnly": "bool?",
+        "useCache": "bool?",
         "networkMode": "bool?"
       },
-      "result": "DuplicateCheckResult"
+      "result": "DuplicateCheckResult",
+      "notes": "directories, when given, are all the folders (directory is the first). partialHashBytes is read at each end of a file. matchBy: content (default), size_and_name or name; the last two read no file and give unconfirmed groups."
     },
     "cancel_duplicate_check": { "params": { "operationId": "string?" }, "result": "null", "cancellation": true },
+    "duplicate_verify": {
+      "params": { "groups": "DuplicateGroupToCheck[]" },
+      "result": "DuplicateGroupCheck[]",
+      "notes": "Before an action on a scan's groups: each group's files to act on, and at least one it keeps, are as the scan found them (read again where checkContent is set)."
+    },
+    "duplicate_hard_link": {
+      "params": { "group": "DuplicateGroupToCheck" },
+      "result": "HardLinkOutcome[]",
+      "notes": "Replaces each file of the group's actOn with a hard link to a kept copy, without leaving its name empty. The service looks at the files again itself: the link goes to the first kept copy that is still as the scan found it, and a file to replace that changed is left."
+    },
+    "file_identity": {
+      "params": { "path": "string" },
+      "result": "string nullable",
+      "notes": "A token that is the same for as long as the path names the same file or folder, and another once something else has the name: the volume and the file's ID on it. Null where the drive has no such ID. Undo of a create goes by it."
+    },
+    "get_link_info": {
+      "params": { "path": "string" },
+      "result": "LinkInfo",
+      "notes": "For Properties: a link's kind, its target as written and as a full path, and whether the target is there; a file's number of names and its other names (on a local NTFS drive). Read each time, never cached."
+    },
     "compute_checksum": { "params": { "path": "string" }, "result": "Checksums" },
     "get_image_metadata": { "params": { "path": "string" }, "result": "ImageMetadata" },
     "get_file_metadata": { "params": { "path": "string" }, "result": "FileMetadata" },

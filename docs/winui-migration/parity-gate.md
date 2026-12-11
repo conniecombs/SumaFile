@@ -63,7 +63,7 @@ Manual host: `npm run dev:winui` or `dist\winui\payload\SumaFile.exe`.
 
 ---
 
-## 2. IPC commands (82)
+## 2. IPC commands (92)
 
 Each command must appear here. Service registry is `crates/simplefile-service/src/dispatch/`. C# names are `SimpleFile.Ipc.Protocol` + `ISimpleFileIpc`.
 
@@ -85,10 +85,13 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `list_subdirectories` | Sidebar tree children | `LoadTreeChildrenAsync` + Folders list | `FolderTreeTests` tree flatten | Expand a tree node | `PASS` |
 | `create_directory` | New folder | New menu template + rename + IPC | `ExplorerWorkspaceTests` / `FileOperationServiceTests` | Ctrl+Shift+N | `PASS` |
 | `create_file` | New text/blank file | New menu template + selection + IPC | `ExplorerWorkspaceTests` / `FileOperationServiceTests` | New > Text document | `PASS` |
+| `create_link` | Make a hard link, symbolic link or junction | Paste as + Create link dialog + Undo | Rust `links` tests + `UndoCreateLinkTests` + `LinkPasteTests` | Paste as junction, Undo | `MANUAL` |
 | `create_shortcut` | New shortcut | New menu shortcut dialog + ShellLink IPC | `ExplorerWorkspaceTests` / `FileOperationServiceTests` / core shortcut tests | New > Shortcut | `PASS` |
 | `delete_entry` | Permanent delete | Shift+Delete confirm | Core `file_ops.rs` tests (`delete_entry_removes_readonly_directory_tree`); no C# test calls `DeleteAsync` | Shift+Delete | `PASS` |
 | `move_to_trash` | Recycle Bin | Delete; the prompt follows the `ConfirmDelete` setting | `FileOperationServiceTests` trash prefix | Delete; network `TRASH_UNAVAILABLE:` | `PASS` |
 | `restore_recycle_bin` | Restore Recycle Bin items | Context Restore | Core recycle_bin tests | Restore a deleted file | `PASS` |
+| `move_to_trash_each` | Recycle Bin, one outcome per path | Undo of a merged copy (`MergeTransferUndo`) | Core `file_ops.rs` tests, dispatch tests, `UndoRobustnessTests` | Undo a copy into an existing folder | `PASS` |
+| `restore_recycle_bin_each` | Restore, one outcome per item | Redo of a merged copy (`MergeTransferUndo`) | Core recycle_bin tests, dispatch tests, `UndoRobustnessTests` | Undo, then Redo, a copy into an existing folder | `PASS` |
 | `empty_recycle_bin` | Empty Recycle Bin | Command palette | Core recycle_bin tests | Empty Recycle Bin | `PASS` |
 | `rename_entry` | Rename | F2 dialog | `FileOperationServiceTests` | F2 | `PASS` |
 | `batch_rename` | Advanced rename apply | Prefix/suffix/number dialog | IPC wrapper | Advanced rename on 3 files | `MANUAL` |
@@ -100,6 +103,13 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `copy_with_progress` | Copy + progress | Paste / drop / pane copy | `FileOperationServiceTests` | Copy large folder; cancel | `PASS` |
 | `move_with_progress` | Move + progress | Cut-paste / drop | `FileOperationServiceTests` | Move across folders | `PASS` |
 | `cancel_operation` | Progress cancel | Progress panel | `FileOperationServiceTests` + transfer cancel guard | Cancel mid-copy | `PASS` |
+| `transfer_drives` | The drives a transfer touches, with their kinds (added after the migration) | Asked when a task is queued (`TransferDrivesAsync`); the queue of the Transfers window starts one task at a time on a hard disk, a removable drive or an optical disc, two on any other drive, four in all | `TransferDriveQueueTests`, service tests in `progress/adaptive.rs` and `dispatch/tests.rs` | Start two copies onto one hard disk; the second waits and names the drive | `PASS` |
+| `pause_operation` | Pauses a running copy or move: no further file starts, and each file in flight stops before its next buffer (added after the migration) | The **Pause** button of a row of the Transfers window (`PauseOperationAsync`); a paused task leaves its place in the queue to the next one | `TransferPauseTests`, `TransferManagerViewModelTests`, service tests in `progress/control.rs` and `task.rs` | Pause a large copy; the bytes stop and the row says Paused | `PASS` |
+| `resume_operation` | Lets a paused transfer go on from where it stopped (added after the migration) | The same button, which reads **Resume** while the task is paused (`ResumeOperationAsync`) | `TransferPauseTests`, `TransferManagerViewModelTests`, service tests in `progress/control.rs` | Resume it; the copy finishes and the files match | `PASS` |
+| `preflight_transfer` | What is in the way of a transfer before it starts: too little room, files the destination's file system cannot hold, a destination that takes no file (added after the migration) | `PreflightTransferAsync`, asked at the start of each transfer; a dialog only when something was found | `TransferPreflightIpcTests`, `TransferPreflightTextTests`, service tests in `preflight.rs` | Copy a file larger than 4 GB to a FAT32 stick: the dialog names it before anything is copied | `MANUAL` |
+| `compare_with_progress` | A comparison of a selection with a folder, through their subfolders, that copies nothing: every entry in a class by size and time, from the listings of both sides (added after the migration) | `CompareAsync`, started by **Compare with other pane…**; a row in the Transfers window, and a dialog with the result | `TransferComparisonTextTests`, `FileOperationServiceTests`, service tests in `progress/comparing.rs` and `session/tests.rs` | Select folders, Compare with other pane: the dialog shows what is missing, different and the same; nothing is written at either side | `MANUAL` |
+| `recover_interrupted_transfers` | Cleans up what a transfer that was cut short left in its destination folders, once in the life of the service (added after the migration, with recovery at start) | `RecoverInterruptedTransfersAsync`, asked once after the first folder is shown; the message bar says what was done | `InterruptedTransfersIpcTests`, `InterruptedTransfersTextTests`, service tests in `interrupted_transfers.rs` and the session test; UI smoke scenario `interrupted-transfer` | End SumaFile's file service during a large copy; start SumaFile again | `PASS` |
+| `discard_kept_files` | Deletes the large files a transfer kept to be continued, by their destination paths, and answers how many and how many bytes (added after the migration, with resumable large files) | `DiscardKeptFilesAsync`: when a row with kept files is removed, when a task with kept files is cancelled, and from Delete kept files in the message at start | `KeptFilesIpcTests`, dispatch test `discard_kept_files_deletes_what_is_kept_for_the_destinations`, `scripts/tests/kept-files.test.mjs` | Stop a copy of a large file by ending SumaFile, start it again, choose Delete kept files; the partial file is gone | `MANUAL` |
 | `watch_directory` | Live refresh | After navigate | Client + MainWindow watch | Create file in Explorer; pane reloads | `MANUAL` |
 | `unwatch_directory` | Drop watch | Shutdown / navigate | Client | — | `PASS` |
 | `calculate_folder_size` | Folder metrics | Metrics dialog | IPC wrapper | Folder metrics on a folder | `MANUAL` |
@@ -117,11 +127,15 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `read_file_preview` | Preview pane / Quick Look | Preview + Space dialog + rendered-data option | `FileOperationServiceTests` + preview capability guards | Text, Markdown/data, image, video files | `PASS` |
 | `generate_thumbnail` | Single thumb | Preview image fallback + automatic path-backed image preview | IPC wrapper + preview path support tests | Image without inline preview | `PASS` |
 | `generate_thumbnails` | Batch thumbs | `GenerateThumbnailsAsync` + preview thumbs | FileOps wrapper | Preview image folder | `PASS` |
+| `render_image_preview` | Picture for the preview pane, from the media process (added after the migration; PSD, EXR, camera RAW and others) | `RenderImagePreviewAsync` + preview pane, before Windows' own thumbnail | `ImagePreviewIpcTests`, `ThumbnailRoutingTests`, service session test | Preview a `.psd` file | `MANUAL` |
+| `get_media_status` | Video thumbnails decoded since the service started, by the graphics card and by the processor (added after the migration, with hardware-decoded video thumbnails) | `GetMediaStatusAsync` + Settings, Storage & Cache, under "Use the graphics card for video thumbnails" | `VideoThumbnailIpcTests`, `MediaStatusTextTests`, service session test | Open Settings after browsing a folder of videos | `MANUAL` |
 | `open_file` | Default app / archive materialize | Double-click file | `ExplorerWorkspace` + FileOps | Double-click `.txt` | `PASS` |
 | `reveal_in_folder` | Explorer select | Preview Reveal | IPC | Reveal selected | `MANUAL` |
 | `open_external_url` | http(s) only | About / GitHub | IPC | About link | `MANUAL` |
 | `open_file_with` | Named app | Open With dialog | IPC | Open With notepad | `MANUAL` |
 | `compare_files` | Two-file diff | Compare dialog | IPC | Select two files → Compare | `MANUAL` |
+| `file_identity` | Whether a path still names the same file | Undo of New file, New folder, New shortcut | IPC + `UndoCreateTests` | Create a file, replace it, Undo | `MANUAL` |
+| `get_link_info` | A link's kind, target and whether it is broken; a file's number of names and other names | Properties: the Link and Names sections | Rust `links` tests + `InspectionDetailsTests` | Properties of a junction, of a broken junction, of a file with two names | `MANUAL` |
 | `compute_checksum` | MD5/SHA1/SHA256 | Preview checksums | IPC | Checksums button | `MANUAL` |
 | `get_image_metadata` | EXIF | Preview metadata | IPC + preview metadata source-shape guard | JPEG with EXIF | `PASS` |
 | `get_file_metadata` | Unified metadata | Preview metadata | Rust generated media/document/data/archive/font/ebook/message fixtures + grouped metadata tests | PDF / audio / MP4 / data / archive / font / ebook / message | `PASS` |
@@ -139,6 +153,8 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `cancel_disk_cleanup` | Cancel analyze | IPC | Schema/client | — | `PASS` |
 | `duplicate_check` | Duplicate groups | Duplicate checker dialog | IPC + progress | Find duplicates | `MANUAL` |
 | `cancel_duplicate_check` | Cancel scan | IPC | Schema/client | — | `PASS` |
+| `duplicate_verify` | Files still as scanned | Duplicate checker dialog | IPC + engine tests | Before an action | `MANUAL` |
+| `duplicate_hard_link` | Replace with hard links | Duplicate checker dialog | IPC + engine tests | Replace with hard links | `MANUAL` |
 
 ### 2.4 Archives
 
@@ -217,6 +233,7 @@ The WinUI CI job runs the `-PluginsDir` smoke, `npm run check:winui-startup-budg
 | `entry-facts` | Lazy column values of a pane's fact request | `BackendSession.EntryFactsReceived` → `LazyColumnController.OnBatch` | `LazyColumnWorkspaceTests` / service session tests | Show Dimensions in a photo folder; the cells fill in | `PASS` |
 | `operation-progress` | Copy/move/cleanup/dup | Progress panel | `FileOperationServiceTests` | Watch bar + cancel | `PASS` |
 | `transfer-changes` | Chunked Undo receipts for large folder merges | `FileOperationService` collects each operation's changes | `CopyAsync_ReassemblesLargeMergeReceiptsByOperationAndRoot` | Undo and redo a large merge | `MANUAL` |
+| `transfer-results` | The receipts of a selection too large for one reply, in pieces ahead of it | `FileOperationService` puts each operation's pieces together | `CopyAsync_PutsTogetherReceiptsThatArrivedInPieces` | Copy and undo several hundred thousand selected items | `MANUAL` |
 | `transfer-tuning` | Transfer policy and active files | Transfer options and active file list | `TransferPolicyTests`, parallel worker tests, adaptive UI smoke | Change policy while copying | `PASS` |
 | `search-results-batch` | Incremental search | Search box batches | Client | Search streams rows | `MANUAL` |
 | `search-complete` | Count notification | Status text | Client complete callback | Search finishes | `PASS` |
@@ -307,7 +324,7 @@ The WinUI CI job runs the `-PluginsDir` smoke, `npm run check:winui-startup-budg
 | `ops.copy-to-pane` | Ctrl+Alt+C | `CopyOrMoveToOtherPaneAsync` | Context ID test | Dual-pane copy | `MANUAL` |
 | `ops.move-to-pane` | Ctrl+Alt+M | `CopyOrMoveToOtherPaneAsync` | Context ID test | Dual-pane move | `MANUAL` |
 | `ops.pack` | Pack into folder | `PackIntoFolderAsync` | — | Pack selection | `MANUAL` |
-| `ops.unpack` | Unpack folder | `UnpackFolderAsync` | — | Unpack a folder | `MANUAL` |
+| `ops.unpack` | Unpack folder, or several at once with a question when names collide | `UnpackFoldersAsync` | `UnpackPlannerTests`, `UnpackTextTests`, `UnpackFoldersTests` | Unpack three folders that share a file name | `MANUAL` |
 | `ops.undo` | Ctrl+Z copy/move | `UndoStack` | `UndoStackTests` | Undo paste | `PASS` |
 | `ops.redo` | Ctrl+Y / Ctrl+Shift+Z | `UndoStack` | `UndoStackTests` | Redo | `PASS` |
 | `ops.op-history` | Full retry log | `OperationLog` + Retry selected transfer in the history dialog (`ShowOperationHistoryAsync`) | `ExplorerWorkspaceTests` (`RememberOperation_StoresStatusNewestFirstAndCapsHistory`), `OperationHistoryFormatterTests`; no automated test of the retry | Palette → history | `PASS` |
@@ -346,10 +363,19 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `preview` | Toggle preview | Handler | Catalog | — | `MANUAL` |
 | `toggle-hidden` | Show or hide hidden files | Handler + workspace setting | Catalog test | Ctrl+H | `PASS` |
 | `toggle-side-menu` | Toggle sidebar | Handler | Catalog test | — | `PASS` |
+| `sidebar-wider` | Widen the sidebar by one step | Handler + UI setting | Resize command tests; `typing-and-columns` smoke (sidebar) | — | `PASS` |
+| `sidebar-narrower` | Narrow the sidebar by one step | Handler + UI setting | Resize command tests; `typing-and-columns` smoke (sidebar) | — | `PASS` |
+| `preview-wider` | Widen the preview pane by one step | Handler + UI setting | Resize command tests; `typing-and-columns` smoke (sidebar) | — | `PASS` |
+| `preview-narrower` | Narrow the preview pane by one step | Handler + UI setting | Resize command tests; `typing-and-columns` smoke (sidebar) | — | `PASS` |
+| `pane-divider-left` | Move the divider between the panes one step left | Handler + UI setting | Resize command tests; `typing-and-columns` smoke (sidebar) | — | `PASS` |
+| `pane-divider-right` | Move the divider between the panes one step right | Handler + UI setting | Resize command tests; `typing-and-columns` smoke (sidebar) | — | `PASS` |
+| `panel-larger` | Enlarge the docked plugin panel by one step | Handler + UI setting | Resize command tests; `typing-and-columns` smoke (sidebar) | — | `PASS` |
+| `panel-smaller` | Shrink the docked plugin panel by one step | Handler + UI setting | Resize command tests; `typing-and-columns` smoke (sidebar) | — | `PASS` |
 | `dual-pane` | Toggle | Handler | Dual-pane tests | F6 | `PASS` |
 | `switch-pane` | Switch active pane | Catalog + shortcut handler | Catalog test | Tab in dual pane | `PASS` |
 | `close-left-pane` | Close left pane | Palette + handler | `DualPaneAndTabsTests` (`CloseLeftPane_PromotesRightPane`) | Dual pane | `PASS` |
 | `copy-to-pane` `move-to-pane` | Copy or move the selection to the other pane | Catalog + handler (`CopyOrMoveToOtherPaneAsync`) | Catalog test | Ctrl+Alt+C / Ctrl+Alt+M in dual pane | `PASS` |
+| `compare-to-pane` | Compare the selection with the other pane's folder, through their subfolders, without copying (added after the migration) | Catalog + handler (`CompareWithOtherPaneAsync`) | Catalog test, `TransferComparisonShapeTests` | Compare with other pane… in dual pane: a Transfers row, then the result dialog | `MANUAL` |
 | `profile-manage` | Manage workspace profiles | Profiles dialog | Profile workspace tests | Open manager | `PASS` |
 | `profile-save` | Save current workspace profile | Save dialog | Profile workspace tests | Save profile | `PASS` |
 | `profile-standard` `profile-developer` `profile-photos` `profile-transfer` `profile-minimal` | Apply built-in profiles | Profile command handlers | Profile workspace tests | Apply each built-in | `PASS` |
@@ -359,6 +385,9 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `filter` | Focus filter list | Handler | Catalog | Overflow filter | `MANUAL` |
 | `quick-look` | Space | Handler | Catalog + source-shape guard | Space | `PASS` |
 | `open-selected-tab` `open-other-pane` `reopen-closed-tab` | Tab and pane open commands | Catalog + handlers | Tab workspace tests | Ctrl+Enter / reopen tab | `PASS` |
+| `go-to-link-target` | Open a link's target, selecting a file link's target | Catalog + handler + `ExplorerWorkspace.GoToLinkTargetAsync` | `GoToLinkTargetTests`, `LinkPresentationTests` | Select a junction, Go to link target | `MANUAL` |
+| `create-link` | The Create link dialog (also New > Link...) | Catalog + handler + `FileOperationDialogService.PromptAndCreateLinkAsync` | `LinkDialogRulesTests` | Create a junction to a folder | `MANUAL` |
+| `paste-as-hard-link` `paste-as-symbolic-link` `paste-as-junction` | Paste as from the palette | Catalog + handlers | `LinkPasteTests`, `UndoCreateLinkTests` | Copy a file, Paste as hard link | `MANUAL` |
 | `properties` | Properties | Dialog | Catalog + properties source-shape guard | — | `PASS` |
 | `folder-properties` | Current folder properties | Dialog (shared with `properties`) | Catalog + `ContextMenuBuilderTests` + source-shape guard | Blank-space menu > Properties | `PASS` |
 | `shortcut-for-selected` | Create shortcut to the selected item | Shortcut dialog with target pre-filled | Catalog + `ContextMenuBuilderTests` + source-shape guard | Right-click item > Create shortcut | `PASS` |
@@ -377,6 +406,8 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `git-panel` `git-refresh` `git-fetch` `git-pull` `git-push` `git-commit` `git-stage-selected` `git-unstage-selected` `git-discard-selected` `git-diff-selected` | Palette | Moved to the Git plugin in phase 4 as `plugin:com.sumafile.git:<id>` (§2.7) | `GitPluginManifestTests`; `AppCommandCatalogTests` (no core `git-*`) | See §2.7 | `PASS` |
 | `ctx-open` | Context Open | `ContextMenuBuilder` | `ContextMenuBuilderTests` | Right-click | `PASS` |
 | `ctx-open-tab` `ctx-open-other-pane` | Context folder navigation | `ContextMenuBuilder` + handler | `ContextMenuBuilderTests` | Right-click folder | `PASS` |
+| `ctx-go-to-target` | Go to link target, on one link that is not a drive mounted here | `ContextMenuBuilder` + alias | `ContextMenuBuilderTests` | Right-click a junction | `MANUAL` |
+| `ctx-paste-as` `ctx-paste-as-hard-link` `ctx-paste-as-symbolic-link` `ctx-paste-as-junction` | Paste as a link of each copied item, a reason on an item that fits none | `ContextMenuBuilder` + aliases + `PasteAsLinksFromClipboard` | `ContextMenuBuilderTests`, `LinkPasteTests` | Copy a folder, Paste as junction | `MANUAL` |
 | `ctx-open-with` `ctx-open-with-app-` `ctx-open-with-choose` | Open With | Builder | `ContextMenuBuilderTests` | — | `PASS` |
 | `ctx-preview` | Quick Look | Builder | `ContextMenuBuilderTests` | — | `PASS` |
 | `ctx-send-to-menu` `ctx-tools-menu` `ctx-archive-menu` | Grouped context menu sections | Builder | `ContextMenuBuilderTests` | Right-click file/folder | `PASS` |
@@ -396,10 +427,11 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `ctx-copy-path` | Copy full path | Builder + handler | `ContextMenuBuilderTests` | Paste path in Notepad | `PASS` |
 | `ctx-bookmark` | Bookmark selected folder | Builder + handler | `ContextMenuBuilderTests` | Right-click folder | `PASS` |
 | `ctx-copy-to-pane` `ctx-move-to-pane` | Other pane | Builder | `ContextMenuBuilderTests` | Dual pane | `PASS` |
+| `ctx-compare-to-pane` | Other pane: compare without copying (added after the migration) | Builder | `ContextMenuBuilderTests` | Dual pane | `MANUAL` |
 | `ctx-plugin-menu` | Plugin context menu groups (`ctx-plugin-menu:<pluginId>`) | Builder | `ContextMenuBuilderTests` | Right-click with the Hello fixture enabled | `PASS` |
 | `ctx-close-dual-pane` | Close right pane | Builder + handler | `ContextMenuBuilderTests` | F6 or pane menu | `PASS` |
 | `ctx-close-left-pane` | Close left pane | Builder + handler | `ContextMenuBuilderTests` | Dual pane | `PASS` |
-| `ctx-pack` `ctx-unpack` | Pack/unpack | Builder | `ContextMenuBuilderTests` for `ctx-unpack`; `CommandIdConsistencyTests` routes `ctx-pack` | — | `PASS` |
+| `ctx-pack` `ctx-unpack` | Pack/unpack | Builder | `ContextMenuBuilderTests` for `ctx-unpack` (any number of folders, its label); `UnpackFoldersShapeTests` for the window and the question; `CommandIdConsistencyTests` routes `ctx-pack` | — | `PASS` |
 | `ctx-compress` | Compress | Builder | `ContextMenuBuilderTests` | — | `PASS` |
 | `ctx-extract` `ctx-extract-folder` `ctx-extract-to` | Extract items of the Archive submenu (`ctx-archive-menu`), shown for archives | Builder | `ContextMenuBuilderTests` | Archive | `PASS` |
 | `ctx-delete-recycle` `ctx-delete-permanent` | Delete and Delete permanently, as top-level items | Builder | `ContextMenuBuilderTests` | Delete / Shift+Delete | `PASS` |

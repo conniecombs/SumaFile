@@ -32,6 +32,14 @@ public sealed class FileRow : IInspectionEntryPresentation
     /// <summary>Every plugin that decorates this row, for the <c>hasDecoration</c> of <c>when</c> expressions.</summary>
     public IReadOnlySet<string> DecorationPlugins { get; set; } = NoDecorationPlugins;
     public string SymlinkText { get; set; } = "";
+    /// <summary>The link's kind (<c>junction</c>, <c>symbolic-file</c>…), or null for anything that is not a link.</summary>
+    public string? LinkKind { get; set; }
+    /// <summary>Whether the link's target is there (<c>ok</c>, <c>broken</c>, <c>not-checked</c>), or null.</summary>
+    public string? LinkState { get; set; }
+    /// <summary>The Link column's text: "Junction to …", "Broken link to …", or the Recycle Bin's original location.</summary>
+    public string LinkText { get; set; } = "";
+    /// <summary>The glyph over the icon of a link, or null.</summary>
+    public string? LinkBadge { get; set; }
     public string PathText { get; set; } = "";
     public string ParentText { get; set; } = "";
     public string TagColor { get; set; } = "";
@@ -68,7 +76,7 @@ public sealed class FileRow : IInspectionEntryPresentation
             "type" => TypeText,
             "extension" => ExtensionText,
             "git" => DecorationText,
-            "symlink" => SymlinkText,
+            "symlink" => LinkText,
             "path" => PathText,
             "parent" => ParentText,
             _ => "",
@@ -95,6 +103,10 @@ public sealed class FileRow : IInspectionEntryPresentation
             Extension = entry.Extension ?? "",
             ExtensionText = EntryPresentation.ColumnText(entry, "extension"),
             SymlinkText = entry.SymlinkTarget ?? "",
+            LinkKind = entry.LinkKind,
+            LinkState = entry.LinkState,
+            LinkText = LinkPresentation.ColumnText(entry),
+            LinkBadge = LinkPresentation.BadgeGlyph(entry),
             PathText = entry.Path,
             ParentText = EntryPresentation.ColumnText(entry, "parent"),
             TagColor = tag?.Color ?? "",
@@ -200,41 +212,45 @@ public sealed class DriveRow
 
 public sealed class QuickAccessRow
 {
+    private static readonly Lazy<(string Profile, string Desktop, string Documents, string Downloads, string Pictures)> CachedUserFolders =
+        new(LoadUserFolders);
+
     public string Name { get; set; } = "";
+    public string Path { get; set; } = "";
     public string Icon { get; set; } = "";
     public string Command { get; set; } = "";
-    public string Path { get; set; } = "";
 
     public static string ResolvePath(string command, string homePath)
+    {
+        var folders = CachedUserFolders.Value;
+        return command switch
+        {
+            "navigateHome" => string.IsNullOrWhiteSpace(homePath) ? folders.Profile : homePath,
+            "navigateDesktop" => folders.Desktop,
+            "navigateDocuments" => folders.Documents,
+            "navigateDownloads" => folders.Downloads,
+            "navigatePictures" => folders.Pictures,
+            "navigateRecycleBin" => PathRules.RecycleBinPath,
+            _ => homePath,
+        };
+    }
+
+    private static (string Profile, string Desktop, string Documents, string Downloads, string Pictures) LoadUserFolders()
     {
         try
         {
             var paths = Windows.Storage.UserDataPaths.GetDefault();
-            return command switch
-            {
-                "navigateHome" => string.IsNullOrWhiteSpace(homePath) ? paths.Profile : homePath,
-                "navigateDesktop" => paths.Desktop,
-                "navigateDocuments" => paths.Documents,
-                "navigateDownloads" => paths.Downloads,
-                "navigatePictures" => paths.Pictures,
-                "navigateRecycleBin" => PathRules.RecycleBinPath,
-                _ => homePath,
-            };
+            return (paths.Profile, paths.Desktop, paths.Documents, paths.Downloads, paths.Pictures);
         }
         catch
         {
-            return command switch
-            {
-                "navigateHome" => homePath,
-                "navigateDesktop" => Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                "navigateDocuments" => Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                "navigateDownloads" => System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    "Downloads"),
-                "navigatePictures" => Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
-                "navigateRecycleBin" => PathRules.RecycleBinPath,
-                _ => homePath,
-            };
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return (
+                profile,
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                System.IO.Path.Combine(profile, "Downloads"),
+                Environment.GetFolderPath(Environment.SpecialFolder.MyPictures));
         }
     }
 }

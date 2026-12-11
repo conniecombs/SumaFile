@@ -2,9 +2,15 @@
 
 mod binary;
 pub mod dispatch;
+pub mod interrupted_transfers;
 pub mod listing_views;
+pub mod logging;
+pub mod media_provider;
+pub mod media_status;
 pub mod plugin_archive;
+pub mod preflight;
 pub mod progress;
+pub mod recycler;
 mod scheduler;
 pub mod search;
 pub mod session;
@@ -17,8 +23,7 @@ pub mod watcher;
 #[cfg(test)]
 use sumafile_transfer::test_io as transfer_test_io;
 use sumafile_transfer::{
-    journal as transfer_journal, manifest as transfer_manifest,
-    reliability as transfer_reliability, staging as transfer_staging,
+    journal as transfer_journal, reliability as transfer_reliability, staging as transfer_staging,
 };
 
 pub use dispatch::SessionState;

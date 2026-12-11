@@ -678,6 +678,63 @@ public class PluginTrustTests(ITestOutputHelper output)
         finally { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); }
     }
 
+    /// <summary>
+    /// A bundled plugin is trusted for being listed, with its manifest's hash, in SumaFile's own folder. One that
+    /// names a signing key must also carry a signature that holds: without one, or with one that fails (a binary
+    /// was changed, a file was added), it asks like any other plugin. It used to be enabled all the same.
+    /// </summary>
+    [Fact]
+    public async Task BundledPlugin_ThatNamesAKeyButIsNotVerified_AsksForConsent()
+    {
+        var tmp = NewTemp();
+        try
+        {
+            var root = Path.Combine(tmp, "plugins");
+            var approvals = Path.Combine(tmp, "approvals.json");
+            const string Id = "com.example.signed";
+            var folder = Path.Combine(root, Id);
+            Directory.CreateDirectory(folder);
+            var key = Convert.ToBase64String(new byte[32]);
+            File.WriteAllText(Path.Combine(folder, "plugin.json"), $$"""
+                {
+                  "id": "{{Id}}",
+                  "name": "{{Id}}",
+                  "version": "1.0.0",
+                  "publisher": { "name": "SumaFile Team", "publicKey": "{{key}}" },
+                  "sdkVersion": "1.0.0",
+                  "contributions": { "commands": [] }
+                }
+                """);
+            File.WriteAllText(Path.Combine(root, BundledPluginList.FileName),
+                $$"""{"plugins":[{"id":"{{Id}}","manifestSha256":"{{PluginPackageHash.ComputeManifestHash(folder)}}"}]}""",
+                new UTF8Encoding(false));
+
+            await using var manager = new PluginManager(new PluginManagerOptions
+            {
+                Roots = [root],
+                ApprovalStorePath = approvals,
+                DataRoot = Path.Combine(tmp, "data"),
+                Launcher = new NeverLaunches(),
+                PipeNameFor = _ => "SumaFile.Plugin.Test." + Guid.NewGuid().ToString("N"),
+                Settings = new FakeSettings(),
+                Progress = new RecordingSink(),
+                Notifier = new RecordingNotifier(),
+                DialogsFor = _ => null!,
+                Workspace = null!,
+                Log = (_, _) => { },
+                BundledRoot = root,
+            });
+
+            await manager.DiscoverAsync(CancellationToken.None);
+
+            var plugin = Assert.Single(manager.Plugins);
+            Assert.NotEqual(SignatureStatus.Verified, plugin.Signature.Status);
+            Assert.Equal(PluginState.NeedsConsent, plugin.State);
+            Assert.Empty(manager.EnabledPlugins);
+        }
+        finally { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); }
+    }
+
     [Fact]
     public async Task BundledPlugins_TwoListedPlugins_AreBothEnabledWithoutConsent()
     {

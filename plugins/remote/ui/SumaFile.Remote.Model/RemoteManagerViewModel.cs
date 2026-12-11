@@ -28,6 +28,23 @@ public sealed class RemoteManagerViewModel : ObservableObject
     private RemoteProfile? _selectedProfile;
     private RemoteSession? _currentSession;
     private bool _isBusy;
+    private int _busyDepth;
+
+    private void EnterBusy()
+    {
+        if (++_busyDepth == 1)
+        {
+            IsBusy = true;
+        }
+    }
+
+    private void ExitBusy()
+    {
+        if (_busyDepth > 0 && --_busyDepth == 0)
+        {
+            IsBusy = false;
+        }
+    }
     private string _statusText = "No remote profiles";
     private string? _requestedProfileId;
     private string _localPath = "";
@@ -36,6 +53,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
     private CancellationTokenSource? _transferCancellation;
     private TaskCompletionSource? _transferFinished;
     private string[] _retrySources = [];
+    private readonly HashSet<string> _retryFinished = new(StringComparer.Ordinal);
     private string _retryDirection = "";
     private string _retryDestination = "";
     private string _retryProfileId = "";
@@ -56,7 +74,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
     }
 
     public Task RetryTransfersAsync(CancellationToken ct = default) => CanRetryTransfers
-        ? RunTransfersAsync(_retryDirection, _retrySources, _retryDestination, ct)
+        ? RunTransfersAsync(_retryDirection, _retrySources, _retryDestination, ct, retry: true)
         : Task.CompletedTask;
 
     public RemoteManagerViewModel(IRemoteBackend backend, ILocalFolderSource localFolders)
@@ -174,7 +192,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
 
     public async Task LoadProfilesAsync(CancellationToken ct = default)
     {
-        IsBusy = true;
+        EnterBusy();
         try
         {
             var selectedId = string.IsNullOrWhiteSpace(_requestedProfileId)
@@ -199,7 +217,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -242,15 +260,45 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return new ConnectOutcome(false, null, null, null, StatusText);
         }
 
-        IsBusy = true;
+        EnterBusy();
+        RemoteSession? made = null;
         try
         {
             var profileName = SelectedProfile.Name;
-            CurrentSession = await _backend.ConnectAsync(SelectedProfile.Id, secret, ct);
+            // Cancelling stops the wait, not the backend, which goes on connecting: the session it then makes is
+            // let go. Left, it stayed in the backend, with a thread of its own, until SumaFile closed.
+            var connecting = _backend.ConnectAsync(SelectedProfile.Id, secret, CancellationToken.None);
+            try
+            {
+                made = await connecting.WaitAsync(ct);
+            }
+            catch (OperationCanceledException) when (!connecting.IsCanceled)
+            {
+                _ = LetGoWhenConnectedAsync(connecting);
+                throw;
+            }
+
+            CurrentSession = made;
             RemotePath = NormalizeRemotePath(CurrentSession.RootPath);
             await RefreshRemoteDirectoryCoreAsync(RemotePath, ct);
             StatusText = $"Connected to {profileName}";
             return ConnectOutcome.Success;
+        }
+        catch (OperationCanceledException) when (made is not null)
+        {
+            // Cancelled after the server took the session on (while its first folder was read): the session is let
+            // go, or the window said "connected" over an empty list.
+            var session = made;
+            made = null;
+            if (ReferenceEquals(CurrentSession, session))
+            {
+                CurrentSession = null;
+                RemoteEntries.Clear();
+                RemotePath = "/";
+            }
+
+            await LetGoAsync(session.SessionId);
+            throw;
         }
         catch (Exception exception) when (IsSessionLost(exception))
         {
@@ -267,7 +315,32 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
+        }
+    }
+
+    private async Task LetGoWhenConnectedAsync(Task<RemoteSession> connecting)
+    {
+        try
+        {
+            var session = await connecting.ConfigureAwait(false);
+            await LetGoAsync(session.SessionId).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // It never connected: there is nothing to let go.
+        }
+    }
+
+    private async Task LetGoAsync(string sessionId)
+    {
+        try
+        {
+            await _backend.DisconnectAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The session is gone either way.
         }
     }
 
@@ -354,7 +427,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         string? secret = null,
         CancellationToken ct = default)
     {
-        IsBusy = true;
+        EnterBusy();
         try
         {
             var saved = await _backend.SaveProfileAsync(profile, secret, ct);
@@ -371,7 +444,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -383,7 +456,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             var deleted = SelectedProfile;
@@ -394,7 +467,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -403,7 +476,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         string? secret = null,
         CancellationToken ct = default)
     {
-        IsBusy = true;
+        EnterBusy();
         try
         {
             var result = await _backend.TestProfileAsync(profile, secret, ct);
@@ -414,7 +487,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -426,7 +499,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             await RefreshRemoteDirectoryCoreAsync(RemotePath, ct);
@@ -437,7 +510,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -450,7 +523,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             await RefreshLocalDirectoryCoreAsync(trimmed, ct);
@@ -458,7 +531,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -470,7 +543,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             await RefreshLocalDirectoryCoreAsync(LocalPath, ct);
@@ -478,7 +551,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -547,7 +620,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             await RefreshRemoteDirectoryCoreAsync(path, ct);
@@ -559,7 +632,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -581,7 +654,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             await _backend.DisconnectAsync(CurrentSession.SessionId, ct);
@@ -596,7 +669,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -692,7 +765,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             var created = await _backend.CreateDirectoryAsync(
@@ -711,7 +784,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -736,7 +809,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             var originalName = entry.Name;
@@ -756,7 +829,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -779,7 +852,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
+        EnterBusy();
         try
         {
             var deleted = await _backend.DeleteEntriesAsync(
@@ -797,9 +870,24 @@ public sealed class RemoteManagerViewModel : ObservableObject
         {
             DropLostSession();
         }
+        catch (Exception) when (CurrentSession is not null)
+        {
+            // The server deletes one item at a time and stops at the first it refuses, so what came before
+            // is gone. Read the folder again, so those rows do not stay on screen, and report the failure.
+            try
+            {
+                await RefreshRemoteDirectoryCoreAsync(RemotePath, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // The failure of the delete is the one to report.
+            }
+
+            throw;
+        }
         finally
         {
-            IsBusy = false;
+            ExitBusy();
         }
     }
 
@@ -863,11 +951,12 @@ public sealed class RemoteManagerViewModel : ObservableObject
         await RunTransfersAsync("upload", localPaths.ToArray(), RemotePath, ct);
     }
 
-    private async Task RunTransfersAsync(string direction, string[] sources, string destination, CancellationToken ct)
+    private async Task RunTransfersAsync(string direction, string[] sources, string destination, CancellationToken ct,
+        bool retry = false)
     {
         if (CurrentSession is null) { StatusText = "Connect to a remote profile first"; return; }
         // The window disables its transfer buttons while busy; a request from anywhere else is refused out loud.
-        if (IsBusy) { StatusText = "Another operation is still running. Try again when it finishes."; return; }
+        if (IsBusy || _transferCancellation is not null) { StatusText = "Another operation is still running. Try again when it finishes."; return; }
         sources = sources.Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(direction == "upload" ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
         if (sources.Length == 0) { StatusText = "Select files or folders to transfer"; return; }
@@ -880,7 +969,9 @@ public sealed class RemoteManagerViewModel : ObservableObject
         _retrySources = sources;
         _retryDirection = direction;
         _retryDestination = destination;
-        IsBusy = true;
+        // What earlier tries brought counts only for a retry of the same request.
+        if (!retry) _retryFinished.Clear();
+        EnterBusy();
         OnPropertyChanged(nameof(CanCancelTransfer));
         TransferProgressText = "Preparing transfer...";
         try
@@ -898,18 +989,27 @@ public sealed class RemoteManagerViewModel : ObservableObject
                 Destination = destination,
                 ConflictAction = ConflictAction,
                 OperationId = NewOperationId(),
+                FinishedSources = [.. _retryFinished],
             };
             var outcome = await _backend.TransferAsync(request, progress,
                 new Progress<RemoteTransferTuning>(update => TransferTuningText = $"{update.Mode} · {update.Explanation}"),
                 cancellation.Token);
             _retrySources = outcome.RetrySources;
+            // A folder that failed is retried whole. Its files that arrived are remembered, so the retry
+            // does not meet them as conflicts.
+            foreach (var item in outcome.Items)
+                if (item.Status == "completed" && !item.IsDir) _retryFinished.Add(item.Source);
+            var records = new List<RemoteTransferRecord>(outcome.Items.Length);
             foreach (var item in outcome.Items)
             {
                 var remotePath = direction == "upload" ? item.Destination : item.Source;
                 var localPath = direction == "upload" ? item.Source : item.Destination;
-                var record = AddTransfer(direction == "upload" ? "Upload" : "Download", remotePath, localPath);
+                var record = new RemoteTransferRecord(direction == "upload" ? "Upload" : "Download", remotePath, localPath);
                 record.Apply(item.Status, item.Error ?? $"{item.Bytes:N0} bytes");
+                records.Add(record);
             }
+
+            AddTransfers(records);
             var completed = outcome.Items.Count(item => item.Status == "completed" && !item.IsDir);
             var skipped = outcome.Items.Count(item => item.Status == "skipped");
             StatusText = outcome.Cancelled
@@ -948,7 +1048,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
                 _transferFinished = null;
             }
 
-            IsBusy = false;
+            ExitBusy();
             OnPropertyChanged(nameof(CanCancelTransfer));
             OnPropertyChanged(nameof(CanRetryTransfers));
             finished.TrySetResult();
@@ -1043,19 +1143,54 @@ public sealed class RemoteManagerViewModel : ObservableObject
         return $"{profile.Name} - {protocol}://{user}{profile.Host}:{profile.Port}{rootPath}";
     }
 
+    /// <summary>
+    /// Makes a path absolute and nothing more. A name may begin or end with a space on a server, so a path
+    /// is never trimmed here: text typed into the address box is trimmed where it is read.
+    /// </summary>
     private static string NormalizeRemotePath(string path)
     {
-        var trimmed = string.IsNullOrWhiteSpace(path) ? "/" : path.Trim();
-        return trimmed.StartsWith("/", StringComparison.Ordinal)
-            ? trimmed
-            : "/" + trimmed;
+        if (string.IsNullOrWhiteSpace(path)) return "/";
+        return path.StartsWith("/", StringComparison.Ordinal)
+            ? path
+            : "/" + path;
     }
 
-    private RemoteTransferRecord AddTransfer(string direction, string remotePath, string localPath)
+    /// <summary>How many rows the transfer history keeps; older rows are let go.</summary>
+    public const int TransferHistoryLimit = 2000;
+
+    /// <summary>
+    /// Puts the rows of one finished transfer into the history, newest first, ahead of the rows that are there.
+    /// The list is written once: a row put in at the top moves every row below it, so ten thousand rows put in
+    /// one by one moved fifty million places.
+    /// </summary>
+    private void AddTransfers(IReadOnlyList<RemoteTransferRecord> oldestFirst)
     {
-        var record = new RemoteTransferRecord(direction, remotePath, localPath);
-        Transfers.Insert(0, record);
-        return record;
+        if (oldestFirst.Count == 0)
+        {
+            return;
+        }
+
+        var kept = new List<RemoteTransferRecord>(Math.Min(TransferHistoryLimit, oldestFirst.Count + Transfers.Count));
+        for (var index = oldestFirst.Count - 1; index >= 0 && kept.Count < TransferHistoryLimit; index--)
+        {
+            kept.Add(oldestFirst[index]);
+        }
+
+        foreach (var earlier in Transfers)
+        {
+            if (kept.Count >= TransferHistoryLimit)
+            {
+                break;
+            }
+
+            kept.Add(earlier);
+        }
+
+        Transfers.Clear();
+        foreach (var record in kept)
+        {
+            Transfers.Add(record);
+        }
     }
 
     private static bool IsSessionLost(Exception exception) =>

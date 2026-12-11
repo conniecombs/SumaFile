@@ -2,6 +2,10 @@
 resolver = "2"
 members = [
   "crates/simplefile-core",
+  "crates/sumafile-imaging",
+  "crates/sumafile-media-client",
+  "crates/sumafile-media",
+  "crates/sumafile-video",
   "crates/simplefile-ipc",
   "crates/simplefile-service",
   "crates/sumafile-plugin",
@@ -13,3 +17,11 @@ members = [
   "plugins/git/backend",
   "templates/sumafile-plugin/backend",
 ]
+
+# Release builds are optimized across the crates of each program ("thin" link-time optimization). Measured on the
+# file service, on a 4-core Linux machine: the program is 38% smaller (1.8 MB against 2.9), and a second program
+# linked in the same build takes about a minute longer. The transfer benchmark, which is held up by its drive and
+# not by the processor, showed no difference beyond its own noise. "fat" and a single codegen unit made the program
+# a little smaller still and the build two to four minutes longer for each program, with no gain in speed.
+[profile.release]
+lto = "thin"

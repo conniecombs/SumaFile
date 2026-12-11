@@ -107,258 +107,179 @@ public class ViewModelCutoverTests
         Assert.False(viewModel.CanCancel);
     }
 
+    /// <summary>
+    /// A smart folder searches its saved folder without taking the pane there. The results stood only until the next
+    /// workspace sync, which compared the pane's folder with the search's and cleared them. They now go only when the
+    /// pane moves.
+    /// </summary>
     [Fact]
-    public async Task TransferViewModel_OwnsProgressFilteringAndCancellation()
+    public async Task SearchViewModel_ASmartFolderFromAnotherFolderKeepsItsResults()
     {
         var backend = FakeExplorerBackend.Typical();
         var ipc = new ConfigurableIpc();
         var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
-        var viewModel = new TransferViewModel(workspace);
-        var seen = new List<ProgressUpdate>();
-        viewModel.ProgressReceived += (_, update) => seen.Add(update);
+        await workspace.InitializeAsync();
+        ipc.SearchFilesHandler = (options, onBatch, onComplete, ct) => Task.FromResult(
+            new[] { new SearchResult { Name = "found.txt", Path = @"C:\found.txt", MatchType = "name" } });
+        var viewModel = new SearchViewModel(workspace) { IsPathIndexedCheck = _ => false };
 
-        var cts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-current");
+        await viewModel.StartSmartFolderAsync(new SearchOptions { Query = "found", SearchPath = @"C:\" }, PaneId.Primary, action => action());
 
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-other", Current = 10, Total = 10, Status = "running" });
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-current", Current = 5, Total = 10, Status = "running" });
-        await viewModel.CancelAsync();
+        Assert.Equal(@"C:\Users\test", workspace.Pane(PaneId.Primary).Path);
+        Assert.False(viewModel.CheckSearchRootDrift());
+        Assert.True(viewModel.IsActive);
+        Assert.Equal(1, viewModel.ResultCount);
 
-        Assert.Single(seen);
-        Assert.Equal(50, viewModel.ProgressPercent);
-        Assert.True(cts.IsCancellationRequested);
-        Assert.Equal("op-current", ipc.LastCancelledOperationId);
-        Assert.True(viewModel.IsCancelling);
+        await workspace.NavigateToAsync(@"C:\Users\test\Desktop");
 
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-current", Current = 10, Total = 10, Status = "cancelled" });
-        Assert.True(viewModel.FinishTransfer(cts));
-
-        Assert.False(viewModel.HasActiveTransfer);
-        Assert.False(viewModel.IsTransferring);
-        Assert.False(viewModel.IsCancelling);
+        Assert.True(viewModel.CheckSearchRootDrift());
+        Assert.False(viewModel.IsActive);
     }
 
+    /// <summary>
+    /// A cancel whose backend answer comes after the next search started must leave that search alone. It cleared
+    /// the active search's ID when it ended, and the new search's results were then dropped.
+    /// </summary>
     [Fact]
-    public void TransferViewModel_DropsLateProgressAfterCompletion()
+    public async Task SearchViewModel_ALateCancelLeavesTheNextSearchAlone()
     {
         var backend = FakeExplorerBackend.Typical();
         var ipc = new ConfigurableIpc();
         var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
-        var viewModel = new TransferViewModel(workspace);
-        var seen = new List<ProgressUpdate>();
-        viewModel.ProgressReceived += (_, update) => seen.Add(update);
-
-        var cts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-current");
-
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-current", Current = 5, Total = 10, Status = "running" });
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-current", Current = 10, Total = 10, Status = "completed" });
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-current", Current = 6, Total = 10, Status = "running" });
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-other", Current = 10, Total = 10, Status = "running" });
-
-        Assert.Equal(["running", "completed"], seen.Select(update => update.Status));
-        Assert.Equal(100, viewModel.ProgressPercent);
-        Assert.Null(viewModel.CurrentOperationId);
-        Assert.False(viewModel.IsTransferring);
-        Assert.False(viewModel.IsCancelling);
-        Assert.True(viewModel.FinishTransfer(cts));
-        Assert.False(viewModel.HasActiveTransfer);
-    }
-
-
-    [Fact]
-    public void TransferViewModel_BeginTransferClearsPriorOperationId()
-    {
-        var backend = FakeExplorerBackend.Typical();
-        var ipc = new ConfigurableIpc();
-        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
-        var viewModel = new TransferViewModel(workspace);
-
-        var firstCts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-old");
-        Assert.Equal("op-old", viewModel.CurrentOperationId);
-
-        var secondCts = viewModel.BeginTransfer();
-        Assert.Null(viewModel.CurrentOperationId);
-        Assert.True(firstCts.IsCancellationRequested);
-        Assert.True(viewModel.IsTransferring);
-        Assert.True(viewModel.HasActiveTransfer);
-        Assert.True(viewModel.FinishTransfer(secondCts));
-        firstCts.Dispose();
-    }
-
-    [Fact]
-    public void TransferViewModel_StaleTerminalProgressDoesNotCompleteNewTransfer()
-    {
-        var backend = FakeExplorerBackend.Typical();
-        var ipc = new ConfigurableIpc();
-        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
-        var viewModel = new TransferViewModel(workspace);
-        var completedStatuses = new List<string>();
-        viewModel.Completed += (_, args) => completedStatuses.Add(args.Status);
-
-        var firstCts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-old");
-
-        var secondCts = viewModel.BeginTransfer();
-        Assert.Null(viewModel.CurrentOperationId);
-
-        // Stale terminal events for the cancelled transfer must not finish the new one.
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-old", Current = 10, Total = 10, Status = "completed" });
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-old", Current = 10, Total = 10, Status = "cancelled" });
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-old", Current = 10, Total = 10, Status = "error" });
-
-        Assert.Empty(completedStatuses);
-        Assert.True(viewModel.IsTransferring);
-        Assert.True(viewModel.HasActiveTransfer);
-
-        viewModel.SetOperationId("op-new");
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-old", Current = 10, Total = 10, Status = "completed" });
-        Assert.Empty(completedStatuses);
-        Assert.Equal("op-new", viewModel.CurrentOperationId);
-        Assert.True(viewModel.IsTransferring);
-
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-new", Current = 10, Total = 10, Status = "completed" });
-        Assert.Equal(["completed"], completedStatuses);
-        Assert.Null(viewModel.CurrentOperationId);
-        Assert.False(viewModel.IsTransferring);
-
-        Assert.True(viewModel.FinishTransfer(secondCts));
-        firstCts.Dispose();
-    }
-
-    [Fact]
-    public async Task TransferViewModel_CancelThenStartNewIgnoresOldTerminalEvents()
-    {
-        var backend = FakeExplorerBackend.Typical();
-        var ipc = new ConfigurableIpc();
-        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
-        var viewModel = new TransferViewModel(workspace);
-        var completedStatuses = new List<string>();
-        viewModel.Completed += (_, args) => completedStatuses.Add(args.Status);
-
-        var firstCts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-old");
-        await viewModel.CancelAsync();
-
-        var secondCts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-new");
-
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-old", Current = 10, Total = 10, Status = "cancelled" });
-        Assert.Empty(completedStatuses);
-        Assert.Equal("op-new", viewModel.CurrentOperationId);
-        Assert.True(viewModel.IsTransferring);
-
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-new", Current = 4, Total = 10, Status = "running" });
-        Assert.Equal(40, viewModel.ProgressPercent);
-
-        Assert.True(viewModel.FinishTransfer(secondCts));
-        firstCts.Dispose();
-    }
-
-    [Fact]
-    public async Task TransferViewModel_CancelThenStartWaitsForBackendCancel()
-    {
-        var backend = FakeExplorerBackend.Typical();
-        var ipc = new ConfigurableIpc();
-        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
-        var viewModel = new TransferViewModel(workspace);
-
-        var cancelEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var order = new List<string>();
-
-        ipc.CancelOperationHandler = async (operationId, ct) =>
+        await workspace.InitializeAsync();
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelAnswered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var searches = 0;
+        ipc.SearchFilesHandler = async (options, onBatch, onComplete, ct) =>
         {
-            order.Add($"cancel:{operationId}");
-            cancelEntered.TrySetResult();
-            await releaseCancel.Task.WaitAsync(ct);
-            order.Add("cancel-done");
+            if (Interlocked.Increment(ref searches) == 1)
+            {
+                firstStarted.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                return [];
+            }
+
+            secondStarted.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return [];
         };
+        var cancels = 0;
+        ipc.CancelSearchHandler = (id, ct) => Interlocked.Increment(ref cancels) == 1 ? cancelAnswered.Task : Task.CompletedTask;
+        var viewModel = new SearchViewModel(workspace) { Query = "first", IsPathIndexedCheck = _ => false };
 
-        var firstCts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-old");
+        var first = viewModel.StartAsync(PaneId.Primary, action => action());
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var cancel = viewModel.CancelActiveAsync();
+        viewModel.Query = "second";
+        var second = viewModel.StartAsync(PaneId.Primary, action => action());
+        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        cancelAnswered.SetResult();
+        await cancel;
+        await first;
 
-        var beginTask = viewModel.BeginTransferAsync();
-        await cancelEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.False(beginTask.IsCompleted);
-        Assert.Equal(["cancel:op-old"], order);
-
-        releaseCancel.TrySetResult();
-        var secondCts = await beginTask.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(["cancel:op-old", "cancel-done"], order);
-        Assert.Equal("op-old", ipc.LastCancelledOperationId);
-        Assert.True(firstCts.IsCancellationRequested);
-        Assert.Null(viewModel.CurrentOperationId);
-        Assert.True(viewModel.IsTransferring);
-
-        viewModel.SetOperationId("op-new");
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-old", Current = 10, Total = 10, Status = "cancelled" });
-        Assert.Equal("op-new", viewModel.CurrentOperationId);
-
-        Assert.True(viewModel.FinishTransfer(secondCts));
-        firstCts.Dispose();
+        Assert.True(viewModel.CanCancel, "the second search lost its cancel");
+        await viewModel.CancelActiveAsync();
+        await second;
+        Assert.False(viewModel.CanCancel);
     }
 
+    /// <summary>
+    /// The index cannot be asked (its service is stopped, or the query could not be made). That is no search
+    /// that found nothing: the folder is searched by walking it instead, as a folder that is not indexed is.
+    /// </summary>
     [Fact]
-    public async Task TransferViewModel_CancelAsyncAwaitsBackendCancelCompletion()
+    public async Task SearchViewModel_WhenTheIndexCannotBeAsked_TheFolderIsWalkedInstead()
     {
         var backend = FakeExplorerBackend.Typical();
         var ipc = new ConfigurableIpc();
         var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
-        var viewModel = new TransferViewModel(workspace);
-
-        var cancelEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        ipc.CancelOperationHandler = async (_, ct) =>
+        await workspace.InitializeAsync();
+        ipc.SearchFilesHandler = (options, onBatch, onComplete, ct) => Task.FromResult(new[]
         {
-            cancelEntered.TrySetResult();
-            await releaseCancel.Task.WaitAsync(ct);
+            new SearchResult { Name = "found.txt", Path = @"C:\Users\test\found.txt", MatchType = "name" },
+        });
+        var asked = 0;
+        var viewModel = new SearchViewModel(workspace)
+        {
+            Query = "found",
+            IsPathIndexedCheck = _ => true,
+            IndexSearch = (options, onBatch, onComplete, ct) =>
+            {
+                asked++;
+                throw new IndexSearchUnavailableException("The search service is stopped.", new InvalidOperationException());
+            },
         };
+        var messages = new List<string>();
+        viewModel.MessageRequested += (_, args) => messages.Add(args.Message);
 
-        var cts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-slow");
+        await viewModel.StartAsync(PaneId.Primary, action => action());
 
-        var cancelTask = viewModel.CancelAsync();
-        await cancelEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.False(cancelTask.IsCompleted);
-
-        releaseCancel.TrySetResult();
-        await cancelTask.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal("op-slow", ipc.LastCancelledOperationId);
-        Assert.True(cts.IsCancellationRequested);
-        Assert.True(viewModel.IsCancelling);
-
-        Assert.True(viewModel.FinishTransfer(cts));
+        Assert.Equal(1, asked);
+        Assert.Equal(["found.txt"], viewModel.Results.Select(result => result.Name));
+        Assert.Equal("Search complete: 1 result(s)", viewModel.StatusText);
+        Assert.Empty(messages);
     }
 
+    /// <summary>
+    /// Leaving a search (the pane navigated away) drops its results here. The file service must be told too:
+    /// untold, it went on walking the tree and held the search's place until it ended by itself.
+    /// </summary>
     [Fact]
-    public void TransferViewModel_CompleteCurrentOperationFinishesWhenTerminalProgressIsMissing()
+    public async Task SearchViewModel_ClearingASearchThatRunsTellsTheServiceToStopIt()
     {
         var backend = FakeExplorerBackend.Typical();
         var ipc = new ConfigurableIpc();
         var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
-        var viewModel = new TransferViewModel(workspace);
-        var seen = new List<ProgressUpdate>();
-        var completedStatuses = new List<string>();
-        viewModel.ProgressReceived += (_, update) => seen.Add(update);
-        viewModel.Completed += (_, args) => completedStatuses.Add(args.Status);
+        await workspace.InitializeAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ipc.SearchFilesHandler = async (options, onBatch, onComplete, ct) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return [];
+        };
+        var cancelled = new List<string>();
+        ipc.CancelSearchHandler = (id, ct) =>
+        {
+            lock (cancelled) cancelled.Add(id);
+            // A service that has gone away must not turn leaving a search into an error.
+            throw new IpcException(Protocol.ErrApplication, "the service is gone");
+        };
+        var viewModel = new SearchViewModel(workspace) { Query = "first", IsPathIndexedCheck = _ => false };
+        var search = viewModel.StartAsync(PaneId.Primary, action => action());
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-        var cts = viewModel.BeginTransfer();
-        viewModel.SetOperationId("op-current");
+        viewModel.ClearState();
+        await search;
 
-        viewModel.CompleteCurrentOperation("completed");
-        viewModel.OnProgress(new ProgressUpdate { OperationId = "op-current", Current = 6, Total = 10, Status = "running" });
+        Assert.Single(cancelled);
+        Assert.False(string.IsNullOrEmpty(cancelled[0]));
 
-        Assert.Empty(seen);
-        Assert.Equal(["completed"], completedStatuses);
-        Assert.Equal(100, viewModel.ProgressPercent);
-        Assert.Null(viewModel.CurrentOperationId);
-        Assert.False(viewModel.IsTransferring);
-        Assert.False(viewModel.IsCancelling);
-        Assert.True(viewModel.FinishTransfer(cts));
-        Assert.False(viewModel.HasActiveTransfer);
+        // With no search running there is nothing to stop.
+        viewModel.ClearState();
+        Assert.Single(cancelled);
+    }
+
+    /// <summary>
+    /// "Save as smart folder" saves the query that was run. Once the search is left there is none: the query
+    /// of the search before was kept, and was saved for whatever folder was shown by then.
+    /// </summary>
+    [Fact]
+    public async Task SearchViewModel_ASearchThatWasLeftHasNoExecutedQuery()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        var ipc = new ConfigurableIpc();
+        var workspace = new ExplorerWorkspace(backend, new FileOperationService(ipc));
+        await workspace.InitializeAsync();
+        ipc.SearchFilesHandler = (options, onBatch, onComplete, ct) => Task.FromResult(Array.Empty<SearchResult>());
+        var viewModel = new SearchViewModel(workspace) { Query = "old query", IsPathIndexedCheck = _ => false };
+        await viewModel.StartAsync(PaneId.Primary, action => action());
+        Assert.Equal("old query", viewModel.ExecutedQuery);
+
+        viewModel.ClearState();
+
+        Assert.Equal("", viewModel.ExecutedQuery);
     }
 
     [Fact]

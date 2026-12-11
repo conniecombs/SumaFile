@@ -6,12 +6,14 @@
     "doNotCamelCaseNested": true
   },
   "enums": {
-    "ConflictAction": ["error", "create-only", "skip", "replace", "rename", "keep-both", "keep_both"],
+    "ConflictAction": ["error", "create-only", "skip", "replace", "rename", "keep-both", "keep_both", "replace-older", "replace_older", "replace-different", "replace_different"],
     "ListDirectoryMode": ["full", "light"],
     "DriveListMode": ["full", "light"],
-    "ProgressStatus": ["running", "finalizing", "completed", "error", "cancelled"],
+    "ProgressStatus": ["running", "finalizing", "paused", "waiting", "completed", "error", "cancelled"],
     "FileChangeKind": ["create", "modify", "remove", "rename"],
-    "ArchiveFormat": ["zip", "7z", "tar", "tar.gz", "tgz", "rar"]
+    "ArchiveFormat": ["zip", "7z", "tar", "tar.gz", "tgz", "rar"],
+    "LinkKind": ["symbolic-file", "symbolic-folder", "junction", "mount-point"],
+    "LinkState": ["ok", "broken", "not-checked"]
   },
   "frontendOnlyFields": {
     "FileEntry": ["itemCount"],
@@ -24,13 +26,14 @@
     },
     "TuningUpdate": {
       "source": "crates/simplefile-service/src/progress/parallel.rs",
-      "fields": ["operation_id", "mode", "concurrency", "explanation", "active_files"]
+      "fields": ["operation_id", "mode", "concurrency", "explanation", "active_files", "scan_source", "scan_destination", "scan_skipped"],
+      "notes": "scan_source and scan_destination are the folders being read at once at the source and at the destination while the pass reads folders, and 0 otherwise. scan_skipped counts the folders the pass has not read because an earlier pass finished them (its saved scan said so)."
     },
     "FileEntry": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["name", "path", "is_dir", "is_symlink", "is_hidden", "is_system", "size", "modified", "extension", "permissions", "symlink_target", "git_status", "created", "accessed", "attributes"],
-      "optional": ["is_hidden", "is_system", "permissions", "symlink_target", "git_status", "created", "accessed", "attributes"],
-      "notes": "git_status is retired and always absent: Git moved to the com.sumafile.git plugin in phase 4, whose row decorations replace it. The field stays so the v1 wire format and the binary listing frame keep their shape. created, accessed and attributes (Explorer's letters R H S A C E O T, L for a reparse point) arrived with binary frame version 2; JSON omits them when empty."
+      "fields": ["name", "path", "is_dir", "is_symlink", "is_hidden", "is_system", "size", "modified", "extension", "permissions", "symlink_target", "git_status", "created", "accessed", "attributes", "link_kind", "link_state"],
+      "optional": ["is_hidden", "is_system", "permissions", "symlink_target", "git_status", "created", "accessed", "attributes", "link_kind", "link_state"],
+      "notes": "git_status is retired and always absent: Git moved to the com.sumafile.git plugin in phase 4, whose row decorations replace it. The field stays so the v1 wire format and the binary listing frame keep their shape. created, accessed and attributes (Explorer's letters R H S A C E O T, L for a reparse point) arrived with binary frame version 2; JSON omits them when empty. link_kind (LinkKind) and link_state (LinkState) are present only for links (is_symlink true) and arrived with binary frame version 4; link_state is not-checked for a target on a share, a removable or missing drive, or a link in a network folder, which the listing never looks at."
     },
     "DirectoryListing": {
       "source": "crates/simplefile-core/src/models.rs",
@@ -53,9 +56,9 @@
     },
     "ListingViewChange": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["kind", "index", "entry"],
-      "optional": ["entry"],
-      "notes": "kind is remove, insert or update. index is the row after the changes before this one in the same delta."
+      "fields": ["kind", "index", "entry", "renamed_from"],
+      "optional": ["entry", "renamed_from"],
+      "notes": "kind is remove, insert or update. index is the row after the changes before this one in the same delta. renamed_from, on the insert or update of an entry that was renamed inside the folder, is the name it had: the host moves its selection from that name to the entry."
     },
     "ListingViewDelta": {
       "source": "crates/simplefile-core/src/models.rs",
@@ -63,11 +66,13 @@
     },
     "ProgressUpdate": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["operation_id", "operation_type", "current", "total", "current_files", "total_files", "current_item", "status", "error"]
+      "fields": ["operation_id", "operation_type", "current", "total", "current_files", "total_files", "current_item", "status", "error", "transferred"],
+      "notes": "transferred: bytes written to destinations in this pass so far, a count that only grows (a file copied again is counted again); the speed is measured on it. Files skipped, found already at the destination or moved by renaming them count toward current, not toward it."
     },
     "FileChangeEvent": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["path", "kind"]
+      "fields": ["path", "kind"],
+      "notes": "kind is create, modify, remove or rename for an entry of a watched folder. modify with the path of a watched folder itself: more changed there than is listed, read the folder again. gone with the path of a watched folder: it is no longer at that path (deleted, renamed, moved, or its volume left) and is no longer watched."
     },
     "DriveInfo": {
       "source": "crates/simplefile-core/src/models.rs",
@@ -132,15 +137,43 @@
     },
     "DuplicateCheckFile": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["path", "name", "size", "modified"]
+      "fields": ["path", "name", "size", "modified", "modified_ms", "root", "from_cache"]
     },
     "DuplicateCheckGroup": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["id", "hash", "size", "wasted_bytes", "files"]
+      "fields": ["id", "hash", "size", "wasted_bytes", "files", "confirmed"]
     },
     "DuplicateCheckResult": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["groups", "scanned_files", "candidate_files", "hashed_files", "skipped_files", "errors", "total_reclaimable_bytes"]
+      "fields": ["groups", "scanned_files", "candidate_files", "hashed_files", "skipped_files", "errors", "total_reclaimable_bytes", "cached_files", "roots", "match_by"]
+    },
+    "DuplicateFileAsScanned": {
+      "source": "crates/simplefile-core/src/duplicates/act.rs",
+      "fields": ["path", "size", "modifiedMs", "checkContent"]
+    },
+    "DuplicateGroupToCheck": {
+      "source": "crates/simplefile-core/src/duplicates/act.rs",
+      "fields": ["hash", "keep", "actOn"]
+    },
+    "DuplicateGroupCheck": {
+      "source": "crates/simplefile-core/src/duplicates/act.rs",
+      "fields": ["ok", "reason"]
+    },
+    "CreatedLink": {
+      "source": "crates/simplefile-core/src/models.rs",
+      "fields": ["path", "identity"],
+      "optional": ["identity"],
+      "notes": "identity is the link's own (a hard link's is its file's), absent where the drive has no file IDs."
+    },
+    "LinkInfo": {
+      "source": "crates/simplefile-core/src/models.rs",
+      "fields": ["kind", "target", "resolved_target", "state", "name_count", "other_names"],
+      "optional": ["kind", "target", "resolved_target", "state", "name_count", "other_names"],
+      "notes": "kind is a LinkKind and state ok or broken, for links only; name_count and other_names are for a file that is not a link, and absent where the drive does not say."
+    },
+    "HardLinkOutcome": {
+      "source": "crates/simplefile-core/src/duplicates/act.rs",
+      "fields": ["path", "error"]
     },
     "FilePreview": {
       "source": "crates/simplefile-core/src/models.rs",
@@ -149,6 +182,76 @@
     "ThumbnailResult": {
       "source": "crates/simplefile-core/src/models.rs",
       "fields": ["path", "data", "error"]
+    },
+    "EncodedImage": {
+      "source": "crates/simplefile-core/src/media.rs",
+      "fields": ["format", "width", "height", "data"]
+    },
+    "MediaStatus": {
+      "source": "crates/simplefile-service/src/media_status.rs",
+      "fields": ["videoHardware", "videoSoftware", "lastSoftwareReason"]
+    },
+    "TransferPreflight": {
+      "source": "crates/simplefile-service/src/preflight.rs",
+      "fields": ["files", "bytes", "complete", "neededBytes", "freeBytes", "fileSystem", "maxFileBytes", "findings", "savedScans"],
+      "optional": ["freeBytes", "maxFileBytes"],
+      "notes": "savedScans is SavedScans[]: what earlier passes over these sources and this destination saved, one entry for each answer under which a copy that begins now would go by at least one of the scans. Empty for a move and when nothing is saved."
+    },
+    "SavedScans": {
+      "source": "crates/simplefile-service/src/progress/scans.rs",
+      "fields": ["answer", "selected", "whole", "folders", "since"],
+      "notes": "answer: the conflictAction of the copy the entry is for (error, skip, replace, replace_different, replace_older). selected: how many of the selected folders have a saved scan such a copy would go by, and are still at the destination. whole: how many of those are whole (a copy that uses the scan reads nothing of them). folders: the folders the scans call finished or whole. since: when the oldest of their marks was made, in seconds since 1970; a copy that goes by an earlier scan carries its marks, and their age, into its own. Scans the check had no time to read are not counted."
+    },
+    "TransferComparison": {
+      "source": "crates/simplefile-service/src/progress/comparing.rs",
+      "fields": ["items", "total", "folders", "files"],
+      "notes": "items is ComparedItem[], total is ComparisonCounts."
+    },
+    "ComparedItem": {
+      "source": "crates/simplefile-service/src/progress/comparing.rs",
+      "fields": ["source", "destination", "counts"],
+      "notes": "counts is ComparisonCounts."
+    },
+    "ComparisonCounts": {
+      "source": "crates/sumafile-transfer/src/compare.rs",
+      "fields": ["missing", "missingFolders", "differentSize", "otherTime", "same", "inTheWay", "onlyThere", "foldersOnlyThere", "unreadable"],
+      "notes": "The Rust struct is Report, written in camelCase. The classes are ComparisonClass; missingFolders and foldersOnlyThere are numbers; unreadable is ComparisonUnreadable."
+    },
+    "ComparisonClass": {
+      "source": "crates/sumafile-transfer/src/compare.rs",
+      "fields": ["files", "bytes", "examples"],
+      "notes": "The Rust struct is Count. examples holds at most 100 paths."
+    },
+    "ComparisonUnreadable": {
+      "source": "crates/sumafile-transfer/src/compare.rs",
+      "fields": ["folders", "first"],
+      "optional": ["first"],
+      "notes": "The Rust struct is Unreadable. first is the first folder that could not be listed, with its reason."
+    },
+    "TransferFinding": {
+      "source": "crates/simplefile-service/src/preflight.rs",
+      "fields": ["kind", "count", "bytes", "examples", "detail"]
+    },
+    "InterruptedTransfers": {
+      "source": "crates/simplefile-service/src/interrupted_transfers.rs",
+      "fields": ["finishedMoves", "removed", "restored", "kept", "keptCount", "unreachable", "unreachableCount", "failed", "failedCount", "recycled", "recycledCount", "resumable"]
+    },
+    "TransferDrive": {
+      "source": "crates/simplefile-service/src/progress/adaptive.rs",
+      "fields": ["id", "kind", "name"]
+    },
+    "ResumableTransfer": {
+      "source": "crates/simplefile-service/src/interrupted_transfers.rs",
+      "fields": ["operation", "destination", "items", "keptFiles", "keptBytes", "ended"],
+      "notes": "items: each selected item whose source is still there (empty when ended). keptFiles: the large files of the transfer that were kept to be continued, as TransferKept (source, destination, bytes); keptBytes: how many bytes of them are on the drive in all. ended: the transfer was not cut short, or was offered as cut short at an earlier start, and is continued for its kept files only. A transfer with kept files is told at every start for as long as one of them is there."
+    },
+    "KeptFilesDiscarded": {
+      "source": "crates/simplefile-service/src/interrupted_transfers.rs",
+      "fields": ["files", "bytes"]
+    },
+    "ResumableItem": {
+      "source": "crates/simplefile-service/src/interrupted_transfers.rs",
+      "fields": ["source", "destination"]
     },
     "ImageMetadata": {
       "source": "crates/simplefile-core/src/models.rs",
@@ -183,6 +286,11 @@
       "source": "crates/simplefile-core/src/file_ops.rs",
       "fields": ["path", "new_name"]
     },
+    "PathOutcome": {
+      "source": "crates/simplefile-core/src/models.rs",
+      "fields": ["path", "result", "error"],
+      "notes": "One path of move_to_trash_each or restore_recycle_bin_each. error is null when the path was done; result is what the path became (its Recycle Bin item, or where it was restored), null when that is not known."
+    },
     "TransferResult": {
       "source": "crates/simplefile-service/src/progress.rs",
       "fields": ["source", "destination", "changes"],
@@ -200,6 +308,11 @@
       "fields": ["operation_id", "result_index", "field", "paths"],
       "notes": "Append paths in arrival order to the named TransferChanges field. The terminal receipt gives the expected total in streamed_paths."
     },
+    "TransferResultChunk": {
+      "source": "crates/simplefile-service/src/session/jobs.rs",
+      "fields": ["operation_id", "results"],
+      "notes": "Append results in arrival order to the transfer's receipts."
+    },
     "TransferFailure": {
       "source": "crates/simplefile-service/src/progress.rs",
       "fields": ["source", "destination", "kind", "error"],
@@ -213,8 +326,14 @@
     },
     "TransferBatchOutcome": {
       "source": "crates/simplefile-service/src/progress.rs",
-      "fields": ["operation_id", "status", "committed", "skipped", "failed", "pending"],
-      "notes": "Returned as JSON-RPC error.data for copy_with_progress and move_with_progress failures. committed lists every item that reached its final name (including directories whose children partially failed); failed lists each file that was not transferred, with its destination and kind, so a client resolves failures one at a time by sending them back as items; pending lists top-level sources that never started (cancellation or a planning error)."
+      "fields": ["operation_id", "status", "committed", "skipped", "failed", "pending", "kept_files"],
+      "optional": ["kept_files"],
+      "notes": "Returned as JSON-RPC error.data for copy_with_progress and move_with_progress failures. committed lists every item that reached its final name (including directories whose children partially failed); failed lists each file that was not transferred, with its destination and kind, so a client resolves failures one at a time by sending them back as items; pending lists top-level sources that never started (cancellation or a planning error); kept_files (left out when empty) lists the large files the pass did not finish and left on the drive to be continued."
+    },
+    "TransferKept": {
+      "source": "crates/simplefile-service/src/progress.rs",
+      "fields": ["source", "destination", "bytes"],
+      "notes": "A file of 64 MiB or more that stopped and was kept under its partial name with a record of its own: bytes of it are on the drive, and the next transfer of the same source to the same destination goes on from there. destination is the name the record has, which for Keep both is the free name the file was being written for; a client deletes the kept file by it. A transfer the user cancels keeps nothing; one that fails, is stopped by a full drive, or ends because the client disconnected does."
     },
     "Checksums": {
       "source": "crates/simplefile-core/src/checksum.rs",

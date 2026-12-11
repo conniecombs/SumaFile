@@ -128,6 +128,7 @@ public sealed partial class MainWindow
             if (dialogTask.IsFaulted) await dialogTask;
             SmokeAssert(comparisons[0].KeepBothName == "report (1).txt", "Unexpected Keep both preview");
             await SmokeCaptureAsync(conflict, Path.Combine(root, "conflict-polish.png"));
+            await SmokeGuideShotAsync("conflict", conflict, SmokeDialogCard(conflict), 24);
             var choices = SmokeDescendants<RadioButtons>(conflict).Single(group => group.Name == "ChoiceButtons");
             var keepBothIndex = choices.Items.IndexOf(choices.Items.OfType<TextBlock>()
                 .Single(item => item.Text.StartsWith("Keep both", StringComparison.Ordinal)));
@@ -142,7 +143,72 @@ public sealed partial class MainWindow
         SmokeAssert(await File.ReadAllTextAsync(Path.Combine(existingFolder, comparisons[0].KeepBothName)) == "incoming content"
             && await File.ReadAllTextAsync(Path.Combine(existingFolder, "report.txt")) == "existing",
             "Keep both preview differed from the backend result or replaced the original file");
-        results.Add(new { scenario = "conflict-comparison-dialog", passed = true });
+
+        // Two versions of a picture: each card shows its thumbnail, which arrives after the card.
+        var picture = Convert.FromBase64String(SmokeOnePixelPng);
+        await File.WriteAllBytesAsync(Path.Combine(incomingFolder, "photo.png"), picture);
+        await File.WriteAllBytesAsync(Path.Combine(existingFolder, "photo.png"), picture);
+        var pictures = TransferConflictComparisonLoader.Load(
+            [Path.Combine(incomingFolder, "photo.png")], existingFolder, ["photo.png"], CancellationToken.None);
+        SmokeAssert(pictures[0].Incoming.HasThumbnail && pictures[0].Existing.HasThumbnail && !comparisons[0].Incoming.HasThumbnail,
+            "The conflict comparison names the wrong files as pictures");
+        var pictureConflict = new ConflictDialog { XamlRoot = RootGrid.XamlRoot, ThumbnailLoader = LoadConflictThumbnailAsync };
+        pictureConflict.SetConflict(new(false, 1, existingFolder, null, ["photo.png"]));
+        pictureConflict.SetComparisons(pictures);
+        await SmokeWaitAsync(() => pictureConflict.ShownThumbnails == 2, "both cards of a picture conflict to show their thumbnails");
+        // A text file's cards ask for none.
+        pictureConflict.SetComparisons(comparisons);
+        await Task.Delay(300);
+        SmokeAssert(pictureConflict.ShownThumbnails == 0, "A text file's conflict cards show a thumbnail");
+
+        // The two rules: the fourth and fifth choice of the prompt, and settled by the file service file by file.
+        var ruleConflict = new ConflictDialog { XamlRoot = RootGrid.XamlRoot };
+        ruleConflict.SetConflict(new(false, 1, existingFolder, null, ["report.txt"]));
+        ruleConflict.SetComparisons(comparisons);
+        var ruleTask = ruleConflict.ShowAsync().AsTask();
+        try
+        {
+            await SmokeWaitAsync(() => ruleConflict.IsLoaded || ruleTask.IsCompleted, "the conflict dialog to open for a rule");
+            if (ruleTask.IsFaulted) await ruleTask;
+            var ruleChoices = SmokeDescendants<RadioButtons>(ruleConflict).Single(group => group.Name == "ChoiceButtons");
+            var moreRules = SmokeDescendants<Button>(ruleConflict).Single(button => button.Name == "MoreRules");
+            SmokeAssert(ruleChoices.Items.Count == 3, "The initial prompt should offer Replace, Skip and Keep both");
+            SmokeInvoke(moreRules);
+            await SmokeWaitAsync(() => ruleChoices.Items.Count == 5, "the conditional replacement rules");
+            var rules = ruleChoices.Items.OfType<RadioButton>().Select(item => item.Name).ToArray();
+            SmokeAssert(ruleChoices.Items.Count == 5 && rules.SequenceEqual(["ReplaceChoice", "ReplaceIfNewerChoice", "ReplaceIfDifferentChoice"]),
+                "The conflict prompt does not offer its five choices: " + string.Join(", ", rules));
+            await SmokeWaitAsync(() =>
+            {
+                ruleConflict.UpdateLayout();
+                var shown = SmokeDescendants<TextBlock>(ruleChoices)
+                    .Where(text => text.IsLoaded && text.ActualHeight > 0)
+                    .Select(text => text.Text).ToArray();
+                return shown.Contains("Replace if the copied file is newer") && shown.Contains("Replace if the files are different");
+            }, "both conditional rule labels to render after expanding More rules");
+            SmokeAssert(ruleChoices.SelectedIndex == 1, "Skip is no longer the default conflict choice");
+            ruleChoices.SelectedIndex = 3;
+            SmokeInvoke(SmokeDescendants<Button>(ruleConflict).Single(button => button.Name == "PrimaryButton"));
+        }
+        finally { ruleConflict.Hide(); }
+        await ruleTask;
+        SmokeAssert(ruleConflict.Result == ConflictResolution.ReplaceIfNewer, $"The fourth choice gave {ruleConflict.Result}");
+        // One incoming file is newer than the one that is there, the other older.
+        var newerIncoming = Path.Combine(incomingFolder, "newer.txt");
+        var olderIncoming = Path.Combine(incomingFolder, "older.txt");
+        await File.WriteAllTextAsync(newerIncoming, "incoming");
+        await File.WriteAllTextAsync(olderIncoming, "incoming");
+        await File.WriteAllTextAsync(Path.Combine(existingFolder, "newer.txt"), "existing");
+        await File.WriteAllTextAsync(Path.Combine(existingFolder, "older.txt"), "existing");
+        File.SetLastWriteTimeUtc(Path.Combine(existingFolder, "newer.txt"), DateTime.UtcNow.AddHours(-1));
+        File.SetLastWriteTimeUtc(olderIncoming, DateTime.UtcNow.AddDays(-1));
+        await workspace.FileOps!.CopyAsync([newerIncoming, olderIncoming], existingFolder, TransferConflictActions.ReplaceOlder);
+        SmokeAssert(await File.ReadAllTextAsync(Path.Combine(existingFolder, "newer.txt")) == "incoming",
+            "\"Replace if newer\" kept a file that was older than the incoming one");
+        SmokeAssert(await File.ReadAllTextAsync(Path.Combine(existingFolder, "older.txt")) == "existing",
+            "\"Replace if newer\" replaced a file that was newer than the incoming one");
+        await SmokeConflictPromptInAShortWindowAsync(root);
+        results.Add(new { scenario = "conflict-comparison-dialog", rules = true, choicesInViewInAShortWindow = true, passed = true });
 
         var longName = "quarterly-financial-review-with-a-long-filename-that-must-wrap-and-keep-its-extension-visible.txt";
         var longPath = Path.Combine(incomingFolder, longName);
@@ -184,6 +250,129 @@ public sealed partial class MainWindow
         finally { rename.Close(); }
         await renameTask;
         results.Add(new { scenario = "rename-before-after-preview", passed = true });
+    }
+
+    /// <summary>
+    /// The conflict prompt in a window that is too short for all of it, for two versions of a picture under long
+    /// names: each card has a thumbnail beside its text, which leaves the path less width and more lines. The
+    /// choices and "Do this for all remaining conflicts" must be above the buttons all the same. A dialog cuts
+    /// off what does not fit, from its end, and the check box is the last thing in this one.
+    /// </summary>
+    private async Task SmokeConflictPromptInAShortWindowAsync(string root)
+    {
+        const string folder = "Pictures of one long summer holiday by the sea, sorted by day";
+        const string name = "IMG_20260712_142233 - the harbour in the evening light.png";
+        var incomingFolder = Path.Combine(root, "conflict-short", "incoming", folder);
+        var existingFolder = Path.Combine(root, "conflict-short", "existing", folder);
+        Directory.CreateDirectory(incomingFolder);
+        Directory.CreateDirectory(existingFolder);
+        var picture = Convert.FromBase64String(SmokeOnePixelPng);
+        await File.WriteAllBytesAsync(Path.Combine(incomingFolder, name), picture);
+        await File.WriteAllBytesAsync(Path.Combine(existingFolder, name), picture);
+        var comparisons = TransferConflictComparisonLoader.Load(
+            [Path.Combine(incomingFolder, name)], existingFolder, [name], CancellationToken.None);
+        SmokeAssert(comparisons[0].Incoming.HasThumbnail && comparisons[0].Existing.HasThumbnail,
+            "The two versions of a picture are not shown with their thumbnails");
+
+        // 620 units: a laptop's 768 less its taskbar and the window's own frame, or a larger display that is scaled.
+        var before = AppWindow.Size;
+        var scale = RootGrid.XamlRoot.RasterizationScale;
+        AppWindow.Resize(new global::Windows.Graphics.SizeInt32(before.Width, (int)Math.Round(620 * scale)));
+        await Task.Delay(300);
+        var dialog = new ConflictDialog { XamlRoot = RootGrid.XamlRoot, ThumbnailLoader = LoadConflictThumbnailAsync };
+        dialog.SetConflict(new(false, 1, existingFolder, null, [name]));
+        dialog.SetComparisons(comparisons);
+        var shown = dialog.ShowAsync().AsTask();
+        try
+        {
+            await SmokeWaitAsync(() => dialog.IsLoaded || shown.IsCompleted, "the conflict dialog to open in a short window");
+            if (shown.IsFaulted) await shown;
+            await SmokeWaitAsync(() => dialog.ShownThumbnails == 2, "both thumbnails of a picture conflict in a short window");
+            await Task.Delay(300);
+            dialog.UpdateLayout();
+
+            // Where each thing is within the dialog's card, which holds its title, its content and its buttons:
+            // the choices, More rules… and the check box above the buttons, and nothing cut off.
+            async Task CheckInViewAsync(string state, int fewest)
+            {
+                dialog.UpdateLayout();
+                var card = SmokeDialogCard(dialog);
+                global::Windows.Foundation.Rect Within(FrameworkElement element) => element.TransformToVisual(card)
+                    .TransformBounds(new global::Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                var buttons = Within(SmokeDescendants<Button>(dialog).Single(button => button.Name == "PrimaryButton"));
+                var choices = SmokeDescendants<RadioButtons>(dialog).Single(group => group.Name == "ChoiceButtons");
+                var forAll = SmokeDescendants<CheckBox>(dialog).Single(box => box.Name == "ApplyToAll");
+                var moreRules = SmokeDescendants<Button>(dialog).Single(button => button.Name == "MoreRules");
+                SmokeAssert(card.ActualHeight <= RootGrid.ActualHeight + 0.5,
+                    $"The conflict dialog {state} is {card.ActualHeight:0} units tall in a window of {RootGrid.ActualHeight:0}");
+                foreach (var (what, element) in new (string, FrameworkElement)[]
+                         {
+                             ("the choices", choices),
+                             ("More rules", moreRules),
+                             ("\"Do this for all remaining conflicts\"", forAll),
+                         })
+                {
+                    var place = Within(element);
+                    var (top, bottom) = (place.Y, place.Y + place.Height);
+                    SmokeAssert(element.ActualHeight > 0 && top >= 0 && bottom <= buttons.Y + 0.5,
+                        $"In a window {RootGrid.ActualHeight:0} units tall, {what} of the conflict prompt {state} is at {top:0} to {bottom:0} "
+                        + $"of a dialog {card.ActualHeight:0} tall whose buttons begin at {buttons.Y:0}: it is cut off");
+                }
+
+                // The same by the rules every dialog is held to, which go by where the content is cut off and not
+                // by where the buttons begin: the check box, each choice and each button, and nothing of them cut off.
+                await SmokeHoldDialogAsync(dialog);
+                var (cutOff, held) = SmokeDialogFindings(dialog);
+                SmokeAssert(held >= fewest, $"Only {held} controls of the conflict prompt {state} were held to the rules for what a dialog shows");
+                SmokeAssert(cutOff.Count == 0,
+                    $"In a window {RootGrid.ActualHeight:0} units tall the conflict prompt {state} cuts off: " + string.Join("; ", cutOff));
+            }
+
+            RadioButtons Choices() => SmokeDescendants<RadioButtons>(dialog).Single(group => group.Name == "ChoiceButtons");
+            Button MoreRules() => SmokeDescendants<Button>(dialog).Single(button => button.Name == "MoreRules");
+            bool RulesShown()
+            {
+                dialog.UpdateLayout();
+                return Choices().Items.Count == 5
+                    && SmokeDescendants<RadioButton>(dialog).Any(choice => choice.Name == "ReplaceIfNewerChoice" && choice.ActualHeight > 0)
+                    && SmokeDescendants<RadioButton>(dialog).Any(choice => choice.Name == "ReplaceIfDifferentChoice" && choice.ActualHeight > 0);
+            }
+
+            await CheckInViewAsync("with three choices", 5);
+            await SmokeCaptureAsync(dialog, Path.Combine(root, "conflict-short-polish.png"));
+
+            // All five choices, once More rules… is pressed: the prompt is at its tallest.
+            SmokeInvoke(MoreRules());
+            await SmokeWaitAsync(RulesShown, "all five choices of the conflict prompt in a short window");
+            await CheckInViewAsync("with all five choices", 7);
+            await SmokeCaptureAsync(dialog, Path.Combine(root, "conflict-short-expanded-polish.png"));
+
+            // Hiding the rules again leaves no hidden rule chosen.
+            Choices().SelectedIndex = 4;
+            SmokeInvoke(MoreRules());
+            await SmokeWaitAsync(() => Choices().Items.Count == 3, "the conflict prompt with three choices again");
+            SmokeAssert(Choices().SelectedIndex == 1 && Equals(MoreRules().Content, "More rules…"),
+                "Hiding the rules left a hidden rule selected");
+
+            // The prompt reused for the next conflict, as a transfer reuses it, shows the rules again.
+            dialog.SetConflict(new(false, 1, existingFolder, null, [name]));
+            dialog.SetComparisons(comparisons);
+            SmokeAssert(Choices().Items.Count == 3 && Choices().SelectedIndex == 1,
+                "The reused conflict prompt does not start with three choices and Skip chosen");
+            SmokeInvoke(MoreRules());
+            await SmokeWaitAsync(RulesShown, "the rules shown again after the prompt was reused");
+            await CheckInViewAsync("reused, with all five choices", 7);
+
+            SmokeInvoke(SmokeDescendants<Button>(dialog).Single(button => button.Name == "CloseButton"));
+        }
+        finally
+        {
+            dialog.Hide();
+            AppWindow.Resize(before);
+        }
+
+        await shown;
+        await Task.Delay(300);
     }
 
     private static void SmokeInvoke(Button button)

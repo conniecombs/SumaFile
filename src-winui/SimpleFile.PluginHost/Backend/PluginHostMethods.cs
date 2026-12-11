@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using SimpleFile.Core;
@@ -35,18 +34,15 @@ public static partial class PluginHostMethods
         Action<string, string> log)
     {
         // Operations this backend started; ids from elsewhere are rejected.
-        var operations = new ConcurrentDictionary<string, byte>();
+        var operations = new PluginOperations();
 
         // A stopped backend can never finish its operations; fail them so the UI does not show them forever.
         // Closed, not Lost: an intentional stop (disable, restart) suppresses Lost but must end the rows too.
         connection.Closed += (_, _) =>
         {
-            foreach (var openId in operations.Keys.ToList())
+            foreach (var openId in operations.Close())
             {
-                if (operations.TryRemove(openId, out var removed))
-                {
-                    try { progress.Fail(openId, "Plugin backend stopped."); } catch { }
-                }
+                try { progress.Fail(openId, "Plugin backend stopped."); } catch { }
             }
         };
 
@@ -99,7 +95,14 @@ public static partial class PluginHostMethods
             var title = RequireString(p, "title");
             string? id = null;
             id = progress.Begin(pluginId, title, () => SendCancel(connection, id!));
-            operations[id] = 0;
+            if (!operations.TryAdd(id))
+            {
+                // The backend stopped while this request was on its way: its rows were failed already, and this
+                // one would stay "running" for good.
+                try { progress.Fail(id, "Plugin backend stopped."); } catch { }
+                throw Invalid("The plugin backend has stopped.");
+            }
+
             return Task.FromResult<object?>(new { operationId = id });
         });
 
@@ -121,7 +124,7 @@ public static partial class PluginHostMethods
         connection.OnHostRequest(ProgressComplete, (p, _) =>
         {
             var id = RequireOperation(p, operations);
-            operations.TryRemove(id, out var removed);
+            operations.Remove(id);
             progress.Complete(id);
             return Task.FromResult<object?>(null);
         });
@@ -130,7 +133,7 @@ public static partial class PluginHostMethods
         {
             var id = RequireOperation(p, operations);
             var message = RequireString(p, "message");
-            operations.TryRemove(id, out var removed);
+            operations.Remove(id);
             progress.Fail(id, message);
             return Task.FromResult<object?>(null);
         });
@@ -193,10 +196,10 @@ public static partial class PluginHostMethods
         return value;
     }
 
-    private static string RequireOperation(JsonElement p, ConcurrentDictionary<string, byte> operations)
+    private static string RequireOperation(JsonElement p, PluginOperations operations)
     {
         var id = RequireString(p, "operationId");
-        if (!operations.ContainsKey(id))
+        if (!operations.Contains(id))
         {
             throw Invalid("Unknown operationId.");
         }

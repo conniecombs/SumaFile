@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 pub fn path_exists_no_follow(path: &Path) -> bool {
+    crate::ops::record(crate::ops::Op::Stat, path);
     fs::symlink_metadata(path).is_ok()
 }
 
@@ -71,21 +72,43 @@ pub fn is_already_exists_error(error: &std::io::Error) -> bool {
 /// long-path aware; `std::fs` converts long paths the same way, so a file it
 /// wrote can otherwise not be renamed. Short paths are passed through as given.
 #[cfg(windows)]
-fn wide_path(path: &Path) -> Vec<u16> {
+pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Component, Prefix};
 
     /// Shortest limit among the Win32 path calls (directory creation).
     const LEGACY_LIMIT: usize = 248;
-    let plain = || -> Vec<u16> { path.as_os_str().encode_wide().chain(Some(0)).collect() };
-    if path.as_os_str().encode_wide().count() < LEGACY_LIMIT {
-        return plain();
+    const SLASH: u16 = b'/' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+
+    let normalize_verbatim = |mut units: Vec<u16>| -> Vec<u16> {
+        for ch in &mut units {
+            if *ch == SLASH {
+                *ch = BACKSLASH;
+            }
+        }
+        units.push(0);
+        units
+    };
+
+    let raw_units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if raw_units.starts_with(&[BACKSLASH, BACKSLASH, b'?' as u16, BACKSLASH]) {
+        return normalize_verbatim(raw_units);
+    }
+    if raw_units.len() < LEGACY_LIMIT {
+        let mut plain = raw_units;
+        plain.push(0);
+        return plain;
     }
     let Ok(absolute) = std::path::absolute(path) else {
-        return plain();
+        let mut plain = raw_units;
+        plain.push(0);
+        return plain;
     };
     let Some(Component::Prefix(prefix)) = absolute.components().next() else {
-        return plain();
+        let mut plain = raw_units;
+        plain.push(0);
+        return plain;
     };
     let units = absolute.as_os_str().encode_wide();
     let wide: Vec<u16> = match prefix.kind() {
@@ -93,18 +116,20 @@ fn wide_path(path: &Path) -> Vec<u16> {
         // `\\server\share\..` becomes `\\?\UNC\server\share\..`.
         Prefix::UNC(..) => r"\\?\UNC\".encode_utf16().chain(units.skip(2)).collect(),
         // Already verbatim, or a device path.
-        _ => return plain(),
+        _ => absolute.as_os_str().encode_wide().collect(),
     };
-    wide.into_iter().chain(Some(0)).collect()
+    normalize_verbatim(wide)
 }
 
 #[cfg(windows)]
 pub fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
+    crate::ops::record(crate::ops::Op::Rename, destination);
     let src_wide = wide_path(source);
     let dst_wide = wide_path(destination);
     // Flags = 0: omit MOVEFILE_REPLACE_EXISTING so Windows atomically refuses replacement.
+    crate::ops::crash_point(crate::ops::Op::Rename, destination);
     let ok = unsafe { MoveFileExW(src_wide.as_ptr(), dst_wide.as_ptr(), 0) };
     if ok != 0 {
         Ok(())
@@ -123,16 +148,97 @@ pub fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()
 
 #[cfg(not(windows))]
 pub fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
-    if path_exists_no_follow(destination) {
+    // Not counted: Windows refuses an existing destination in the rename
+    // itself, and the counter stands for what a transfer costs there.
+    if fs::symlink_metadata(destination).is_ok() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "destination already exists",
         ));
     }
+    crate::ops::record(crate::ops::Op::Rename, destination);
+    crate::ops::crash_point(crate::ops::Op::Rename, destination);
     fs::rename(source, destination)
 }
 
+/// Gives `source` the name `destination`, in place of a file that has it.
+///
+/// One step: there is no moment at which the name holds neither file, and
+/// nothing to undo after a stop. A folder under the name is refused; it is
+/// never what a file replaces.
+pub fn rename_replacing(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(destination).is_ok_and(|meta| meta.is_dir()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "the destination is a folder",
+        ));
+    }
+    crate::ops::record(crate::ops::Op::Rename, destination);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_READONLY, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING,
+        };
+        let src_wide = wide_path(source);
+        let dst_wide = wide_path(destination);
+        crate::ops::crash_point(crate::ops::Op::Rename, destination);
+        // SAFETY: both are nul-terminated wide strings that outlive the call.
+        let replace = || unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING,
+            )
+        } != 0;
+        if replace() {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+            return Err(error);
+        }
+        // Windows does not rename over a read-only file. The file is being
+        // replaced, as the swap through a backup name would replace it: it
+        // loses the attribute first, and gets it back if it stays.
+        // SAFETY: a nul-terminated wide string that outlives the call.
+        let attributes = unsafe { GetFileAttributesW(dst_wide.as_ptr()) };
+        if attributes == INVALID_FILE_ATTRIBUTES || attributes & FILE_ATTRIBUTE_READONLY == 0 {
+            return Err(error);
+        }
+        let writable = match attributes & !FILE_ATTRIBUTE_READONLY {
+            0 => FILE_ATTRIBUTE_NORMAL,
+            other => other,
+        };
+        crate::ops::record(crate::ops::Op::Set, destination);
+        crate::ops::crash_point(crate::ops::Op::Set, destination);
+        // SAFETY: as above.
+        if unsafe { SetFileAttributesW(dst_wide.as_ptr(), writable) } == 0 {
+            return Err(error);
+        }
+        crate::ops::record(crate::ops::Op::Rename, destination);
+        crate::ops::crash_point(crate::ops::Op::Rename, destination);
+        if replace() {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        crate::ops::record(crate::ops::Op::Set, destination);
+        crate::ops::crash_point(crate::ops::Op::Set, destination);
+        // SAFETY: as above.
+        unsafe { SetFileAttributesW(dst_wide.as_ptr(), attributes) };
+        Err(error)
+    }
+    #[cfg(not(windows))]
+    {
+        crate::ops::crash_point(crate::ops::Op::Rename, destination);
+        fs::rename(source, destination)
+    }
+}
+
 pub fn create_dir_exclusive(path: &Path) -> Result<(), String> {
+    crate::ops::record(crate::ops::Op::CreateDir, path);
+    crate::ops::crash_point(crate::ops::Op::CreateDir, path);
     fs::create_dir(path).map_err(|error| {
         if is_already_exists_error(&error) {
             format!(
@@ -156,6 +262,76 @@ mod tests {
             .expect("system time")
             .as_nanos();
         std::env::temp_dir().join(format!("sumafile-path-conflict-{name}-{nanos}"))
+    }
+
+    #[test]
+    fn a_replacing_rename_puts_the_file_in_place_of_the_other() {
+        let root = temp_path("replacing");
+        fs::create_dir_all(&root).unwrap();
+        let new = root.join("new.txt");
+        let old = root.join("old.txt");
+        fs::write(&new, b"new").unwrap();
+        fs::write(&old, b"old").unwrap();
+
+        rename_replacing(&new, &old).unwrap();
+
+        assert_eq!(fs::read(&old).unwrap(), b"new");
+        assert!(!new.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_replacing_rename_to_a_free_name_is_a_rename() {
+        let root = temp_path("replacing-free");
+        fs::create_dir_all(&root).unwrap();
+        let new = root.join("new.txt");
+        fs::write(&new, b"new").unwrap();
+
+        rename_replacing(&new, &root.join("free.txt")).unwrap();
+
+        assert_eq!(fs::read(root.join("free.txt")).unwrap(), b"new");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Replace without a recovery record happens in one rename. The swap
+    /// through a backup name replaces a read-only file, since a read-only
+    /// file can be renamed; the one rename must replace it too, though
+    /// Windows refuses to rename over one.
+    #[test]
+    fn a_replacing_rename_replaces_a_read_only_file() {
+        let root = temp_path("replacing-read-only");
+        fs::create_dir_all(&root).unwrap();
+        let new = root.join("new.txt");
+        let old = root.join("old.txt");
+        fs::write(&new, b"new").unwrap();
+        fs::write(&old, b"old").unwrap();
+        let mut permissions = fs::metadata(&old).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&old, permissions).unwrap();
+
+        rename_replacing(&new, &old).unwrap();
+
+        assert_eq!(fs::read(&old).unwrap(), b"new");
+        assert!(!new.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder under the name is somebody's data, never what a file replaces.
+    #[test]
+    fn a_replacing_rename_refuses_a_folder() {
+        let root = temp_path("replacing-folder");
+        fs::create_dir_all(&root).unwrap();
+        let new = root.join("new.txt");
+        let folder = root.join("taken");
+        fs::write(&new, b"new").unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("kept.txt"), b"kept").unwrap();
+
+        rename_replacing(&new, &folder).expect_err("a folder is not replaced");
+
+        assert_eq!(fs::read(&new).unwrap(), b"new");
+        assert_eq!(fs::read(folder.join("kept.txt")).unwrap(), b"kept");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -96,6 +96,12 @@ public sealed class RemoteTransferRequest
 
     /// <summary>Names this transfer in its progress events and in a <c>cancel</c>.</summary>
     [JsonPropertyName("operationId")] public string OperationId { get; set; } = "";
+
+    /// <summary>
+    /// On a retry: the files an earlier try of this request brought. One found at its destination is left as
+    /// it is whatever <see cref="ConflictAction"/> says, since the earlier try's own work is not a conflict.
+    /// </summary>
+    [JsonPropertyName("finishedSources")] public string[] FinishedSources { get; set; } = [];
 }
 
 public sealed class RemoteTransferItem

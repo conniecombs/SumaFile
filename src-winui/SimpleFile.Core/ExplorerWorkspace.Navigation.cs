@@ -35,6 +35,64 @@ public sealed partial class ExplorerWorkspace
         CancellationToken cancellationToken = default) =>
         _navigation.NavigatePaneAsync(this, pane, path, historyMode, activate, cancellationToken);
 
+    /// <summary>
+    /// Go to link target for the link at <paramref name="linkPath"/> in <paramref name="pane"/>: opens the folder a
+    /// folder link points to, or the folder of a file link's target with the target selected. Returns what the status
+    /// bar says, which for a broken link is why nothing opened.
+    /// </summary>
+    public async Task<string> GoToLinkTargetAsync(
+        PaneId pane,
+        string linkPath,
+        CancellationToken cancellationToken = default)
+    {
+        FileEntry? link;
+        bool inNetworkFolder;
+        lock (Gate)
+        {
+            link = Pane(pane).Entries.FirstOrDefault(entry => PathRules.PathsEqual(entry.Path, linkPath));
+            inNetworkFolder = Pane(pane).PathIsNetwork;
+        }
+
+        if (link is null)
+        {
+            return "The link is no longer in this folder.";
+        }
+
+        var plan = LinkPresentation.GoToTarget(link.Path, link.LinkKind, link.LinkState, link.SymlinkTarget, inNetworkFolder);
+        if (plan.Problem is { } problem || plan.FolderToOpen is not { } folder)
+        {
+            return plan.Problem ?? "";
+        }
+
+        await NavigatePaneAsync(pane, folder, HistoryMode.Push, activate: true, cancellationToken).ConfigureAwait(false);
+        string? opened;
+        string? error;
+        lock (Gate)
+        {
+            opened = Pane(pane).Path;
+            error = ErrorMessage;
+        }
+
+        // A folder that could not be listed leaves the pane where it was, or empty with the error: say so.
+        if (!PathRules.PathsEqual(opened ?? "", folder) || error is not null)
+        {
+            return error is null
+                ? $"The link's target could not be opened: {folder}"
+                : $"The link's target could not be opened: {error}";
+        }
+
+        var said = $"Opened the target of {link.Name}";
+        if (plan.PathToSelect is { } select)
+        {
+            // Selected even when a large folder has not listed it yet: the rows that fill in later keep it.
+            SelectionController.SelectPathForRefresh(this, pane, select);
+            SetStatusMessageCore(said);
+            NotifyChanged();
+        }
+
+        return said;
+    }
+
     public Task GoBackAsync(CancellationToken cancellationToken = default) =>
         GoBackAsync(ActivePane, cancellationToken);
 
@@ -63,6 +121,34 @@ public sealed partial class ExplorerWorkspace
 
     public IReadOnlyList<PaneId> AffectedVisiblePanes(IEnumerable<string?> affectedPaths) =>
         _navigation.AffectedVisiblePanes(this, affectedPaths);
+
+    /// <summary>
+    /// The folder at <paramref name="gonePath"/> is no longer there (the watcher said so): each visible pane that
+    /// shows it goes to the nearest folder above it that still is, as Explorer does. A folder that was removed and
+    /// made again is simply listed again. Returns the panes that showed the folder.
+    /// </summary>
+    public Task<IReadOnlyList<PaneId>> LeaveGoneFolderAsync(string gonePath, CancellationToken cancellationToken = default) =>
+        _navigation.LeaveGoneFolderAsync(this, gonePath, cancellationToken);
+
+    /// <summary>
+    /// The entries of the pane's folder that were renamed from outside since the last call, oldest first. The window
+    /// moves its selected rows along with them.
+    /// </summary>
+    public IReadOnlyList<PathRename> TakeRenamedPaths(PaneId pane)
+    {
+        lock (Gate)
+        {
+            var renamed = Pane(Normalize(pane)).RenamedPaths;
+            if (renamed.Count == 0)
+            {
+                return [];
+            }
+
+            PathRename[] taken = [.. renamed];
+            renamed.Clear();
+            return taken;
+        }
+    }
 
     public Task NavigateSpecialAsync(string command, CancellationToken cancellationToken = default) =>
         NavigateSpecialAsync(command, SidebarTarget, cancellationToken);
@@ -93,6 +179,22 @@ public sealed partial class ExplorerWorkspace
 
     public Task RefreshAsync(PaneId pane, CancellationToken cancellationToken = default) =>
         _navigation.RefreshAsync(this, pane, cancellationToken);
+
+    /// <summary>
+    /// The file service was started again: its listing views can be opened again. A pane whose view could not be
+    /// read falls back to listing its folder whole and stays that way until it navigates, because a refresh must
+    /// not retry a view that just failed. When the failure was the service going away, nothing navigates: the
+    /// reconnect only refreshes, and the pane would list whole (no paging, no service-side sort) for as long as
+    /// it showed that folder. Call this before the refresh that follows a reconnect.
+    /// </summary>
+    public void RestoreListingViews()
+    {
+        lock (_gate)
+        {
+            Primary.ListingViewUnavailable = false;
+            Secondary.ListingViewUnavailable = false;
+        }
+    }
 
     public Task NavigateSpecialAsync(string command, PaneId pane, CancellationToken cancellationToken = default) =>
         _navigation.NavigateSpecialAsync(this, command, pane, cancellationToken);

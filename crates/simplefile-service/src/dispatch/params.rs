@@ -24,6 +24,14 @@ pub(super) struct PathParams {
     pub(super) path: String,
 }
 
+/// Which folder's size or count request to cancel. Without a path, every
+/// running request of that kind is cancelled.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct CancelFolderParams {
+    #[serde(default)]
+    pub(super) path: Option<String>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct DriveListParams {
     #[serde(default)]
@@ -98,6 +106,10 @@ pub(crate) struct OpenListingViewParams {
     pub(crate) filter: Option<String>,
     #[serde(default)]
     pub(crate) locale: Option<String>,
+    /// Numbers in names sort by their value. Absent, as an older app sends
+    /// it, they sort as characters, which is what that app does itself.
+    #[serde(rename = "numericNames", default)]
+    pub(crate) numeric_names: Option<bool>,
     #[serde(rename = "pageSize", default)]
     pub(crate) page_size: Option<u32>,
     /// Enumerate again even when the view already shows the folder.
@@ -119,6 +131,7 @@ impl OpenListingViewParams {
             include_hidden: self.include_hidden.unwrap_or(defaults.include_hidden),
             filter: self.filter.clone(),
             locale: self.locale.clone(),
+            numeric_names: self.numeric_names.unwrap_or(defaults.numeric_names),
         }
     }
 }
@@ -137,6 +150,14 @@ pub(super) struct ListingViewRangeParams {
     pub(super) offset: u32,
     #[serde(default)]
     pub(super) count: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct CreateLinkParams {
+    pub(super) kind: String,
+    pub(super) target: String,
+    #[serde(rename = "linkPath")]
+    pub(super) link_path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,6 +199,42 @@ pub(super) struct ResolvedCopyMoveParams {
     pub(super) conflict_action: String,
 }
 
+/// `preflight_transfer`: what is to be transferred where, and how.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PreflightTransferParams {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub destination: String,
+    /// "copy" or "move".
+    #[serde(default)]
+    pub operation: String,
+}
+
+/// `discard_kept_files`: the destinations whose kept files are deleted.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DiscardKeptFilesParams {
+    #[serde(default)]
+    pub destinations: Vec<String>,
+}
+
+/// `transfer_drives`: the paths of a transfer that is about to be queued.
+#[derive(Debug, Deserialize)]
+pub(crate) struct TransferDrivesParams {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub destination: String,
+}
+
+/// A selection to compare with what a folder holds under its names.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CompareSelectionParams {
+    #[serde(default)]
+    pub sources: Vec<String>,
+    pub destination: String,
+    #[serde(rename = "operationId")]
+    pub operation_id: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProgressCopyMoveParams {
     #[serde(default)]
@@ -191,6 +248,11 @@ pub(crate) struct ProgressCopyMoveParams {
     /// When present, `sources` and `conflictAction` are not used for planning.
     #[serde(default)]
     pub items: Option<Vec<ProgressTransferItem>>,
+    /// `"use"`: a copy goes by the scans earlier copies saved, and does
+    /// not read the folders they finished. Anything else, and for a move:
+    /// everything is read.
+    #[serde(rename = "savedScan", default)]
+    pub saved_scan: Option<String>,
 }
 
 fn default_conflict_action() -> String {
@@ -236,9 +298,20 @@ pub(super) struct PreviewParams {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct ThumbnailParams {
     pub(super) path: String,
     pub(super) size: Option<u32>,
+    /// For a video: how far into it the frame is, in percent.
+    #[serde(default)]
+    pub(super) position_percent: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ImagePreviewParams {
+    pub(super) path: String,
+    pub(super) max_dimension: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,6 +381,11 @@ pub(super) struct ArchiveEngineFormat {
 pub(super) struct RegisterArchiveEngineParams {
     pub(super) plugin_id: String,
     pub(super) pipe_name: String,
+    /// The token the app launched the plugin's backend with, which the
+    /// backend expects in every handshake. An app from before launch tokens
+    /// sends none.
+    #[serde(default)]
+    pub(super) auth_token: Option<String>,
     pub(super) formats: Vec<ArchiveEngineFormat>,
 }
 
@@ -330,19 +408,53 @@ pub(super) struct CreateArchiveParams {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct DuplicateCheckParams {
+    /// The first folder; `directories`, when given, are all of them.
     pub(super) directory: String,
+    #[serde(default)]
+    pub(super) directories: Option<Vec<String>>,
     #[serde(rename = "minSize")]
     pub(super) min_size: Option<u64>,
+    #[serde(rename = "maxSize", default)]
+    pub(super) max_size: Option<u64>,
+    /// The bytes read at each end of a file for the quick look.
     #[serde(rename = "partialHashBytes")]
     pub(super) partial_hash_bytes: Option<u64>,
     #[serde(rename = "maxDepth")]
     pub(super) max_depth: Option<usize>,
     #[serde(rename = "excludePatterns")]
     pub(super) exclude_patterns: Option<Vec<String>>,
+    #[serde(rename = "includeExtensions", default)]
+    pub(super) include_extensions: Option<Vec<String>>,
+    #[serde(rename = "excludeExtensions", default)]
+    pub(super) exclude_extensions: Option<Vec<String>>,
+    #[serde(rename = "skipHidden", default)]
+    pub(super) skip_hidden: Option<bool>,
+    #[serde(rename = "followLinks", default)]
+    pub(super) follow_links: Option<bool>,
+    /// `content` (the default), `size_and_name` or `name`.
+    #[serde(rename = "matchBy", default)]
+    pub(super) match_by: Option<simplefile_core::duplicates::MatchBy>,
+    #[serde(rename = "acrossFoldersOnly", default)]
+    pub(super) across_folders_only: Option<bool>,
+    /// Use the hash cache; on unless false.
+    #[serde(rename = "useCache", default)]
+    pub(super) use_cache: Option<bool>,
     #[serde(rename = "networkMode")]
     pub(super) network_mode: Option<bool>,
     #[serde(rename = "operationId")]
     pub(super) operation_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct DuplicateVerifyParams {
+    pub(super) groups: Vec<simplefile_core::duplicates::act::DuplicateGroupToCheck>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct DuplicateHardLinkParams {
+    /// The group as the scan found it: the service checks it again itself,
+    /// at the moment it links.
+    pub(super) group: simplefile_core::duplicates::act::DuplicateGroupToCheck,
 }
 
 #[derive(Debug, Deserialize)]
@@ -400,8 +512,39 @@ pub(super) struct SmartFolderIdParams {
     pub(super) id: String,
 }
 
-pub(super) fn parse_path_params(request: &JsonRpcRequest) -> Result<String, JsonRpcResponse> {
-    parse_params::<PathParams>(request).map(|params| params.path)
+#[derive(Debug, Deserialize)]
+pub(super) struct WatchDirectoryParams {
+    #[serde(default)]
+    pub(super) path: Option<String>,
+    #[serde(default)]
+    pub(super) paths: Option<Vec<String>>,
+}
+
+pub(super) fn parse_watch_directory_params(
+    request: &JsonRpcRequest,
+) -> Result<Vec<String>, JsonRpcResponse> {
+    let params = parse_params::<WatchDirectoryParams>(request)?;
+    let mut out = Vec::new();
+    if let Some(path) = params.path {
+        if !path.is_empty() {
+            out.push(path);
+        }
+    }
+    if let Some(paths) = params.paths {
+        for path in paths {
+            if !path.is_empty() && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(JsonRpcResponse::error(
+            request.id.clone(),
+            ERR_INVALID_PARAMS,
+            "invalid params: missing field `path`",
+        ));
+    }
+    Ok(out)
 }
 
 pub(super) fn parse_params<T: for<'de> Deserialize<'de>>(

@@ -34,6 +34,17 @@ public sealed partial class MainWindow
         await _fileOperationDialogs.PromptAndCreateShortcutAsync(pane);
     }
 
+    // Create link: the one selected item, if any, is the target.
+    private async Task PromptAndCreateLink()
+    {
+        if (_workspace is null)
+        {
+            return;
+        }
+
+        await _fileOperationDialogs.PromptAndCreateLinkAsync(_workspace.ActivePane, ActiveSelectedRow?.Path);
+    }
+
     // Row-menu "Create shortcut": the selected item becomes the target and the name is suggested from it.
     private async Task PromptAndCreateShortcutForSelection()
     {
@@ -98,12 +109,26 @@ public sealed partial class MainWindow
         var paths = SelectedPaths;
         if (paths is not null && paths.Length > 0)
         {
-            _workspace?.Clipboard.SetCopy(paths);
+            // Which are folders, for Paste as: known now from the rows, without asking the disk later.
+            _workspace?.Clipboard.SetCopy(paths, folders: ActiveSelectedRows.Select(row => row.IsDir).ToArray());
             _workspace?.RememberClipboard();
+            var stamp = _workspace?.Clipboard.Stamp ?? "";
             var exported = await TrySetWindowsFileClipboardAsync(
                 paths,
                 ClipboardOperation.Copy,
-                _workspace?.Clipboard.Stamp ?? "");
+                stamp,
+                () => StillOnClipboard(stamp));
+            if (!StillOnClipboard(stamp))
+            {
+                // Something else was copied or cut meanwhile: this one is over.
+                return;
+            }
+
+            if (!exported)
+            {
+                _workspace?.Clipboard.MarkLocalOnly();
+            }
+
             SetStatusText(exported
                 ? $"Copied {paths.Length} item(s)"
                 : $"Copied {paths.Length} item(s) in SumaFile");
@@ -118,10 +143,23 @@ public sealed partial class MainWindow
         {
             _workspace?.Clipboard.SetCut(paths);
             _workspace?.RememberClipboard();
+            var stamp = _workspace?.Clipboard.Stamp ?? "";
             var exported = await TrySetWindowsFileClipboardAsync(
                 paths,
                 ClipboardOperation.Cut,
-                _workspace?.Clipboard.Stamp ?? "");
+                stamp,
+                () => StillOnClipboard(stamp));
+            if (!StillOnClipboard(stamp))
+            {
+                // Something else was copied or cut meanwhile: this one is over.
+                return;
+            }
+
+            if (!exported)
+            {
+                _workspace?.Clipboard.MarkLocalOnly();
+            }
+
             SetStatusText(exported
                 ? $"Cut {paths.Length} item(s)"
                 : $"Cut {paths.Length} item(s) in SumaFile");
@@ -129,10 +167,61 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>True while what was copied or cut under <paramref name="stamp"/> is still what SumaFile holds.</summary>
+    private bool StillOnClipboard(string stamp) =>
+        string.Equals(_workspace?.Clipboard.Stamp ?? "", stamp, StringComparison.Ordinal);
+
     private async Task PasteFromClipboard(string? destinationOverride = null)
     {
         if (_workspace is null) return;
 
+        // Where the paste goes is the folder that was active when it was asked for. Reading the Windows
+        // clipboard takes a moment, and a pane switched or navigated meanwhile must not redirect the paste.
+        var destination = destinationOverride ?? _workspace.Active.Path;
+        var clipboard = _workspace.Clipboard;
+        clipboard.ReconcileWith(await TryReadWindowsClipboardStampAsync());
+        var stamp = clipboard.Stamp;
+        var payload = clipboard.HasItems
+            ? new ClipboardTransferPayload(clipboard.Operation, clipboard.SourcePaths, IsInternal: true)
+            : await TryReadWindowsFileClipboardAsync();
+        if (payload is null || payload.SourcePaths.Length == 0)
+        {
+            SetStatusText("Clipboard does not contain files");
+            return;
+        }
+
+        if (!DropDestination.IsValidDrop(payload.SourcePaths, destination, move: payload.Operation == ClipboardOperation.Cut))
+        {
+            SetStatusText("Cannot paste into that location");
+            return;
+        }
+
+        var outcome = await TransferWithConflictAsync(
+            payload.SourcePaths,
+            destination,
+            payload.Operation == ClipboardOperation.Cut);
+        // Not when something else was copied or cut while the move ran: that is what the clipboard holds now.
+        if (payload.IsInternal
+            && payload.Operation == ClipboardOperation.Cut
+            && outcome == TransferRunStatus.Completed
+            && clipboard.Stamp == stamp)
+        {
+            clipboard.Clear();
+            RefreshView();
+        }
+    }
+
+    /// <summary>
+    /// Paste as: a link of <paramref name="kind"/> (<c>hard</c>, <c>symbolic</c>, <c>junction</c>) to each copied item,
+    /// named after it, in <paramref name="destinationOverride"/> or the current folder. A taken name goes to the conflict
+    /// prompt with Skip and Keep both; items the kind does not fit, and links the file service refuses, are listed
+    /// after. The clipboard is left as it is.
+    /// </summary>
+    private async Task PasteAsLinksFromClipboard(string kind, string? destinationOverride = null)
+    {
+        if (_workspace is null) return;
+
+        var destination = destinationOverride ?? _workspace.Active.Path;
         var clipboard = _workspace.Clipboard;
         clipboard.ReconcileWith(await TryReadWindowsClipboardStampAsync());
         var payload = clipboard.HasItems
@@ -144,24 +233,87 @@ public sealed partial class MainWindow
             return;
         }
 
-        var destination = destinationOverride ?? _workspace.Active.Path;
-        if (!DropDestination.IsValidDrop(payload.SourcePaths, destination))
+        if (payload.Operation == ClipboardOperation.Cut)
         {
-            SetStatusText("Cannot paste into that location");
+            SetStatusText("Paste as needs copied items, not cut ones");
             return;
         }
 
-        var outcome = await TransferWithConflictAsync(
-            payload.SourcePaths,
-            destination,
-            payload.Operation == ClipboardOperation.Cut);
-        if (payload.IsInternal
-            && payload.Operation == ClipboardOperation.Cut
-            && outcome == TransferRunStatus.Completed)
+        var folders = payload.IsInternal ? clipboard.SourceIsFolder : null;
+        var planned = LinkPaste.Plan(kind, payload.SourcePaths, folders, destination, NativePath.ExistsNoFollow);
+        var notMade = planned
+            .Where(link => link.Refusal is not null)
+            .Select(link => $"{PathRules.Basename(link.Request.Target)}: {link.Refusal}")
+            .ToList();
+        var requests = new List<LinkRequest>();
+        var session = new TransferConflictSession();
+        var taken = new HashSet<string>(planned.Select(link => link.Request.LinkPath), StringComparer.OrdinalIgnoreCase);
+        foreach (var link in planned.Where(link => link.Refusal is null))
         {
-            clipboard.Clear();
-            RefreshView();
+            if (!link.NameTaken)
+            {
+                requests.Add(link.Request);
+                continue;
+            }
+
+            var name = PathRules.Basename(link.Request.LinkPath);
+            var action = await PromptConflictActionAsync(
+                destination,
+                [name],
+                move: false,
+                [link.Request.Target],
+                session,
+                CancellationToken.None,
+                existingConflictPath: link.Request.LinkPath,
+                allowReplace: false,
+                incomingConflictPath: link.Request.Target,
+                links: true);
+            if (action is null)
+            {
+                SetStatusText("Paste as stopped");
+                return;
+            }
+
+            if (action != TransferConflictActions.KeepBoth)
+            {
+                continue;
+            }
+
+            var other = TransferConflictComparisonLoader.NextName(
+                name,
+                candidate => NativePath.ExistsNoFollow($@"{destination.TrimEnd('\\')}\{candidate}")
+                    || taken.Contains($@"{destination.TrimEnd('\\')}\{candidate}"));
+            var otherPath = $@"{destination.TrimEnd('\\')}\{other}";
+            taken.Add(otherPath);
+            requests.Add(link.Request with { LinkPath = otherPath });
         }
+
+        if (requests.Count > 0)
+        {
+            var outcome = await _workspace.CreateLinksAsync(PaneForDestination(destination) ?? _workspace.ActivePane, requests);
+            notMade.AddRange(outcome.NotMade.Select(link => $"{PathRules.Basename(link.Request.LinkPath)}: {link.Message}"));
+        }
+
+        if (notMade.Count > 0)
+        {
+            await ShowLinksNotMadeAsync(notMade);
+        }
+    }
+
+    private async Task ShowLinksNotMadeAsync(IReadOnlyList<string> notMade)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = notMade.Count == 1 ? "1 link was not made" : $"{notMade.Count} links were not made",
+            Content = new ScrollViewer
+            {
+                MaxHeight = 320,
+                Content = new TextBlock { Text = string.Join("\n", notMade), TextWrapping = TextWrapping.Wrap },
+            },
+            CloseButtonText = "Close",
+            XamlRoot = Content.XamlRoot,
+        };
+        await DialogHost.ShowAsync(dialog);
     }
 
     /// <summary>
@@ -290,9 +442,103 @@ public sealed partial class MainWindow
         SetStatusText($"Cancelling {operation.Title.ToLowerInvariant()}");
     }
 
+    /// <summary>
+    /// A row's Pause button: the file service pauses the task or lets it go on, and the row follows its answer.
+    /// </summary>
+    private async void OnTransferPauseRequested(TransferOperationViewModel operation)
+    {
+        if (_transfer is null || _workspace?.FileOps is not { } fileOps)
+        {
+            return;
+        }
+
+        var resuming = operation.IsPaused;
+        try
+        {
+            await _transfer.TogglePauseAsync(operation, fileOps.PauseOperationAsync, fileOps.ResumeOperationAsync);
+            if (operation.IsPaused != resuming)
+            {
+                SetStatusText($"{(operation.IsPaused ? "Paused" : "Resumed")} {operation.Title.ToLowerInvariant()}");
+            }
+        }
+        catch (Exception error) when (error is IpcException or IOException or InvalidOperationException or OperationCanceledException)
+        {
+            ShowMessage(
+                resuming ? "Could not resume the transfer" : "Could not pause the transfer",
+                error.Message,
+                InfoBarSeverity.Warning);
+        }
+    }
+
     private void OnTransferClearCompletedRequested()
     {
         _transfer?.ClearCompleted();
+    }
+
+    /// <summary>
+    /// A row's Remove button. With the row gone nothing offers the large files its task kept to be continued,
+    /// so they are deleted: the button's name says so.
+    /// </summary>
+    private void OnTransferRemoveRequested(TransferOperationViewModel operation)
+    {
+        if (_transfer?.Remove(operation, out var kept) == true)
+        {
+            _ = DiscardKeptFilesAsync(kept);
+        }
+    }
+
+    /// <summary>
+    /// A row's Retry button: what is left of its task is started as a new task, through the queue. The files
+    /// the task kept go on where they stopped, the files that failed are tried again, and the selected items
+    /// that were never started are started. A task that knows of nothing that is left starts over its
+    /// selection, where the file service recognizes what is at the destination already.
+    /// </summary>
+    private void OnTransferRetryRequested(TransferOperationViewModel operation)
+    {
+        if (_transfer is null || !operation.CanRetry)
+        {
+            return;
+        }
+
+        var items = TransferKeptFiles.RetryItems(operation, operation.LeftFailed, operation.LeftPending);
+        var kept = operation.KeptFiles.ToArray();
+        // The row goes and its kept files stay: the new row has them from its first moment.
+        _transfer.Remove(operation);
+        SetStatusText($"Retrying {operation.Title.ToLowerInvariant()}");
+        _ = TransferWithConflictAsync(
+            items is null ? operation.Sources : items.Select(item => item.Source).ToArray(),
+            operation.Destination,
+            operation.Move,
+            items,
+            kept);
+    }
+
+    /// <summary>
+    /// Deletes the large files that were kept to be continued for these destinations, and says how many went.
+    /// A file service that cannot be asked leaves them: they are offered at the next start, and cleaned up
+    /// after seven days.
+    /// </summary>
+    private async Task DiscardKeptFilesAsync(IReadOnlyList<string> destinations)
+    {
+        if (destinations.Count == 0 || _workspace?.FileOps is not { } fileOps)
+        {
+            return;
+        }
+
+        try
+        {
+            var discarded = await fileOps.DiscardKeptFilesAsync(destinations, CancellationToken.None);
+            if (discarded.Files > 0)
+            {
+                SetStatusText(
+                    $"{(discarded.Files == 1 ? "1 kept file" : $"{discarded.Files:N0} kept files")} deleted "
+                    + $"({TransferProgressFormatter.FormatBytes(discarded.Bytes)})");
+            }
+        }
+        catch (Exception error) when (error is IpcException or IOException or InvalidOperationException or OperationCanceledException)
+        {
+            SetStatusText(error.Message);
+        }
     }
 
     private void OnTransferWindowCloseRequested()
@@ -312,7 +558,10 @@ public sealed partial class MainWindow
 
         var window = new TransferProgressWindow();
         window.CancelRequested += OnFileProgressCancelRequested;
+        window.PauseRequested += OnTransferPauseRequested;
         window.ClearCompletedRequested += OnTransferClearCompletedRequested;
+        window.RemoveRequested += OnTransferRemoveRequested;
+        window.RetryRequested += OnTransferRetryRequested;
         window.CloseRequested += OnTransferWindowCloseRequested;
         window.Closed += OnTransferProgressWindowClosed;
         _transferProgressWindow = window;
@@ -324,6 +573,9 @@ public sealed partial class MainWindow
         if (sender is TransferProgressWindow window)
         {
             window.CancelRequested -= OnFileProgressCancelRequested;
+            window.PauseRequested -= OnTransferPauseRequested;
+            window.RemoveRequested -= OnTransferRemoveRequested;
+            window.RetryRequested -= OnTransferRetryRequested;
             window.ClearCompletedRequested -= OnTransferClearCompletedRequested;
             window.CloseRequested -= OnTransferWindowCloseRequested;
             window.Closed -= OnTransferProgressWindowClosed;
@@ -344,6 +596,9 @@ public sealed partial class MainWindow
         }
 
         window.CancelRequested -= OnFileProgressCancelRequested;
+        window.PauseRequested -= OnTransferPauseRequested;
+        window.RemoveRequested -= OnTransferRemoveRequested;
+        window.RetryRequested -= OnTransferRetryRequested;
         window.ClearCompletedRequested -= OnTransferClearCompletedRequested;
         window.CloseRequested -= OnTransferWindowCloseRequested;
         window.Closed -= OnTransferProgressWindowClosed;
@@ -357,36 +612,6 @@ public sealed partial class MainWindow
     private async void OnPrimaryNewItemRequested(object? sender, string id) =>
         await RunUiActionAsync("New", () => RunNewItemCommandAsync(id, ActiveUiPane));
 
-    private async void OnPrimaryRename(object sender, RoutedEventArgs e)
-    {
-        _workspace?.ActivatePane(PaneId.Primary);
-        await RunUiActionAsync("Rename", PromptAndRename);
-    }
-
-    private async void OnPrimaryDelete(object sender, RoutedEventArgs e)
-    {
-        _workspace?.ActivatePane(PaneId.Primary);
-        await RunUiActionAsync("Trash", TrashSelected);
-    }
-
-    private async void OnSecondaryNewFolder(object sender, RoutedEventArgs e) =>
-        await RunUiActionAsync("New Folder", () => CreateNewItem(PaneId.Secondary, NewItemTemplate.Folder));
-
-    private async void OnSecondaryNewFile(object sender, RoutedEventArgs e) =>
-        await RunUiActionAsync("New Text Document", () => CreateNewItem(PaneId.Secondary, NewItemTemplate.TextFile));
-
-    private async void OnSecondaryRename(object sender, RoutedEventArgs e)
-    {
-        _workspace?.ActivatePane(PaneId.Secondary);
-        await RunUiActionAsync("Rename", PromptAndRename);
-    }
-
-    private async void OnSecondaryDelete(object sender, RoutedEventArgs e)
-    {
-        _workspace?.ActivatePane(PaneId.Secondary);
-        await RunUiActionAsync("Trash", TrashSelected);
-    }
-
     private FileRow[] GetSelectedEntries() => ActiveSelectedRows.ToArray();
     private void RefreshView() => SyncFromWorkspace();
 
@@ -395,53 +620,30 @@ public sealed partial class MainWindow
 
     private Task ShowSettingsAsync() => _fileOperationDialogs.ShowSettingsAsync();
 
-    private async void OnViewArchiveClicked(object sender, RoutedEventArgs e) =>
-        await RunUiActionAsync("View archive", ViewSelectedArchiveAsync);
-
     private async Task ViewSelectedArchiveAsync()
     {
         await _fileOperationDialogs.ViewSelectedArchiveAsync();
     }
-
-    private async void OnExtractArchiveClicked(object sender, RoutedEventArgs e)
-    {
-        await RunUiActionAsync("Extract archive", () => _fileOperationDialogs.ExtractSelectedArchiveAsync());
-    }
-
-    private async void OnCreateArchiveClicked(object sender, RoutedEventArgs e) =>
-        await RunUiActionAsync("Create archive", CreateArchiveAsync);
 
     private async Task CreateArchiveAsync()
     {
         await _fileOperationDialogs.CreateArchiveAsync();
     }
 
-    private async void OnDuplicateCheckerClicked(object sender, RoutedEventArgs e) =>
-        await RunUiActionAsync("Duplicate checker", ShowDuplicateCheckerAsync);
-
     private async Task ShowDuplicateCheckerAsync()
     {
         await _fileOperationDialogs.ShowDuplicateCheckerAsync();
     }
-
-    private async void OnDiskCleanupClicked(object sender, RoutedEventArgs e) =>
-        await RunUiActionAsync("Large files and duplicates", ShowDiskCleanupAsync);
 
     private async Task ShowDiskCleanupAsync()
     {
         await _fileOperationDialogs.ShowDiskCleanupAsync();
     }
 
-    private async void OnSetColorLabelClicked(object sender, RoutedEventArgs e) =>
-        await RunUiActionAsync("Set label", SetColorLabelAsync);
-
     private async Task SetColorLabelAsync()
     {
         await _fileOperationDialogs.SetColorLabelAsync();
     }
-
-    private async void OnOpenTerminalClicked(object sender, RoutedEventArgs e) =>
-        await RunUiActionAsync("Terminal", OpenTerminalInActivePathAsync);
 
     private async Task OpenTerminalInActivePathAsync()
     {

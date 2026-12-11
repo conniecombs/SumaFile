@@ -66,7 +66,8 @@ public sealed class ColumnLayout
             new("type", "Type", "type", 100, 36, UnboundedMaxWidth),
             new("extension", "Ext", "extension", 72, 36, UnboundedMaxWidth),
             new(DecorationColumnId, "Status", DecorationColumnId, 92, 36, UnboundedMaxWidth),
-            new("symlink", "Link target", "symlink", 180, 36, UnboundedMaxWidth),
+            // The id stays "symlink" so saved layouts keep the column.
+            new("symlink", "Link", "symlink", 180, 36, UnboundedMaxWidth),
             new("path", "Path", "path", 220, 36, UnboundedMaxWidth),
             new("parent", "Parent", "parent", 180, 36, UnboundedMaxWidth),
             new("dimensions", "Dimensions", "dimensions", 120, 36, UnboundedMaxWidth) { FactKind = LazyColumns.Dimensions },
@@ -74,6 +75,7 @@ public sealed class ColumnLayout
             new("date_taken", "Date taken", "date_taken", 160, 36, UnboundedMaxWidth) { FactKind = LazyColumns.DateTaken },
             new("camera", "Camera", "camera", 140, 36, UnboundedMaxWidth) { FactKind = LazyColumns.Camera },
             new("pages", "Pages", "pages", 70, 36, UnboundedMaxWidth) { FactKind = LazyColumns.Pages },
+            new("names", "Names", "names", 70, 36, UnboundedMaxWidth) { FactKind = LazyColumns.Names },
         ];
         VisibleIds = [.. DefaultVisible];
     }
@@ -161,6 +163,45 @@ public sealed class ColumnLayout
         }
 
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Moves a shown column to <paramref name="index"/> among the shown ones. The name column stays where it is, the
+    /// first, and no column moves in front of it. False when nothing moved.
+    /// </summary>
+    public bool Move(string id, int index)
+    {
+        var from = VisibleIds.FindIndex(visible => string.Equals(visible, id, StringComparison.Ordinal));
+        if (from < 0 || id == "name")
+        {
+            return false;
+        }
+
+        var first = VisibleIds.Count > 0 && VisibleIds[0] == "name" ? 1 : 0;
+        var to = Math.Clamp(index, first, VisibleIds.Count - 1);
+        if (to == from)
+        {
+            return false;
+        }
+
+        VisibleIds.RemoveAt(from);
+        VisibleIds.Insert(to, id);
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    /// <summary>Whether <see cref="Move"/> can take a shown column one place left (-1) or right (+1).</summary>
+    public bool CanMove(string id, int delta)
+    {
+        var from = VisibleIds.FindIndex(visible => string.Equals(visible, id, StringComparison.Ordinal));
+        if (from < 0 || id == "name" || delta == 0)
+        {
+            return false;
+        }
+
+        var first = VisibleIds[0] == "name" ? 1 : 0;
+        var to = from + Math.Sign(delta);
+        return to >= first && to < VisibleIds.Count;
     }
 
     public List<string> SnapshotVisibleIds()

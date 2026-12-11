@@ -174,11 +174,26 @@ public class GitWorkbenchControllerTests
         Assert.Empty(backend.CallsOf("unstage"));
         Assert.Equal(("Select one or more changed paths first.", false), host.Notifications[^1]);
 
-        // A shown workbench's own selection wins over the file list's.
+        // The workbench is shown with a row of its own selected. A command the host runs for the file list (its
+        // context menu) is for the file the host names, not for that row.
         host.PanelVisible = true;
         await controller.RefreshAsync(silent: true, CancellationToken.None);
         controller.OnPanelSelectionChanged([model.Changes.Single(row => row.Path == "other.txt")]);
         await controller.ExecuteAsync(Context(GitCommandIds.StageSelected, @"R:\repo\a.txt"), CancellationToken.None);
+        Assert.Equal(@"stage R:\repo [R:\repo\a.txt]", backend.CallsOf("stage")[^1]);
+
+        // The workbench's own button is for the workbench's rows, whatever the file list has selected. (A
+        // command refreshes the workbench, which starts its selection anew.)
+        controller.OnPanelSelectionChanged([model.Changes.Single(row => row.Path == "other.txt")]);
+        host.SelectedPaths = [@"R:\repo\a.txt"];
+        await controller.RunFromPanelAsync(GitCommandIds.StageSelected, CancellationToken.None);
+        Assert.Equal(@"stage R:\repo [R:\repo\other.txt]", backend.CallsOf("stage")[^1]);
+
+        // A command the host runs with nothing selected in the file list falls back on the workbench's rows.
+        controller.OnPanelSelectionChanged([model.Changes.Single(row => row.Path == "other.txt")]);
+        var staged = backend.CallsOf("stage").Count;
+        await controller.ExecuteAsync(Context(GitCommandIds.StageSelected), CancellationToken.None);
+        Assert.Equal(staged + 1, backend.CallsOf("stage").Count);
         Assert.Equal(@"stage R:\repo [R:\repo\other.txt]", backend.CallsOf("stage")[^1]);
     }
 
@@ -280,6 +295,40 @@ public class GitWorkbenchControllerTests
     }
 
     [Fact]
+    public async Task Commit_WithAMessageInThePanelsBox_AsksNothingAndEmptiesTheBox()
+    {
+        var (host, backend, model, prompts, controller) = Create();
+        model.CommitMessage = "  From the panel  ";
+
+        await controller.ExecuteAsync(Context(GitCommandIds.Commit), CancellationToken.None);
+
+        Assert.Equal([@"commit R:\repo [From the panel]"], backend.CallsOf("commit"));
+        Assert.Equal(0, prompts.CommitRequests);
+        Assert.Equal("", model.CommitMessage);
+        Assert.Equal(("Committed.", false), host.Notifications[^1]);
+
+        // The box is empty again, so the next Commit asks in the dialog as it always did.
+        prompts.CommitMessage = "From the dialog";
+        await controller.ExecuteAsync(Context(GitCommandIds.Commit), CancellationToken.None);
+        Assert.Equal(1, prompts.CommitRequests);
+        Assert.Equal(@"commit R:\repo [From the dialog]", backend.CallsOf("commit")[^1]);
+    }
+
+    [Fact]
+    public async Task Commit_ThatFails_KeepsTheMessageInThePanelsBox()
+    {
+        var (host, backend, model, prompts, controller) = Create();
+        backend.Commit = (_, _, _) => Task.FromException<GitCommandResult>(new InvalidOperationException("nothing staged"));
+        model.CommitMessage = "Try again later";
+
+        await controller.ExecuteAsync(Context(GitCommandIds.Commit), CancellationToken.None);
+
+        Assert.Equal("Try again later", model.CommitMessage);
+        Assert.Equal(0, prompts.CommitRequests);
+        Assert.Equal(("nothing staged", true), host.Notifications[^1]);
+    }
+
+    [Fact]
     public async Task Commands_WhenDisabled_NotifyTheDisabledMessageAndRunNothing()
     {
         Assert.Equal(9, GitCommandIds.Handled.Count);
@@ -311,6 +360,37 @@ public class GitWorkbenchControllerTests
         Assert.Empty(refreshBackend.Calls);
     }
 
+    /// <summary>
+    /// A command runs on the selected paths it applies to. Sent every selected path, Unstage of a staged file and
+    /// an untracked one failed whole: git knows nothing of the untracked file ("did not match any file(s) known to
+    /// git") and unstaged nothing.
+    /// </summary>
+    [Fact]
+    public async Task UnstageSelected_SendsOnlyThePathsThatAreStaged()
+    {
+        var (_, backend, _, _, controller) = Create();
+        backend.Status = (_, _) => Task.FromResult(new GitRepositoryStatus
+        {
+            IsRepo = true,
+            Root = Repo,
+            Changes =
+            [
+                new GitFileStatus { Path = "staged.txt", AbsolutePath = @"R:\repo\staged.txt", Status = "modified", Staged = true },
+                new GitFileStatus { Path = "new.txt", AbsolutePath = @"R:\repo\new.txt", Status = "untracked", Untracked = true },
+            ],
+        });
+
+        await controller.ExecuteAsync(
+            Context(GitCommandIds.UnstageSelected, @"R:\repo\staged.txt", @"R:\repo\new.txt"),
+            CancellationToken.None);
+
+        Assert.Equal([@"unstage R:\repo [R:\repo\staged.txt]"], backend.CallsOf("unstage"));
+
+        // Nothing staged among them: nothing is sent.
+        await controller.ExecuteAsync(Context(GitCommandIds.UnstageSelected, @"R:\repo\new.txt"), CancellationToken.None);
+        Assert.Single(backend.CallsOf("unstage"));
+    }
+
     [Fact]
     public async Task AfterStageCommitAndDiscard_InvalidatesDecorations()
     {
@@ -320,7 +400,18 @@ public class GitWorkbenchControllerTests
 
         await controller.ExecuteAsync(Context(GitCommandIds.StageSelected, @"R:\repo\a.txt"), CancellationToken.None);
         Assert.Equal((1, 0), (host.Invalidations, host.WorkspaceRefreshes));
+        // Unstage runs on what is staged: the file is, for this one command.
+        var unstaged = backend.Status;
+        backend.Status = (_, _) => Task.FromResult(new GitRepositoryStatus
+        {
+            IsRepo = true,
+            Root = Repo,
+            Branch = "main",
+            Staged = 1,
+            Changes = [new GitFileStatus { Path = "a.txt", AbsolutePath = Repo + @"\a.txt", Status = "modified", Staged = true }],
+        });
         await controller.ExecuteAsync(Context(GitCommandIds.UnstageSelected, @"R:\repo\a.txt"), CancellationToken.None);
+        backend.Status = unstaged;
         Assert.Equal((2, 0), (host.Invalidations, host.WorkspaceRefreshes));
         await controller.ExecuteAsync(Context(GitCommandIds.Commit), CancellationToken.None);
         Assert.Equal((3, 0), (host.Invalidations, host.WorkspaceRefreshes));

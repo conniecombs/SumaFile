@@ -135,10 +135,13 @@ public sealed class WindowsSearchService
 
     private const string SelectColumns =
         "System.ItemName, System.ItemPathDisplay, System.Size, System.DateModified, " +
-        "System.FileExtension, System.ItemTypeText, System.Kind";
+        "System.FileExtension, System.ItemTypeText, System.Kind, System.FileAttributes";
 
     private const int DefaultMaxResults = 1000;
     private const int BatchSize = 32;
+    private const long CrawlScopeCacheTtlMs = 30_000;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long CachedAtMs, bool Indexed)> CrawlScopeCache =
+        new(StringComparer.OrdinalIgnoreCase);
 
     // ────────────────────────────────────────────────────────────────────
     //  Public API
@@ -156,21 +159,42 @@ public sealed class WindowsSearchService
             return false;
         }
 
+        if (folderPath.StartsWith(@"\\", StringComparison.Ordinal) || folderPath.StartsWith("//", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var url = ToFileUrl(folderPath);
+        var now = Environment.TickCount64;
+        if (CrawlScopeCache.TryGetValue(url, out var cached)
+            && now - cached.CachedAtMs < CrawlScopeCacheTtlMs)
+        {
+            return cached.Indexed;
+        }
+
+        bool indexed;
         try
         {
             var manager = (ISearchManager)new CSearchManager();
             var catalog = manager.GetCatalog(CatalogName);
             var scopeManager = catalog.GetCrawlScopeManager();
 
-            var url = ToFileUrl(folderPath);
             int hr = scopeManager.IncludedInCrawlScope(url, out int isIncluded);
-            return hr == 0 && isIncluded != 0;
+            indexed = hr == 0 && isIncluded != 0;
         }
         catch
         {
             // Windows Search service stopped, COM unavailable, etc.
-            return false;
+            indexed = false;
         }
+
+        if (CrawlScopeCache.Count > 256)
+        {
+            CrawlScopeCache.Clear();
+        }
+
+        CrawlScopeCache[url] = (now, indexed);
+        return indexed;
     }
 
     /// <summary>
@@ -184,75 +208,78 @@ public sealed class WindowsSearchService
     /// <param name="onBatch">Optional callback for streaming batch results to the UI.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>Array of all matching search results.</returns>
-    public static async Task<SearchResult[]> SearchIndexAsync(
+    public static Task<SearchResult[]> SearchIndexAsync(
         string query,
         string folderScope,
         SearchOptions options,
         Action<SearchResult[]>? onBatch = null,
         CancellationToken ct = default)
     {
-        var results = new List<SearchResult>();
-
-        var (connectionString, sql) = BuildQuery(query, folderScope, options);
-        if (connectionString is null || sql is null)
+        return Task.Run(async () =>
         {
-            return [];
-        }
+            var results = new List<SearchResult>();
 
-        var maxResults = options.MaxResults ?? DefaultMaxResults;
-        var batch = new List<SearchResult>(BatchSize);
-
-        using var conn = new OleDbConnection(connectionString);
-        await conn.OpenAsync(ct).ConfigureAwait(false);
-
-        using var cmd = new OleDbCommand(sql, conn);
-        using var reader = (OleDbDataReader)await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
-        {
-            if (results.Count >= maxResults)
+            var (connectionString, sql) = BuildQuery(query, folderScope, options);
+            if (connectionString is null || sql is null)
             {
-                break;
+                return [];
             }
 
-            ct.ThrowIfCancellationRequested();
+            var maxResults = options.MaxResults ?? DefaultMaxResults;
+            var batch = new List<SearchResult>(BatchSize);
 
-            var result = ReadRow(reader, options);
-            if (result is null)
+            using var conn = new OleDbConnection(connectionString);
+            await conn.OpenAsync(ct).ConfigureAwait(false);
+
+            using var cmd = new OleDbCommand(sql, conn);
+            using var reader = (OleDbDataReader)await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
-                continue;
+                if (results.Count >= maxResults)
+                {
+                    break;
+                }
+
+                ct.ThrowIfCancellationRequested();
+
+                var result = ReadRow(reader, options);
+                if (result is null)
+                {
+                    continue;
+                }
+
+                if (!PassesClientFilters(result, options) || !WithinDepth(folderScope, result.Path, options.MaxDepth))
+                {
+                    continue;
+                }
+
+                results.Add(result);
+                batch.Add(result);
+
+                if (batch.Count >= BatchSize)
+                {
+                    onBatch?.Invoke(batch.ToArray());
+                    batch.Clear();
+                }
             }
 
-            if (!PassesClientFilters(result, options))
-            {
-                continue;
-            }
-
-            results.Add(result);
-            batch.Add(result);
-
-            if (batch.Count >= BatchSize)
+            if (batch.Count > 0)
             {
                 onBatch?.Invoke(batch.ToArray());
-                batch.Clear();
             }
-        }
 
-        if (batch.Count > 0)
-        {
-            onBatch?.Invoke(batch.ToArray());
-        }
+            // Sort directories first, then by name, matching the Rust backend convention.
+            results.Sort((a, b) =>
+            {
+                int dirCompare = b.IsDir.CompareTo(a.IsDir);
+                return dirCompare != 0
+                    ? dirCompare
+                    : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            });
 
-        // Sort directories first, then by name, matching the Rust backend convention.
-        results.Sort((a, b) =>
-        {
-            int dirCompare = b.IsDir.CompareTo(a.IsDir);
-            return dirCompare != 0
-                ? dirCompare
-                : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-        });
-
-        return results.ToArray();
+            return results.ToArray();
+        }, ct);
     }
 
     // ────────────────────────────────────────────────────────────────────
@@ -271,7 +298,7 @@ public sealed class WindowsSearchService
             var helper = catalog.GetQueryHelper();
 
             helper.put_QuerySelectColumns(SelectColumns);
-            helper.put_QueryMaxResults(options.MaxResults ?? DefaultMaxResults);
+            helper.put_QueryMaxResults(QueryRows(options));
 
             // Build WHERE restrictions for folder scope and filters.
             var restrictions = BuildWhereRestrictions(folderScope, options);
@@ -294,28 +321,36 @@ public sealed class WindowsSearchService
 
             return (connectionString, sql);
         }
-        catch
+        catch (Exception exception)
         {
-            return (null, null);
+            // The index could not be asked at all: its service is stopped or missing, or it refused the
+            // query. That is not a search that found nothing, and the caller must be able to tell.
+            throw new IndexSearchUnavailableException("The Windows Search index could not be asked.", exception);
         }
     }
 
-    private static string BuildWhereRestrictions(string folderScope, SearchOptions options)
+    /// <summary>
+    /// The restrictions added to the generated query. Every value is put into a quoted SQL
+    /// string, so a quote in it is doubled: left as it was, it ended the string, and the query
+    /// failed and returned nothing.
+    /// </summary>
+    internal static string BuildWhereRestrictions(string folderScope, SearchOptions options)
     {
+        static string Quoted(string value) => value.Replace("'", "''");
+
         var parts = new List<string>();
 
         // Scope restriction: SCOPE includes subfolders recursively.
         if (!string.IsNullOrWhiteSpace(folderScope))
         {
-            var escapedScope = folderScope.Replace("'", "''");
-            parts.Add($"AND SCOPE='file:{escapedScope}'");
+            parts.Add($"AND SCOPE='file:{Quoted(folderScope)}'");
         }
 
         // File type filter.
         if (options.FileTypes is { Length: > 0 })
         {
             var extClauses = options.FileTypes
-                .Select(ext => $"System.FileExtension = '.{ext.TrimStart('.')}'")
+                .Select(ext => $"System.FileExtension = '.{Quoted(ext.TrimStart('.'))}'")
                 .ToArray();
             parts.Add($"AND ({string.Join(" OR ", extClauses)})");
         }
@@ -334,12 +369,12 @@ public sealed class WindowsSearchService
         // Date filters.
         if (!string.IsNullOrEmpty(options.DateAfter))
         {
-            parts.Add($"AND System.DateModified >= '{options.DateAfter}'");
+            parts.Add($"AND System.DateModified >= '{Quoted(options.DateAfter)}'");
         }
 
         if (!string.IsNullOrEmpty(options.DateBefore))
         {
-            parts.Add($"AND System.DateModified <= '{options.DateBefore}'");
+            parts.Add($"AND System.DateModified <= '{Quoted(options.DateBefore)}'");
         }
 
         return string.Join(' ', parts);
@@ -369,10 +404,28 @@ public sealed class WindowsSearchService
                         (typeText.Contains("folder", StringComparison.OrdinalIgnoreCase) ||
                          string.IsNullOrEmpty(extension));
 
-            // Filter hidden files on the client side when not included.
-            if (!options.IncludeHidden && (name.StartsWith('.') || IsHiddenPath(path)))
+            // Filter hidden files from the indexed System.FileAttributes column (falling back
+            // to disk only when the indexer omitted the attribute column).
+            if (!options.IncludeHidden)
             {
-                return null;
+                if (name.StartsWith('.'))
+                {
+                    return null;
+                }
+
+                if (reader.FieldCount > 7 && !reader.IsDBNull(7))
+                {
+                    var rawAttrs = Convert.ToUInt64(reader.GetValue(7));
+                    const ulong hiddenOrSystem = (ulong)(FileAttributes.Hidden | FileAttributes.System);
+                    if ((rawAttrs & hiddenOrSystem) != 0)
+                    {
+                        return null;
+                    }
+                }
+                else if (IsHiddenPath(path))
+                {
+                    return null;
+                }
             }
 
             return new SearchResult
@@ -390,6 +443,40 @@ public sealed class WindowsSearchService
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// How many rows the index is asked for. With a depth limit, rows below that depth are dropped here and do
+    /// not count toward the results asked for, so more rows are asked for than results are wanted.
+    /// </summary>
+    internal static int QueryRows(SearchOptions options)
+    {
+        var wanted = Math.Max(1, options.MaxResults ?? DefaultMaxResults);
+        return options.MaxDepth is null ? wanted : (int)Math.Min(int.MaxValue, Math.Max(10_000L, wanted * 10L));
+    }
+
+    /// <summary>
+    /// Whether the walk of a folder that is not indexed would have found <paramref name="path"/>: the index
+    /// searches <paramref name="folderScope"/> to any depth, and the walk stops at
+    /// <paramref name="maxDepth"/>. The folder's own entries are at depth 0; the walk goes into a folder only
+    /// while it is above that depth, so a result lies at most <paramref name="maxDepth"/> folders down.
+    /// </summary>
+    internal static bool WithinDepth(string folderScope, string path, int? maxDepth)
+    {
+        if (maxDepth is not { } depth || string.IsNullOrEmpty(folderScope) || string.IsNullOrEmpty(path))
+        {
+            return true;
+        }
+
+        var root = folderScope.TrimEnd('\\', '/');
+        if (path.Length <= root.Length || !path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        {
+            // Not below the folder as it is written here: the index chose it, and it is not for this to drop.
+            return true;
+        }
+
+        var below = path[root.Length..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        return below.Length - 1 <= Math.Max(0, depth);
     }
 
     /// <summary>
@@ -443,3 +530,9 @@ public sealed class WindowsSearchService
         }
     }
 }
+
+/// <summary>
+/// The Windows Search index could not be asked, so nothing is known about what it would have found. The
+/// folder can still be searched by walking it.
+/// </summary>
+public sealed class IndexSearchUnavailableException(string message, Exception inner) : Exception(message, inner);

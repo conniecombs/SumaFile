@@ -105,7 +105,7 @@ public sealed partial class MainWindow
             _workspace.Settings.QuickAccessCollapsed = _quickAccessCollapsed;
         }
 
-        SetExpandGlyph(QuickAccessCollapseButton, _quickAccessCollapsed);
+        SetExpandGlyph(QuickAccessCollapseButton, _quickAccessCollapsed, "Quick access");
         ApplySidebarSectionVisibility();
     }
 
@@ -117,7 +117,7 @@ public sealed partial class MainWindow
             _workspace.Settings.MyPcCollapsed = _myPcCollapsed;
         }
 
-        SetExpandGlyph(MyPcCollapseButton, _myPcCollapsed);
+        SetExpandGlyph(MyPcCollapseButton, _myPcCollapsed, "This PC");
         ApplySidebarSectionVisibility();
     }
 
@@ -129,7 +129,7 @@ public sealed partial class MainWindow
             _workspace.Settings.TagsCollapsed = _tagsCollapsed;
         }
 
-        SetExpandGlyph(TagsCollapseButton, _tagsCollapsed);
+        SetExpandGlyph(TagsCollapseButton, _tagsCollapsed, "Labels");
         ApplySidebarSectionVisibility();
     }
 
@@ -137,6 +137,19 @@ public sealed partial class MainWindow
     {
         if (_workspace is null || sender is not Button { Tag: PaneTab tab })
         {
+            return;
+        }
+
+        // Ctrl+Shift+PageUp and PageDown move the tab, as in a browser. (Ctrl+Shift+Left and Right are the
+        // window's shortcuts for the left and the right pane.)
+        if (e.Key is VirtualKey.PageUp or VirtualKey.PageDown)
+        {
+            if (IsKeyDown(VirtualKey.Control) && IsKeyDown(VirtualKey.Shift))
+            {
+                e.Handled = true;
+                TryMoveTabWithKeyboard(tab, e.Key == VirtualKey.PageDown ? 1 : -1);
+            }
+
             return;
         }
 
@@ -259,16 +272,32 @@ public sealed partial class MainWindow
 
     private void HandleSelectionChanged(ListView list, PaneId pane, SelectionChangedEventArgs e)
     {
-        if (_applyingWorkspace || _workspace is null)
+        // A drag-select changes the selection by several runs of rows and tells of it once, when all are in.
+        if (_applyingWorkspace || _marqueeChangingSelection || _workspace is null)
         {
             return;
         }
 
-        var row = e.AddedItems.OfType<FileRow>().LastOrDefault()
-            ?? list.SelectedItems.OfType<FileRow>().LastOrDefault();
+        SelectionChangedTo(
+            pane,
+            e.AddedItems.OfType<FileRow>().LastOrDefault() ?? list.SelectedItems.OfType<FileRow>().LastOrDefault(),
+            list == ActiveFileList);
+    }
+
+    /// <summary>
+    /// The pane's selection has changed and <paramref name="row"/> is its newest row, or null when nothing is
+    /// selected: the workspace's selected path, the preview and the status bar follow.
+    /// </summary>
+    private void SelectionChangedTo(PaneId pane, FileRow? row, bool activeList)
+    {
+        if (_workspace is null)
+        {
+            return;
+        }
+
         if (row is null)
         {
-            if (list == ActiveFileList)
+            if (activeList)
             {
                 _workspace.SelectPath(null, pane);
                 ClearPreview();
@@ -310,7 +339,8 @@ public sealed partial class MainWindow
 
     private async void OnPrimaryFileDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (DoubleTapHitsRow(e.OriginalSource))
+        // With one click to open, the first click of a double click has opened the row already.
+        if (_workspace?.Settings.SingleClickOpen != true && DoubleTapHitsRow(e.OriginalSource))
         {
             await RunUiActionAsync("Open", () => OpenSelectedFile(PaneId.Primary));
         }
@@ -318,9 +348,42 @@ public sealed partial class MainWindow
 
     private async void OnSecondaryFileDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (DoubleTapHitsRow(e.OriginalSource))
+        if (_workspace?.Settings.SingleClickOpen != true && DoubleTapHitsRow(e.OriginalSource))
         {
             await RunUiActionAsync("Open", () => OpenSelectedFile(PaneId.Secondary));
+        }
+    }
+
+    /// <summary>
+    /// One click opens (Settings, Behavior): a plain click on a row of the List, Tiles or Content view, which that
+    /// click left as the only selected row. The Details view does the same itself.
+    /// </summary>
+    private async void OnFileTapped(PaneId pane, TappedRoutedEventArgs e)
+    {
+        if (_workspace?.Settings.SingleClickOpen != true || !DoubleTapHitsRow(e.OriginalSource))
+        {
+            return;
+        }
+
+        var onTextBox = false;
+        for (var current = e.OriginalSource as DependencyObject; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is TextBox)
+            {
+                onTextBox = true;
+                break;
+            }
+        }
+
+        if (ItemActivation.OpensOnTap(
+                singleClickOpen: true,
+                IsKeyDown(VirtualKey.Control),
+                IsKeyDown(VirtualKey.Shift),
+                IsKeyDown(VirtualKey.Menu),
+                onTextBox,
+                SelectedRowsForPane(pane).Count))
+        {
+            await RunUiActionAsync("Open", () => OpenSelectedFile(pane));
         }
     }
 
@@ -397,18 +460,21 @@ public sealed partial class MainWindow
             return;
         }
 
-        var match = _workspace.MatchTypeAhead(character);
-        if (match is null)
+        // Match what this pane shows: its search results when it shows any, else its folder.
+        var searchResults = _search?.IsActiveForPane(pane) == true ? _search.Results : null;
+        var matchPath = _workspace.MatchTypeAheadPath(character, pane, searchResults);
+        if (matchPath is null)
         {
             e.Handled = character == '\b';
             return;
         }
 
         e.Handled = true;
-        _workspace.SelectPath(match.Path, pane);
-        SelectRow(pane, match.Path);
+        _workspace.SelectPath(matchPath, pane);
+        // Typing a name moves to that one item, so it replaces a multi-selection.
+        SelectRow(pane, matchPath, replaceSelection: true);
         var rows = pane == PaneId.Secondary ? SecondaryFiles : PrimaryFiles;
-        var row = rows.FirstOrDefault(item => PathRules.PathsEqual(item.Path, match.Path));
+        var row = rows.FirstOrDefault(item => PathRules.PathsEqual(item.Path, matchPath));
         if (row is not null)
         {
             QueuePreview(row);
@@ -511,11 +577,6 @@ public sealed partial class MainWindow
         _previewPresenter.Clear();
     }
 
-    private void UpdatePreviewButtons(FileRow? row)
-    {
-        _previewPresenter.UpdateButtons(row);
-    }
-
     private async void OnPreviewOpenClick(object sender, RoutedEventArgs e)
     {
         await _previewPresenter.OpenSelectedAsync();
@@ -592,9 +653,9 @@ public sealed partial class MainWindow
     private bool IsInlineRenameActive => _inlineRenamePending || _inlineRenameView?.IsRenaming == true;
 
     /// <summary>
-    /// F2 in the Details view with exactly one item selected renames it in place. Returns
-    /// false (so the caller falls back to the rename dialog) for other views, multiple or no
-    /// selection, or when the row cannot be realized.
+    /// F2 with exactly one item selected renames it in place, in every view. Returns false (so the
+    /// caller falls back to the rename dialog) for multiple or no selection, in the Recycle Bin, or
+    /// when the row cannot be realized.
     /// </summary>
     private bool TryBeginInlineRename()
     {
@@ -610,26 +671,19 @@ public sealed partial class MainWindow
         }
 
         var pane = ActiveUiPane;
-        if (!string.Equals(workspace.ViewFor(pane), "details", StringComparison.Ordinal)
-            || PathRules.IsRecycleBinPath(workspace.Pane(pane).Path))
+        if (PathRules.IsRecycleBinPath(workspace.Pane(pane).Path))
         {
             return false;
         }
 
-        var list = pane == PaneId.Secondary ? SecondaryDetailsFileList : PrimaryDetailsFileList;
-        if (list.Visibility != Visibility.Visible)
-        {
-            return false;
-        }
-
-        var selected = list.SelectedRows;
+        var selected = SelectedRowsForPane(pane);
         if (selected.Count != 1)
         {
             return false;
         }
 
         var target = selected[0];
-        if (list.RowViewFor(target) is null)
+        if (RowViewForRename(pane, target) is null)
         {
             return false;
         }
@@ -647,8 +701,8 @@ public sealed partial class MainWindow
             }
 
             _inlineRenamePending = false;
-            var stillSelected = list.SelectedRows is { Count: 1 } rows && ReferenceEquals(rows[0], target);
-            if (stillSelected && list.RowViewFor(target) is { } view && view.BeginRename(CommitInlineRenameAsync))
+            var stillSelected = SelectedRowsForPane(pane) is { Count: 1 } rows && ReferenceEquals(rows[0], target);
+            if (stillSelected && RowViewForRename(pane, target) is { } view && view.BeginRename(CommitInlineRenameAsync))
             {
                 _inlineRenameView = view;
                 return;
@@ -666,6 +720,28 @@ public sealed partial class MainWindow
         }
 
         return queued;
+    }
+
+    /// <summary>
+    /// The view of <paramref name="row"/> in the list the pane is showing, scrolled into view first: the Details
+    /// list, or the plain list of the List, Tiles and Content views.
+    /// </summary>
+    private FileRowView? RowViewForRename(PaneId pane, FileRow row)
+    {
+        var details = pane == PaneId.Secondary ? SecondaryDetailsFileList : PrimaryDetailsFileList;
+        if (details.Visibility == Visibility.Visible)
+        {
+            return details.RowViewFor(row);
+        }
+
+        var list = pane == PaneId.Secondary ? SecondaryFileList : PrimaryFileList;
+        if (list.ContainerFromItem(row) is not ListViewItem)
+        {
+            list.ScrollIntoView(row);
+            list.UpdateLayout();
+        }
+
+        return list.ContainerFromItem(row) is ListViewItem item ? FindDescendant<FileRowView>(item) : null;
     }
 
     private void CancelInlineRename()

@@ -91,6 +91,62 @@ public class RemoteManagerViewModelTests
         Assert.Equal("Production - sftp://deploy@example.com:22/var/www", viewModel.SelectedProfileSummary);
     }
 
+    /// <summary>
+    /// A Connect that is cancelled, or fails, after the server took the session on leaves no session behind: the
+    /// backend kept it (and a thread of its own) until SumaFile closed, and the window said "connected" over an
+    /// empty list.
+    /// </summary>
+    [Fact]
+    public async Task ConnectSelectedProfileAsync_ThatEndsAfterTheSessionWasMade_LetsTheSessionGo()
+    {
+        var backend = new FakeRemoteBackend(
+        [
+            new RemoteProfile { Id = "prod", Name = "Production", Protocol = "sftp", Host = "example.com", Port = 22, Username = "deploy", RootPath = "/", AuthKind = "password" },
+        ])
+        {
+            Session = new RemoteSession { SessionId = "remote-session-1", ProfileId = "prod", Protocol = "sftp", RootPath = "/" },
+            ListHandler = (_, _) => throw new OperationCanceledException(),
+        };
+        var viewModel = Create(backend);
+        await viewModel.LoadProfilesAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => viewModel.ConnectSelectedProfileAsync("secret"));
+
+        Assert.Null(viewModel.CurrentSession);
+        Assert.False(viewModel.IsConnected);
+        Assert.Equal("remote-session-1", backend.DisconnectedSessionId);
+    }
+
+    /// <summary>
+    /// Cancelling Connect stops the wait, not the backend: when it has connected after all, the session is let go.
+    /// </summary>
+    [Fact]
+    public async Task ConnectSelectedProfileAsync_CancelledWhileConnecting_LetsTheLateSessionGo()
+    {
+        var connected = new TaskCompletionSource<RemoteSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var let_go = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backend = new FakeRemoteBackend(
+        [
+            new RemoteProfile { Id = "prod", Name = "Production", Protocol = "sftp", Host = "example.com", Port = 22, Username = "deploy", RootPath = "/", AuthKind = "password" },
+        ])
+        {
+            Session = new RemoteSession { SessionId = "late-session", ProfileId = "prod", Protocol = "sftp", RootPath = "/" },
+            ConnectHandler = () => connected.Task,
+            DisconnectHandler = id => let_go.TrySetResult(id),
+        };
+        var viewModel = Create(backend);
+        await viewModel.LoadProfilesAsync();
+        using var cancel = new CancellationTokenSource();
+
+        var connecting = viewModel.ConnectSelectedProfileAsync("secret", cancel.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connecting);
+        Assert.Null(viewModel.CurrentSession);
+        connected.SetResult(backend.Session);
+
+        Assert.Equal("late-session", await let_go.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     [Fact]
     public async Task ConnectSelectedProfileAsync_ConnectsAndLoadsRemoteListing()
     {
@@ -484,6 +540,52 @@ public class RemoteManagerViewModelTests
 
         Assert.Equal("/", viewModel.RemotePath);
         Assert.Equal(["/", "/incoming", "/"], backend.ListedPaths);
+    }
+
+    /// <summary>The remote path box is editable: a typed folder is listed, and one that cannot be changes nothing.</summary>
+    [Fact]
+    public async Task NavigateRemotePathAsync_ListsATypedFolderAndKeepsTheListingWhenItFails()
+    {
+        var backend = new FakeRemoteBackend(
+        [
+            new RemoteProfile { Id = "prod", Name = "Production", Protocol = "sftp", Host = "example.com", Port = 22, Username = "deploy", RootPath = "/", AuthKind = "password" },
+        ])
+        {
+            Session = new RemoteSession { SessionId = "remote-session-1", ProfileId = "prod", Protocol = "sftp", RootPath = "/" },
+            ListingsByPath =
+            {
+                ["/"] = new RemoteDirectoryListing
+                {
+                    Path = "/",
+                    Entries = [new RemoteFileEntry { Name = "incoming", Path = "/incoming", IsDir = true }],
+                },
+                ["/incoming"] = new RemoteDirectoryListing
+                {
+                    Path = "/incoming",
+                    Parent = "/",
+                    Entries = [new RemoteFileEntry { Name = "app.txt", Path = "/incoming/app.txt" }],
+                },
+            },
+        };
+        var viewModel = Create(backend);
+        await viewModel.LoadProfilesAsync();
+        await viewModel.ConnectSelectedProfileAsync();
+
+        // Typed without its leading slash and with blanks around it.
+        await viewModel.NavigateRemotePathAsync("incoming");
+
+        Assert.Equal("/incoming", viewModel.RemotePath);
+        Assert.Equal("app.txt", Assert.Single(viewModel.RemoteEntries).Name);
+        Assert.Equal("Remote path: /incoming", viewModel.StatusText);
+
+        // The fake fails a path it has no listing for, as a server does for a folder that is not there.
+        await Assert.ThrowsAnyAsync<Exception>(() => viewModel.NavigateRemotePathAsync("/missing"));
+
+        Assert.Equal("/incoming", viewModel.RemotePath);
+        Assert.Equal("app.txt", Assert.Single(viewModel.RemoteEntries).Name);
+        Assert.False(viewModel.IsBusy);
+        Assert.True(viewModel.CanMutateRemoteEntries);
+        Assert.Equal(["/", "/incoming", "/missing"], backend.ListedPaths);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ use crate::models::{FilePreview, ThumbnailResult};
 
 use crate::utils::resolve_readable_path;
 use std::fs;
+use std::path::Path;
 
 pub fn read_file_preview(path: String, max_size: Option<u64>) -> Result<FilePreview, String> {
     let path_buf = resolve_readable_path(&path)?;
@@ -14,10 +15,7 @@ pub fn read_file_preview(path: String, max_size: Option<u64>) -> Result<FilePrev
     // Cap at 10 MB to prevent memory exhaustion from a malicious/buggy frontend
     const MAX_ALLOWED: u64 = 10 * 1024 * 1024;
     let max_preview_size = max_size.unwrap_or(1024 * 1024).min(MAX_ALLOWED);
-    let extension = path_buf
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+    let extension = crate::utils::effective_extension(&path_buf);
 
     let (file_type, mime_type) = if let Some(known) = classify_known_extension(&extension) {
         known
@@ -78,18 +76,47 @@ pub fn read_file_preview(path: String, max_size: Option<u64>) -> Result<FilePrev
 }
 
 pub fn generate_thumbnail(path: String, size: Option<u32>) -> Result<Vec<u8>, String> {
-    let path_buf = resolve_readable_path(&path)?;
-    let extension = path_buf
+    generate_thumbnail_at(path, size, None)
+}
+
+/// A JPEG thumbnail of `path`. For a video, `position_percent` says which
+/// frame: how far into the video, 1 to 99, and 25 when absent. A picture
+/// ignores it.
+pub fn generate_thumbnail_at(
+    path: String,
+    size: Option<u32>,
+    position_percent: Option<u8>,
+) -> Result<Vec<u8>, String> {
+    let extension = Path::new(&path)
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let supported = matches!(
+    let is_video = sumafile_imaging::formats::is_video_extension(&extension);
+    // Before the path is resolved: resolving a path inside an archive unpacks
+    // the entry, and a whole video is not unpacked for one thumbnail.
+    if is_video && crate::archive::is_archive_virtual_path(&path) {
+        return Err(crate::media::unsupported(&extension));
+    }
+
+    let path_buf = resolve_readable_path(&path)?;
+    let built_in = matches!(
         extension.as_str(),
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp"
     );
-    if !supported {
-        return Err(format!("Unsupported image format: {extension}"));
+    // The other formats are decoded by the media process, and video frames
+    // by the video process, through a provider the file service registers.
+    let provider = if built_in {
+        None
+    } else if is_video {
+        crate::media::media_provider()
+    } else {
+        crate::media::provider_for(&extension)
+    };
+    if !built_in && provider.is_none() {
+        return Err(crate::media::unsupported(&extension));
     }
+    // Part of a video thumbnail's cache key. A picture has no position.
+    let position = is_video.then(|| crate::media::video_position(position_percent));
 
     let thumb_size = size.unwrap_or(128);
 
@@ -109,17 +136,30 @@ pub fn generate_thumbnail(path: String, size: Option<u32>) -> Result<Vec<u8>, St
 
     if cache_enabled {
         if let Some(cached) =
-            crate::thumbnail_cache::get(&path, file_modified, file_size, thumb_size)
+            crate::thumbnail_cache::get_at(&path, file_modified, file_size, thumb_size, position)
         {
             return Ok(cached);
         }
     }
 
-    let jpeg_bytes = crate::thumbnail::render(&path_buf, &extension, thumb_size)?;
+    let jpeg_bytes = match (provider, position) {
+        (Some(provider), Some(position)) => {
+            crate::media::video_thumbnail(provider.as_ref(), &path_buf, thumb_size, position)?
+        }
+        (Some(provider), None) => provider.thumbnail(&path_buf, thumb_size)?,
+        (None, _) => sumafile_imaging::thumbnail::render(&path_buf, &extension, thumb_size)?,
+    };
 
     if cache_enabled {
         // Store in cache (fire-and-forget; errors are silently ignored).
-        crate::thumbnail_cache::put(&path, file_modified, file_size, thumb_size, &jpeg_bytes);
+        crate::thumbnail_cache::put_at(
+            &path,
+            file_modified,
+            file_size,
+            thumb_size,
+            position,
+            &jpeg_bytes,
+        );
 
         // Eviction walks the whole cache, so it is throttled to one pass a
         // minute instead of one thread per thumbnail.
@@ -244,9 +284,13 @@ fn classify_known_extension(extension: &str) -> Option<(&'static str, String)> {
         "hdr" => Some(("image", mime("image/vnd.radiance"))),
         "qoi" => Some(("image", mime("image/qoi"))),
         "pnm" | "pbm" | "pgm" | "ppm" | "pam" => Some(("image", mime("image/x-portable-anymap"))),
-        "dng" | "arw" | "cr2" | "cr3" | "nef" | "orf" | "rw2" | "raf" | "srw" | "pef" | "x3f" => {
+        "dng" | "arw" | "cr2" | "cr3" | "nef" | "orf" | "rw2" | "raf" | "srw" | "pef" | "x3f"
+        | "nrw" | "srf" | "sr2" | "erf" | "3fr" | "mos" | "dcr" | "kdc" => {
             Some(("image", mime("image/x-camera-raw")))
         }
+        "psd" | "psb" => Some(("image", mime("image/vnd.adobe.photoshop"))),
+        "kra" => Some(("image", mime("application/x-krita"))),
+        "ora" => Some(("image", mime("image/openraster"))),
         "pdf" => Some(("pdf", mime("application/pdf"))),
         "mp3" => Some(("audio", mime("audio/mpeg"))),
         "wav" => Some(("audio", mime("audio/wav"))),
@@ -341,7 +385,7 @@ fn classify_known_extension(extension: &str) -> Option<(&'static str, String)> {
         "cer" | "crt" | "der" | "pem" | "pfx" | "p12" | "csr" | "key" => {
             Some(("certificate", mime("application/octet-stream")))
         }
-        "psd" | "ai" | "eps" | "indd" | "xd" | "fig" | "sketch" | "afdesign" => {
+        "ai" | "eps" | "indd" | "xd" | "fig" | "sketch" | "afdesign" => {
             Some(("design", mime("application/octet-stream")))
         }
         "obj" | "fbx" | "stl" | "blend" | "dae" | "gltf" | "glb" | "3ds" | "ply" => {
@@ -357,6 +401,16 @@ fn classify_known_extension(extension: &str) -> Option<(&'static str, String)> {
 mod tests {
     use super::{classify_known_extension, read_file_preview};
     use std::{fs, path::PathBuf};
+
+    /// Formats the media process decodes are pictures to the preview pane,
+    /// which then asks for them through `render_image_preview`.
+    #[test]
+    fn the_preview_table_calls_media_process_formats_images() {
+        for extension in sumafile_imaging::formats::MEDIA_PROCESS_EXTENSIONS {
+            let kind = classify_known_extension(extension).map(|(kind, _)| kind);
+            assert_eq!(kind, Some("image"), ".{extension}");
+        }
+    }
 
     #[test]
     fn classify_known_extension_keeps_inline_preview_types() {
@@ -398,7 +452,7 @@ mod tests {
             ("epub", "ebook"),
             ("eml", "email"),
             ("cer", "certificate"),
-            ("psd", "design"),
+            ("sketch", "design"),
             ("stl", "model"),
             ("dwg", "cad"),
             ("torrent", "torrent"),

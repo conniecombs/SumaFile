@@ -71,4 +71,23 @@ public class ClipboardStateTests
         Assert.Equal(ClipboardOperation.Cut, state.Operation);
         Assert.Equal(new[] { @"C:\test2.txt" }, state.SourcePaths);
     }
+
+    [Fact]
+    public void SetCopy_KeepsWhichSourcesAreFolders()
+    {
+        var state = new ClipboardState();
+        state.SetCopy([@"C:\Data", @"C:\a.txt"], folders: [true, false]);
+        Assert.Equal([true, false], state.SourceIsFolder);
+
+        state.SetCopy([@"C:\b.txt"]);
+        Assert.Null(state.SourceIsFolder);
+
+        state.SetCopy([@"C:\Data"], folders: [true]);
+        state.SetCut([@"C:\Data"]);
+        Assert.Null(state.SourceIsFolder);
+
+        state.SetCopy([@"C:\Data"], folders: [true]);
+        state.Clear();
+        Assert.Null(state.SourceIsFolder);
+    }
 }

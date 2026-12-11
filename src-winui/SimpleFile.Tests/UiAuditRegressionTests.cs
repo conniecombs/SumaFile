@@ -578,6 +578,35 @@ public class PreviewWebViewLockdownTests
         Assert.Equal(2, Regex.Matches(presenter, @"await EnsurePreviewWebViewAsync\(").Count);
     }
 
+    // B14.2: Quick Look built its own WebView2 with default settings, cleared it with a null
+    // source, and left its media source alive.
+    [Fact]
+    public void QuickLook_UsesTheSameLockdownAndReleasesTheFile()
+    {
+        var appRoot = Path.Combine(FindRepoRoot(), "SimpleFile.App");
+        var html = File.ReadAllText(Path.Combine(appRoot, "PreviewPresenter.Html.cs"));
+        var media = File.ReadAllText(Path.Combine(appRoot, "PreviewPresenter.Media.cs"));
+
+        var quickLook = html[html.IndexOf("CreateQuickLookPdfView(Uri source", StringComparison.Ordinal)..];
+        quickLook = quickLook[..quickLook.IndexOf("private static bool IsAllowedPreviewNavigation(", StringComparison.Ordinal)];
+        var lockdown = quickLook.IndexOf("LockDownPreviewWebView(core);", StringComparison.Ordinal);
+        var navigate = quickLook.IndexOf("view.Source = source;", StringComparison.Ordinal);
+        Assert.True(lockdown >= 0 && lockdown < navigate, "the settings must be in place before the file loads");
+        Assert.Contains("IsAllowedPreviewNavigation(args.Uri, source)", quickLook);
+        Assert.Contains("NewWindowRequested += OnPreviewWebViewNewWindowRequested", quickLook);
+        Assert.Contains("view.Close();", quickLook);
+        Assert.DoesNotContain("view.Source = null", html + media);
+
+        var create = media[media.IndexOf("public static bool TryCreatePathBackedPreview(", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("new WebView2", create);
+        Assert.Contains("CreateQuickLookPdfView(", create);
+        Assert.Contains("cleanup = () => ReleaseQuickLookMedia(player, source);", create);
+        Assert.Contains("source.Dispose();", create);
+
+        // The pane drops a media source through the helper that disposes it.
+        Assert.DoesNotContain("_mediaPlayer.Source = null;\n            _mediaPlayer.Visibility", (html + media).Replace("\r\n", "\n"));
+    }
+
     private static string FindRepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -654,13 +683,66 @@ public class Sprint2ShellTests
     public void DetailsSelectPath_PreservesMultiSelectionAndOnlyScrollsOnChange()
     {
         var details = File.ReadAllText(Path.Combine(AppRoot(), "DetailsFileListView.cs"));
-        var selectPath = details[details.IndexOf("public void SelectPath(string? path)", StringComparison.Ordinal)..];
+        var selectPath = details[details.IndexOf("public void SelectPath(string? path", StringComparison.Ordinal)..];
         selectPath = selectPath[..selectPath.IndexOf("public bool ContainsSelection", StringComparison.Ordinal)];
 
+        // A sync keeps a multi-selection unless the caller asks to replace it, and that is opt-in.
+        Assert.Contains("bool replaceSelection = false", selectPath);
         Assert.Contains("_selectedRows.Count > 1", selectPath);
+        Assert.Contains("if (several && !replaceSelection)", selectPath);
         Assert.Contains("ContainsSelection(row)", selectPath);
         var chrome = File.ReadAllText(Path.Combine(AppRoot(), "MainWindow.Chrome.cs"));
         Assert.DoesNotContain("row.Path == path", chrome);
+    }
+
+    [Fact]
+    public void TypeAhead_MatchesTheRowsThePaneShowsAndReplacesAMultiSelection()
+    {
+        var events = File.ReadAllText(Path.Combine(AppRoot(), "MainWindow.FileListEvents.cs"));
+        var typeAhead = events[events.IndexOf("TypeAhead.TryMapKey(", StringComparison.Ordinal)..];
+        typeAhead = typeAhead[..typeAhead.IndexOf("private static bool IsKeyDown", StringComparison.Ordinal)];
+
+        Assert.Contains("_search?.IsActiveForPane(pane) == true ? _search.Results : null", typeAhead);
+        Assert.Contains("MatchTypeAheadPath(character, pane, searchResults)", typeAhead);
+        Assert.Contains("SelectRow(pane, matchPath, replaceSelection: true)", typeAhead);
+
+        // Every other caller keeps the default, so background syncs still leave a multi-selection alone.
+        var chrome = File.ReadAllText(Path.Combine(AppRoot(), "MainWindow.Chrome.cs"));
+        Assert.Contains("if (several && !replaceSelection)", chrome);
+        Assert.Contains("list.SelectedItems.Clear();", chrome);
+        Assert.Equal(1, CountOf(AllAppSource(), "replaceSelection: true"));
+    }
+
+    [Fact]
+    public void SearchBatches_ExtendTheRowsInsteadOfReplacingThem()
+    {
+        var search = File.ReadAllText(Path.Combine(AppRoot(), "MainWindow.Search.cs"));
+        var apply = search[search.IndexOf("private void ApplySearchRows()", StringComparison.Ordinal)..];
+        apply = apply[..apply.IndexOf("private Task CancelActiveSearchAsync()", StringComparison.Ordinal)];
+
+        // Clearing and refilling the list for every batch reset scroll and selection during a search.
+        Assert.DoesNotContain("Replace(PrimaryFiles", apply);
+        Assert.DoesNotContain("Replace(SecondaryFiles", apply);
+        Assert.Contains("ReplaceIfChanged(", apply);
+        Assert.Contains("SameFileRow", apply);
+    }
+
+    private static string AllAppSource() =>
+        string.Concat(Directory
+            .EnumerateFiles(AppRoot(), "*.cs", SearchOption.TopDirectoryOnly)
+            .Select(File.ReadAllText));
+
+    private static int CountOf(string text, string value)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(value, StringComparison.Ordinal);
+             at >= 0;
+             at = text.IndexOf(value, at + value.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     internal static string ElementFor(string xaml, string name)
@@ -979,21 +1061,37 @@ public class Sprint2WindowTests
                 return Task.FromResult(Path.Combine(destination, name));
             },
         };
-        var stack = new UndoStack();
-        stack.PushMove(
-            [
-                new TransferResult { Source = @"C:\src\a", Destination = @"D:\dst\a" },
-                new TransferResult { Source = @"C:\src\b", Destination = @"D:\dst\b" },
-                new TransferResult { Source = @"C:\src\c", Destination = @"D:\dst\c" },
-            ],
-            new FileOperationService(ipc));
+        // The moved items are really at their destination: one that is gone would count as undone.
+        var root = Directory.CreateTempSubdirectory("sumafile-undo-resume-");
+        try
+        {
+            var moved = Directory.CreateDirectory(Path.Combine(root.FullName, "dst")).FullName;
+            foreach (var name in new[] { "a", "b", "c" })
+            {
+                File.WriteAllText(Path.Combine(moved, name), name);
+            }
 
-        await Assert.ThrowsAsync<IOException>(() => stack.UndoAsync());
-        Assert.True(stack.CanUndo);
-        await stack.UndoAsync();
+            var original = Path.Combine(root.FullName, "src");
+            var stack = new UndoStack();
+            stack.PushMove(
+                [
+                    new TransferResult { Source = Path.Combine(original, "a"), Destination = Path.Combine(moved, "a") },
+                    new TransferResult { Source = Path.Combine(original, "b"), Destination = Path.Combine(moved, "b") },
+                    new TransferResult { Source = Path.Combine(original, "c"), Destination = Path.Combine(moved, "c") },
+                ],
+                new FileOperationService(ipc));
 
-        Assert.Equal(["c", "b:fail", "b", "a"], log);
-        Assert.False(stack.CanUndo);
+            await Assert.ThrowsAsync<IOException>(() => stack.UndoAsync());
+            Assert.True(stack.CanUndo);
+            await stack.UndoAsync();
+
+            Assert.Equal(["c", "b:fail", "b", "a"], log);
+            Assert.False(stack.CanUndo);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     // C7/S12/P5 + X1: every window sized itself in physical pixels and ignored the app theme.

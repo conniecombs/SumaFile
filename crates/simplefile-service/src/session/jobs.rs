@@ -4,12 +4,13 @@ use super::io::{
 };
 use crate::dispatch::ProgressCopyMoveParams;
 use crate::progress::OperationRegistry;
-use crate::scheduler::BlockingScheduler;
+use crate::scheduler::{BlockingScheduler, MediaLane};
 use crate::session_cache::SessionCache;
 use serde::Serialize;
 use serde_json::{json, Value};
-use simplefile_core::cleanup::{scan_disk_cleanup, scan_duplicate_check, DuplicateScanOptions};
+use simplefile_core::cleanup::scan_disk_cleanup;
 use simplefile_core::dir_list::ListDirectoryOptions;
+use simplefile_core::duplicates::{scan_duplicates, DuplicateScanOptions};
 use simplefile_core::models::{
     FileChangeEvent, ListingViewDelta, ProgressUpdate, SearchOptions, SearchResult, ThumbnailResult,
 };
@@ -29,12 +30,10 @@ pub(super) struct EventSink {
 
 pub(super) struct DuplicateCheckJob {
     pub(super) id: Option<Value>,
-    pub(super) directory: String,
-    pub(super) min_size: Option<u64>,
-    pub(super) partial_hash_bytes: Option<u64>,
-    pub(super) max_depth: Option<usize>,
-    pub(super) exclude_patterns: Vec<String>,
-    pub(super) network_mode: Option<bool>,
+    pub(super) options: DuplicateScanOptions,
+    /// Keep hashes in the app's data folder, so that a scan of the same
+    /// files again reads only what changed.
+    pub(super) use_cache: bool,
     /// Registered by the session loop before the job is spawned, so a cancel
     /// that arrives right after the start request finds the token.
     pub(super) operation_id: String,
@@ -64,6 +63,13 @@ pub(super) struct CopyMoveJob {
     pub(super) op_id: String,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) is_copy: bool,
+}
+
+pub(super) struct CompareJob {
+    pub(super) id: Option<Value>,
+    pub(super) params: crate::dispatch::CompareSelectionParams,
+    pub(super) op_id: String,
+    pub(super) cancel: Arc<AtomicBool>,
 }
 
 pub(super) struct ArchiveOperationJob {
@@ -115,6 +121,7 @@ pub(super) fn spawn_archive_operation(
             current_item,
             status: status.to_string(),
             error,
+            transferred: 0,
         };
         events
             .emit_progress_async(&update("running", 0, 0, item.clone(), None))
@@ -137,6 +144,7 @@ pub(super) fn spawn_archive_operation(
                 current_item: progress.current_item.unwrap_or_else(|| item.clone()),
                 status: "running".to_string(),
                 error: None,
+                transferred: 0,
             }
         };
         let task_operation_id = operation_id.clone();
@@ -215,12 +223,30 @@ pub(super) fn spawn_blocking_reply(
     id: Option<Value>,
     job: crate::dispatch::BlockingJob,
 ) {
+    let lane = job.lane();
+    let task = move || job.run();
+    if lane == crate::dispatch::BlockingLane::InOrder {
+        // The place in the lane is taken here, on the session loop and so in
+        // the order the requests arrived; inside a task two requests read
+        // back to back could swap.
+        let queued = scheduler.queue_in_order(task);
+        tokio::spawn(async move {
+            let response = match queued.await {
+                Ok(Ok(value)) => JsonRpcResponse::result(id, value),
+                Ok(Err(message)) => JsonRpcResponse::application_error(id, message),
+                Err(_) => JsonRpcResponse::application_error(
+                    id,
+                    "the request was dropped before it ran".to_string(),
+                ),
+            };
+            let _ = write_json(&writer, &response).await;
+        });
+        return;
+    }
     tokio::spawn(async move {
-        let lane = job.lane();
-        let task = move || job.run();
         let result = match lane {
-            crate::dispatch::BlockingLane::General => scheduler.run_general(task).await,
             crate::dispatch::BlockingLane::Transfer => scheduler.run_transfer(task).await,
+            _ => scheduler.run_general(task).await,
         };
         let response = match result {
             Ok(Ok(value)) => JsonRpcResponse::result(id, value),
@@ -386,6 +412,76 @@ async fn stream_transfer_changes(
             paths.clear();
         }
     }
+    Ok(())
+}
+
+/// Receipts whose JSON may be larger than this leave the reply and go ahead
+/// of it in pieces of about this size. A frame may be ten times as large.
+pub(super) const RECEIPT_CHUNK_BYTES: usize = 8 * 1024 * 1024;
+
+/// No less than the receipt takes as JSON: every byte of a Windows path may
+/// be a backslash, which is written as two.
+fn receipt_bytes(result: &crate::progress::TransferResult) -> usize {
+    let changes = result.changes.as_ref().map_or(0, |changes| {
+        changes
+            .files
+            .iter()
+            .chain(&changes.created_dirs)
+            .chain(&changes.removed_source_dirs)
+            .map(|path| 2 * path.len() + 4)
+            .sum::<usize>()
+            + 96
+    });
+    2 * (result.source.len() + result.destination.len()) + 48 + changes
+}
+
+/// The receipts in pieces of at most about `limit` bytes each, in order;
+/// `None` when all of them fit in one piece, and so in the reply.
+pub(super) fn receipt_chunks(
+    results: &[crate::progress::TransferResult],
+    limit: usize,
+) -> Option<Vec<&[crate::progress::TransferResult]>> {
+    let sizes: Vec<usize> = results.iter().map(receipt_bytes).collect();
+    if sizes.iter().sum::<usize>() <= limit {
+        return None;
+    }
+    let mut chunks = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (index, size) in sizes.iter().enumerate() {
+        if index > start && bytes + size > limit {
+            chunks.push(&results[start..index]);
+            start = index;
+            bytes = 0;
+        }
+        bytes += size;
+    }
+    chunks.push(&results[start..]);
+    Some(chunks)
+}
+
+/// Keep the receipts of a very large selection below the pipe frame limit:
+/// they go ahead of the reply in pieces, and the reply then holds none. A
+/// reply too large for a frame is replaced by an error, after the files
+/// were transferred, and the host would have nothing to undo them with.
+async fn stream_transfer_results(
+    writer: &OutboundSink,
+    operation_id: &str,
+    results: &mut Vec<crate::progress::TransferResult>,
+) -> Result<(), String> {
+    {
+        let Some(chunks) = receipt_chunks(results, RECEIPT_CHUNK_BYTES) else {
+            return Ok(());
+        };
+        for chunk in chunks {
+            let params = json!({"operation_id": operation_id, "results": chunk});
+            write_json(
+                writer,
+                &JsonRpcNotification::new(simplefile_ipc::TRANSFER_RESULTS, params),
+            )
+            .await?;
+        }
+    }
+    results.clear();
     Ok(())
 }
 
@@ -628,7 +724,7 @@ pub(super) async fn list_directory_and_reply(
             if chunk.chunk_index % 4 == 0 || chunk.done {
                 writer.write_payload(payload).await?;
             } else {
-                queue_payload(writer, &payload).await?;
+                queue_payload(writer, payload).await?;
             }
         } else {
             let mut params = serde_json::to_value(&chunk)
@@ -661,7 +757,7 @@ pub(super) async fn list_directory_and_reply(
                     run_ms,
                     encode_ms
                 );
-                write_binary_response(writer, id, &payload).await
+                write_binary_response(writer, id, payload).await
             } else {
                 let result = serde_json::to_value(&listing)
                     .map_err(|error| format!("failed to serialize listing: {error}"))?;
@@ -716,30 +812,79 @@ pub(super) fn spawn_list_directory(
     });
 }
 
+/// Where a thumbnail job waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThumbnailLane {
+    /// Made here, on a core: the background lane.
+    Background,
+    /// Made by the media process: its own lane, so a slow file there never
+    /// holds a permit the built-in formats need.
+    Media,
+    /// A video's, made by the video process: a lane of its own again.
+    Video,
+}
+
+/// The media lane when every path is of a format the media process decodes,
+/// the video lane when every path is a video. A batch that mixes kinds stays
+/// on the background lane.
+fn thumbnail_lane(paths: &[String]) -> ThumbnailLane {
+    let all =
+        |is_kind: fn(&str) -> bool| !paths.is_empty() && paths.iter().all(|path| is_kind(path));
+    if all(simplefile_core::media::thumbnail_is_video) {
+        ThumbnailLane::Video
+    } else if all(simplefile_core::media::thumbnail_uses_media_process) {
+        ThumbnailLane::Media
+    } else {
+        ThumbnailLane::Background
+    }
+}
+
+/// What one `generate_thumbnail` request asks for.
+pub(super) struct ThumbnailRequest {
+    pub(super) path: String,
+    pub(super) size: Option<u32>,
+    /// For a video: how far into it the frame is, in percent.
+    pub(super) position_percent: Option<u8>,
+}
+
 pub(super) async fn generate_thumbnail_and_reply(
     writer: &OutboundSink,
     scheduler: BlockingScheduler,
     binary_hot_frames: Arc<AtomicBool>,
     cache: SessionCache,
     id: Option<Value>,
-    path: String,
-    size: Option<u32>,
+    request: ThumbnailRequest,
 ) -> Result<(), String> {
+    let ThumbnailRequest {
+        path,
+        size,
+        position_percent,
+    } = request;
     let start = std::time::Instant::now();
+    let lane = thumbnail_lane(std::slice::from_ref(&path));
+    // Only a video has a frame to choose: a picture is one thumbnail
+    // whatever position the request names.
+    let position = position_percent.filter(|_| lane == ThumbnailLane::Video);
     let result: Result<Result<Vec<u8>, String>, String> =
-        if let Some(cached) = cache.get_thumbnail(&path, size) {
+        if let Some(cached) = cache.get_thumbnail_at(&path, size, position) {
             Ok(Ok(cached))
         } else {
             let path_for_task = path.clone();
             let cache_for_task = cache.clone();
-            scheduler
-                .run_background(move || {
-                    let bytes =
-                        simplefile_core::preview::generate_thumbnail(path_for_task.clone(), size)?;
-                    cache_for_task.put_thumbnail(&path_for_task, size, bytes.clone());
-                    Ok(bytes)
-                })
-                .await
+            let render = move || {
+                let bytes = simplefile_core::preview::generate_thumbnail_at(
+                    path_for_task.clone(),
+                    size,
+                    position,
+                )?;
+                cache_for_task.put_thumbnail_at(&path_for_task, size, position, bytes.clone());
+                Ok(bytes)
+            };
+            match lane {
+                ThumbnailLane::Video => scheduler.run_media(MediaLane::Video, render).await,
+                ThumbnailLane::Media => scheduler.run_media(MediaLane::Thumbnail, render).await,
+                ThumbnailLane::Background => scheduler.run_background(render).await,
+            }
         };
     let run_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -754,7 +899,7 @@ pub(super) async fn generate_thumbnail_and_reply(
                     run_ms,
                     encode_ms
                 );
-                write_binary_response(writer, id, &payload).await
+                write_binary_response(writer, id, payload).await
             } else {
                 use base64::{engine::general_purpose, Engine as _};
                 let b64 = general_purpose::STANDARD.encode(&result);
@@ -783,21 +928,13 @@ pub(super) fn spawn_generate_thumbnail(
     binary_hot_frames: Arc<AtomicBool>,
     cache: SessionCache,
     id: Option<Value>,
-    path: String,
-    size: Option<u32>,
+    request: ThumbnailRequest,
 ) {
     tokio::spawn(async move {
         let response_id = id.clone();
-        let result = generate_thumbnail_and_reply(
-            &writer,
-            scheduler,
-            binary_hot_frames,
-            cache,
-            id,
-            path,
-            size,
-        )
-        .await;
+        let result =
+            generate_thumbnail_and_reply(&writer, scheduler, binary_hot_frames, cache, id, request)
+                .await;
 
         if let Err(message) = result {
             let _ = write_json(
@@ -812,6 +949,64 @@ pub(super) fn spawn_generate_thumbnail(
     });
 }
 
+/// A picture for the preview pane, from the media process. It waits in the
+/// media lane's preview permits: not behind a folder's thumbnails, and not
+/// as foreground work, which would make every background job pause while
+/// the media process decodes.
+pub(super) fn spawn_render_image_preview(
+    writer: OutboundSink,
+    scheduler: BlockingScheduler,
+    binary_hot_frames: Arc<AtomicBool>,
+    id: Option<Value>,
+    path: String,
+    max_dimension: Option<u32>,
+) {
+    tokio::spawn(async move {
+        let rendered = scheduler
+            .run_media(MediaLane::Preview, move || {
+                simplefile_core::media::render_image_preview(path, max_dimension)
+            })
+            .await;
+        let written = match rendered {
+            Ok(Ok(preview)) => {
+                if let Some(request_id) = binary_response_id(&binary_hot_frames, &id) {
+                    match crate::binary::encode_image_preview_result(request_id, &preview) {
+                        Ok(payload) => write_binary_response(&writer, id, payload).await,
+                        Err(message) => {
+                            write_json(&writer, &JsonRpcResponse::application_error(id, message))
+                                .await
+                        }
+                    }
+                } else {
+                    use base64::{engine::general_purpose, Engine as _};
+                    let result = json!({
+                        "format": preview.format,
+                        "width": preview.width,
+                        "height": preview.height,
+                        "data": general_purpose::STANDARD.encode(&preview.data),
+                    });
+                    write_json(&writer, &JsonRpcResponse::result(id, result)).await
+                }
+            }
+            Ok(Err(message)) => {
+                write_json(&writer, &JsonRpcResponse::application_error(id, message)).await
+            }
+            Err(message) => {
+                write_json(
+                    &writer,
+                    &JsonRpcResponse::application_error(
+                        id,
+                        format!("image preview task failed: {message}"),
+                    ),
+                )
+                .await
+            }
+        };
+        // The connection is gone when a reply cannot be written.
+        let _ = written;
+    });
+}
+
 pub(super) async fn generate_thumbnails_and_reply(
     writer: &OutboundSink,
     scheduler: BlockingScheduler,
@@ -823,40 +1018,44 @@ pub(super) async fn generate_thumbnails_and_reply(
 ) -> Result<(), String> {
     let start = std::time::Instant::now();
     let scheduler_for_task = scheduler.clone();
-    let result = scheduler
-        .run_background(move || {
-            let mut results = Vec::with_capacity(paths.len());
-            for path in paths {
-                if let Some(cached) = cache.get_thumbnail(&path, size) {
+    let lane = thumbnail_lane(&paths);
+    let render = move || {
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Some(cached) = cache.get_thumbnail(&path, size) {
+                results.push(ThumbnailResult {
+                    path,
+                    data: Some(cached),
+                    error: None,
+                });
+                continue;
+            }
+            scheduler_for_task.yield_if_foreground_active_blocking();
+            match simplefile_core::preview::generate_thumbnail(path.clone(), size) {
+                Ok(data) => {
+                    cache.put_thumbnail(&path, size, data.clone());
                     results.push(ThumbnailResult {
                         path,
-                        data: Some(cached),
+                        data: Some(data),
                         error: None,
                     });
-                    continue;
                 }
-                scheduler_for_task.yield_if_foreground_active_blocking();
-                match simplefile_core::preview::generate_thumbnail(path.clone(), size) {
-                    Ok(data) => {
-                        cache.put_thumbnail(&path, size, data.clone());
-                        results.push(ThumbnailResult {
-                            path,
-                            data: Some(data),
-                            error: None,
-                        });
-                    }
-                    Err(error) => {
-                        results.push(ThumbnailResult {
-                            path,
-                            data: None,
-                            error: Some(error),
-                        });
-                    }
+                Err(error) => {
+                    results.push(ThumbnailResult {
+                        path,
+                        data: None,
+                        error: Some(error),
+                    });
                 }
             }
-            results
-        })
-        .await;
+        }
+        results
+    };
+    let result = match lane {
+        ThumbnailLane::Video => scheduler.run_media(MediaLane::Video, render).await,
+        ThumbnailLane::Media => scheduler.run_media(MediaLane::Thumbnail, render).await,
+        ThumbnailLane::Background => scheduler.run_background(render).await,
+    };
     let run_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     match result {
@@ -870,7 +1069,7 @@ pub(super) async fn generate_thumbnails_and_reply(
                     run_ms,
                     encode_ms
                 );
-                write_binary_response(writer, id, &payload).await
+                write_binary_response(writer, id, payload).await
             } else {
                 use base64::{engine::general_purpose, Engine as _};
                 let mut json_results = Vec::new();
@@ -955,11 +1154,17 @@ pub(super) fn spawn_copy_move_with_progress(
         let operation_type = if is_copy { "copy" } else { "move" };
         let events_for_task = events.clone();
         let op_id_for_task = op_id.clone();
-        let sources_for_cache = sources.clone();
+        let items = params.items;
+        if is_copy && params.saved_scan.as_deref() == Some("use") {
+            // The engine learns it by the pass's ID, as it learns a
+            // task's own settings.
+            crate::progress::go_by_saved_scans(&op_id);
+        }
+        let sources_for_cache =
+            moved_from(&sources, items.iter().flatten().map(|item| &item.source));
         let destination_for_cache = destination.clone();
         let cancel_for_task = cancel.clone();
 
-        let items = params.items;
         let mut result = scheduler
             .run_transfer(move || {
                 let emit = |update| events_for_task.emit_progress(&update);
@@ -995,6 +1200,9 @@ pub(super) fn spawn_copy_move_with_progress(
             })
             .await;
 
+        // A pass that ended before it began its scans was still asked.
+        crate::progress::forget_saved_scan_request(&op_id);
+
         // Invalidating the destination and (for moves) the source roots
         // already drops every cached subtree and ancestor metric. Walking
         // each transferred item again was O(items x cache) on the runtime.
@@ -1009,12 +1217,74 @@ pub(super) fn spawn_copy_move_with_progress(
             Err(_) => None,
         };
         if let Some(committed) = committed {
-            if let Err(error) = stream_transfer_changes(&writer, &op_id, committed).await {
+            if !is_copy {
+                // Labels follow what was moved, also when the move stopped part-way.
+                let moved: Vec<(String, String)> = committed
+                    .iter()
+                    .flat_map(crate::progress::TransferResult::moved_paths)
+                    .collect();
+                if !moved.is_empty() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::dispatch::carry_labels(&moved);
+                    })
+                    .await;
+                }
+            }
+            // The merge receipts first: they name their item by its place
+            // among the receipts, which the pieces below keep.
+            let streamed = match stream_transfer_changes(&writer, &op_id, committed).await {
+                Ok(()) => stream_transfer_results(&writer, &op_id, committed).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = streamed {
                 result = Err(error);
             }
         }
         let response = transfer_result_response(id, result);
 
+        let _ = write_json(&writer, &response).await;
+        registry.remove_token(&op_id, &cancel).await;
+    });
+}
+
+/// A comparison runs where a transfer runs: it reads the same drives, and
+/// is found by Cancel and Pause under its ID in the same way.
+pub(super) fn spawn_compare_with_progress(
+    writer: OutboundSink,
+    registry: std::sync::Arc<OperationRegistry>,
+    scheduler: BlockingScheduler,
+    events: EventSink,
+    job: CompareJob,
+) {
+    tokio::spawn(async move {
+        let CompareJob {
+            id,
+            params,
+            op_id,
+            cancel,
+        } = job;
+        let op_id_for_task = op_id.clone();
+        let cancel_for_task = cancel.clone();
+        let result = scheduler
+            .run_transfer(move || {
+                let emit = |update| events.emit_progress(&update);
+                let tuning = |update| events.emit("transfer-tuning", &update);
+                crate::progress::compare_with_tuning_blocking(
+                    params.sources,
+                    params.destination,
+                    op_id_for_task,
+                    cancel_for_task,
+                    &emit,
+                    &tuning,
+                )
+            })
+            .await;
+        let response = scheduled_result_response(
+            id,
+            result,
+            "comparison task",
+            "failed to serialize comparison result",
+        );
         let _ = write_json(&writer, &response).await;
         registry.remove_token(&op_id, &cancel).await;
     });
@@ -1069,7 +1339,7 @@ pub(super) fn spawn_search_files(
                 if let Some(request_id) = binary_request_id {
                     match crate::binary::encode_search_results_result(request_id, &results) {
                         Ok(payload) => {
-                            let _ = write_binary_response(&writer, id.clone(), &payload).await;
+                            let _ = write_binary_response(&writer, id.clone(), payload).await;
                             registry.remove_token(&registry_id, &cancel).await;
                             return;
                         }
@@ -1102,15 +1372,12 @@ pub(super) fn spawn_duplicate_check(
 ) {
     let DuplicateCheckJob {
         id,
-        directory,
-        min_size,
-        partial_hash_bytes,
-        max_depth,
-        exclude_patterns,
-        network_mode,
+        mut options,
+        use_cache,
         operation_id,
         cancel,
     } = job;
+    let directory = options.roots.join("; ");
     tokio::spawn(async move {
         let cancel_for_task = cancel.clone();
         let events_for_task = events.clone();
@@ -1127,6 +1394,7 @@ pub(super) fn spawn_duplicate_check(
                 current_item: queued_directory,
                 status: "queued".to_string(),
                 error: None,
+                transferred: 0,
             })
             .await;
         let start = std::time::Instant::now();
@@ -1145,20 +1413,23 @@ pub(super) fn spawn_duplicate_check(
                         current_item: item.to_string(),
                         status: "running".to_string(),
                         error: None,
+                        transferred: 0,
                     });
                 };
-                scan_duplicate_check(
-                    &directory,
-                    DuplicateScanOptions::from_params(
-                        min_size,
-                        partial_hash_bytes,
-                        max_depth,
-                        exclude_patterns,
-                        network_mode,
-                    ),
-                    &cancel_for_task,
-                    emit,
-                )
+                // As many reads at once as the slowest of the drives takes.
+                if options.reads_at_once.is_none() {
+                    options.reads_at_once = options
+                        .roots
+                        .iter()
+                        .map(|root| crate::progress::duplicate_reads_at_once(root))
+                        .min();
+                }
+                if use_cache {
+                    options.cache_file = simplefile_core::settings_store::app_data_dir()
+                        .ok()
+                        .map(|folder| folder.join(simplefile_core::duplicates::CACHE_FILE_NAME));
+                }
+                scan_duplicates(options, &cancel_for_task, emit)
             })
             .await;
         let run_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -1205,6 +1476,7 @@ pub(super) fn spawn_disk_cleanup(
                 current_item: queued_directory,
                 status: "queued".to_string(),
                 error: None,
+                transferred: 0,
             })
             .await;
         let scheduler_for_task = scheduler.clone();
@@ -1222,6 +1494,7 @@ pub(super) fn spawn_disk_cleanup(
                         current_item: item.to_string(),
                         status: "running".to_string(),
                         error: None,
+                        transferred: 0,
                     });
                 };
                 scan_disk_cleanup(&directory, size_threshold, &cancel_for_task, emit)
@@ -1237,4 +1510,142 @@ pub(super) fn spawn_disk_cleanup(
         let _ = write_json(&writer, &response).await;
         registry.remove_token(&operation_id, &cancel).await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{thumbnail_lane, ThumbnailLane};
+
+    fn lane(paths: &[&str]) -> ThumbnailLane {
+        thumbnail_lane(
+            &paths
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn a_thumbnail_the_media_process_makes_waits_in_the_media_lane() {
+        assert_eq!(lane(&[r"C:\Art\cover.psd"]), ThumbnailLane::Media);
+        assert_eq!(
+            lane(&[r"C:\Raw\a.CR2", r"C:\Raw\b.nef"]),
+            ThumbnailLane::Media
+        );
+    }
+
+    #[test]
+    fn a_video_waits_in_the_video_lane() {
+        assert_eq!(lane(&[r"C:\Films\a.mp4"]), ThumbnailLane::Video);
+        assert_eq!(
+            lane(&[r"C:\Films\a.MKV", r"C:\Films\b.webm"]),
+            ThumbnailLane::Video
+        );
+    }
+
+    #[test]
+    fn a_batch_of_videos_and_pictures_stays_in_the_background_lane() {
+        assert_eq!(
+            lane(&[r"C:\Films\a.mp4", r"C:\Photos\a.jpg"]),
+            ThumbnailLane::Background
+        );
+        assert_eq!(
+            lane(&[r"C:\Films\a.mp4", r"C:\Art\cover.psd"]),
+            ThumbnailLane::Background
+        );
+    }
+
+    #[test]
+    fn built_in_formats_and_mixed_batches_stay_in_the_background_lane() {
+        assert_eq!(lane(&[r"C:\Photos\a.jpg"]), ThumbnailLane::Background);
+        assert_eq!(
+            lane(&[r"C:\Art\cover.psd", r"C:\Photos\a.jpg"]),
+            ThumbnailLane::Background
+        );
+        assert_eq!(lane(&[]), ThumbnailLane::Background);
+    }
+}
+
+/// The paths a move takes its entries from: the selection, and the sources
+/// of a pass of exact items (a retry, an Undo of a merge), which names no
+/// selection. Their cached listings and folder sizes are dropped after it.
+fn moved_from<'a>(
+    sources: &'a [String],
+    item_sources: impl Iterator<Item = &'a String>,
+) -> Vec<String> {
+    sources.iter().chain(item_sources).cloned().collect()
+}
+
+#[cfg(test)]
+mod moved_from_tests {
+    /// A pass of exact items names no selection. With the selection alone,
+    /// nothing cached for the folders it moved out of was dropped: they kept
+    /// their old listings and sizes.
+    #[test]
+    fn a_pass_of_exact_items_names_what_it_moved_from() {
+        let item_sources = ["/from/a.txt".to_string()];
+
+        assert_eq!(super::moved_from(&[], item_sources.iter()), ["/from/a.txt"]);
+        assert_eq!(
+            super::moved_from(&["/from/b".to_string()], [].iter()),
+            ["/from/b"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod receipt_chunk_tests {
+    use super::{receipt_chunks, RECEIPT_CHUNK_BYTES};
+    use crate::progress::TransferResult;
+
+    fn receipts(count: usize, path_bytes: usize) -> Vec<TransferResult> {
+        (0..count)
+            .map(|index| TransferResult {
+                source: format!("{index:0path_bytes$}"),
+                destination: format!("{index:0path_bytes$}"),
+                changes: None,
+            })
+            .collect()
+    }
+
+    /// One selection of several hundred thousand items makes a reply larger
+    /// than a frame may be. The reply was then replaced by an error after
+    /// every file had been copied, and the host had nothing to undo with.
+    /// Such receipts go ahead of the reply in pieces, all of them, in order.
+    #[test]
+    fn receipts_too_large_for_one_reply_are_cut_into_pieces_that_fit() {
+        let results = receipts(2_000, 200);
+        let limit = 64 * 1024;
+
+        let chunks = receipt_chunks(&results, limit).expect("too large for one reply");
+
+        assert!(chunks.len() > 1);
+        assert!(chunks.iter().all(|chunk| !chunk.is_empty()));
+        for chunk in &chunks {
+            let bytes = serde_json::to_vec(chunk).unwrap().len();
+            assert!(bytes <= limit + 1024, "a piece of {bytes} bytes");
+        }
+        let rejoined: Vec<&str> = chunks
+            .iter()
+            .flat_map(|chunk| chunk.iter().map(|result| result.source.as_str()))
+            .collect();
+        let sent: Vec<&str> = results
+            .iter()
+            .map(|result| result.source.as_str())
+            .collect();
+        assert_eq!(rejoined, sent);
+    }
+
+    /// An ordinary copy is answered as before, in its reply.
+    #[test]
+    fn receipts_that_fit_stay_in_the_reply() {
+        assert!(receipt_chunks(&receipts(100, 100), RECEIPT_CHUNK_BYTES).is_none());
+        assert!(receipt_chunks(&[], RECEIPT_CHUNK_BYTES).is_none());
+    }
+
+    /// The piece size leaves a frame far below the 80 MiB a frame may be.
+    #[test]
+    fn a_piece_is_far_below_the_frame_limit() {
+        assert!(RECEIPT_CHUNK_BYTES * 8 <= simplefile_ipc::MAX_FRAME_BYTES as usize);
+    }
 }

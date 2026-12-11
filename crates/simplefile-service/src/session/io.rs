@@ -108,20 +108,36 @@ pub(super) async fn writer_loop<W>(
 where
     W: AsyncWrite + Unpin,
 {
-    while let Some(first) = receiver.recv().await {
+    // A frame taken from the queue that did not belong in the batch being
+    // gathered: it opens the next one.
+    let mut held: Option<OutboundFrame> = None;
+    loop {
+        let first = match held.take() {
+            Some(frame) => frame,
+            None => match receiver.recv().await {
+                Some(frame) => frame,
+                None => break,
+            },
+        };
+        let mut queued_bytes = first.payload.len() + 4;
         let mut frames = Vec::with_capacity(WRITE_BATCH_LIMIT);
         frames.push(first);
 
-        for _ in 1..WRITE_BATCH_LIMIT {
+        // Small frames that are ready go out in one write. The size is
+        // looked at before a frame is added, and a frame that is large by
+        // itself is never joined to others: joining copies it.
+        while frames.len() < WRITE_BATCH_LIMIT && queued_bytes < WRITE_BATCH_BYTES {
             match receiver.try_recv() {
-                Ok(frame) => frames.push(frame),
+                Ok(frame) if frame.payload.len() + 4 >= WRITE_BATCH_BYTES => {
+                    held = Some(frame);
+                    break;
+                }
+                Ok(frame) => {
+                    queued_bytes += frame.payload.len() + 4;
+                    frames.push(frame);
+                }
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => break,
-            }
-
-            let queued_bytes: usize = frames.iter().map(|frame| frame.payload.len() + 4).sum();
-            if queued_bytes >= WRITE_BATCH_BYTES {
-                break;
             }
         }
 
@@ -195,7 +211,7 @@ pub(super) fn binary_response_id(
 pub(super) async fn write_binary_response(
     writer: &OutboundSink,
     id: Option<Value>,
-    payload: &[u8],
+    payload: Vec<u8>,
 ) -> Result<(), String> {
     if payload.len() > MAX_FRAME_BYTES as usize {
         let error = JsonRpcResponse::application_error(
@@ -204,17 +220,17 @@ pub(super) async fn write_binary_response(
         );
         write_json(writer, &error).await
     } else {
-        writer.write_payload(payload.to_vec()).await
+        writer.write_payload(payload).await
     }
 }
 
-pub(super) async fn queue_payload(writer: &OutboundSink, payload: &[u8]) -> Result<(), String> {
+pub(super) async fn queue_payload(writer: &OutboundSink, payload: Vec<u8>) -> Result<(), String> {
     if payload.len() > MAX_FRAME_BYTES as usize {
         return Err(format!(
             "{PREFIX_RESULT_TOO_LARGE} binary frame exceeds 80 MiB"
         ));
     }
-    writer.enqueue_payload(payload.to_vec()).await
+    writer.enqueue_payload(payload).await
 }
 
 pub(super) async fn write_frame_batch<W>(
@@ -224,6 +240,21 @@ pub(super) async fn write_frame_batch<W>(
 where
     W: AsyncWrite + Unpin,
 {
+    // One frame needs no joining: its length, then its own bytes.
+    if let [frame] = frames {
+        validate_payload_length(&frame.payload)?;
+        let length = u32::try_from(frame.payload.len()).map_err(|_| {
+            format!("{PREFIX_RESULT_TOO_LARGE} frame length exceeds supported u32 range")
+        })?;
+        writer
+            .write_all(&length.to_le_bytes())
+            .await
+            .map_err(|error| format!("failed to write frame: {error}"))?;
+        return writer
+            .write_all(&frame.payload)
+            .await
+            .map_err(|error| format!("failed to write frame: {error}"));
+    }
     let total_bytes = frames.iter().try_fold(0usize, |acc, frame| {
         validate_payload_length(&frame.payload)?;
         Ok::<usize, String>(acc.saturating_add(frame.payload.len()).saturating_add(4))
@@ -254,4 +285,93 @@ pub(super) fn validate_payload_length(payload: &[u8]) -> Result<(), String> {
         return Err(format!("{PREFIX_RESULT_TOO_LARGE} frame exceeds 80 MiB"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::{writer_loop, OutboundFrame, WRITE_BATCH_BYTES};
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+    use tokio::io::AsyncWrite;
+    use tokio::sync::mpsc;
+
+    /// Takes everything it is given and notes the size of each write.
+    #[derive(Clone, Default)]
+    struct Recorder {
+        writes: Arc<Mutex<Vec<usize>>>,
+        bytes: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl AsyncWrite for Recorder {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buffer: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.writes.lock().unwrap().push(buffer.len());
+            self.bytes.lock().unwrap().extend_from_slice(buffer);
+            Poll::Ready(Ok(buffer.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn written(payloads: Vec<Vec<u8>>) -> (Vec<usize>, Vec<u8>) {
+        let (sender, receiver) = mpsc::channel(64);
+        for payload in payloads {
+            sender
+                .send(OutboundFrame { payload, ack: None })
+                .await
+                .unwrap();
+        }
+        drop(sender);
+        let recorder = Recorder::default();
+        writer_loop(recorder.clone(), receiver).await.unwrap();
+        let writes = recorder.writes.lock().unwrap().clone();
+        let bytes = recorder.bytes.lock().unwrap().clone();
+        (writes, bytes)
+    }
+
+    fn framed(payloads: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for payload in payloads {
+            bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(payload);
+        }
+        bytes
+    }
+
+    /// Small frames are joined so they go out in one write. A large frame
+    /// joined with them was copied whole into the batch, a second copy of
+    /// tens of megabytes for a big preview: it goes out by itself, its
+    /// length and then its own bytes, and the order of the frames stays.
+    #[tokio::test]
+    async fn a_large_frame_is_written_by_itself_and_small_ones_are_joined() {
+        let large = vec![7u8; 2 * WRITE_BATCH_BYTES];
+        let payloads = vec![vec![1u8; 10], vec![2u8; 20], large.clone(), vec![3u8; 30]];
+
+        let (writes, bytes) = written(payloads.clone()).await;
+
+        // A frame that goes out alone is its length and then its bytes.
+        assert_eq!(writes, [14 + 24, 4, large.len(), 4, 30]);
+        assert_eq!(bytes, framed(&payloads));
+    }
+
+    /// The limit of a batch is looked at before a frame is added to it, not
+    /// after: a batch that is already full takes nothing more.
+    #[tokio::test]
+    async fn a_full_batch_takes_no_further_frame() {
+        let half = vec![5u8; WRITE_BATCH_BYTES / 2];
+        let payloads = vec![half.clone(), half.clone(), half.clone()];
+
+        let (writes, bytes) = written(payloads.clone()).await;
+
+        assert_eq!(writes, [2 * (half.len() + 4), 4, half.len()]);
+        assert_eq!(bytes, framed(&payloads));
+    }
 }

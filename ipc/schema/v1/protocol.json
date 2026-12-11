@@ -8,9 +8,10 @@
     "jsonFrames": "UTF-8 JSON-RPC 2.0 requests, responses, and fallback notifications",
     "binaryFrames": {
       "magic": "SFB1",
-      "version": 2,
+      "version": 4,
       "negotiatedBy": "ipc.handshake.params.binaryHotFrames",
       "layout": "magic[4] version:u8 tag:u8 payload",
+      "linkByte": "Version 4: each entry carries its link in four bits: bits 0-1 the kind (0 none, 1 symbolic, 2 junction, 3 mount point; a symbolic link's file or folder follows is_dir), bits 2-3 the state (0 none, 1 ok, 2 broken, 3 not-checked). In tag 9 they are the upper half of the entry's flags byte; in tags 1 and 2 one byte follows the entry's attributes.",
       "tags": {
         "1": "list_directory.chunk notification",
         "2": "list_directory result response",
@@ -20,7 +21,8 @@
         "6": "file-change notification",
         "7": "generate_thumbnail result response",
         "8": "generate_thumbnails result response",
-        "9": "listing view page result response (open_listing_view, get_listing_view_range)"
+        "9": "listing view page result response (open_listing_view, get_listing_view_range)",
+        "10": "render_image_preview result response"
       }
     },
     "maxFrameBytes": 83886080,
@@ -45,7 +47,7 @@
       "code": -32000,
       "mapsFrom": "Err(String)",
       "preserveMessageExactly": true,
-      "knownPrefixes": ["CONFLICT:", "TRASH_UNAVAILABLE:", "RESULT_TOO_LARGE:", "HOST_OWNED:"]
+      "knownPrefixes": ["CONFLICT:", "TRASH_UNAVAILABLE:", "RESULT_TOO_LARGE:", "HOST_OWNED:", "NEEDS_ELEVATION:"]
     },
     "hostOwned": {
       "code": -32001,
@@ -63,7 +65,7 @@
     "log": "%LOCALAPPDATA%\\SimpleFile\\startup.log"
   },
   "outboundOversize": {
-    "previewMethods": ["read_file_preview", "generate_thumbnail", "generate_thumbnails"],
+    "previewMethods": ["read_file_preview", "generate_thumbnail", "generate_thumbnails", "render_image_preview"],
     "unboundedArrayAction": "return -32000 RESULT_TOO_LARGE and keep the pipe"
   },
   "hotPathOptions": {

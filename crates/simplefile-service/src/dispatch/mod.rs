@@ -1,4 +1,5 @@
 mod async_ops;
+mod folder_jobs;
 mod handlers;
 mod params;
 
@@ -13,7 +14,8 @@ use std::sync::Arc;
 
 const APP_VERSION: &str = simplefile_core::APP_DISPLAY_VERSION;
 
-pub(crate) use params::{OpenListingViewParams, ProgressCopyMoveParams};
+pub(crate) use handlers::carry_labels;
+pub(crate) use params::{CompareSelectionParams, OpenListingViewParams, ProgressCopyMoveParams};
 
 pub struct SessionState {
     pub handshake_done: bool,
@@ -22,11 +24,8 @@ pub struct SessionState {
     pub binary_hot_frames: Arc<AtomicBool>,
     pub expected_token: Option<String>,
     pub shutdown: bool,
-    pub duplicate_check_cancel: Arc<AtomicBool>,
-    pub disk_cleanup_cancel: Arc<AtomicBool>,
-    pub folder_size_cancel: Arc<AtomicBool>,
-    pub folder_item_count_cancel: Arc<AtomicBool>,
-    pub count_items_cancel: Arc<AtomicBool>,
+    /// The folder size and item count requests in flight.
+    pub folder_jobs: folder_jobs::FolderJobs,
     /// The cancel flag of each `get_entry_facts` request in flight, by request id.
     pub entry_facts_cancel: HashMap<String, Arc<AtomicBool>>,
     pub cache: SessionCache,
@@ -40,11 +39,7 @@ impl Default for SessionState {
             binary_hot_frames: Arc::new(AtomicBool::new(false)),
             expected_token: None,
             shutdown: false,
-            duplicate_check_cancel: Arc::new(AtomicBool::new(false)),
-            disk_cleanup_cancel: Arc::new(AtomicBool::new(false)),
-            folder_size_cancel: Arc::new(AtomicBool::new(false)),
-            folder_item_count_cancel: Arc::new(AtomicBool::new(false)),
-            count_items_cancel: Arc::new(AtomicBool::new(false)),
+            folder_jobs: folder_jobs::FolderJobs::default(),
             entry_facts_cancel: HashMap::new(),
             cache: SessionCache::new(),
         }
@@ -73,6 +68,9 @@ pub(crate) enum BlockingLane {
     /// Whole-file work that can run for minutes: copies and archives. Uses
     /// the transfer lane so it never starves listings.
     Transfer,
+    /// Calls that must take effect in the order they were sent, one at a
+    /// time: settings, where a read sent after a write has to see it.
+    InOrder,
 }
 
 /// A handler body that must not run on the session loop. The session spawns
@@ -167,6 +165,12 @@ pub(crate) enum Dispatch {
         id: Option<Value>,
         params: ProgressCopyMoveParams,
     },
+    /// A comparison that copies nothing: tracked, cancelled and paused as a
+    /// transfer is.
+    CompareWithProgress {
+        id: Option<Value>,
+        params: CompareSelectionParams,
+    },
     CancelOperation {
         id: Option<Value>,
         operation_id: String,
@@ -187,19 +191,15 @@ pub(crate) enum Dispatch {
     },
     WatchDirectory {
         id: Option<Value>,
-        path: String,
+        paths: Vec<String>,
     },
     UnwatchDirectory {
         id: Option<Value>,
     },
     DuplicateCheck {
         id: Option<Value>,
-        directory: String,
-        min_size: Option<u64>,
-        partial_hash_bytes: Option<u64>,
-        max_depth: Option<usize>,
-        exclude_patterns: Vec<String>,
-        network_mode: Option<bool>,
+        options: simplefile_core::duplicates::DuplicateScanOptions,
+        use_cache: bool,
         operation_id: Option<String>,
     },
     CancelDuplicateCheck {
@@ -223,11 +223,17 @@ pub(crate) enum Dispatch {
         id: Option<Value>,
         path: String,
         size: Option<u32>,
+        position_percent: Option<u8>,
     },
     GenerateThumbnails {
         id: Option<Value>,
         paths: Vec<String>,
         size: Option<u32>,
+    },
+    RenderImagePreview {
+        id: Option<Value>,
+        path: String,
+        max_dimension: Option<u32>,
     },
     CalculateFolderSize {
         id: Option<Value>,

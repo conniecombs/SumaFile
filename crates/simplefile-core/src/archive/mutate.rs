@@ -8,9 +8,9 @@ use super::extract::{
 };
 use super::mutate_engine::{self, EngineArchive, NewEntry};
 use super::path::{
-    build_virtual_archive_path, create_dir_all, replace_archive, same_archive_path,
-    split_archive_path, unique_temp_archive_path, unique_work_dir, ArchiveFormat, ArchiveKind,
-    ArchivePath,
+    build_virtual_archive_path, create_dir_all, path_is_within_prefix, replace_archive,
+    same_archive_path, split_archive_path, unique_temp_archive_path, unique_work_dir,
+    ArchiveFormat, ArchiveKind, ArchivePath,
 };
 
 pub fn should_handle_transfer(source: &str, destination: &str) -> Result<bool, String> {
@@ -44,6 +44,22 @@ pub fn copy_entry_resolved(
                     &conflict_action,
                 );
             }
+            if is_built_in_zip(&source_parsed.kind) {
+                if let Some(copied) = super::zip_inplace::try_transfer_within(
+                    &source_parsed.archive_path,
+                    &source_parsed.inner_path,
+                    &destination_parsed.inner_path,
+                    &conflict_action,
+                    false,
+                    &source,
+                )? {
+                    return Ok(in_place_result(
+                        &source_parsed.archive_path,
+                        copied,
+                        &source,
+                    ));
+                }
+            }
             let result =
                 mutate_archive(&source_parsed.archive_path, &source_parsed.kind, |root| {
                     let source_path = root.join(&source_parsed.inner_path);
@@ -54,6 +70,9 @@ pub fn copy_entry_resolved(
         }
         (source_parsed, Some(destination_parsed)) => {
             ensure_archive_can_modify(&destination_parsed.kind)?;
+            if source_parsed.is_none() {
+                refuse_archive_inside_source(Path::new(&source), &destination_parsed.archive_path)?;
+            }
             if EngineArchive::of(&destination_parsed).is_some() {
                 return mutate_engine::copy_into(
                     &source,
@@ -64,6 +83,29 @@ pub fn copy_entry_resolved(
             }
             let materialized = materialize_transfer_source(&source, source_parsed.as_ref())?;
             let mut materialized = materialized;
+            if is_built_in_zip(&destination_parsed.kind) {
+                let added = super::zip_inplace::try_add(
+                    &destination_parsed.archive_path,
+                    &destination_parsed.inner_path,
+                    &materialized.path,
+                    &conflict_action,
+                );
+                match added {
+                    Ok(None) => {}
+                    Ok(Some(added)) => {
+                        materialized.cleanup();
+                        return Ok(in_place_result(
+                            &destination_parsed.archive_path,
+                            added,
+                            &source,
+                        ));
+                    }
+                    Err(error) => {
+                        materialized.cleanup();
+                        return Err(error);
+                    }
+                }
+            }
             let result = mutate_archive(
                 &destination_parsed.archive_path,
                 &destination_parsed.kind,
@@ -114,6 +156,18 @@ pub fn move_entry_resolved(
                     &conflict_action,
                 );
             }
+            if is_built_in_zip(&source_parsed.kind) {
+                if let Some(moved) = super::zip_inplace::try_transfer_within(
+                    &source_parsed.archive_path,
+                    &source_parsed.inner_path,
+                    &destination_parsed.inner_path,
+                    &conflict_action,
+                    true,
+                    &source,
+                )? {
+                    return Ok(in_place_result(&source_parsed.archive_path, moved, &source));
+                }
+            }
             let result =
                 mutate_archive(&source_parsed.archive_path, &source_parsed.kind, |root| {
                     let source_path = root.join(&source_parsed.inner_path);
@@ -134,6 +188,19 @@ pub fn move_entry_resolved(
             let source_path = crate::utils::validate_path_no_follow(&source)?;
             if same_archive_path(&source_path, &destination_parsed.archive_path) {
                 return Err("Cannot move an archive into itself".to_string());
+            }
+            // An archive does not take links. A copy leaves them where they
+            // are; a move deletes the folder afterwards, and the links with
+            // it. So a folder that holds one is not moved, and nothing of it
+            // is written first.
+            if fs::symlink_metadata(&source_path).is_ok_and(|meta| meta.is_dir()) {
+                if let Some(left_out) = super::create::first_entry_not_archived(&source_path)? {
+                    return Err(format!(
+                        "{} cannot be moved into an archive: it holds a link, which an archive does not take ({}). Copy the folder instead, or take the link out first.",
+                        source_path.display(),
+                        left_out.display()
+                    ));
+                }
             }
             let result = copy_entry_resolved(source.clone(), destination, conflict_action)?;
             if is_skip_result(&result) {
@@ -198,24 +265,68 @@ pub fn delete_archive_entries(paths: &[String]) -> Vec<String> {
     }
 
     for (parsed, entries) in groups {
+        if let Err(error) = ensure_archive_can_modify(&parsed.kind) {
+            errors.push(error);
+            continue;
+        }
         if EngineArchive::of(&parsed).is_some() {
             if let Err(error) = mutate_engine::delete_entries(&parsed, &entries) {
                 errors.push(error);
             }
             continue;
         }
-        for (_, inner_path) in entries {
-            let entry = ArchivePath {
-                archive_path: parsed.archive_path.clone(),
-                inner_path,
-                kind: parsed.kind.clone(),
-            };
-            if let Err(error) = delete_archive_entry_parsed(&entry) {
-                errors.push(error);
-            }
+        if let Err(error) = delete_builtin_archive_entries_batch(&parsed, &entries, &mut errors) {
+            errors.push(error);
         }
     }
     errors
+}
+
+fn delete_builtin_archive_entries_batch(
+    parsed: &ArchivePath,
+    entries: &[(String, PathBuf)],
+    errors: &mut Vec<String>,
+) -> Result<(), String> {
+    if is_built_in_zip(&parsed.kind) {
+        let inner: Vec<PathBuf> = entries.iter().map(|(_, inner)| inner.clone()).collect();
+        if let Some(found) = super::zip_inplace::try_delete(&parsed.archive_path, &inner)? {
+            for ((display, _), found) in entries.iter().zip(found) {
+                if !found {
+                    errors.push(format!("Archive entry not found: {display}"));
+                }
+            }
+            return Ok(());
+        }
+    }
+    mutate_archive(&parsed.archive_path, &parsed.kind, |root| {
+        let mut present: Vec<PathBuf> = Vec::with_capacity(entries.len());
+        for (display, inner_path) in entries {
+            let target = root.join(inner_path);
+            if fs::symlink_metadata(&target).is_err() {
+                errors.push(format!("Archive entry not found: {display}"));
+            } else if !present.iter().any(|existing| existing == inner_path) {
+                present.push(inner_path.clone());
+            }
+        }
+
+        // Remove only top-most selected roots so selecting both `folder` and
+        // `folder/file.txt` deletes cleanly in one unpack/repack pass.
+        let top_most: Vec<PathBuf> = present
+            .iter()
+            .filter(|candidate| {
+                !present
+                    .iter()
+                    .any(|other| other != *candidate && path_is_within_prefix(candidate, other))
+            })
+            .cloned()
+            .collect();
+
+        for inner_path in top_most {
+            remove_local_path(&root.join(&inner_path))?;
+        }
+        Ok(None)
+    })?;
+    Ok(())
 }
 
 pub fn create_archive_directory(path: String, name: String) -> Result<String, String> {
@@ -225,6 +336,16 @@ pub fn create_archive_directory(path: String, name: String) -> Result<String, St
     ensure_archive_can_modify(&parsed.kind)?;
     if EngineArchive::of(&parsed).is_some() {
         return mutate_engine::create_entry(&parsed, &name, NewEntry::Directory);
+    }
+    if is_built_in_zip(&parsed.kind) {
+        if let Some(created) = super::zip_inplace::try_create(
+            &parsed.archive_path,
+            &parsed.inner_path,
+            &name,
+            NewEntry::Directory,
+        )? {
+            return Ok(build_virtual_archive_path(&parsed.archive_path, &created));
+        }
     }
     let result = mutate_archive(&parsed.archive_path, &parsed.kind, |root| {
         let dir_path = root.join(&parsed.inner_path).join(&name);
@@ -244,6 +365,16 @@ pub fn create_archive_file(path: String, name: String) -> Result<String, String>
     ensure_archive_can_modify(&parsed.kind)?;
     if EngineArchive::of(&parsed).is_some() {
         return mutate_engine::create_entry(&parsed, &name, NewEntry::File);
+    }
+    if is_built_in_zip(&parsed.kind) {
+        if let Some(created) = super::zip_inplace::try_create(
+            &parsed.archive_path,
+            &parsed.inner_path,
+            &name,
+            NewEntry::File,
+        )? {
+            return Ok(build_virtual_archive_path(&parsed.archive_path, &created));
+        }
     }
     let result = mutate_archive(&parsed.archive_path, &parsed.kind, |root| {
         let file_path = root.join(&parsed.inner_path).join(&name);
@@ -275,6 +406,16 @@ pub fn rename_archive_entry(path: String, new_name: String) -> Result<String, St
     if EngineArchive::of(&parsed).is_some() {
         return mutate_engine::rename_entry(&parsed, &path, &new_name);
     }
+    if is_built_in_zip(&parsed.kind) {
+        if let Some(renamed) = super::zip_inplace::try_rename(
+            &parsed.archive_path,
+            &parsed.inner_path,
+            &new_name,
+            &path,
+        )? {
+            return Ok(build_virtual_archive_path(&parsed.archive_path, &renamed));
+        }
+    }
     let result = mutate_archive(&parsed.archive_path, &parsed.kind, |root| {
         let source_path = root.join(&parsed.inner_path);
         if !source_path.exists() {
@@ -289,7 +430,9 @@ pub fn rename_archive_entry(path: String, new_name: String) -> Result<String, St
                 "A file or directory with that name already exists: {new_name}"
             ));
         }
-        if !same_archive_path(&source_path, &new_path) {
+        // Also when only the case changes: the two spellings are one path
+        // to `same_archive_path`, and the rename was left out.
+        if source_path.file_name() != new_path.file_name() {
             fs::rename(&source_path, &new_path).map_err(|e| format!("Failed to rename: {e}"))?;
         }
         Ok(Some(new_path))
@@ -349,6 +492,7 @@ impl WorkRootGuard {
 impl Drop for WorkRootGuard {
     fn drop(&mut self) {
         if let Some(root) = self.root.take() {
+            clear_readonly_recursive(&root);
             let _ = fs::remove_dir_all(root);
         }
     }
@@ -360,12 +504,40 @@ fn delete_archive_entry_parsed(parsed: &ArchivePath) -> Result<(), String> {
         let path = build_virtual_archive_path(&parsed.archive_path, &parsed.inner_path);
         return mutate_engine::delete_entries(parsed, &[(path, parsed.inner_path.clone())]);
     }
+    if is_built_in_zip(&parsed.kind) {
+        let target = [parsed.inner_path.clone()];
+        if let Some(found) = super::zip_inplace::try_delete(&parsed.archive_path, &target)? {
+            return if found[0] {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Archive entry not found: {}",
+                    build_virtual_archive_path(&parsed.archive_path, &parsed.inner_path)
+                ))
+            };
+        }
+    }
     mutate_archive(&parsed.archive_path, &parsed.kind, |root| {
         let path = root.join(&parsed.inner_path);
         remove_local_path(&path)?;
         Ok(None)
     })?;
     Ok(())
+}
+
+/// A ZIP the built-in code handles: its entries can be copied as stored, so a
+/// change need not unpack the archive (see `zip_inplace`).
+fn is_built_in_zip(kind: &ArchiveKind) -> bool {
+    matches!(kind, ArchiveKind::BuiltIn(ArchiveFormat::Zip))
+}
+
+/// What a copy or a move reports: the new virtual path, or that the user's
+/// conflict action skipped `source`.
+fn in_place_result(archive_path: &Path, placed: Option<PathBuf>, source: &str) -> String {
+    match placed {
+        Some(inner) => build_virtual_archive_path(archive_path, &inner),
+        None => format!("SKIPPED:{source}"),
+    }
 }
 
 /// Temp materialization of an archive entry (or a passthrough local path).
@@ -395,6 +567,7 @@ impl MaterializedSource {
 
     pub fn cleanup(&mut self) {
         if let Some(root) = self.cleanup_root.take() {
+            clear_readonly_recursive(&root);
             let _ = fs::remove_dir_all(root);
         }
     }
@@ -491,7 +664,7 @@ pub(super) fn copy_archive_entry_to_local_with_limits(
     }
 }
 
-fn mutate_archive<F>(
+pub(super) fn mutate_archive<F>(
     archive_path: &Path,
     kind: &ArchiveKind,
     mut mutate: F,
@@ -501,6 +674,9 @@ where
 {
     ensure_archive_can_modify(kind)?;
     ensure_archive_mutation_can_preserve_entries(archive_path, kind)?;
+    // The archive is about to be written anew: its members are not kept
+    // past this, also on a drive whose times would not show the change.
+    super::list::TAR_MEMBERS.forget(archive_path);
     let work_root = unique_work_dir("mutate")?;
     let new_archive = unique_temp_archive_path(archive_path)?;
     let result = (|| {
@@ -514,6 +690,7 @@ where
         }))
     })();
 
+    super::list::TAR_MEMBERS.forget(archive_path);
     let _ = fs::remove_dir_all(&work_root);
     let _ = fs::remove_file(&new_archive);
 
@@ -587,16 +764,68 @@ fn ensure_archive_can_modify(kind: &ArchiveKind) -> Result<(), String> {
     }
 }
 
+/// Where a copy or move into a folder puts its item, and what was moved
+/// aside for it.
+struct Placement {
+    dest: PathBuf,
+    /// With Replace: what was at `dest`, under a name beside it, until the
+    /// new item is whole. A replacement that fails puts it back.
+    aside: Option<PathBuf>,
+    /// Whether `dest` was free before, so that a failed copy's leavings at
+    /// that name are this call's to remove.
+    created: bool,
+}
+
+impl Placement {
+    /// Ends the placement: with `Ok`, what was moved aside is deleted; with
+    /// an error, what the failed copy left is removed and what was moved
+    /// aside gets its name back.
+    fn settle(self, result: Result<(), String>) -> Result<PathBuf, String> {
+        match result {
+            Ok(()) => {
+                if let Some(aside) = &self.aside {
+                    if let Err(error) = remove_local_path(aside) {
+                        log::warn!(
+                            "{} was replaced, but what it replaced is still at {}: {error}",
+                            self.dest.display(),
+                            aside.display()
+                        );
+                    }
+                }
+                Ok(self.dest)
+            }
+            Err(error) => {
+                if (self.created || self.aside.is_some())
+                    && fs::symlink_metadata(&self.dest).is_ok()
+                {
+                    let _ = remove_local_path(&self.dest);
+                }
+                if let Some(aside) = &self.aside {
+                    if let Err(back) = fs::rename(aside, &self.dest) {
+                        return Err(format!(
+                            "{error}. What was at {} is kept as {}: {back}",
+                            self.dest.display(),
+                            aside.display()
+                        ));
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
 fn copy_with_conflict(
     source_path: &Path,
     dest_dir: &Path,
     conflict_action: &str,
 ) -> Result<Option<PathBuf>, String> {
-    let final_dest = resolve_transfer_destination(source_path, dest_dir, conflict_action)?;
-    if let Some(final_dest) = &final_dest {
-        copy_path_to_destination(source_path, final_dest)?;
-    }
-    Ok(final_dest)
+    let Some(placement) = resolve_transfer_destination(source_path, dest_dir, conflict_action)?
+    else {
+        return Ok(None);
+    };
+    let copied = copy_path_to_destination(source_path, &placement.dest);
+    placement.settle(copied).map(Some)
 }
 
 fn move_with_conflict(
@@ -604,28 +833,37 @@ fn move_with_conflict(
     dest_dir: &Path,
     conflict_action: &str,
 ) -> Result<Option<PathBuf>, String> {
-    let final_dest = resolve_transfer_destination(source_path, dest_dir, conflict_action)?;
-    if let Some(final_dest) = &final_dest {
-        if same_archive_path(source_path, final_dest) {
-            return Ok(Some(final_dest.clone()));
-        }
-        if let Some(parent) = final_dest.parent() {
+    let Some(placement) = resolve_transfer_destination(source_path, dest_dir, conflict_action)?
+    else {
+        return Ok(None);
+    };
+    if same_archive_path(source_path, &placement.dest) {
+        return Ok(Some(placement.dest));
+    }
+    let placed = (|| {
+        if let Some(parent) = placement.dest.parent() {
             create_dir_all(parent)?;
         }
-        if let Ok(()) = fs::rename(source_path, final_dest) {
-        } else {
-            copy_path_to_destination(source_path, final_dest)?;
-            remove_local_path(source_path)?;
+        if fs::rename(source_path, &placement.dest).is_ok() {
+            return Ok(());
         }
+        copy_path_to_destination(source_path, &placement.dest)
+    })();
+    let moved_by_copy = placed.is_ok() && fs::symlink_metadata(source_path).is_ok();
+    let dest = placement.settle(placed)?;
+    if moved_by_copy {
+        // After the copy is whole and what it replaced is gone: a source that
+        // cannot be removed leaves two copies, never none.
+        remove_local_path(source_path)?;
     }
-    Ok(final_dest)
+    Ok(Some(dest))
 }
 
 fn resolve_transfer_destination(
     source_path: &Path,
     dest_dir: &Path,
     conflict_action: &str,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<Placement>, String> {
     if dest_dir.exists() && !dest_dir.is_dir() {
         return Err(format!(
             "Destination is not a directory: {}",
@@ -638,27 +876,71 @@ fn resolve_transfer_destination(
         .file_name()
         .ok_or_else(|| "Cannot get file name".to_string())?;
     let final_dest = dest_dir.join(file_name);
-    if !final_dest.exists() {
-        return Ok(Some(final_dest));
+    let free = |dest: PathBuf| Placement {
+        dest,
+        aside: None,
+        created: true,
+    };
+    if fs::symlink_metadata(&final_dest).is_err() {
+        return Ok(Some(free(final_dest)));
     }
 
     match conflict_action.to_ascii_lowercase().as_str() {
         "skip" => Ok(None),
         "replace" => {
             if same_archive_path(source_path, &final_dest) {
-                return Ok(Some(final_dest));
+                return Ok(Some(Placement {
+                    dest: final_dest,
+                    aside: None,
+                    created: false,
+                }));
             }
-            remove_local_path(&final_dest)?;
-            Ok(Some(final_dest))
+            // Moved aside, not deleted: it is deleted once the new item is
+            // whole under its name, and comes back when it does not get there.
+            let aside = aside_path(&final_dest)?;
+            fs::rename(&final_dest, &aside).map_err(|error| {
+                format!(
+                    "Failed to move aside what is replaced [{}]: {error}",
+                    final_dest.display()
+                )
+            })?;
+            Ok(Some(Placement {
+                dest: final_dest,
+                aside: Some(aside),
+                created: false,
+            }))
         }
         "rename" | "keep-both" | "keep_both" => {
-            Ok(Some(unique_destination_path(dest_dir, file_name)))
+            Ok(Some(free(unique_destination_path(dest_dir, file_name)?)))
         }
         _ => Err(format!(
             "CONFLICT: destination already exists: {}",
             final_dest.to_string_lossy()
         )),
     }
+}
+
+/// A free name beside `path` for what a replacement moves aside.
+fn aside_path(path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| "Cannot get file name".to_string())?
+        .to_string_lossy();
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Cannot get destination directory".to_string())?;
+    // Short, so that a name near the limit of a file name still fits.
+    let stem: String = name.chars().take(60).collect();
+    for index in 0..10_000u32 {
+        let candidate = parent.join(format!(".{stem}.replaced-{}-{index}", std::process::id()));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "No free name beside {} for what is replaced",
+        path.display()
+    ))
 }
 
 pub(super) fn copy_path_to_destination(
@@ -726,44 +1008,70 @@ fn copy_dir_for_archive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn remove_local_path(path: &Path) -> Result<(), String> {
+fn clear_readonly_recursive(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(path, perms);
+    }
+    if meta.is_dir() {
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                clear_readonly_recursive(&entry.path());
+            }
+        }
+    }
+}
+
+/// Refuses a folder that holds the archive it is to be put into. The archive
+/// is written as a new file beside itself, inside that folder: it was copied
+/// into itself until the drive was full, and a move then deleted the folder
+/// with the archive in it.
+fn refuse_archive_inside_source(source: &Path, archive: &Path) -> Result<(), String> {
+    let (Ok(source), Ok(archive)) = (source.canonicalize(), archive.canonicalize()) else {
+        return Ok(());
+    };
+    if source.is_dir() && archive.starts_with(&source) {
+        return Err(format!(
+            "Cannot put a folder into an archive that is inside it: {}",
+            archive.display()
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn remove_local_path(path: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("Failed to stat path: {e}"))?;
     if meta.file_type().is_symlink() {
-        if meta.is_dir() {
+        if crate::utils::link_is_dir(&meta.file_type()) {
             fs::remove_dir(path).map_err(|e| format!("Failed to delete symlink: {}", e))?;
         } else {
             fs::remove_file(path).map_err(|e| format!("Failed to delete symlink: {}", e))?;
         }
     } else if meta.is_dir() {
+        clear_readonly_recursive(path);
         fs::remove_dir_all(path).map_err(|e| format!("Failed to delete directory: {e}"))?;
     } else {
+        clear_readonly_recursive(path);
         fs::remove_file(path).map_err(|e| format!("Failed to delete file: {e}"))?;
     }
     Ok(())
 }
 
-fn unique_destination_path(dest_dir: &Path, file_name: &OsStr) -> PathBuf {
-    let original = Path::new(file_name);
-    let stem = original.file_stem().map_or_else(
-        || original.to_string_lossy().to_string(),
-        |s| s.to_string_lossy().to_string(),
-    );
-    let ext = original
-        .extension()
-        .map(|e| e.to_string_lossy().to_string());
-
-    for i in 1..10_000u32 {
-        let candidate_name = match &ext {
-            Some(ext) if !ext.is_empty() => format!("{stem} ({i}).{ext}"),
-            _ => format!("{stem} ({i})"),
-        };
-        let candidate = dest_dir.join(candidate_name);
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-
-    dest_dir.join(file_name)
+/// The first free `name (n).ext` in `dest_dir`: the transfer engine's rule.
+fn unique_destination_path(dest_dir: &Path, file_name: &OsStr) -> Result<PathBuf, String> {
+    sumafile_transfer::paths::unique_destination_path(
+        dest_dir,
+        file_name,
+        &std::collections::HashSet::new(),
+    )
 }
 
 fn rebuild_archive_from_directory(
@@ -813,4 +1121,134 @@ fn archive_root_children(root: &Path) -> Result<Vec<String>, String> {
     }
     paths.sort_by_cached_key(|path| path.to_lowercase());
     Ok(paths)
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::{copy_with_conflict, move_with_conflict};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sumafile-archive-replace-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("from")).unwrap();
+        fs::create_dir_all(dir.join("to")).unwrap();
+        dir
+    }
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// F09 of the audit of 2026-12-09. Replace deleted the file at the
+    /// destination first and copied the new one onto its name afterwards:
+    /// a copy that failed left neither.
+    #[test]
+    fn a_replacement_that_fails_leaves_the_file_that_was_there() {
+        let root = scratch("fails");
+        fs::write(root.join("to").join("report.txt"), b"the old report").unwrap();
+        // A source that cannot be copied: it is not there.
+        let gone = root.join("from").join("report.txt");
+
+        for attempt in [copy_with_conflict, move_with_conflict] {
+            let error = attempt(&gone, &root.join("to"), "replace").unwrap_err();
+            assert!(!error.is_empty());
+            assert_eq!(
+                fs::read(root.join("to").join("report.txt")).unwrap(),
+                b"the old report"
+            );
+            assert_eq!(
+                names(&root.join("to")),
+                ["report.txt"],
+                "nothing is left beside it"
+            );
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A folder that is replaced by a folder which cannot be copied whole
+    /// (a link in it is refused) comes back with everything it held.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_replacement_fails_half_way_comes_back_whole() {
+        let root = scratch("folder");
+        let old = root.join("to").join("Album");
+        fs::create_dir_all(old.join("inner")).unwrap();
+        fs::write(old.join("inner").join("keep.txt"), b"keep").unwrap();
+        let new = root.join("from").join("Album");
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("a.txt"), b"new").unwrap();
+        std::os::unix::fs::symlink(new.join("a.txt"), new.join("z-link")).unwrap();
+
+        let error = copy_with_conflict(&new, &root.join("to"), "replace");
+
+        if error.is_err() {
+            assert_eq!(
+                fs::read(old.join("inner").join("keep.txt")).unwrap(),
+                b"keep"
+            );
+            assert!(
+                !old.join("a.txt").exists(),
+                "nothing of the failed copy stays"
+            );
+            assert_eq!(names(&root.join("to")), ["Album"]);
+        } else {
+            // A copy that takes links is a replacement that worked.
+            assert!(old.join("a.txt").exists());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_replacement_that_works_leaves_the_new_file_and_nothing_else() {
+        let root = scratch("works");
+        fs::write(root.join("to").join("report.txt"), b"the old report").unwrap();
+        fs::write(root.join("from").join("report.txt"), b"new").unwrap();
+
+        let placed = copy_with_conflict(
+            &root.join("from").join("report.txt"),
+            &root.join("to"),
+            "replace",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(placed, root.join("to").join("report.txt"));
+        assert_eq!(fs::read(&placed).unwrap(), b"new");
+        assert_eq!(names(&root.join("to")), ["report.txt"]);
+
+        fs::write(root.join("from").join("report.txt"), b"newer").unwrap();
+        move_with_conflict(
+            &root.join("from").join("report.txt"),
+            &root.join("to"),
+            "replace",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(fs::read(&placed).unwrap(), b"newer");
+        assert_eq!(names(&root.join("to")), ["report.txt"]);
+        assert!(!root.join("from").join("report.txt").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A new name that could not be filled is not left half-written.
+    #[test]
+    fn a_copy_to_a_free_name_that_fails_leaves_no_file() {
+        let root = scratch("free");
+        let gone = root.join("from").join("missing.txt");
+        assert!(copy_with_conflict(&gone, &root.join("to"), "error").is_err());
+        assert!(names(&root.join("to")).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

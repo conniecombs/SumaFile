@@ -5,7 +5,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+/// The I/O retries of one lane, for the scheduler.
+#[derive(Default)]
+pub(crate) struct RetryCounts {
+    /// Every retry.
+    pub(crate) all: AtomicU64,
+    /// Files whose first retry it was: a file retried again and again counts
+    /// once.
+    pub(crate) files: AtomicU64,
+}
+
+/// A file's bytes are reported every this many bytes, and at least every
+/// [`PROGRESS_TIME_STEP`] while they change, so that a slow file's line moves.
 pub(crate) const PROGRESS_BYTE_STEP: u64 = 4 * 1024 * 1024;
+pub(crate) const PROGRESS_TIME_STEP: Duration = Duration::from_millis(500);
 pub(crate) const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(80);
 
 pub(crate) fn check_cancelled(cancel: &Arc<AtomicBool>) -> Result<(), String> {
@@ -25,10 +38,16 @@ pub(crate) struct ProgressContext<'a> {
     pub(crate) total_files: &'a Arc<AtomicU64>,
     pub(crate) completed_files: &'a Arc<AtomicU64>,
     pub(crate) last_running_emit: StdMutex<Instant>,
-    pub(crate) retry_count: Option<&'a AtomicU64>,
+    pub(crate) retry_count: Option<&'a RetryCounts>,
     pub(crate) rate_limit: Option<&'a super::resources::RateLimit>,
     /// Where the adaptive scheduler collects write latency, when it is tuning.
     pub(crate) write_latency: Option<&'a sumafile_transfer::tuning::LatencyHistogram>,
+    /// The bytes written to destinations in the pass; see
+    /// `ProgressUpdate::transferred`.
+    pub(crate) transferred: Option<&'a AtomicU64>,
+    /// What every thread of the task shares: what its destination can
+    /// hold, and whether it is paused.
+    pub(crate) task: &'a sumafile_transfer::task::Task,
 }
 
 impl ProgressContext<'_> {
@@ -45,10 +64,19 @@ impl ProgressContext<'_> {
             .then(Instant::now)
     }
 
-    /// Record how long a successful write took: one relaxed counter increment.
+    /// Count a successful write of `bytes` toward the bytes transferred, and
+    /// record how long it took: relaxed counter increments.
     pub(crate) fn write_finished(&self, started: Option<Instant>, bytes: usize) {
+        self.wrote(bytes as u64);
         if let (Some(histogram), Some(started)) = (self.write_latency, started) {
             histogram.record(started.elapsed(), bytes);
+        }
+    }
+
+    /// `bytes` were written to a destination.
+    pub(crate) fn wrote(&self, bytes: u64) {
+        if let Some(transferred) = self.transferred {
+            transferred.fetch_add(bytes, Ordering::Relaxed);
         }
     }
 
@@ -100,6 +128,9 @@ impl ProgressContext<'_> {
             current_item,
             status: status.to_string(),
             error,
+            transferred: self
+                .transferred
+                .map_or(0, |transferred| transferred.load(Ordering::Relaxed)),
         });
     }
 
@@ -144,8 +175,9 @@ impl ProgressContext<'_> {
 pub(crate) struct CopyContext<'a> {
     pub(crate) progress: &'a ProgressContext<'a>,
     pub(crate) operation_id: &'a str,
+    /// The ownership records of the folders this pass writes into.
+    pub(crate) records: &'a crate::transfer_journal::FolderRecords,
     pub(crate) network: bool,
-    pub(crate) resume_existing: bool,
     pub(crate) policy: super::tuning::Policy,
 }
 

@@ -110,7 +110,14 @@ pub fn compare_files(path_a: String, path_b: String) -> Result<FileComparison, S
         right_name: file_name(&right_path),
         left_size: *left_size,
         right_size: *right_size,
-        identical: added == 0 && removed == 0 && changed == 0,
+        // Lines are compared without their endings. Files whose lines are the
+        // same can still differ, in their line endings, a final newline or
+        // their encoding: identical is for files that are the same.
+        identical: added == 0
+            && removed == 0
+            && changed == 0
+            && left_size == right_size
+            && left_text == right_text,
         added,
         removed,
         changed,
@@ -297,10 +304,15 @@ fn compare_binary_files(
     let right_size = binary_file_size(right_path)?;
     let scan = scan_binary_differences(left_path, right_path)?;
     let different_bytes = scan.changed_bytes + scan.added_bytes + scan.removed_bytes;
+    // Each file is opened once for all the rows shown, not once per row.
+    let mut left_file =
+        fs::File::open(left_path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let mut right_file =
+        fs::File::open(right_path).map_err(|e| format!("Failed to read file: {e}"))?;
     let binary_rows = scan
         .row_offsets
         .iter()
-        .map(|offset| build_binary_diff_row(left_path, right_path, *offset))
+        .map(|offset| build_binary_diff_row(&mut left_file, &mut right_file, *offset))
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(FileComparison {
@@ -354,26 +366,30 @@ fn scan_binary_differences(left_path: &Path, right_path: &Path) -> Result<Binary
 
         let common = left_read.min(right_read);
         if left[..common] != right[..common] {
-            for index in 0..common {
-                if left[index] != right[index] {
-                    scan.changed_bytes += 1;
-                    record_binary_difference(&mut scan, offset + index as u64);
+            if scan.rows_truncated {
+                // Every row that is shown has been found, and the first
+                // difference with them: what is left is counting, which
+                // takes the bytes many at a time.
+                scan.changed_bytes += differing_bytes(&left[..common], &right[..common]);
+            } else {
+                for index in 0..common {
+                    if left[index] != right[index] {
+                        scan.changed_bytes += 1;
+                        record_binary_difference(&mut scan, offset + index as u64);
+                    }
                 }
             }
         }
 
-        if left_read > common {
-            scan.removed_bytes += (left_read - common) as u64;
-            for index in common..left_read {
-                record_binary_difference(&mut scan, offset + index as u64);
+        // What one file has more than the other differs in every byte.
+        let longer = left_read.max(right_read);
+        if longer > common {
+            if left_read > common {
+                scan.removed_bytes += (left_read - common) as u64;
+            } else {
+                scan.added_bytes += (right_read - common) as u64;
             }
-        }
-
-        if right_read > common {
-            scan.added_bytes += (right_read - common) as u64;
-            for index in common..right_read {
-                record_binary_difference(&mut scan, offset + index as u64);
-            }
+            record_binary_differences(&mut scan, offset + common as u64, offset + longer as u64);
         }
 
         offset += left_read.max(right_read) as u64;
@@ -396,6 +412,28 @@ fn read_full_chunk(file: &mut fs::File, buffer: &mut [u8]) -> std::io::Result<us
     Ok(filled)
 }
 
+/// How many bytes of two pieces of one length differ.
+fn differing_bytes(left: &[u8], right: &[u8]) -> u64 {
+    left.iter()
+        .zip(right)
+        .filter(|(left, right)| left != right)
+        .count() as u64
+}
+
+/// Records that every byte from `from` up to `to` differs: a row at a time,
+/// and no further than the rows that are shown.
+fn record_binary_differences(scan: &mut BinaryScan, from: u64, to: u64) {
+    let row = BINARY_ROW_BYTES as u64;
+    let mut offset = from;
+    while offset < to {
+        record_binary_difference(scan, offset);
+        if scan.rows_truncated {
+            return;
+        }
+        offset = offset - offset % row + row;
+    }
+}
+
 fn record_binary_difference(scan: &mut BinaryScan, offset: u64) {
     scan.first_difference.get_or_insert(offset);
     // Called once per differing byte, so everything here must be O(1): offsets
@@ -416,12 +454,12 @@ fn record_binary_difference(scan: &mut BinaryScan, offset: u64) {
 }
 
 fn build_binary_diff_row(
-    left_path: &Path,
-    right_path: &Path,
+    left_file: &mut fs::File,
+    right_file: &mut fs::File,
     offset: u64,
 ) -> Result<BinaryDiffRow, String> {
-    let left = read_binary_row(left_path, offset)?;
-    let right = read_binary_row(right_path, offset)?;
+    let left = read_binary_row(left_file, offset)?;
+    let right = read_binary_row(right_file, offset)?;
     Ok(BinaryDiffRow {
         offset,
         left_hex: format_hex_row(&left),
@@ -432,13 +470,12 @@ fn build_binary_diff_row(
     })
 }
 
-fn read_binary_row(path: &Path, offset: u64) -> Result<Vec<u8>, String> {
-    let mut file = fs::File::open(path).map_err(|e| format!("Failed to read file: {e}"))?;
+fn read_binary_row(file: &mut fs::File, offset: u64) -> Result<Vec<u8>, String> {
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| format!("Failed to seek file: {e}"))?;
     let mut buffer = vec![0u8; BINARY_ROW_BYTES];
     let read =
-        read_full_chunk(&mut file, &mut buffer).map_err(|e| format!("Failed to read file: {e}"))?;
+        read_full_chunk(file, &mut buffer).map_err(|e| format!("Failed to read file: {e}"))?;
     buffer.truncate(read);
     Ok(buffer)
 }
@@ -489,6 +526,159 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    /// A source of numbers that is the same on every run.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut mixed = self.0;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            mixed ^ (mixed >> 31)
+        }
+
+        fn below(&mut self, end: usize) -> usize {
+            (self.next() % end.max(1) as u64) as usize
+        }
+    }
+
+    /// What a comparison of two files in bytes has to find, worked out one
+    /// byte at a time: how many bytes differ where both files have one, how
+    /// many one file has more than the other, where the first difference
+    /// is, and the rows of sixteen bytes that hold a difference, of which
+    /// the first 128 are shown.
+    fn bytes_compared_one_by_one(
+        left: &[u8],
+        right: &[u8],
+    ) -> (u64, u64, u64, Option<u64>, Vec<u64>, bool) {
+        let common = left.len().min(right.len());
+        let mut changed = 0u64;
+        let mut first = None;
+        let mut rows: Vec<u64> = Vec::new();
+        let mut note = |index: usize, first: &mut Option<u64>| {
+            first.get_or_insert(index as u64);
+            let row = (index - index % super::BINARY_ROW_BYTES) as u64;
+            if rows.last() != Some(&row) {
+                rows.push(row);
+            }
+        };
+        for index in 0..common {
+            if left[index] != right[index] {
+                changed += 1;
+                note(index, &mut first);
+            }
+        }
+        for index in common..left.len().max(right.len()) {
+            note(index, &mut first);
+        }
+        let truncated = rows.len() > super::MAX_BINARY_DIFF_ROWS;
+        rows.truncate(super::MAX_BINARY_DIFF_ROWS);
+        (
+            changed,
+            right.len().saturating_sub(common) as u64,
+            left.len().saturating_sub(common) as u64,
+            first,
+            rows,
+            truncated,
+        )
+    }
+
+    /// Files are compared a block of 64 KiB at a time, and once the rows
+    /// that are shown have been found the rest is only counted. Whatever
+    /// the sizes of the two files, wherever they differ and however much,
+    /// the result is the one a comparison of every byte gives.
+    #[test]
+    fn a_comparison_in_blocks_finds_what_a_comparison_of_every_byte_finds() {
+        let block = super::BINARY_READ_CHUNK;
+        let sizes = [0, 1, 15, 16, 17, block - 1, block, block + 1, 3 * block + 5];
+        let left_path = unique_temp_path("blocks_left.bin");
+        let right_path = unique_temp_path("blocks_right.bin");
+        for case in 0..crate::made_up::cases(120) {
+            let mut random = Seeded(case);
+            let left_len = sizes[random.below(sizes.len())];
+            // Two files of one size more often than not: that is where bytes are compared.
+            let right_len = if random.below(3) == 0 {
+                sizes[random.below(sizes.len())]
+            } else {
+                left_len
+            };
+            let left: Vec<u8> = (0..left_len).map(|_| random.next() as u8).collect();
+            let mut right: Vec<u8> = left.iter().copied().take(right_len).collect();
+            right.resize(right_len, 0x5a);
+            // Nothing changed, one byte, a byte here and there, every byte, or a run of them.
+            match random.below(5) {
+                0 => {}
+                1 if right_len > 0 => {
+                    let at = random.below(right_len);
+                    right[at] ^= 0xff;
+                }
+                2 => {
+                    let step = 1 + random.below(5000);
+                    for byte in right.iter_mut().step_by(step) {
+                        *byte ^= 1;
+                    }
+                }
+                3 => {
+                    for byte in right.iter_mut() {
+                        *byte ^= 0x80;
+                    }
+                }
+                _ if right_len > 0 => {
+                    let from = random.below(right_len);
+                    let to = (from + 1 + random.below(2 * block)).min(right_len);
+                    for byte in &mut right[from..to] {
+                        *byte = byte.wrapping_add(1);
+                    }
+                }
+                _ => {}
+            }
+            fs::write(&left_path, &left).unwrap();
+            fs::write(&right_path, &right).unwrap();
+
+            let scan = super::scan_binary_differences(&left_path, &right_path).unwrap();
+
+            assert_eq!(
+                (
+                    scan.changed_bytes,
+                    scan.added_bytes,
+                    scan.removed_bytes,
+                    scan.first_difference,
+                    scan.row_offsets,
+                    scan.rows_truncated,
+                ),
+                bytes_compared_one_by_one(&left, &right),
+                "case {case}: {left_len} and {right_len} bytes"
+            );
+        }
+        // Every pair of small sizes: what one file has more than the other
+        // begins and ends anywhere in a row.
+        let small = [0usize, 1, 15, 16, 17, 31, 33, 47, 2100];
+        for left_len in small {
+            for right_len in small {
+                let left = vec![3u8; left_len];
+                let right = vec![3u8; right_len];
+                fs::write(&left_path, &left).unwrap();
+                fs::write(&right_path, &right).unwrap();
+                let scan = super::scan_binary_differences(&left_path, &right_path).unwrap();
+                assert_eq!(
+                    (
+                        scan.changed_bytes,
+                        scan.added_bytes,
+                        scan.removed_bytes,
+                        scan.first_difference,
+                        scan.row_offsets,
+                        scan.rows_truncated,
+                    ),
+                    bytes_compared_one_by_one(&left, &right),
+                    "{left_len} and {right_len} bytes"
+                );
+            }
+        }
+        let _ = fs::remove_file(left_path);
+        let _ = fs::remove_file(right_path);
+    }
+
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -524,6 +714,61 @@ mod tests {
         assert_eq!(changed, 0);
         assert!(rows.iter().any(|row| row.kind == "removed"));
         assert!(rows.iter().any(|row| row.kind == "added"));
+    }
+
+    /// Lines are compared without their endings, so two files whose lines
+    /// are the same may still differ: in their line endings, or in a last
+    /// line that ends or does not. Such files were called identical.
+    #[test]
+    fn files_that_differ_only_in_line_endings_or_a_last_newline_are_not_identical() {
+        for (name, left_bytes, right_bytes) in [
+            (
+                "endings",
+                &b"alpha\r\nbravo\r\n"[..],
+                &b"alpha\nbravo\n"[..],
+            ),
+            ("last-newline", &b"alpha\nbravo"[..], &b"alpha\nbravo\n"[..]),
+        ] {
+            let left = unique_temp_path(&format!("left-{name}"));
+            let right = unique_temp_path(&format!("right-{name}"));
+            fs::write(&left, left_bytes).unwrap();
+            fs::write(&right, right_bytes).unwrap();
+
+            let comparison = compare_files(
+                left.to_string_lossy().to_string(),
+                right.to_string_lossy().to_string(),
+            )
+            .unwrap();
+
+            assert_eq!(comparison.comparison_type, "text", "{name}");
+            assert_eq!(
+                (comparison.added, comparison.removed, comparison.changed),
+                (0, 0, 0),
+                "{name}: the lines are the same"
+            );
+            assert!(!comparison.identical, "{name}");
+
+            let _ = fs::remove_file(left);
+            let _ = fs::remove_file(right);
+        }
+    }
+
+    #[test]
+    fn the_same_text_twice_is_identical() {
+        let left = unique_temp_path("left-same");
+        let right = unique_temp_path("right-same");
+        fs::write(&left, b"alpha\r\nbravo\n").unwrap();
+        fs::write(&right, b"alpha\r\nbravo\n").unwrap();
+
+        let comparison = compare_files(
+            left.to_string_lossy().to_string(),
+            right.to_string_lossy().to_string(),
+        )
+        .unwrap();
+
+        assert!(comparison.identical);
+        let _ = fs::remove_file(left);
+        let _ = fs::remove_file(right);
     }
 
     #[test]

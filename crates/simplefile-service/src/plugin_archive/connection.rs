@@ -99,6 +99,7 @@ impl Connection {
     pub(super) fn open(
         pipe_name: &str,
         plugin_id: &str,
+        auth_token: Option<&str>,
         timeouts: &PluginTimeouts,
     ) -> Result<Self, String> {
         let pipe = Arc::new(open_pipe(&crate::pipe_path(pipe_name))?);
@@ -123,15 +124,19 @@ impl Connection {
             next_id: 0,
             plugin_id: plugin_id.to_string(),
         };
+        let mut handshake = json!({
+            "pluginId": plugin_id,
+            "hostVersion": simplefile_core::APP_DISPLAY_VERSION,
+            "sdkVersion": PLUGIN_SDK_VERSION,
+            "client": CLIENT_NAME,
+        });
+        if let Some(auth_token) = auth_token {
+            handshake["authToken"] = json!(auth_token);
+        }
         let reply = connection
             .call(
                 PLUGIN_HANDSHAKE_METHOD,
-                json!({
-                    "pluginId": plugin_id,
-                    "hostVersion": simplefile_core::APP_DISPLAY_VERSION,
-                    "sdkVersion": PLUGIN_SDK_VERSION,
-                    "client": CLIENT_NAME,
-                }),
+                handshake,
                 timeouts.for_method(PLUGIN_HANDSHAKE_METHOD),
                 Watch::default(),
             )
@@ -407,14 +412,29 @@ fn describe(duration: Duration) -> String {
 }
 
 fn open_pipe(pipe_path: &str) -> Result<File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    // Whoever serves the pipe may learn who this client is, not act as it.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options
+            .security_qos_flags(windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION);
+    }
     let mut attempts = 0;
     loop {
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(pipe_path)
-        {
-            Ok(pipe) => return Ok(pipe),
+        match options.open(pipe_path) {
+            Ok(pipe) => {
+                // The name can be guessed: a pipe another user made first
+                // would receive the plugin's token with the handshake.
+                #[cfg(windows)]
+                if !owned_by_this_user(&pipe)? {
+                    return Err(format!(
+                        "Plugin pipe {pipe_path} belongs to another user; not connecting"
+                    ));
+                }
+                return Ok(pipe);
+            }
             Err(error)
                 if error.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < BUSY_RETRIES =>
             {
@@ -427,5 +447,91 @@ fn open_pipe(pipe_path: &str) -> Result<File, String> {
                 ))
             }
         }
+    }
+}
+
+/// Whether the pipe was made by a process of this user at this process's
+/// elevation: its owner is the owner Windows gives what this process
+/// makes. That is the user for an ordinary process and the Administrators
+/// group for an elevated one, so the user's own SID is the wrong thing to
+/// compare with; .NET's `PipeOptions.CurrentUserOnly` compares the same way.
+/// A pipe an unelevated process made is refused by an elevated service.
+#[cfg(windows)]
+fn owned_by_this_user(pipe: &File) -> Result<bool, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::{
+        EqualSid, GetTokenInformation, TokenOwner, OWNER_SECURITY_INFORMATION, TOKEN_OWNER,
+        TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut owner = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        if GetSecurityInfo(
+            pipe.as_raw_handle() as HANDLE,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        ) != 0
+        {
+            return Err("Could not read the owner of a plugin pipe".to_string());
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            LocalFree(descriptor);
+            return Err("Could not open this process's token".to_string());
+        }
+        let mut needed = 0u32;
+        GetTokenInformation(token, TokenOwner, std::ptr::null_mut(), 0, &mut needed);
+        // Aligned for TOKEN_OWNER, which starts with a pointer.
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
+        let queried = GetTokenInformation(
+            token,
+            TokenOwner,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        );
+        CloseHandle(token);
+        if queried == 0 {
+            LocalFree(descriptor);
+            return Err("Could not read the owner this process gives what it makes".to_string());
+        }
+        let ours = &*(buffer.as_ptr() as *const TOKEN_OWNER);
+        let same = EqualSid(owner, ours.Owner) != 0;
+        LocalFree(descriptor);
+        Ok(same)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod pipe_owner_tests {
+    /// A pipe this process made is this user's: the check lets the plugin's
+    /// own pipe through. Also when the process is elevated, as on the CI
+    /// runner, where what it makes belongs to the Administrators group.
+    #[test]
+    fn a_pipe_this_user_made_is_theirs() {
+        let name = format!(r"\\.\pipe\SumaFile.test.owner.{}", std::process::id());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _server = runtime.block_on(async {
+            tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&name)
+                .unwrap()
+        });
+
+        let pipe = super::open_pipe(&name).expect("the pipe is opened");
+
+        assert!(super::owned_by_this_user(&pipe).unwrap());
     }
 }

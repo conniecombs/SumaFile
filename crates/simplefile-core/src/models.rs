@@ -41,6 +41,50 @@ pub struct FileEntry {
     /// or empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub attributes: String,
+    /// What kind of link the entry is: `symbolic-file`, `symbolic-folder`,
+    /// `junction` or `mount-point` (a drive mounted into the folder); absent
+    /// for anything that is not a link. `is_symlink` is true for all four.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_kind: Option<String>,
+    /// Whether a link's target is there: `ok`, `broken` or `not-checked`
+    /// (a share, a removable or missing drive, or a link in a network
+    /// folder); absent for anything that is not a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_state: Option<String>,
+}
+
+/// A link `create_link` made: its path and its own identity.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct CreatedLink {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+}
+
+/// What Properties says about a link, or about the names of a file.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+pub struct LinkInfo {
+    /// The link's kind (`symbolic-file`, `symbolic-folder`, `junction`,
+    /// `mount-point`); absent for anything that is not a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The target as the link holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The target as a full path, a relative one read from the link's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target: Option<String>,
+    /// `ok` or `broken`; `not-checked` for a drive-letter target of a link in
+    /// a network folder, which is the server's drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// How many names a file that is not a link has; absent where the drive
+    /// does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_count: Option<u32>,
+    /// The file's other names as full paths, on a local NTFS drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_names: Option<Vec<String>>,
 }
 
 /// Represents the result of a directory listing
@@ -87,6 +131,11 @@ pub struct ListingViewChange {
     pub index: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<FileEntry>,
+    /// On the `insert` or `update` of an entry that was renamed inside the
+    /// folder: the name it had. The host moves what it holds for that name
+    /// (its selection) to the entry instead of dropping it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 impl ListingViewChange {
@@ -95,6 +144,7 @@ impl ListingViewChange {
             kind: "remove".to_string(),
             index,
             entry: None,
+            renamed_from: None,
         }
     }
 
@@ -103,6 +153,7 @@ impl ListingViewChange {
             kind: "insert".to_string(),
             index,
             entry: Some(entry),
+            renamed_from: None,
         }
     }
 
@@ -111,6 +162,7 @@ impl ListingViewChange {
             kind: "update".to_string(),
             index,
             entry: Some(entry),
+            renamed_from: None,
         }
     }
 }
@@ -139,13 +191,30 @@ pub struct ProgressUpdate {
     pub current_item: String,
     pub status: String, // "running", "finalizing", "completed", "error", "cancelled"
     pub error: Option<String>,
+    /// Bytes written to destinations in this pass so far, a count that only
+    /// grows: a file copied again is counted again. The speed is measured on
+    /// it. Files skipped, found already at the destination or moved by
+    /// renaming them count toward `current`, not toward it.
+    #[serde(default)]
+    pub transferred: u64,
 }
 
 /// File system change event
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct FileChangeEvent {
     pub path: String,
-    pub kind: String, // "create", "modify", "remove", "rename"
+    /// `create`, `modify`, `remove` or `rename` for an entry of a watched
+    /// folder. `modify` with the path of a watched folder itself: more
+    /// changed there than is listed, read the folder again. `gone` with the
+    /// path of a watched folder: the folder is no longer at that path (it was
+    /// deleted, renamed or moved, or its volume left) and is no longer
+    /// watched.
+    pub kind: String,
+}
+
+impl FileChangeEvent {
+    /// The kind that reports a watched folder itself as no longer there.
+    pub const GONE: &'static str = "gone";
 }
 
 // ============================================================================
@@ -297,15 +366,30 @@ pub struct DuplicateCheckFile {
     pub name: String,
     pub size: u64,
     pub modified: String,
+    /// The modified time in milliseconds since 1970; 0 when unknown.
+    #[serde(default)]
+    pub modified_ms: u64,
+    /// Which of the scan's folders (`DuplicateCheckResult::roots`) it is in.
+    #[serde(default)]
+    pub root: u32,
+    /// Its hash came from the hash cache, not from a read in this scan: it
+    /// is read again before an action.
+    #[serde(default)]
+    pub from_cache: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DuplicateCheckGroup {
     pub id: String,
+    /// The hash of the files' contents; empty for a group matched by name.
     pub hash: String,
     pub size: u64,
     pub wasted_bytes: u64,
     pub files: Vec<DuplicateCheckFile>,
+    /// The files were compared by content. A group matched by size and name,
+    /// or by name, is not, and no action is taken on it.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -317,6 +401,15 @@ pub struct DuplicateCheckResult {
     pub skipped_files: u64,
     pub errors: Vec<String>,
     pub total_reclaimable_bytes: u64,
+    /// Files in groups whose hash came from the hash cache.
+    #[serde(default)]
+    pub cached_files: u64,
+    /// The folders scanned, each once, in the order given.
+    #[serde(default)]
+    pub roots: Vec<String>,
+    /// `content`, `size_and_name` or `name`.
+    #[serde(default)]
+    pub match_by: String,
 }
 
 // ============================================================================
@@ -364,6 +457,36 @@ pub struct ThumbnailResult {
     pub path: String,
     pub data: Option<Vec<u8>>,
     pub error: Option<String>,
+}
+
+/// What a call that works through several paths did with one of them. Such a call goes on past a
+/// path it cannot handle and answers one outcome for each path, in the order it was given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathOutcome {
+    pub path: String,
+    /// What the path became: the Recycle Bin item it went to, or where an item was restored.
+    /// `None` when that is not known, even though the path was done.
+    pub result: Option<String>,
+    /// Why the path was not done; `None` when it was.
+    pub error: Option<String>,
+}
+
+impl PathOutcome {
+    pub fn done(path: &str, result: Option<String>) -> Self {
+        Self {
+            path: path.to_string(),
+            result,
+            error: None,
+        }
+    }
+
+    pub fn failed(path: &str, error: String) -> Self {
+        Self {
+            path: path.to_string(),
+            result: None,
+            error: Some(error),
+        }
+    }
 }
 
 // ============================================================================

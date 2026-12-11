@@ -8,6 +8,25 @@ namespace SimpleFile.Tests;
 public class ModelsTests
 {
     [Fact]
+    public void PathOutcome_DeserializesTheGoldenOfMoveToTrashEach()
+    {
+        var golden = File.ReadAllText(Path.Combine(
+            UiAuditSprint3Tests.FindRepoRoot(), "..", "ipc", "schema", "v1", "goldens", "move_to_trash_each.result.json"));
+        using var document = JsonDocument.Parse(golden);
+
+        var outcomes = document.RootElement.GetProperty("result").Deserialize<PathOutcome[]>(IpcJson.Options);
+
+        Assert.NotNull(outcomes);
+        Assert.Equal(2, outcomes.Length);
+        Assert.True(outcomes[0].Done);
+        Assert.Equal(@"C:\Users\Public\Photos\a.jpg", outcomes[0].Path);
+        Assert.Equal(@"C:\$Recycle.Bin\S-1-5-21-1\$RABC123.jpg", outcomes[0].Result);
+        Assert.False(outcomes[1].Done);
+        Assert.Null(outcomes[1].Result);
+        Assert.StartsWith(@"C:\Users\Public\Photos\b.jpg: ", outcomes[1].Error);
+    }
+
+    [Fact]
     public void FileEntry_DeserializesSnakeCaseGolden()
     {
         const string json = """
@@ -54,6 +73,25 @@ public class ModelsTests
         // The service omits them when empty.
         var bare = JsonSerializer.Deserialize<FileEntry>("""{ "name": "b", "path": "C:\\b", "is_dir": true, "is_symlink": false, "size": 0, "modified": "", "extension": "" }""", IpcJson.Options)!;
         Assert.Equal(("", "", ""), (bare.Created, bare.Accessed, bare.Attributes));
+    }
+
+    [Fact]
+    public void FileEntry_DeserializesLinkFields_AndDefaultsThemNull()
+    {
+        const string json = """
+            {
+              "name": "link", "path": "C:\\link", "is_dir": true, "is_symlink": true, "size": 0,
+              "modified": "", "extension": "", "symlink_target": "C:\\data",
+              "link_kind": "junction", "link_state": "broken"
+            }
+            """;
+
+        var entry = JsonSerializer.Deserialize<FileEntry>(json, IpcJson.Options)!;
+        Assert.Equal(("junction", "broken"), (entry.LinkKind, entry.LinkState));
+
+        // The service leaves both out for anything that is not a link.
+        var bare = JsonSerializer.Deserialize<FileEntry>("""{ "name": "b", "path": "C:\\b", "is_dir": true, "is_symlink": false, "size": 0, "modified": "", "extension": "" }""", IpcJson.Options)!;
+        Assert.Equal(((string?)null, (string?)null), (bare.LinkKind, bare.LinkState));
     }
 
     [Fact]

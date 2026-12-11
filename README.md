@@ -1,9 +1,17 @@
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
+    <img alt="SumaFile" src="docs/assets/logo-light.svg" width="336" height="77">
+  </picture>
+</p>
+
 # SumaFile
 
 [![CI](https://github.com/conniecombs/SumaFile/actions/workflows/ci.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/ci.yml)
 [![Release](https://github.com/conniecombs/SumaFile/actions/workflows/release.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/release.yml)
 [![Installer smoke](https://github.com/conniecombs/SumaFile/actions/workflows/installer-smoke.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/installer-smoke.yml)
-![Version](https://img.shields.io/badge/version-1.1.5-2563eb)
+![Version](https://img.shields.io/badge/version-1.2.0-2563eb)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%202004%2B%20%7C%20Windows%2011-0078D4?logo=windows)
 ![UI](https://img.shields.io/badge/UI-WinUI%203-5b8def)
 ![Backend](https://img.shields.io/badge/backend-Rust%20IPC-b7410e?logo=rust)
@@ -63,7 +71,7 @@ them.
 
 | Area | Current state |
 | --- | --- |
-| Product version | `1.1.5` |
+| Product version | `1.2.0` |
 | Platform | Windows 10 2004+ / Windows 11, x64 |
 | UI | Unpackaged WinUI 3 desktop app |
 | Backend | Rust `simplefile-service` over named-pipe JSON-RPC |
@@ -72,7 +80,7 @@ them.
 | Storage scope | Local folders, local drives, removable media, mapped network shares, archives, and FTP/FTPS/SFTP connections through the bundled plugin |
 | License | [MIT](LICENSE) |
 
-What changed in this version is in its [release notes](docs/RELEASE_1.1.5.md).
+What changed in this version is in its [release notes](docs/RELEASE_1.2.0.md).
 Every earlier version is in the [changelog](docs/CHANGELOG.md), and open work
 is in the [roadmap](docs/ROADMAP.md).
 
@@ -98,9 +106,9 @@ A release holds these files:
 
 | Artifact | Recommended use |
 | --- | --- |
-| `SumaFile_1.1.5_x64-winui-setup.exe` | Normal per-user installation |
-| `SumaFile_1.1.5_x64-winui.msi` | MSI deployment or installer validation |
-| `SumaFile_1.1.5_x64-winui-portable.zip` | Portable, extracted-folder usage |
+| `SumaFile_1.2.0_x64-winui-setup.exe` | Normal per-user installation |
+| `SumaFile_1.2.0_x64-winui.msi` | MSI deployment or installer validation |
+| `SumaFile_1.2.0_x64-winui-portable.zip` | Portable, extracted-folder usage |
 | `latest-winui.json` | Signed updater metadata for published releases |
 
 Requirements:
@@ -159,15 +167,23 @@ uninstalling, or remove those entries in Credential Manager. Settings in
 - Dual-pane browsing with independent pane history, tabs, sort, view and
   selection
 - Pane-local tabs with history, close, switch, direct tab shortcuts, and
-  Reopen closed tab from the command palette
+  Reopen closed tab from the command palette. Drag a tab to reorder it,
+  middle-click a tab to close it, and middle-click a folder, a breadcrumb or
+  a sidebar entry to open it in a new tab
+- Files dropped onto a folder's row, a tab, a breadcrumb or a sidebar entry
+  go into that folder
+- Back and forward with the mouse's side buttons
 - Open in other pane on a folder's menu
-- Breadcrumbs and a single omnibar for paths, commands, search, and filtering
+- Breadcrumbs and a single omnibar for paths, commands, search, and filtering,
+  with folder and command suggestions as you type
 - Quick Access, drives with labels and network-share status, bookmarks, recent
   locations, smart folders, and folder tree sections
 - Persistent pane-local filter counts, Clear filter, and search result banners
   with Return to folder
-- Marquee selection, multi-selection, type-ahead selection, and live directory
-  refresh
+- Marquee selection that scrolls the list at the pane's edges and with the
+  wheel and can start on the empty part of a row, multi-selection, type-ahead
+  selection, and live directory refresh: a file renamed elsewhere stays selected, and a pane whose folder is
+  deleted or renamed elsewhere goes to the folder above it
 - Recycle Bin as a browsable location with restore, permanent delete, and empty
   actions
 - Status bar with the item count and the selection's count and size, shown
@@ -184,8 +200,11 @@ uninstalling, or remove those entries in Credential Manager. Settings in
   subfolders ("Remember this view for" in the view menu), and applied to both
   panes at once
 - Details columns: Name, Size, Items, Modified, Created, Accessed, Attributes,
-  Type, Ext, Status, Link target, Path, Parent, Dimensions, Duration, Date
-  taken, Camera, and Pages. Attributes shows Explorer's letters
+  Type, Ext, Status, Link, Path, Parent, Dimensions, Duration, Date
+  taken, Camera, Pages, and Names (how many names a file has). The Link column
+  says what a link is: "Junction to …", "Symbolic link to …", "Broken link to
+  …" or "Drive mounted here"; a link's icon carries a small badge. Attributes
+  shows Explorer's letters
 - A column picker on every column header's right-click and under Columns in the
   list background's menu: a toggle per column and the presets as starting
   points. Each pane keeps its own columns, saved with the layout
@@ -207,6 +226,18 @@ uninstalling, or remove those entries in Credential Manager. Settings in
   camera's embedded preview when that is large enough; videos show a frame;
   PDFs and Office documents use Windows' own thumbnails. Settings -> Storage &
   cache controls the thumbnail cache
+- Video thumbnails are decoded by the graphics card where Windows has a
+  hardware decoder for the video, in a separate process, and kept in the
+  thumbnail cache, so a folder of videos fills at once on the next visit.
+  Settings -> Storage & cache has the switch, and shows how many thumbnails
+  the graphics card and the processor decoded
+- More picture formats, whatever codecs Windows has: SumaFile also makes
+  thumbnails and previews for Photoshop (PSD, PSB), OpenEXR, Radiance HDR,
+  JPEG XL, TIFF, SVG, DDS, Targa, QOI, PNM, Krita and OpenRaster files, and
+  shows the preview that cameras embed in RAW files (DNG, NEF, CR2, CR3,
+  ARW, RAF, RW2, PEF and others). These are decoded in a separate process,
+  so a damaged file cannot take SumaFile down. HEIC and AVIF use Windows'
+  own codecs
 - Keep-folders-on-top sorting, and settings-controlled visibility of hidden
   and system files
 
@@ -215,6 +246,9 @@ uninstalling, or remove those entries in Credential Manager. Settings in
 - Create file and folder
 - Rename and Advanced Rename
 - Copy, cut, paste, drag, drop, copy to other pane, and move to other pane
+- Links: Paste as hard link, symbolic link or junction after a Copy, and a
+  Create link dialog (New > Link...), each undone with Undo; Go to link
+  target. A symbolic link needs Developer Mode on the PC
 - A Transfers window with a row per task: bytes, totals, rate, ETA, Cancel,
   and per-task Options. A row names a file being copied and counts the others
   running beside it; its Details section lists them all under their source
@@ -222,6 +256,14 @@ uninstalling, or remove those entries in Credential Manager. Settings in
 - Copying or moving a folder into a same-name folder merges their contents automatically,
   including nested folders. A file at the same relative path prompts for Replace, Skip,
   or Keep both. Each answer applies to that conflict unless you select **Do this for all remaining conflicts**.
+- A folder copied again into the folder it went to before is compared from the two folders'
+  listings: files that are already there and unchanged are not asked about one by one, which
+  makes a second run over a slow link (a mounted cloud drive, a NAS) a matter of listings
+- **Compare with other pane…** says what a copy would do before it is started, or how far an
+  earlier one got: every file as missing, different, the same or in the way, from the folders'
+  listings alone, with nothing copied. Its result can start the copy of what is missing
+- A copy that is run again can skip the folders the last one finished: Retry and Continue do, and
+  a copy you start yourself asks first, with reading everything as the default
 - Undo for a folder merge removes the additions made by that transfer and preserves existing
   destination folders and files. Undoing a merged move returns its files to their source paths.
 - Overwrite comparisons show incoming/existing paths, sizes, modification
@@ -238,10 +280,12 @@ uninstalling, or remove those entries in Credential Manager. Settings in
 - Clipboard history for recent copy/cut sets
 - Operation journal written to `%LOCALAPPDATA%\SumaFile\operations.jsonl`
 
-[Transfers](docs/TRANSFER_TUNING.md) is the reference for the transfer engine:
-every setting, how the automatic modes decide, what a failed or cancelled
-transfer leaves behind, and how recovery works. FTP, FTPS and SFTP transfers
-run in the FTP/SFTP plugin with the plugin's own settings.
+The [transfer guide](docs/TRANSFER_GUIDE.md) is the place to start: a
+tutorial, then every screen, button and setting of a transfer with a picture
+of each. [Transfers](docs/TRANSFER_TUNING.md) is the reference for the
+transfer engine: every setting, how the automatic modes decide, what a failed
+or cancelled transfer leaves behind, and how recovery works. FTP, FTPS and
+SFTP transfers run in the FTP/SFTP plugin with the plugin's own settings.
 
 ### Preview and Inspection
 
@@ -263,7 +307,9 @@ Inspection tools include:
   actions
 - Pin preview open, or let unpinned preview collapse when empty or panes are
   cramped; automatic collapsing can be disabled in Settings -> Behavior
-- Quick Look for focused inspection
+- Quick Look for focused inspection: step through the files with Left and
+  Right, zoom an image with + and -, and switch a Markdown file between its
+  source and its rendered view
 - Properties dialog grouped into General, Attributes, and the file's metadata,
   with values you can select and copy
 - A folder's Properties counts its files, folders and total size through every
@@ -300,8 +346,9 @@ Inspection tools include:
 
 Archive commands can list contents, view archives, extract here, extract to a
 folder, extract to a chosen destination, create archives, pack selections into a
-folder, and unpack folders in place. RAR archives can be browsed and extracted,
-but SumaFile does not create or rewrite RAR archives.
+folder, and unpack folders in place: one folder or several at once, as one
+step to undo, with a question when names collide. RAR archives can be browsed
+and extracted, but SumaFile does not create or rewrite RAR archives.
 
 Extraction validates final output paths before writing. TAR extraction skips
 links and special entries that could escape the destination.
@@ -351,6 +398,11 @@ plugin, SumaFile shows no FTP/SFTP UI.
 - Profile test before save
 - Remote folder browsing with create folder, upload, download, rename, delete,
   refresh, and disconnect actions
+- Local and remote lists that work like a file pane: click to select,
+  double-click or Enter to open a folder, a typed path in either folder box,
+  Name, Size and Modified columns, Backspace, F5, F2 and Delete, a context
+  menu, drag between the two lists (or from Explorer onto the remote list) to
+  upload and download, and splitters between the panels
 - Recursive folder uploads and downloads, including empty folders
 - Streamed transfers with byte progress, per-item outcomes, and retry of
   incomplete selections; existing files are preserved until transfer
@@ -402,6 +454,7 @@ Press `F1` or `Ctrl+/` in SumaFile for the live shortcut list.
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Focus left / right pane |
 | `Ctrl+T` or `Ctrl+N` / `Ctrl+W` | New tab / close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` | Move the focused tab left / right |
 | `Ctrl+1`-`Ctrl+9` | Jump to tab; `9` means last tab |
 | `F2` | Rename |
 | `Delete` / `Shift+Delete` | Recycle Bin delete / permanent delete |
@@ -549,7 +602,7 @@ and the template in `templates/sumafile-plugin`.
 
 ## Known Limitations
 
-- SumaFile 1.1.5 is Windows-only.
+- SumaFile 1.2.0 is Windows-only.
 - Installing SumaFile for the first time is manual; in-app update installation requires a
   newer published release with signed `latest-winui.json` metadata.
 - The in-app update installs the NSIS setup even when SumaFile was installed
@@ -570,8 +623,8 @@ and the template in `templates/sumafile-plugin`.
   task state requires editing the Markdown source.
 - Some Windows-reserved shortcuts may not be assignable; shortcut remapping,
   import, and export live in Settings -> Shortcuts.
-- Inline rename is available in the Details view; List, Tiles and Content views
-  still open the rename dialog.
+- Renaming in place takes one selected item; with several selected, F2 opens
+  the rename dialog.
 
 ## Development
 
@@ -770,10 +823,12 @@ key and what the app verifies before it installs an update.
 | Document | Use it for |
 | --- | --- |
 | [docs/CHANGELOG.md](docs/CHANGELOG.md) | Every release, with a link to each version's release notes |
-| [docs/RELEASE_1.1.5.md](docs/RELEASE_1.1.5.md) | The current version: changes, upgrading, known limitations |
+| [docs/RELEASE_1.2.0.md](docs/RELEASE_1.2.0.md) | The current version: changes, upgrading, known limitations |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Open work and what is out of scope |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Processes, projects and crates, the IPC contract, storage, where a change goes |
+| [docs/TRANSFER_GUIDE.md](docs/TRANSFER_GUIDE.md) | Copying and moving: a tutorial, and every screen, button and setting of a transfer |
 | [docs/TRANSFER_TUNING.md](docs/TRANSFER_TUNING.md) | Transfers: settings, automatic modes, failures, retries, leftovers and recovery |
+| [docs/INTEGRITY_RULES.md](docs/INTEGRITY_RULES.md) | What SumaFile must never do to a user's files, and the tests that hold each rule |
 | [docs/PLUGINS.md](docs/PLUGINS.md) | Writing SumaFile plugins: `plugin.json`, contributions, the SDK, the backend protocol, signing and packaging |
 | [templates/sumafile-plugin](templates/sumafile-plugin/README.md) | A plugin to copy and rename |
 | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) | Setup, rules and checks for a change |
@@ -800,6 +855,10 @@ specifications and implementation plans), the
 
 - Report vulnerabilities privately; [docs/SECURITY.md](docs/SECURITY.md) says
   how.
+- Every file of a release is attested: `gh attestation verify <file> --repo
+  conniecombs/SumaFile` checks that it was built by the release workflow from
+  the tagged commit. Each release also lists the packages it is built from in
+  `SumaFile-sbom.spdx.json`. The installers are not code-signed.
 - Plugins run with your permissions and without a sandbox; see
   [Plugins in docs/SECURITY.md](docs/SECURITY.md#plugins).
 - Archive extraction validates destination paths before writing, and TAR

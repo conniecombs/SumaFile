@@ -4,12 +4,12 @@ use super::extract::{
 };
 use super::mutate::{
     copy_archive_entry_to_local_with_limits, create_archive_file, delete_archive_entry,
-    materialize_archive_entry_to_temp_with_limits, move_entry_resolved,
+    materialize_archive_entry_to_temp_with_limits, move_entry_resolved, mutate_archive,
 };
 use super::path::{
     archive_entry_relative_path, build_virtual_archive_path,
     ensure_extract_path_within_destination, path_is_within_prefix, split_archive_path,
-    unique_engine_temp_path, zip_entry_relative_path, ArchiveKind,
+    unique_engine_temp_path, zip_entry_relative_path, ArchiveFormat, ArchiveKind,
 };
 use super::*;
 use json_engine::{
@@ -202,6 +202,108 @@ fn create_archive_rejects_existing_output_without_truncating() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// F12 and F13 of the audit of 2026-12-09. A selected file that is gone when
+/// the archive is made used to be left out without a word, and the archive
+/// was reported as made. And a create that failed left what it had written
+/// under the archive's name, which then stood in the way of trying again.
+#[test]
+fn a_built_in_archive_is_not_made_without_one_of_its_inputs_and_leaves_nothing_behind() {
+    for format in ["zip", "tar", "tar.gz"] {
+        let dir = unique_temp_dir(&format!("create-missing-{}", format.replace('.', "-")));
+        let here = dir.join("here.txt");
+        std::fs::write(&here, b"here").expect("write input");
+        let gone = dir.join("gone.txt");
+        let archive = dir.join(format!("out.{format}"));
+
+        let error = create_archive(
+            vec![
+                here.to_string_lossy().into_owned(),
+                gone.to_string_lossy().into_owned(),
+            ],
+            archive.to_string_lossy().into_owned(),
+            format.to_string(),
+        )
+        .expect_err("an input is missing");
+
+        assert!(
+            error.contains("gone.txt"),
+            "{format}: the missing input is named: {error}"
+        );
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            left,
+            ["here.txt"],
+            "{format}: no archive and no temporary file is left"
+        );
+
+        // The same request works once the input is back: nothing stands in its way.
+        std::fs::write(&gone, b"back").expect("write input");
+        create_archive(
+            vec![
+                here.to_string_lossy().into_owned(),
+                gone.to_string_lossy().into_owned(),
+            ],
+            archive.to_string_lossy().into_owned(),
+            format.to_string(),
+        )
+        .unwrap_or_else(|error| panic!("{format}: {error}"));
+        assert!(archive.is_file());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "{format}");
+    }
+}
+
+/// F08 of the audit of 2026-12-09. An archive does not take links: a folder
+/// that holds one was archived without it, and a move then deleted the
+/// folder, link and all. The move is refused before anything is written.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_holds_a_link_is_not_moved_into_an_archive() {
+    let dir = unique_temp_dir("move-link");
+    let archive = dir.join("box.zip");
+    let seed = dir.join("seed.txt");
+    std::fs::write(&seed, b"seed").unwrap();
+    create_archive(
+        vec![seed.to_string_lossy().into_owned()],
+        archive.to_string_lossy().into_owned(),
+        "zip".to_string(),
+    )
+    .unwrap();
+    let before = std::fs::read(&archive).unwrap();
+    let folder = dir.join("Album");
+    std::fs::create_dir_all(folder.join("inner")).unwrap();
+    std::fs::write(folder.join("a.txt"), b"a").unwrap();
+    std::os::unix::fs::symlink(folder.join("a.txt"), folder.join("inner").join("to-a")).unwrap();
+
+    let error = move_entry_resolved(
+        folder.to_string_lossy().into_owned(),
+        archive.to_string_lossy().into_owned(),
+        "error".to_string(),
+    )
+    .expect_err("the folder holds a link");
+
+    assert!(error.contains("to-a"), "the link is named: {error}");
+    assert!(folder.join("a.txt").exists(), "the folder is as it was");
+    assert!(std::fs::symlink_metadata(folder.join("inner").join("to-a")).is_ok());
+    assert_eq!(
+        std::fs::read(&archive).unwrap(),
+        before,
+        "the archive is as it was"
+    );
+
+    // Without the link it moves, and a copy never needed it gone.
+    std::fs::remove_file(folder.join("inner").join("to-a")).unwrap();
+    move_entry_resolved(
+        folder.to_string_lossy().into_owned(),
+        archive.to_string_lossy().into_owned(),
+        "error".to_string(),
+    )
+    .unwrap();
+    assert!(!folder.exists());
+}
+
 #[test]
 fn create_archive_rejects_output_inside_selected_directory() {
     let root = unique_temp_dir("create-recursive-output");
@@ -294,6 +396,93 @@ fn mark_zip_entries_encrypted(zip_path: &Path) {
         }
     }
     fs::write(zip_path, bytes).unwrap();
+}
+
+/// Mark only the entry named `name` as encrypted, in both of its headers.
+fn mark_zip_entry_encrypted(zip_path: &Path, name: &str) {
+    let mut bytes = fs::read(zip_path).unwrap();
+    let mut index = 0;
+    while index + 4 <= bytes.len() {
+        let (flags_at, name_len_at, name_at) = match &bytes[index..index + 4] {
+            b"PK\x03\x04" => (index + 6, index + 26, index + 30),
+            b"PK\x01\x02" => (index + 8, index + 28, index + 46),
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        let name_len = u16::from_le_bytes([bytes[name_len_at], bytes[name_len_at + 1]]) as usize;
+        if &bytes[name_at..name_at + name_len] == name.as_bytes() {
+            bytes[flags_at] |= 1;
+        }
+        index += 4;
+    }
+    fs::write(zip_path, bytes).unwrap();
+}
+
+/// One protected entry does not keep the others from being opened: every
+/// entry was read as if to extract it while the one asked for was looked
+/// for, and the protected one failed the search.
+#[test]
+fn an_open_entry_is_extracted_from_a_zip_that_also_holds_a_protected_one() {
+    let root = unique_temp_dir("mixed-encrypted-zip");
+    let zip_path = root.join("mixed.zip");
+    write_test_zip(
+        &zip_path,
+        &[("locked.txt", b"hidden"), ("open.txt", b"plain")],
+    );
+    mark_zip_entry_encrypted(&zip_path, "locked.txt");
+    let virtual_path = build_virtual_archive_path(&zip_path, Path::new("open.txt"));
+
+    let materialized = materialize_archive_entry_to_temp(&virtual_path).expect("the open entry");
+
+    assert_eq!(fs::read(materialized.path()).unwrap(), b"plain");
+    drop(materialized);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Nothing is created below a file: "readme.txt\\sub" beside the file
+/// "readme.txt" made an archive that could not be extracted.
+#[test]
+fn nothing_is_created_below_a_file_in_a_zip() {
+    let root = unique_temp_dir("zip-below-file");
+    let zip_path = root.join("a.zip");
+    write_test_zip(&zip_path, &[("docs/readme.txt", b"hi")]);
+    let below_file = build_virtual_archive_path(&zip_path, Path::new("docs/readme.txt/deeper"));
+
+    let created = create_archive_directory(below_file, "sub".to_string());
+
+    assert!(created.is_err(), "{created:?}");
+    let names: Vec<String> = list_archive(zip_path.to_string_lossy().to_string())
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert_eq!(names, ["docs/readme.txt"]);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A rename that changes only the case of a name is a rename. On a file
+/// system that takes both spellings for one name it was left out, and the
+/// archive was written again unchanged and reported as renamed.
+#[test]
+fn a_tar_entry_can_be_renamed_by_case_alone() {
+    let root = unique_temp_dir("tar-case-rename");
+    let tar_path = root.join("a.tar");
+    write_test_tar(&tar_path, &[("readme.txt", b"hi")]);
+    let entry = build_virtual_archive_path(&tar_path, Path::new("readme.txt"));
+
+    rename_archive_entry(entry, "README.txt".to_string()).expect("renamed");
+
+    let names: Vec<String> = list_archive(tar_path.to_string_lossy().to_string())
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert_eq!(names, ["README.txt"]);
+    let _ = fs::remove_dir_all(root);
 }
 
 /// A zip with password-protected entries is still listable (names and sizes
@@ -752,6 +941,191 @@ fn materialize_handoff_keeps_temp_until_caller_cleans() {
     assert_eq!(fs::read(&launch_path).expect("read"), b"keep");
     let _ = fs::remove_dir_all(&cleanup_root);
     assert!(!cleanup_root.exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Opening an archive entry, or showing it in Explorer, hands its extracted
+/// copy to a program that opens it later. The copy stays for it: deleted as
+/// the call returned, the program found nothing. It lies in an
+/// `archive-open-*` folder, which the sweep of day-old copies removes.
+#[test]
+fn an_entry_handed_to_the_shell_stays_for_it() {
+    let root = unique_temp_dir("shell-handoff");
+    let zip_path = root.join("sample.zip");
+    write_test_zip(&zip_path, &[("docs/keep.txt", b"keep")]);
+    let virtual_path = build_virtual_archive_path(&zip_path, Path::new("docs/keep.txt"));
+
+    let launch_path = crate::open_with::for_the_shell(
+        materialize_archive_entry_to_temp(&virtual_path).expect("materialize"),
+    );
+
+    assert_eq!(
+        fs::read(&launch_path).expect("the copy is still there"),
+        b"keep"
+    );
+    let work_root = launch_path
+        .parent()
+        .and_then(Path::parent)
+        .expect("work root");
+    assert!(
+        work_root
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("archive-open-")),
+        "{}",
+        work_root.display()
+    );
+    let _ = fs::remove_dir_all(work_root);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A folder junction moved into an archive is removed as a link once it is
+/// copied, and its folder stays. Taken for a file's link, the removal failed.
+#[cfg(windows)]
+#[test]
+fn a_folder_junction_is_removed_as_a_link() {
+    let root = unique_temp_dir("remove-junction");
+    let target = root.join("target");
+    let link = root.join("link");
+    json_engine::make_junction(&link, &target).expect("junction");
+    fs::write(target.join("kept.txt"), b"kept").expect("write");
+
+    super::mutate::remove_local_path(&link).expect("the link is removed");
+
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(
+        fs::read(target.join("kept.txt")).expect("its folder stays"),
+        b"kept"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A link to a folder, `link` in `dir`, to `target`: a junction on Windows.
+fn folder_link(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    json_engine::make_junction(link, target).expect("junction");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+}
+
+/// A folder put in a tar keeps its links out of it, as a zip does: followed,
+/// a link to a folder above it was walked again and again, and a link to a
+/// folder elsewhere put that folder's files in the archive.
+#[test]
+fn a_tar_of_a_folder_leaves_its_links_out() {
+    let root = unique_temp_dir("tar-links");
+    let folder = root.join("work");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("a.txt"), b"a").unwrap();
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), b"secret").unwrap();
+    folder_link(&folder.join("loop"), &folder);
+    folder_link(&folder.join("elsewhere"), &outside);
+    let tar_path = root.join("work.tar");
+
+    super::create::create_tar_archive(
+        &[folder.to_string_lossy().into_owned()],
+        &tar_path.to_string_lossy(),
+        None,
+    )
+    .expect("the tar is written");
+
+    let mut names: Vec<String> = tar::Archive::new(fs::File::open(&tar_path).unwrap())
+        .entries()
+        .unwrap()
+        .map(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .collect();
+    names.sort();
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_dir(folder.join("loop"));
+        let _ = fs::remove_dir(folder.join("elsewhere"));
+    }
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(names, ["work", "work/a.txt"]);
+}
+
+/// A writer that takes the gzip header (ten bytes) and refuses what comes
+/// after it, as a drive does that fills up meanwhile.
+struct RefusesAfterTheHeader(usize);
+
+impl std::io::Write for RefusesAfterTheHeader {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let room = 10usize.saturating_sub(self.0);
+        if room == 0 {
+            return Err(std::io::Error::other("no space left"));
+        }
+        let taken = bytes.len().min(room);
+        self.0 += taken;
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The end of a .tar.gz (the last compressed block and the gzip trailer) is
+/// written when the stream is finished. Finished by its drop, a failure was
+/// never seen: the archive was reported written, and an edit replaced the
+/// user's archive with the cut-off one.
+#[test]
+fn a_tar_gz_whose_end_cannot_be_written_fails() {
+    let root = unique_temp_dir("tar-gz-end");
+    let file = root.join("a.txt");
+    fs::write(&file, b"small").unwrap();
+
+    let written = super::create::write_tar(
+        RefusesAfterTheHeader(0),
+        &[file.to_string_lossy().into_owned()],
+        Some("gz"),
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    assert!(written.is_err(), "{written:?}");
+}
+
+/// A folder is not copied or moved into an archive that lies inside it. The
+/// archive is written as a new file beside itself, inside that folder, and
+/// was copied into itself until the drive was full; a move then deleted the
+/// folder, and the archive with it.
+#[test]
+fn a_folder_is_not_put_into_an_archive_inside_itself() {
+    let root = unique_temp_dir("archive-inside-source");
+    let work = root.join("work");
+    fs::create_dir_all(work.join("deep")).unwrap();
+    fs::write(work.join("a.txt"), b"a").unwrap();
+    for (name, moved) in [("out.zip", false), ("deep/out.tar", true)] {
+        let archive = work.join(name);
+        if name.ends_with(".zip") {
+            write_test_zip(&archive, &[("x.txt", b"x")]);
+        } else {
+            write_test_tar(&archive, &[("x.txt", b"x")]);
+        }
+        let before = fs::read(&archive).unwrap();
+        let source = work.to_string_lossy().into_owned();
+        let destination = archive.to_string_lossy().into_owned();
+
+        let refused = if moved {
+            move_entry_resolved(source, destination, "error".to_string())
+        } else {
+            copy_entry_resolved(source, destination, "error".to_string())
+        };
+
+        let error = refused.expect_err("refused");
+        assert!(error.contains("inside"), "{error}");
+        assert_eq!(fs::read(&archive).unwrap(), before, "{name} was changed");
+        assert_eq!(fs::read(work.join("a.txt")).unwrap(), b"a");
+    }
     let _ = fs::remove_dir_all(root);
 }
 
@@ -1520,19 +1894,7 @@ fn make_reparse_point_that_is_not_a_link(path: &Path) {
     // (0x2000_0000).
     const TAG: u32 = 0x0000_5346;
 
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn DeviceIoControl(
-            device: *mut std::ffi::c_void,
-            control_code: u32,
-            in_buffer: *const std::ffi::c_void,
-            in_buffer_size: u32,
-            out_buffer: *mut std::ffi::c_void,
-            out_buffer_size: u32,
-            bytes_returned: *mut u32,
-            overlapped: *mut std::ffi::c_void,
-        ) -> i32;
-    }
+    use windows_sys::Win32::System::IO::DeviceIoControl;
 
     let file = fs::OpenOptions::new()
         .write(true)
@@ -2693,4 +3055,258 @@ fn seven_zip_file_without_an_engine_is_an_ordinary_file() {
 fn seven_z_is_registrable_now() {
     assert!(is_registrable_extension(".7z"));
     assert!(is_registrable_extension("7Z"));
+}
+
+/// The files of a ZIP as `(path, size)`, sorted: what a delete or a rename
+/// must leave the same whichever way it is done.
+fn zip_files(archive: &Path) -> Vec<(String, u64)> {
+    let mut files: Vec<(String, u64)> = list_archive(text(archive))
+        .expect("list the archive")
+        .entries
+        .into_iter()
+        .filter(|entry| !entry.is_dir)
+        .map(|entry| (entry.path, entry.size))
+        .collect();
+    files.sort();
+    files
+}
+
+fn zip_kind() -> ArchiveKind {
+    ArchiveKind::BuiltIn(ArchiveFormat::Zip)
+}
+
+const ZIP_SAMPLE: &[(&str, &[u8])] = &[
+    ("docs/a.txt", b"alpha"),
+    ("docs/b.txt", b"second file"),
+    ("docs/sub/c.txt", b"deeper"),
+    ("top.txt", b"top level"),
+];
+
+#[test]
+fn zip_delete_without_unpacking_leaves_what_the_rebuild_leaves() {
+    let root = unique_temp_dir("zip-inplace-delete");
+    let in_place = root.join("in-place.zip");
+    let rebuilt = root.join("rebuilt.zip");
+    write_test_zip(&in_place, ZIP_SAMPLE);
+    write_test_zip(&rebuilt, ZIP_SAMPLE);
+
+    delete_archive_entry(&text(&in_place.join("docs").join("a.txt"))).expect("delete a file");
+    mutate_archive(&rebuilt, &zip_kind(), |work| {
+        fs::remove_file(work.join("docs").join("a.txt")).map_err(|e| e.to_string())?;
+        Ok(None)
+    })
+    .expect("rebuild without the file");
+    assert_eq!(zip_files(&in_place), zip_files(&rebuilt));
+    assert_eq!(zip_files(&in_place).len(), 3);
+
+    delete_archive_entry(&text(&in_place.join("docs"))).expect("delete a folder");
+    mutate_archive(&rebuilt, &zip_kind(), |work| {
+        fs::remove_dir_all(work.join("docs")).map_err(|e| e.to_string())?;
+        Ok(None)
+    })
+    .expect("rebuild without the folder");
+    assert_eq!(zip_files(&in_place), zip_files(&rebuilt));
+    assert_eq!(zip_files(&in_place), vec![("top.txt".to_string(), 9)]);
+
+    let missing = in_place.join("nope.txt");
+    assert_eq!(
+        delete_archive_entry(&text(&missing)).unwrap_err(),
+        format!("Archive entry not found: {}", missing.display())
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn zip_multi_delete_names_the_entries_that_are_not_there() {
+    let root = unique_temp_dir("zip-inplace-multi-delete");
+    let archive = root.join("sample.zip");
+    write_test_zip(&archive, ZIP_SAMPLE);
+    let missing = text(&archive.join("nope.txt"));
+
+    let errors = delete_archive_entries(&[
+        text(&archive.join("docs").join("a.txt")),
+        missing.clone(),
+        text(&archive.join("top.txt")),
+    ]);
+
+    assert_eq!(errors, vec![format!("Archive entry not found: {missing}")]);
+    assert_eq!(
+        zip_files(&archive),
+        vec![
+            ("docs/b.txt".to_string(), 11),
+            ("docs/sub/c.txt".to_string(), 6)
+        ]
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn zip_rename_without_unpacking_leaves_what_the_rebuild_leaves() {
+    let root = unique_temp_dir("zip-inplace-rename");
+    let in_place = root.join("in-place.zip");
+    let rebuilt = root.join("rebuilt.zip");
+    write_test_zip(&in_place, ZIP_SAMPLE);
+    write_test_zip(&rebuilt, ZIP_SAMPLE);
+
+    let renamed = rename_archive_entry(text(&in_place.join("docs")), "papers".into())
+        .expect("rename a folder");
+    assert_eq!(renamed, text(&in_place.join("papers")));
+    mutate_archive(&rebuilt, &zip_kind(), |work| {
+        fs::rename(work.join("docs"), work.join("papers")).map_err(|e| e.to_string())?;
+        Ok(None)
+    })
+    .expect("rebuild with the folder renamed");
+    assert_eq!(zip_files(&in_place), zip_files(&rebuilt));
+
+    let renamed = rename_archive_entry(
+        text(&in_place.join("papers").join("a.txt")),
+        "first.txt".into(),
+    )
+    .expect("rename a file");
+    assert_eq!(renamed, text(&in_place.join("papers").join("first.txt")));
+    assert!(zip_files(&in_place).contains(&("papers/first.txt".to_string(), 5)));
+
+    assert_eq!(
+        rename_archive_entry(text(&in_place.join("papers")), "top.txt".into()).unwrap_err(),
+        "A file or directory with that name already exists: top.txt"
+    );
+    let gone = text(&in_place.join("gone.txt"));
+    assert_eq!(
+        rename_archive_entry(gone.clone(), "x.txt".into()).unwrap_err(),
+        format!("Archive entry not found: {gone}")
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn zip_with_names_that_are_not_plain_is_still_rebuilt() {
+    let root = unique_temp_dir("zip-inplace-fallback");
+    let archive = root.join("odd.zip");
+    // Two names that differ only by case: left to the rebuild, as before.
+    write_test_zip(
+        &archive,
+        &[("keep.txt", b"keep"), ("a.txt", b"1"), ("A.TXT", b"2")],
+    );
+
+    delete_archive_entry(&text(&archive.join("keep.txt"))).expect("delete through the rebuild");
+
+    let left = zip_files(&archive);
+    assert!(!left.iter().any(|(path, _)| path == "keep.txt"), "{left:?}");
+    assert!(!left.is_empty(), "{left:?}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn zip_create_copy_and_move_through_the_public_api_do_not_rebuild() {
+    let root = unique_temp_dir("zip-inplace-public");
+    let archive = root.join("sample.zip");
+    write_test_zip(&archive, ZIP_SAMPLE);
+    let local = root.join("notes.txt");
+    fs::write(&local, b"from the disk").expect("write a local file");
+
+    let folder = create_archive_directory(text(&archive.join("docs")), "new".into())
+        .expect("create a folder");
+    assert_eq!(folder, text(&archive.join("docs").join("new")));
+    let file = create_archive_file(text(&archive), "empty.txt".into()).expect("create a file");
+    assert_eq!(file, text(&archive.join("empty.txt")));
+    assert_eq!(
+        create_archive_directory(text(&archive), "docs".into()).unwrap_err(),
+        "Directory already exists: docs"
+    );
+
+    // From the disk into the archive.
+    let added = copy_entry_resolved(text(&local), text(&archive.join("docs")), "error".into())
+        .expect("copy a local file in");
+    assert_eq!(added, text(&archive.join("docs").join("notes.txt")));
+    let again = copy_entry_resolved(text(&local), text(&archive.join("docs")), "skip".into())
+        .expect("a skipped copy is not an error");
+    assert!(again.starts_with("SKIPPED:"), "{again}");
+
+    // From one folder of the archive to another.
+    let copied = copy_entry_resolved(
+        text(&archive.join("top.txt")),
+        text(&archive.join("docs")),
+        "error".into(),
+    )
+    .expect("copy inside the archive");
+    assert_eq!(copied, text(&archive.join("docs").join("top.txt")));
+    let moved = move_entry_resolved(
+        text(&archive.join("docs").join("sub")),
+        text(&archive),
+        "error".into(),
+    )
+    .expect("move inside the archive");
+    assert_eq!(moved, text(&archive.join("sub")));
+
+    assert_eq!(
+        zip_files(&archive),
+        vec![
+            ("docs/a.txt".to_string(), 5),
+            ("docs/b.txt".to_string(), 11),
+            ("docs/notes.txt".to_string(), 13),
+            ("docs/top.txt".to_string(), 9),
+            ("empty.txt".to_string(), 0),
+            ("sub/c.txt".to_string(), 6),
+            ("top.txt".to_string(), 9),
+        ]
+    );
+    // The first entry was never unpacked: it is stored exactly as the test archive wrote it.
+    let listing = list_archive(text(&archive)).expect("list the archive");
+    assert!(listing
+        .entries
+        .iter()
+        .any(|entry| entry.path == "docs/new/" || entry.path == "docs/new"));
+    let leftovers: Vec<String> = entry_names(&root)
+        .into_iter()
+        .filter(|name| name != "sample.zip" && name != "notes.txt")
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no temporary archive stays behind: {leftovers:?}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// An archive may hold `A.txt` beside `a.txt`: made on a drive that tells
+/// them apart, they are two files. Listed by a name without its case, they
+/// were one row, with the first one's name and the last one's size.
+#[test]
+fn archive_members_that_differ_only_by_case_are_listed_apart() {
+    use std::io::Write;
+    let dir = unique_temp_dir("zip-case-twins");
+    let zip_path = dir.join("twins.zip");
+    {
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("A.txt", options).unwrap();
+        zip.write_all(b"1").unwrap();
+        zip.start_file("a.txt", options).unwrap();
+        zip.write_all(b"three").unwrap();
+        // A folder that is only implied by one member and named by another is one folder.
+        zip.start_file("docs/inner.txt", options).unwrap();
+        zip.write_all(b"x").unwrap();
+        zip.add_directory("docs/", options).unwrap();
+        zip.finish().unwrap();
+    }
+
+    let listing = list_archive_directory(zip_path.to_str().unwrap())
+        .unwrap()
+        .expect("an archive listing");
+
+    let mut rows: Vec<(String, bool, u64)> = listing
+        .entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.is_dir, entry.size))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![
+            ("A.txt".to_string(), false, 1),
+            ("a.txt".to_string(), false, 5),
+            ("docs".to_string(), true, 0),
+        ]
+    );
+    let _ = fs::remove_dir_all(dir);
 }

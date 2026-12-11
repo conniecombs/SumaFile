@@ -50,6 +50,7 @@ public sealed partial class MainWindow
                 Foreground = Brush(isLast ? "SfTextPrimaryBrush" : "SfTextMutedBrush"),
             };
             button.Click += OnBreadcrumbClick;
+            AttachPathDropTarget(button);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"Navigate to {segment.Label}");
             host.Children.Add(button);
             if (!isLast)
@@ -146,6 +147,7 @@ public sealed partial class MainWindow
                 Child = tabParts,
             };
             chrome.PointerPressed += OnTabPointerPressed;
+            AttachTabGestures(select, chrome);
             host.Children.Add(chrome);
         }
 
@@ -497,11 +499,21 @@ public sealed partial class MainWindow
         }
     }
 
-    private static void SetExpandGlyph(Button button, bool collapsed)
+    /// <summary>
+    /// Shows whether a sidebar section is collapsed. With <paramref name="section"/>, the button is also named
+    /// for what a click does now: it kept the name "Collapse ..." while the section was collapsed, and a
+    /// screen reader has only the name to go by.
+    /// </summary>
+    private static void SetExpandGlyph(Button button, bool collapsed, string? section = null)
     {
         if (button.Content is FontIcon icon)
         {
             icon.Glyph = collapsed ? "\uE76C" : "\uE70D";
+        }
+
+        if (section is not null)
+        {
+            AutomationProperties.SetName(button, (collapsed ? "Expand " : "Collapse ") + section);
         }
     }
 
@@ -797,37 +809,69 @@ public sealed partial class MainWindow
         return fileOps.GenerateThumbnailAsync(path, size, cancellationToken);
     }
 
-    private static void SelectRow(ListView list, ObservableCollection<FileRow> rows, string? path)
+    private Task<byte[]> LoadFileListVideoThumbnailAsync(string path, uint size, int positionPercent, CancellationToken cancellationToken)
     {
-        if (list.SelectionMode != ListViewSelectionMode.Single && list.SelectedItems.Count > 1)
+        var fileOps = _workspace?.FileOps
+            ?? throw new InvalidOperationException("File operations are not available.");
+        return fileOps.GenerateVideoThumbnailAsync(path, size, positionPercent, cancellationToken);
+    }
+
+    private static void SelectRow(
+        ListView list,
+        ObservableCollection<FileRow> rows,
+        string? path,
+        bool replaceSelection = false)
+    {
+        var several = list.SelectionMode != ListViewSelectionMode.Single && list.SelectedItems.Count > 1;
+        if (several && !replaceSelection)
         {
             return;
         }
 
-        list.SelectedItem = path is null ? null : rows.FirstOrDefault(row => PathRules.PathsEqual(row.Path, path));
+        var row = path is null ? null : rows.FirstOrDefault(row => PathRules.PathsEqual(row.Path, path));
+        if (several)
+        {
+            // Assigning SelectedItem alone leaves the other selected rows as they are.
+            list.SelectedItems.Clear();
+        }
+
+        list.SelectedItem = row;
+        if (replaceSelection && row is not null)
+        {
+            list.ScrollIntoView(row);
+        }
     }
 
-    private void SelectRow(PaneId pane, string? path)
+    /// <summary>
+    /// Shows <paramref name="path"/> as the selected row. A background sync leaves a
+    /// multi-selection alone; <paramref name="replaceSelection"/> is for a deliberate move to one
+    /// item, such as type-ahead.
+    /// </summary>
+    private void SelectRow(PaneId pane, string? path, bool replaceSelection = false)
     {
         var rows = pane == PaneId.Secondary ? SecondaryFiles : PrimaryFiles;
         var list = pane == PaneId.Secondary ? SecondaryFileList : PrimaryFileList;
         var details = pane == PaneId.Secondary ? SecondaryDetailsFileList : PrimaryDetailsFileList;
-        SelectRow(list, rows, path);
-        details.SelectPath(path);
+        SelectRow(list, rows, path, replaceSelection);
+        details.SelectPath(path, replaceSelection);
     }
+
+    private HashSet<string>? _activeSyncCutPaths;
 
     private FileRow ToFileRow(FileEntry entry) =>
         ToFileRow(entry, _workspace?.Normalize(_workspace.ActivePane) ?? PaneId.Primary);
 
     private FileRow ToFileRow(FileEntry entry, PaneId pane)
     {
-        var cut = _workspace?.Clipboard is { Operation: ClipboardOperation.Cut, HasItems: true } clipboard
-            && clipboard.SourcePaths.Any(path => PathRules.PathsEqual(path, entry.Path));
+        var cut = _activeSyncCutPaths is not null
+            ? _activeSyncCutPaths.Contains(entry.Path)
+            : (_workspace?.Clipboard is { Operation: ClipboardOperation.Cut, HasItems: true } clipboard
+                && clipboard.SourcePaths.Any(path => PathRules.PathsEqual(path, entry.Path)));
         // The row badge shows the first tag; every tag is kept in FileTags.
         Tag? tag = null;
-        if (_workspace?.FileTags.TryGetValue(entry.Path, out var tags) == true)
+        if (_workspace?.FileTags.TryGetValue(entry.Path, out var tags) == true && tags.Length > 0)
         {
-            tag = tags.FirstOrDefault();
+            tag = tags[0];
         }
 
         var row = FileRow.From(entry, cut, tag, pane);
@@ -896,7 +940,8 @@ public sealed partial class MainWindow
             _workspace?.ShowHiddenFiles ?? false,
             pane.Path,
             newFolderShortcut: ShortcutLabelFor("new-folder") ?? "",
-            toggleHiddenShortcut: ShortcutLabelFor("toggle-hidden") ?? "");
+            toggleHiddenShortcut: ShortcutLabelFor("toggle-hidden") ?? "",
+            activeLabelFilter: ActiveLabelName());
         host.Visibility = state.Visible ? Visibility.Visible : Visibility.Collapsed;
         if (!state.Visible)
         {
@@ -906,15 +951,6 @@ public sealed partial class MainWindow
         title.Text = state.Title;
         hint.Text = state.Hint;
         hint.Visibility = string.IsNullOrEmpty(state.Hint) ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> source)
-    {
-        target.Clear();
-        foreach (var item in source)
-        {
-            target.Add(item);
-        }
     }
 
     private static bool ReplaceIfChanged<T>(
@@ -945,6 +981,10 @@ public sealed partial class MainWindow
         && left.DecorationTooltip == right.DecorationTooltip
         && left.DecorationPlugins.SetEquals(right.DecorationPlugins)
         && left.SymlinkText == right.SymlinkText
+        && left.LinkKind == right.LinkKind
+        && left.LinkState == right.LinkState
+        && left.LinkText == right.LinkText
+        && left.LinkBadge == right.LinkBadge
         && left.IsHidden == right.IsHidden
         && left.PathText == right.PathText
         && left.ParentText == right.ParentText

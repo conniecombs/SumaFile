@@ -74,8 +74,9 @@ public class ContextMenuBuilderTests
         Assert.True(Assert.Single(Flatten(multi), entry => entry.Id == "ctx-compare").Disabled);
         Assert.True(Assert.Single(Flatten(multi), entry => entry.Id == "ctx-copy-to-pane").Disabled);
 
-        var folder = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 2, FolderSelectionCount = 2 });
-        Assert.True(Assert.Single(Flatten(folder), entry => entry.Id == "ctx-unpack").Disabled);
+        // A file among the selected items: there is nothing to unpack in a file.
+        var mixed = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 2, FolderSelectionCount = 1, HasFolderSelection = true });
+        Assert.True(Assert.Single(Flatten(mixed), entry => entry.Id == "ctx-unpack").Disabled);
 
         var visible = ContextMenuBuilder.VisibleEntries(
         [
@@ -117,7 +118,9 @@ public class ContextMenuBuilderTests
         Assert.Equal("Bookmark folder", menu[shortcutIndex + 2].Label);
 
         var sendTo = Assert.Single(menu, entry => entry.Id == "ctx-send-to-menu");
-        Assert.Equal(new[] { "ctx-copy-to-pane", "ctx-move-to-pane" }, sendTo.Children.Select(child => child.Id).ToArray());
+        Assert.Equal(
+            new[] { "ctx-copy-to-pane", "ctx-move-to-pane", "ctx-compare-to-pane" },
+            sendTo.Children.Select(child => child.Id).ToArray());
     }
 
     [Fact]
@@ -192,6 +195,10 @@ public class ContextMenuBuilderTests
         var primarySendTo = Assert.Single(fromPrimary, entry => entry.Id == "ctx-send-to-menu");
         Assert.Contains(primarySendTo.Children, entry => entry.Id == "ctx-copy-to-pane" && entry.Label == @"Copy to right pane: D:\Sorted");
         Assert.Contains(primarySendTo.Children, entry => entry.Id == "ctx-move-to-pane" && entry.Label == @"Move to right pane: D:\Sorted");
+        // The comparison that copies nothing sits with them: it asks the same question first.
+        var compare = Assert.Single(primarySendTo.Children, entry => entry.Id == "ctx-compare-to-pane");
+        Assert.Equal(@"Compare with right pane: D:\Sorted…", compare.Label);
+        Assert.False(compare.Disabled);
 
         var fromSecondary = ContextMenuBuilder.Build(new ContextMenuRequest
         {
@@ -204,6 +211,13 @@ public class ContextMenuBuilderTests
         var secondarySendTo = Assert.Single(fromSecondary, entry => entry.Id == "ctx-send-to-menu");
         Assert.Contains(secondarySendTo.Children, entry => entry.Id == "ctx-copy-to-pane" && entry.Label == @"Copy to left pane: R:\Inbox");
         Assert.Contains(secondarySendTo.Children, entry => entry.Id == "ctx-move-to-pane" && entry.Label == @"Move to left pane: R:\Inbox");
+        Assert.Contains(secondarySendTo.Children, entry => entry.Id == "ctx-compare-to-pane" && entry.Label == @"Compare with left pane: R:\Inbox…");
+
+        // With one pane, or nothing selected, it is there and cannot be chosen, like the other two.
+        var single = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1 });
+        var alone = Assert.Single(Assert.Single(single, entry => entry.Id == "ctx-send-to-menu").Children, entry => entry.Id == "ctx-compare-to-pane");
+        Assert.Equal("Compare with other pane…", alone.Label);
+        Assert.True(alone.Disabled);
     }
 
     [Fact]
@@ -609,6 +623,118 @@ public class ContextMenuBuilderTests
 
         Assert.Contains(overflowed, entry => entry.Id == "overflow-copy-to-pane" && entry.Label == @"Copy to right pane: D:\Sorted");
         Assert.Contains(overflowed, entry => entry.Id == "overflow-move-to-pane" && entry.Label == @"Move to right pane: D:\Sorted");
+    }
+
+    /// <summary>
+    /// "Unpack folder here" is offered when every selected item is a folder, and says how many it unpacks.
+    /// Inside an archive only one folder can be unpacked at a time.
+    /// </summary>
+    [Theory]
+    [InlineData(1, false, false, "Unpack folder here")]
+    [InlineData(2, false, false, "Unpack 2 folders here")]
+    [InlineData(12, false, false, "Unpack 12 folders here")]
+    [InlineData(1, true, false, "Unpack folder here")]
+    [InlineData(2, true, true, "Unpack 2 folders here")]
+    public void Unpack_IsOfferedForAnyNumberOfFolders(int folders, bool insideArchive, bool disabled, string label)
+    {
+        var menu = ContextMenuBuilder.Build(new ContextMenuRequest
+        {
+            SelectionCount = folders,
+            FolderSelectionCount = folders,
+            HasFolderSelection = true,
+            SelectedIsDirectory = folders == 1,
+            SelectionInsideArchive = insideArchive,
+        });
+
+        var unpack = Assert.Single(Flatten(menu), entry => entry.Id == "ctx-unpack");
+        Assert.Equal(disabled, unpack.Disabled);
+        Assert.Equal(label, unpack.Label);
+    }
+
+    /// <summary>Folders from a search can lie in different places; they are unpacked only from one place.</summary>
+    [Fact]
+    public void Unpack_IsNotOfferedForFoldersInDifferentPlaces()
+    {
+        var menu = ContextMenuBuilder.Build(new ContextMenuRequest
+        {
+            SelectionCount = 3,
+            FolderSelectionCount = 3,
+            HasFolderSelection = true,
+            SelectionInSeveralFolders = true,
+        });
+
+        Assert.True(Assert.Single(Flatten(menu), entry => entry.Id == "ctx-unpack").Disabled);
+    }
+
+    /// <summary>With nothing selected the menu is the one of the empty part of a pane, which has no such entry.</summary>
+    [Fact]
+    public void Unpack_IsNotOfferedWithNothingSelected()
+    {
+        var menu = ContextMenuBuilder.Build(new ContextMenuRequest());
+
+        Assert.DoesNotContain(Flatten(menu), entry => entry.Id == "ctx-unpack");
+    }
+
+    [Fact]
+    public void Menu_OffersGoToTargetOnlyForOneLinkThatIsNotAMountedDrive()
+    {
+        static bool Offered(ContextMenuRequest request) =>
+            ContextMenuBuilder.Build(request).Any(entry => entry.Id == "ctx-go-to-target");
+
+        Assert.True(Offered(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedLinkKind = "junction", SelectedLinkState = "ok" }));
+        Assert.True(Offered(new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true, SelectedLinkKind = "symbolic-file", SelectedLinkState = "broken" }));
+        Assert.False(Offered(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedLinkKind = "mount-point" }));
+        Assert.False(Offered(new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true }));
+        Assert.False(Offered(new ContextMenuRequest { SelectionCount = 2, SelectedLinkKind = "junction" }));
+
+        var entries = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedLinkKind = "junction" });
+        var ids = entries.Select(entry => entry.Id).ToList();
+        Assert.Equal(ids.IndexOf("ctx-open-other-pane") + 1, ids.IndexOf("ctx-go-to-target"));
+        Assert.Equal("Go to link target", entries.Single(entry => entry.Id == "ctx-go-to-target").Label);
+    }
+
+    [Fact]
+    public void Menu_OffersPasteAsAfterPaste_InBothMenus()
+    {
+        foreach (var request in new[]
+        {
+            new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true, HasClipboard = true, ClipboardIsCopy = true },
+            new ContextMenuRequest { SelectionCount = 0, HasClipboard = true, ClipboardIsCopy = true },
+        })
+        {
+            var entries = ContextMenuBuilder.Build(request);
+            var ids = entries.Select(entry => entry.Id).ToList();
+            Assert.Equal(ids.IndexOf("ctx-paste") + 1, ids.IndexOf("ctx-paste-as"));
+            var pasteAs = entries.Single(entry => entry.Id == "ctx-paste-as");
+            Assert.Equal("Paste as", pasteAs.Label);
+            Assert.Equal(
+                [("ctx-paste-as-hard-link", "Hard link"), ("ctx-paste-as-symbolic-link", "Symbolic link"), ("ctx-paste-as-junction", "Junction")],
+                pasteAs.Children.Select(child => (child.Id, child.Label)));
+        }
+
+        Assert.DoesNotContain(ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 0 }), entry => entry.Id == "ctx-paste-as");
+
+        // Into the one folder selected, as Paste into folder does.
+        var intoFolder = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedDirectoryPath = @"C:\Work\Sub", HasClipboard = true, ClipboardIsCopy = true });
+        Assert.All(intoFolder.Single(entry => entry.Id == "ctx-paste-as").Children, child => Assert.Equal(@"C:\Work\Sub", child.CommandParameter));
+    }
+
+    [Fact]
+    public void Menu_PasteAsItemsCarryTheirReason_AndVisibleEntriesKeepsIt()
+    {
+        var entries = ContextMenuBuilder.Build(new ContextMenuRequest
+        {
+            SelectionCount = 0,
+            HasClipboard = true,
+            ClipboardIsCopy = true,
+            PasteAsHardLinkReason = "Hard links are for files",
+            PasteAsJunctionReason = null,
+        });
+
+        var children = entries.Single(entry => entry.Id == "ctx-paste-as").Children;
+        Assert.Equal("Hard links are for files", children.Single(child => child.Id == "ctx-paste-as-hard-link").UnavailableReason);
+        Assert.Null(children.Single(child => child.Id == "ctx-paste-as-junction").UnavailableReason);
+        Assert.All(children, child => Assert.False(child.Disabled, "dimmed with a reason, not greyed out, so the reason can show"));
     }
 
     private static IReadOnlyList<ContextMenuEntry> Flatten(IReadOnlyList<ContextMenuEntry> entries)

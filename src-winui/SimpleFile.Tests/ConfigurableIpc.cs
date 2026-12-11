@@ -15,6 +15,9 @@ internal sealed class ConfigurableIpc : NullIpc
 
     public Func<string, string, CancellationToken, Task<string>>? CreateDirectoryHandler { get; set; }
     public Func<string, string, CancellationToken, Task<string>>? CreateFileHandler { get; set; }
+    public Func<string, CancellationToken, Task<string?>>? FileIdentityHandler { get; set; }
+    public Func<string, CancellationToken, Task<LinkInfo>>? LinkInfoHandler { get; set; }
+    public Func<string, string, string, CancellationToken, Task<CreatedLink>>? CreateLinkHandler { get; set; }
     public Func<string, string, string, string?, string?, string?, CancellationToken, Task<string>>? CreateShortcutHandler { get; set; }
     public Func<string, string, CancellationToken, Task<string>>? RenameEntryHandler { get; set; }
     public Func<RenameRequest[], CancellationToken, Task<string[]>>? BatchRenameHandler { get; set; }
@@ -22,13 +25,23 @@ internal sealed class ConfigurableIpc : NullIpc
     public Func<string, string, CancellationToken, Task>? SetDbSettingHandler { get; set; }
     public Func<string[], CancellationToken, Task<string[]>>? MoveToTrashHandler { get; set; }
     public Func<string[], CancellationToken, Task<string[]>>? RestoreRecycleBinHandler { get; set; }
+    /// <summary>Without it, <c>move_to_trash_each</c> sends each path alone to <see cref="MoveToTrashHandler"/>.</summary>
+    public Func<string[], CancellationToken, Task<PathOutcome[]>>? MoveToTrashEachHandler { get; set; }
+    /// <summary>Without it, <c>restore_recycle_bin_each</c> sends each item alone to <see cref="RestoreRecycleBinHandler"/>.</summary>
+    public Func<string[], CancellationToken, Task<PathOutcome[]>>? RestoreRecycleBinEachHandler { get; set; }
     public Func<CancellationToken, Task>? EmptyRecycleBinHandler { get; set; }
     public Func<string, string, string, CancellationToken, Task<string>>? CopyEntryResolvedHandler { get; set; }
     public Func<string, string, string, CancellationToken, Task<string>>? MoveEntryResolvedHandler { get; set; }
+    public Func<string, CancellationToken, Task>? DeleteEntryHandler { get; set; }
     public Func<string[], string, string?, string, CancellationToken, Task<TransferResult[]>>? CopyWithProgressHandler { get; set; }
     public Func<string[], string, string?, string, CancellationToken, Task<TransferResult[]>>? MoveWithProgressHandler { get; set; }
     public Func<string[], CancellationToken, Task<Dictionary<string, string?>>>? GetDbSettingsHandler { get; set; }
     public Func<string, CancellationToken, Task>? CancelOperationHandler { get; set; }
+    public Func<string, CancellationToken, Task<bool>>? PauseOperationHandler { get; set; }
+    public Func<string, CancellationToken, Task<bool>>? ResumeOperationHandler { get; set; }
+    public Func<string[], string, CancellationToken, Task<TransferDrive[]>>? TransferDrivesHandler { get; set; }
+    public Func<string[], string, string, CancellationToken, Task<TransferPreflight>>? PreflightTransferHandler { get; set; }
+    public Func<string[], string, string?, CancellationToken, Task<TransferComparison>>? CompareWithProgressHandler { get; set; }
     public Func<SearchOptions, Action<SearchResult[]>?, Action<int>?, CancellationToken, Task<SearchResult[]>>? SearchFilesHandler { get; set; }
     public Func<string, CancellationToken, Task>? CancelSearchHandler { get; set; }
     public Func<string, CancellationToken, Task>? WatchDirectoryHandler { get; set; }
@@ -150,6 +163,15 @@ internal sealed class ConfigurableIpc : NullIpc
     public override Task<string> CreateFileAsync(string path, string name, CancellationToken ct = default)
         => CreateFileHandler?.Invoke(path, name, ct) ?? throw NotConfigured();
 
+    public override Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default)
+        => FileIdentityHandler?.Invoke(path, ct) ?? Task.FromResult<string?>(null);
+
+    public override Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default)
+        => LinkInfoHandler?.Invoke(path, ct) ?? throw NotConfigured();
+
+    public override Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default)
+        => CreateLinkHandler?.Invoke(kind, target, linkPath, ct) ?? throw NotConfigured();
+
     public override Task<string> CreateShortcutAsync(
         string path,
         string name,
@@ -166,6 +188,37 @@ internal sealed class ConfigurableIpc : NullIpc
 
     public override Task<string[]> RestoreRecycleBinAsync(string[] paths, CancellationToken ct = default)
         => RestoreRecycleBinHandler?.Invoke(paths, ct) ?? throw NotConfigured();
+
+    public override Task<PathOutcome[]> MoveToTrashEachAsync(string[] paths, CancellationToken ct = default)
+        => MoveToTrashEachHandler?.Invoke(paths, ct)
+            ?? (MoveToTrashHandler is { } trash ? EachAlone(paths, trash, ct) : throw NotConfigured());
+
+    public override Task<PathOutcome[]> RestoreRecycleBinEachAsync(string[] paths, CancellationToken ct = default)
+        => RestoreRecycleBinEachHandler?.Invoke(paths, ct)
+            ?? (RestoreRecycleBinHandler is { } restore ? EachAlone(paths, restore, ct) : throw NotConfigured());
+
+    /// <summary>A call that goes on past a failed path, made of one call per path.</summary>
+    private static async Task<PathOutcome[]> EachAlone(
+        string[] paths,
+        Func<string[], CancellationToken, Task<string[]>> handler,
+        CancellationToken ct)
+    {
+        var outcomes = new List<PathOutcome>();
+        foreach (var path in paths)
+        {
+            try
+            {
+                var results = await handler([path], ct).ConfigureAwait(false);
+                outcomes.Add(new PathOutcome { Path = path, Result = results.FirstOrDefault() });
+            }
+            catch (IpcException exception)
+            {
+                outcomes.Add(new PathOutcome { Path = path, Error = exception.Message });
+            }
+        }
+
+        return [.. outcomes];
+    }
 
     public override Task EmptyRecycleBinAsync(CancellationToken ct = default)
         => EmptyRecycleBinHandler?.Invoke(ct) ?? throw NotConfigured();
@@ -189,6 +242,9 @@ internal sealed class ConfigurableIpc : NullIpc
         string conflictAction,
         CancellationToken ct = default)
         => MoveEntryResolvedHandler?.Invoke(source, destination, conflictAction, ct) ?? throw NotConfigured();
+
+    public override Task DeleteEntryAsync(string path, CancellationToken ct = default)
+        => DeleteEntryHandler?.Invoke(path, ct) ?? throw NotConfigured();
 
     public override Task<TransferResult[]> CopyWithProgressAsync(
         string[] sources,
@@ -232,6 +288,38 @@ internal sealed class ConfigurableIpc : NullIpc
         ItemRetries.Add(items);
         return MoveItemsWithProgressHandler?.Invoke(items, destination, operationId, ct) ?? throw NotConfigured();
     }
+
+    /// <summary>
+    /// A copy that goes by the saved scan is the same copy to most tests: without a handler of its own it is
+    /// answered by the plain one.
+    /// </summary>
+    public override Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
+        => CopyWithSavedScanHandler?.Invoke(sources, destination, operationId, conflictAction, ct)
+            ?? CopyWithProgressAsync(sources, destination, operationId, conflictAction, ct);
+
+    public override Task<TransferResult[]> CopyItemsWithSavedScanAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default)
+        => CopyItemsWithSavedScanHandler?.Invoke(items, destination, operationId, ct)
+            ?? CopyItemsWithProgressAsync(items, destination, operationId, ct);
+
+    public Func<string[], string, string?, string, CancellationToken, Task<TransferResult[]>>? CopyWithSavedScanHandler { get; set; }
+    public Func<TransferItemRequest[], string, string?, CancellationToken, Task<TransferResult[]>>? CopyItemsWithSavedScanHandler { get; set; }
+
+    public override Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default)
+        => CompareWithProgressHandler?.Invoke(sources, destination, operationId, ct) ?? throw NotConfigured();
+
+    /// <summary>Nothing in the way, unless a test says otherwise: most tests transfer without a check in mind.</summary>
+    public override Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default)
+        => PreflightTransferHandler?.Invoke(sources, destination, operation, ct)
+            ?? Task.FromResult(new TransferPreflight { Complete = true });
+
+    public override Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default)
+        => PauseOperationHandler?.Invoke(operationId, ct) ?? Task.FromResult(false);
+
+    public override Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default)
+        => ResumeOperationHandler?.Invoke(operationId, ct) ?? Task.FromResult(false);
+
+    public override Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default)
+        => TransferDrivesHandler?.Invoke(sources, destination, ct) ?? Task.FromResult(Array.Empty<TransferDrive>());
 
     public override async Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default)
     {
@@ -375,23 +463,33 @@ internal sealed class ConfigurableIpc : NullIpc
                     ItemCount = FolderItemCounts.TryGetValue(path, out var count) ? count : 0UL,
                 });
 
-    public override Task CancelFolderSizeAsync(CancellationToken ct = default)
+    public override Task CancelFolderSizeAsync(string? path = null, CancellationToken ct = default)
     {
         CancelFolderSizeCalls += 1;
+        CancelFolderSizePaths.Add(path);
         return CancelFolderSizeHandler?.Invoke(ct) ?? Task.CompletedTask;
     }
 
-    public override Task CancelFolderItemCountAsync(CancellationToken ct = default)
+    public override Task CancelFolderItemCountAsync(string? path = null, CancellationToken ct = default)
     {
         CancelFolderItemCountCalls += 1;
+        CancelFolderItemCountPaths.Add(path);
         return CancelFolderItemCountHandler?.Invoke(ct) ?? Task.CompletedTask;
     }
 
-    public override Task CancelFolderMetricsAsync(CancellationToken ct = default)
+    public override Task CancelFolderMetricsAsync(string? path = null, CancellationToken ct = default)
     {
         CancelFolderMetricsCalls += 1;
+        CancelFolderMetricsPaths.Add(path);
         return CancelFolderMetricsHandler?.Invoke(ct) ?? Task.CompletedTask;
     }
+
+    /// <summary>The folder each cancel call named, in call order; null for a cancel of every request.</summary>
+    public List<string?> CancelFolderSizePaths { get; } = [];
+
+    public List<string?> CancelFolderItemCountPaths { get; } = [];
+
+    public List<string?> CancelFolderMetricsPaths { get; } = [];
 
     public List<Tag> Tags { get; } = [];
     public Dictionary<string, Tag[]> FileTags { get; } = new(StringComparer.OrdinalIgnoreCase);

@@ -124,6 +124,21 @@ public sealed class FileOperationService : ISettingsBackend
         return _ipc.RestoreRecycleBinAsync(paths, ct);
     }
 
+    /// <summary>
+    /// Moves each path to the Recycle Bin, going on past one that fails, and answers one outcome for each
+    /// path in order: what was done is known even when another path failed.
+    /// </summary>
+    public Task<PathOutcome[]> TrashEachAsync(string[] paths, CancellationToken ct = default)
+    {
+        return _ipc.MoveToTrashEachAsync(paths, ct);
+    }
+
+    /// <summary>Restores each Recycle Bin item, going on past one that fails; one outcome for each item, in order.</summary>
+    public Task<PathOutcome[]> RestoreRecycleBinEachAsync(string[] paths, CancellationToken ct = default)
+    {
+        return _ipc.RestoreRecycleBinEachAsync(paths, ct);
+    }
+
     public Task EmptyRecycleBinAsync(CancellationToken ct = default)
     {
         return _ipc.EmptyRecycleBinAsync(ct);
@@ -144,6 +159,8 @@ public sealed class FileOperationService : ISettingsBackend
     // Copy items to a destination with conflict resolution.
     // conflictAction: "error", "skip", "replace", "rename", "keep-both"
     // Returns transfer results.
+    // useSavedScan: the copy goes by the scans earlier copies saved, and does not read the folders they
+    // finished. Without it everything is read.
     public Task<TransferResult[]> CopyAsync(
         string[] sources,
         string destination,
@@ -152,14 +169,16 @@ public sealed class FileOperationService : ISettingsBackend
         Action<string>? operationStarted = null,
         CancellationToken ct = default,
         IProgress<TuningUpdate>? tuning = null,
-        TransferPolicy? policy = null)
+        TransferPolicy? policy = null,
+        bool useSavedScan = false)
     {
         return RunTransferAsync(
             "copy",
             sources,
             destination,
-            (ipc, operationId, token) => ipc.CopyWithProgressAsync(
-                sources, destination, operationId, conflictAction, token),
+            (ipc, operationId, token) => useSavedScan
+                ? ipc.CopyWithSavedScanAsync(sources, destination, operationId, conflictAction, token)
+                : ipc.CopyWithProgressAsync(sources, destination, operationId, conflictAction, token),
             progress,
             operationStarted,
             ct, tuning, policy);
@@ -196,14 +215,16 @@ public sealed class FileOperationService : ISettingsBackend
         Action<string>? operationStarted = null,
         CancellationToken ct = default,
         IProgress<TuningUpdate>? tuning = null,
-        TransferPolicy? policy = null)
+        TransferPolicy? policy = null,
+        bool useSavedScan = false)
     {
         return RunTransferAsync(
             "copy",
             items.Select(item => item.Source).ToArray(),
             destination,
-            (ipc, operationId, token) => ipc.CopyItemsWithProgressAsync(
-                items, destination, operationId, token),
+            (ipc, operationId, token) => useSavedScan
+                ? ipc.CopyItemsWithSavedScanAsync(items, destination, operationId, token)
+                : ipc.CopyItemsWithProgressAsync(items, destination, operationId, token),
             progress,
             operationStarted,
             ct, tuning, policy);
@@ -244,6 +265,27 @@ public sealed class FileOperationService : ISettingsBackend
         var operationId = GenerateOperationId();
         _journal?.Started(operationType, operationId, sources, destination);
         operationStarted?.Invoke(operationId);
+        // For the journal line that ends the pass: how long it took and how far the readout got.
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        ProgressUpdate? lastProgress = null;
+        using var journalProgress = _journal is null ? null : ipc.On<ProgressUpdate>(Protocol.OperationProgressEvent, update =>
+        {
+            if (update.OperationId == operationId) lastProgress = update;
+        });
+        OperationSummary Summary(
+            IReadOnlyCollection<TransferResult>? committed,
+            IReadOnlyCollection<TransferResult>? skipped = null,
+            IReadOnlyList<TransferFailure>? failures = null) => new()
+        {
+            Duration = started.Elapsed,
+            Bytes = lastProgress?.Current,
+            TotalBytes = lastProgress?.Total,
+            Files = lastProgress?.CurrentFiles,
+            TotalFiles = lastProgress?.TotalFiles,
+            Items = committed?.Count,
+            Skipped = skipped is { Count: > 0 } ? skipped.Count : null,
+            Failures = failures,
+        };
         IDisposable? subscription = null;
         var changeChunks = new Dictionary<(int Index, string Field), List<string>>();
         using var changesSubscription = ipc.On<TransferChangeChunk>(Protocol.TransferChangesEvent, chunk =>
@@ -253,9 +295,16 @@ public sealed class FileOperationService : ISettingsBackend
             if (!changeChunks.TryGetValue(key, out var paths)) changeChunks.Add(key, paths = []);
             paths.AddRange(chunk.Paths);
         });
-        // Notifications and the terminal reply arrive in order on the same pipe.
-        void CompleteReceipts(TransferResult[] results)
+        // The receipts of a very large selection arrive in pieces ahead of the reply, which then holds none.
+        var streamedResults = new List<TransferResult>();
+        using var resultsSubscription = ipc.On<TransferResultChunk>(Protocol.TransferResultsEvent, chunk =>
         {
+            if (chunk.OperationId == operationId) streamedResults.AddRange(chunk.Results);
+        });
+        // Notifications and the terminal reply arrive in order on the same pipe.
+        TransferResult[] CompleteReceipts(TransferResult[] replied)
+        {
+            TransferResult[] results = streamedResults.Count == 0 ? replied : [.. streamedResults, .. replied];
             for (var i = 0; i < results.Length; i++)
             {
                 if (results[i].Changes is not { StreamedPaths: > 0 } changes) continue;
@@ -265,6 +314,8 @@ public sealed class FileOperationService : ISettingsBackend
                 if (changes.StreamedPaths != changes.Files.Length + changes.CreatedDirectories.Length + changes.RemovedSourceDirectories.Length)
                     throw new IOException("The folder transfer's Undo receipt was incomplete.");
             }
+
+            return results;
         }
         using var tuningSubscription = tuning is null ? null : ipc.On<TuningUpdate>(Protocol.TransferTuningEvent, update =>
         {
@@ -293,6 +344,9 @@ public sealed class FileOperationService : ISettingsBackend
 
         try
         {
+            // Running from here until the clean-up below, so the task's own settings, saved now
+            // or from the Transfers window later, are kept for as long as it runs.
+            TransferPolicyStore.MarkRunning(operationId);
             if (policy is not null) await TransferPolicyStore.SetOverrideAsync(this, operationId, policy, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             // Keep awaiting the backend result after cancellation so all workers
@@ -301,8 +355,7 @@ public sealed class FileOperationService : ISettingsBackend
             var transfer = invoke(ipc, operationId, CancellationToken.None);
             if (ct.CanBeCanceled)
                 cancelRegistration = ct.Register(() => _ = RequestBackendCancellationAsync());
-            var results = await transfer.ConfigureAwait(false);
-            CompleteReceipts(results);
+            var results = CompleteReceipts(await transfer.ConfigureAwait(false));
             if (ct.IsCancellationRequested)
             {
                 throw new TransferCanceledException(
@@ -312,7 +365,7 @@ public sealed class FileOperationService : ISettingsBackend
                     ct);
             }
 
-            _journal?.Completed(operationType, operationId);
+            _journal?.Completed(operationType, operationId, Summary(results));
             return results;
         }
         catch (OperationCanceledException exception)
@@ -322,7 +375,7 @@ public sealed class FileOperationService : ISettingsBackend
                 await RequestBackendCancellationAsync().ConfigureAwait(false);
             }
 
-            _journal?.Cancelled(operationType, operationId);
+            _journal?.Cancelled(operationType, operationId, Summary(committed: null));
             if (exception is TransferCanceledException)
             {
                 throw;
@@ -332,24 +385,26 @@ public sealed class FileOperationService : ISettingsBackend
         }
         catch (IpcException exception) when (TryGetTransferOutcome(exception, out var outcome))
         {
-            CompleteReceipts(outcome.Committed);
+            outcome.Committed = CompleteReceipts(outcome.Committed);
             if (string.Equals(outcome.Status, "cancelled", StringComparison.Ordinal))
             {
-                _journal?.Cancelled(operationType, operationId);
+                _journal?.Cancelled(operationType, operationId, Summary(outcome.Committed, outcome.Skipped));
                 throw new TransferCanceledException(operationId, outcome.Committed, outcome.Pending, ct);
             }
-            _journal?.Failed(operationType, operationId, exception);
+            _journal?.Failed(operationType, operationId, exception,
+                Summary(outcome.Committed, outcome.Skipped, outcome.Failed));
             throw new TransferOperationException(exception.Message, outcome, exception);
         }
         catch (Exception exception)
         {
-            _journal?.Failed(operationType, operationId, exception);
+            _journal?.Failed(operationType, operationId, exception, Summary(committed: null));
             throw;
         }
         finally
         {
             cancelRegistration?.Dispose();
             subscription?.Dispose();
+            TransferPolicyStore.MarkFinished(operationId);
             try { await TransferPolicyStore.SetOverrideAsync(this, operationId, null).ConfigureAwait(false); }
             catch (Exception exception) { System.Diagnostics.Debug.WriteLine($"Transfer override cleanup: {exception.Message}"); }
         }
@@ -402,8 +457,35 @@ public sealed class FileOperationService : ISettingsBackend
         }
     }
 
-    private static async Task CancelOperationBestEffortAsync(ISimpleFileIpc ipc, string operationId)
+    private volatile bool _stopsOnClose;
+
+    /// <summary>
+    /// SumaFile is closing. From here on a cancelled token sends no <c>cancel_operation</c>: a transfer the
+    /// file service is told to cancel deletes what it wrote, and one it sees its app leave is stopped, with
+    /// the large files it was copying kept to be continued at the next start.
+    /// </summary>
+    public void StopTransfersOnClose() => _stopsOnClose = true;
+
+    /// <summary>
+    /// Deletes the large files that were kept to be continued for these destination paths. Nothing is asked
+    /// of the file service for no path, and nothing once SumaFile is closing: every task then ends as
+    /// cancelled, and closing keeps what a cancel deletes.
+    /// </summary>
+    public Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(destinations);
+        return destinations.Count == 0 || _stopsOnClose
+            ? Task.FromResult(new KeptFilesDiscarded())
+            : _ipc.DiscardKeptFilesAsync(destinations, ct);
+    }
+
+    private async Task CancelOperationBestEffortAsync(ISimpleFileIpc ipc, string operationId)
+    {
+        if (_stopsOnClose)
+        {
+            return;
+        }
+
         try
         {
             await ipc.CancelOperationAsync(operationId, CancellationToken.None).ConfigureAwait(false);
@@ -418,6 +500,21 @@ public sealed class FileOperationService : ISettingsBackend
     {
         await _ipc.CancelOperationAsync(operationId, ct).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Pauses a running copy or move. True when the service paused it; false when it runs no transfer with this
+    /// ID (its pass has not begun, or has ended).
+    /// </summary>
+    public Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default) =>
+        _ipc.PauseOperationAsync(operationId, ct);
+
+    /// <summary>Lets a paused copy or move go on. False when the service runs no transfer with this ID.</summary>
+    public Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default) =>
+        _ipc.ResumeOperationAsync(operationId, ct);
+
+    /// <summary>The drives a transfer touches, for the queue of the Transfers window.</summary>
+    public Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default) =>
+        _ipc.TransferDrivesAsync(sources, destination, ct);
 
     public async Task<SearchResult[]> SearchAsync(
         SearchOptions options,
@@ -470,6 +567,27 @@ public sealed class FileOperationService : ISettingsBackend
         await _ipc.WatchDirectoryAsync(path, ct).ConfigureAwait(false);
     }
 
+    public async Task WatchDirectoriesAsync(IReadOnlyList<string> paths, CancellationToken ct = default)
+    {
+        var filtered = paths
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (filtered.Length == 0)
+        {
+            await _ipc.UnwatchDirectoryAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (_ipc is NamedPipeJsonClient pipeClient)
+        {
+            await pipeClient.WatchDirectoriesAsync(filtered, ct).ConfigureAwait(false);
+            return;
+        }
+
+        await _ipc.WatchDirectoryAsync(filtered[0], ct).ConfigureAwait(false);
+    }
+
     public Task<DirectoryListing> ListDirectoryAsync(string path, CancellationToken ct = default)
     {
         return _ipc.ListDirectoryAsync(path, cancellationToken: ct,
@@ -518,7 +636,7 @@ public sealed class FileOperationService : ISettingsBackend
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await TryCancelBestEffortAsync(cancelCt => ipc.CancelFolderSizeAsync(cancelCt)).ConfigureAwait(false);
+            await TryCancelBestEffortAsync(cancelCt => ipc.CancelFolderSizeAsync(path, cancelCt)).ConfigureAwait(false);
             throw;
         }
     }
@@ -532,7 +650,7 @@ public sealed class FileOperationService : ISettingsBackend
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await TryCancelBestEffortAsync(cancelCt => ipc.CancelFolderMetricsAsync(cancelCt)).ConfigureAwait(false);
+            await TryCancelBestEffortAsync(cancelCt => ipc.CancelFolderMetricsAsync(path, cancelCt)).ConfigureAwait(false);
             throw;
         }
     }
@@ -546,7 +664,7 @@ public sealed class FileOperationService : ISettingsBackend
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await TryCancelBestEffortAsync(cancelCt => ipc.CancelFolderItemCountAsync(cancelCt)).ConfigureAwait(false);
+            await TryCancelBestEffortAsync(cancelCt => ipc.CancelFolderItemCountAsync(path, cancelCt)).ConfigureAwait(false);
             throw;
         }
     }
@@ -675,9 +793,171 @@ public sealed class FileOperationService : ISettingsBackend
         return _ipc.ReadFilePreviewAsync(path, maxSize, ct);
     }
 
+    /// <summary>
+    /// A picture of <paramref name="path"/> for the preview pane, decoded by the file service's media process.
+    /// Throws when the format is not one it decodes or the file cannot be decoded.
+    /// </summary>
+    public Task<EncodedImage> RenderImagePreviewAsync(
+        string path,
+        uint maxDimension = ThumbnailRouting.PreviewMaxDimension,
+        CancellationToken ct = default)
+    {
+        return _ipc.RenderImagePreviewAsync(path, maxDimension, ct);
+    }
+
+    /// <summary>
+    /// <see cref="RenderImagePreviewAsync"/> for the file a selection has just landed on. The request is sent once
+    /// <see cref="ThumbnailRouting.PreviewRequestDelay"/> has passed, and not at all when <paramref name="ct"/> is
+    /// cancelled first: a file the selection only passed over never reaches the service.
+    /// </summary>
+    public Task<EncodedImage> RenderImagePreviewDebouncedAsync(string path, CancellationToken ct)
+    {
+        return RenderImagePreviewDebouncedAsync(path, ThumbnailRouting.PreviewRequestDelay, ct);
+    }
+
+    internal async Task<EncodedImage> RenderImagePreviewDebouncedAsync(string path, TimeSpan delay, CancellationToken ct)
+    {
+        await Task.Delay(delay, ct).ConfigureAwait(false);
+        return await RenderImagePreviewAsync(path, ThumbnailRouting.PreviewMaxDimension, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The picture Quick Look shows for an image file. A format the media process decodes is asked for at screen
+    /// size, as the preview pane asks for it; every other picture, and one the media process has no picture for,
+    /// is its 512-pixel thumbnail.
+    /// </summary>
+    public Task<byte[]> RenderQuickLookImageAsync(string path, CancellationToken ct)
+    {
+        return RenderQuickLookImageAsync(path, ThumbnailRouting.PreviewRequestDelay, ct);
+    }
+
+    internal async Task<byte[]> RenderQuickLookImageAsync(string path, TimeSpan delay, CancellationToken ct)
+    {
+        if (ThumbnailRouting.PreviewsThroughService(path))
+        {
+            try
+            {
+                var picture = await RenderImagePreviewDebouncedAsync(path, delay, ct).ConfigureAwait(false);
+                if (picture.Data.Length > 0)
+                {
+                    return picture.Data;
+                }
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // The media process has no picture for this file: not installed, too large, damaged, or timed out.
+            }
+        }
+
+        return await GenerateThumbnailAsync(path, 512, ct).ConfigureAwait(false);
+    }
+
     public Task<byte[]> GenerateThumbnailAsync(string path, uint size = 256, CancellationToken ct = default)
     {
         return _ipc.GenerateThumbnailAsync(path, size, ct);
+    }
+
+    /// <summary>
+    /// A JPEG of the frame <paramref name="positionPercent"/> of the way through the video at
+    /// <paramref name="path"/>, from the file service's video process.
+    /// </summary>
+    public Task<byte[]> GenerateVideoThumbnailAsync(string path, uint size, int positionPercent, CancellationToken ct = default)
+    {
+        return _ipc.GenerateVideoThumbnailAsync(path, size, positionPercent, ct);
+    }
+
+    /// <summary>
+    /// <see cref="GenerateVideoThumbnailAsync"/> for the picture beside the preview pane's frame choices. The
+    /// request is sent once <see cref="ThumbnailRouting.PreviewRequestDelay"/> has passed, and not at all when
+    /// <paramref name="ct"/> is cancelled first: a video the selection only passed over never reaches the
+    /// service, which would otherwise decode it to the end.
+    /// Once sent it is waited for, whatever <paramref name="ct"/> does.
+    /// </summary>
+    public Task<byte[]> GenerateVideoFramePictureAsync(string path, uint size, int positionPercent, CancellationToken ct)
+    {
+        return GenerateVideoFramePictureAsync(path, size, positionPercent, ThumbnailRouting.PreviewRequestDelay, ct);
+    }
+
+    internal async Task<byte[]> GenerateVideoFramePictureAsync(
+        string path,
+        uint size,
+        int positionPercent,
+        TimeSpan delay,
+        CancellationToken ct)
+    {
+        await Task.Delay(delay, ct).ConfigureAwait(false);
+        // Sent, the request is waited for to its end: cancelling only stops the wait here, and the service
+        // decodes the frame all the same. With the wait dropped the pane's one slot was free again while the
+        // service still worked, and a selection moving over several videos had the service decode them at once.
+        return await GenerateVideoThumbnailAsync(path, size, positionPercent, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    /// <summary>The video thumbnails decoded since the file service started, and by whom.</summary>
+    public Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default)
+    {
+        return _ipc.GetMediaStatusAsync(ct);
+    }
+
+    /// <summary>
+    /// Compares <paramref name="sources"/> with what the folder <paramref name="destination"/> holds under
+    /// their names, through their subfolders. Nothing is copied or changed at either side. The comparison has an
+    /// ID like a transfer, told to <paramref name="operationStarted"/> before it starts: Pause and Cancel find it
+    /// by that.
+    /// </summary>
+    public async Task<TransferComparison> CompareAsync(
+        string[] sources,
+        string destination,
+        IProgress<ProgressUpdate>? progress = null,
+        Action<string>? operationStarted = null,
+        CancellationToken ct = default,
+        IProgress<TuningUpdate>? tuning = null)
+    {
+        var ipc = _ipc;
+        var operationId = GenerateOperationId();
+        operationStarted?.Invoke(operationId);
+        using var progressSubscription = progress is null ? null : ipc.On<ProgressUpdate>(Protocol.OperationProgressEvent, update =>
+        {
+            if (update.OperationId == operationId) progress.Report(update);
+        });
+        using var tuningSubscription = tuning is null ? null : ipc.On<TuningUpdate>(Protocol.TransferTuningEvent, update =>
+        {
+            if (update.OperationId == operationId) tuning.Report(update);
+        });
+        ct.ThrowIfCancellationRequested();
+        // The answer is awaited after a cancel as well, so that the service has stopped reading before the row
+        // says Cancelled. The cancel is registered after the request is sent: it cannot come before it.
+        var comparison = ipc.CompareWithProgressAsync(sources, destination, operationId, CancellationToken.None);
+        using var cancel = ct.CanBeCanceled
+            ? ct.Register(() => _ = CancelOperationBestEffortAsync(ipc, operationId))
+            : default;
+        try
+        {
+            var result = await comparison.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (IpcException) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
+    }
+
+    /// <summary>
+    /// Asks the file service what is in the way of a transfer before it starts. Nothing is when the answer has
+    /// no findings.
+    /// </summary>
+    public Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, bool move, CancellationToken ct = default)
+    {
+        return _ipc.PreflightTransferAsync(sources, destination, move ? "move" : "copy", ct);
+    }
+
+    /// <summary>
+    /// Asks the file service to clean up what transfers that were cut short left, and answers what it did.
+    /// Nothing was done when every count is zero.
+    /// </summary>
+    public Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default)
+    {
+        return _ipc.RecoverInterruptedTransfersAsync(ct);
     }
 
     public Task<ThumbnailResult[]> GenerateThumbnailsAsync(string[] paths, uint size = 128, CancellationToken ct = default)
@@ -693,6 +973,47 @@ public sealed class FileOperationService : ISettingsBackend
     public Task<FileComparison> CompareFilesAsync(string pathA, string pathB, CancellationToken ct = default)
     {
         return _ipc.CompareFilesAsync(pathA, pathB, ct);
+    }
+
+    /// <summary>
+    /// A token that stays the same while <paramref name="path"/> names the same file or folder, or null when the
+    /// drive cannot tell, the path is gone, or the file service cannot be asked: a caller that goes by it then
+    /// goes without.
+    /// </summary>
+    public async Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _ipc.GetFileIdentityAsync(path, ct).ConfigureAwait(false);
+        }
+        catch (IpcException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Makes a link of <paramref name="kind"/> (<c>hard</c>, <c>symbolic</c>, <c>junction</c>) at
+    /// <paramref name="linkPath"/>. Errors reach the caller: a taken name is a conflict, a missing right for a
+    /// symbolic link is <see cref="IsNeedsElevation"/>.
+    /// </summary>
+    public Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default)
+        => _ipc.CreateLinkAsync(kind, target, linkPath, ct);
+
+    /// <summary>
+    /// What Properties shows about a link or about a file's names, or null when the file service cannot be asked:
+    /// Properties then goes without those rows.
+    /// </summary>
+    public async Task<LinkInfo?> GetLinkInfoAsync(string path, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _ipc.GetLinkInfoAsync(path, ct).ConfigureAwait(false);
+        }
+        catch (IpcException)
+        {
+            return null;
+        }
     }
 
     public Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default)
@@ -844,9 +1165,16 @@ public sealed class FileOperationService : ISettingsBackend
 
     public Task CancelDiskCleanupAsync(CancellationToken ct = default) => _ipc.CancelDiskCleanupAsync(ct: ct);
     public Task CancelDuplicateCheckAsync(CancellationToken ct = default) => _ipc.CancelDuplicateCheckAsync(ct: ct);
-    public Task CancelFolderSizeAsync(CancellationToken ct = default) => _ipc.CancelFolderSizeAsync(ct);
-    public Task CancelFolderItemCountAsync(CancellationToken ct = default) => _ipc.CancelFolderItemCountAsync(ct);
-    public Task CancelFolderMetricsAsync(CancellationToken ct = default) => _ipc.CancelFolderMetricsAsync(ct);
+
+    /// <summary>Whether each group is still as the scan found it; see <see cref="ISimpleFileIpc.DuplicateVerifyAsync"/>.</summary>
+    public Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default) =>
+        _ipc.DuplicateVerifyAsync(groups, ct);
+
+    public Task<HardLinkOutcome[]> DuplicateHardLinkAsync(DuplicateGroupToCheck group, CancellationToken ct = default) =>
+        _ipc.DuplicateHardLinkAsync(group, ct);
+    public Task CancelFolderSizeAsync(CancellationToken ct = default) => _ipc.CancelFolderSizeAsync(null, ct);
+    public Task CancelFolderItemCountAsync(CancellationToken ct = default) => _ipc.CancelFolderItemCountAsync(null, ct);
+    public Task CancelFolderMetricsAsync(CancellationToken ct = default) => _ipc.CancelFolderMetricsAsync(null, ct);
 
     private static async Task TryCancelBestEffortAsync(Func<CancellationToken, Task> cancel)
     {
@@ -906,6 +1234,10 @@ public sealed class FileOperationService : ISettingsBackend
             || (ex is TransferOperationException transfer
                 && transfer.Outcome.Failed.Length > 0
                 && transfer.Outcome.Failed.All(failure => failure.IsConflict));
+
+    /// <summary>Whether a symbolic link failed for want of the right to make one.</summary>
+    public static bool IsNeedsElevation(IpcException ex)
+        => ex.Message.StartsWith(Protocol.PrefixNeedsElevation, StringComparison.Ordinal);
 
     // Check if an IpcException represents a trash unavailable error.
     public static bool IsTrashUnavailable(IpcException ex)

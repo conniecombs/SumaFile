@@ -80,9 +80,6 @@ public sealed partial class MainWindow
 
     private string ActiveSearchQuery => _search?.Query ?? "";
 
-    private Button ActiveToolbarMoreButton() =>
-        PrimaryMoreButton;
-
     private void SetSearchCancelEnabled(bool enabled)
     {
         SearchCancelButton.IsEnabled = enabled;
@@ -151,7 +148,12 @@ public sealed partial class MainWindow
             PreviewDividerColumn.Width = new GridLength(0);
         }
 
-        SetToggleChromeState(PreviewToggleButton, visible && !collapsed, "Hide preview pane", "Show preview pane");
+        // Shown as a rail, a click hides the rail (the rail's own button opens the pane): the button says so.
+        SetToggleChromeState(
+            PreviewToggleButton,
+            visible && !collapsed,
+            "Hide preview pane",
+            visible && collapsed ? "Hide preview rail" : "Show preview pane");
     }
 
     private void ApplyTheme(string? theme)
@@ -333,10 +335,16 @@ public sealed partial class MainWindow
             return;
         }
 
-        var restored = await _workspace.RestoreRecycleBinAsync(paths);
-        SetStatusText(restored.Length == 1
-            ? $"Restored to {restored[0]}"
-            : $"Restored {restored.Length} item(s)");
+        // Item by item: one that cannot be restored neither stops the others nor hides what came back.
+        var outcome = await _workspace.RestoreRecycleBinEachAsync(paths);
+        if (outcome.Failed.Count == 0)
+        {
+            SetStatusText(outcome.Summary());
+        }
+        else
+        {
+            ShowMessage("Restore", outcome.Summary(), outcome.Restored.Count == 0 ? InfoBarSeverity.Error : InfoBarSeverity.Warning);
+        }
     }
 
     private async Task EmptyRecycleBinAsync()
@@ -411,6 +419,16 @@ public sealed partial class MainWindow
         var row = ActiveSelectedRow;
         var path = row is { IsDir: true } ? row.Path : _workspace.Active.Path;
         await _workspace.OpenNewTabAsync(_workspace.ActivePane, path);
+    }
+
+    private async Task GoToLinkTargetOfSelectionAsync()
+    {
+        if (_workspace is null || ActiveSelectedRow is not { } row)
+        {
+            return;
+        }
+
+        SetStatusText(await _workspace.GoToLinkTargetAsync(_workspace.ActivePane, row.Path));
     }
 
     private async Task OpenSelectedInOtherPaneAsync()
@@ -881,6 +899,27 @@ public sealed partial class MainWindow
     /// pane already has; building it never asks a provider. <paramref name="forWhenOnly"/> skips the shell queries
     /// (the Windows clipboard and Open with) that no <c>when</c> expression reads, for the toolbar's evaluation.
     /// </summary>
+    /// <summary>
+    /// Why Paste as <paramref name="kind"/> fits none of SumaFile's own copied items here, or null. Items copied in
+    /// another program are known only when pasted: they are checked then.
+    /// </summary>
+    private string? PasteAsReason(string kind, IReadOnlyList<FileRow> selected, bool forWhenOnly)
+    {
+        if (forWhenOnly || _workspace is not { Clipboard: { HasItems: true } clipboard } workspace)
+        {
+            return null;
+        }
+
+        var destination = selected.Count == 1 && selected[0].IsDir ? selected[0].Path : workspace.Active.Path;
+        return LinkPaste.MenuReason(
+            kind,
+            clipboard.Operation,
+            clipboard.SourcePaths,
+            clipboard.SourceIsFolder,
+            destination,
+            workspace.DrivesController.FindDriveForPath);
+    }
+
     private ContextMenuRequest BuildContextMenuRequest(
         IReadOnlyList<FileRow> selected,
         IReadOnlyCollection<string>? overflowedToolbarIds = null,
@@ -902,6 +941,14 @@ public sealed partial class MainWindow
             HasFolderSelection = selected.Any(row => row.IsDir),
             FolderSelectionCount = selected.Count(row => row.IsDir),
             AllSelectedAreFiles = selected.Count > 0 && selected.All(row => !row.IsDir),
+            // Only several folders are refused inside an archive, and the check looks at the disk: asked then only.
+            SelectionInsideArchive = selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(selected[0].Path),
+            // Search results can hold items of different folders.
+            SelectionInSeveralFolders = selected
+                .Select(row => PathRules.GetParentPath(row.Path) ?? "")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Skip(1)
+                .Any(),
             SelectedIsArchive = selected.Count == 1 && !selected[0].IsDir && ArchivePaths.IsArchiveFile(selected[0].Path),
             ArchiveExtractFolderName = selected.Count == 1 ? ArchivePaths.ExtractFolderName(selected[0].Name) : null,
             SelectedExtension = selectedFile?.Extension,
@@ -910,6 +957,12 @@ public sealed partial class MainWindow
             ToolbarActionOrder = CurrentPrimaryToolbarActionOrder(),
             ToolbarDisplayMode = (_workspace?.Settings.CommandSurface ?? CommandSurfaceLayout.CreateDefault()).ToolbarDisplayMode,
             InRecycleBin = PathRules.IsRecycleBinPath(_workspace?.Active.Path),
+            SelectedLinkKind = selected.Count == 1 ? selected[0].LinkKind : null,
+            SelectedLinkState = selected.Count == 1 ? selected[0].LinkState : null,
+            ClipboardIsCopy = _workspace?.Clipboard is not { HasItems: true } own || own.Operation == ClipboardOperation.Copy,
+            PasteAsHardLinkReason = PasteAsReason("hard", selected, forWhenOnly),
+            PasteAsSymbolicLinkReason = PasteAsReason("symbolic", selected, forWhenOnly),
+            PasteAsJunctionReason = PasteAsReason("junction", selected, forWhenOnly),
             PluginMenus = _pluginMenus,
             FolderFlags = decorations.FolderFlags,
             SelectionDecorationPlugins = decorations.PluginsFor(selected.Select(row => row.Path)),
@@ -961,6 +1014,16 @@ public sealed partial class MainWindow
             item.Icon = CreateMenuIcon(entry.IconGlyph);
         }
 
+        if (entry.UnavailableReason is { } reason)
+        {
+            // WinUI shows no tooltip on a disabled item: it stays enabled but dimmed, hovering explains why, and a
+            // click says it in the status bar, as the toolbar does.
+            item.Opacity = 0.45;
+            ToolTipService.SetToolTip(item, reason);
+            item.Click += (_, _) => SetStatusText(reason);
+            return item;
+        }
+
         item.Click += OnContextMenuItemClick;
         return item;
     }
@@ -992,6 +1055,15 @@ public sealed partial class MainWindow
         await RunUiActionAsync("Context menu", () => RunContextCommandAsync(id, entry?.CommandParameter));
     }
 
+    /// <summary>The kind of link a Paste as menu item makes, or null for any other item.</summary>
+    private static string? PasteAsKind(string id) => id switch
+    {
+        "ctx-paste-as-hard-link" => "hard",
+        "ctx-paste-as-symbolic-link" => "symbolic",
+        "ctx-paste-as-junction" => "junction",
+        _ => null,
+    };
+
     private async Task RunContextCommandAsync(string id, string? commandParameter = null)
     {
         if (PluginManager.TryParseHostCommandId(id, out _, out _))
@@ -1003,6 +1075,12 @@ public sealed partial class MainWindow
         if (id == "ctx-paste" && !string.IsNullOrWhiteSpace(commandParameter))
         {
             await PasteFromClipboard(commandParameter);
+            return;
+        }
+
+        if (PasteAsKind(id) is { } linkKind && !string.IsNullOrWhiteSpace(commandParameter))
+        {
+            await PasteAsLinksFromClipboard(linkKind, commandParameter);
             return;
         }
 
@@ -1023,6 +1101,13 @@ public sealed partial class MainWindow
         if (id.StartsWith("profile:", StringComparison.Ordinal))
         {
             await RunWorkspaceProfileMenuActionAsync(id);
+            return;
+        }
+
+        // A link has no new-item template: it is made by its own dialog.
+        if (id == "new:link")
+        {
+            await PromptAndCreateLink();
             return;
         }
 
@@ -1058,7 +1143,7 @@ public sealed partial class MainWindow
                 await PromptPackIntoFolderAsync();
                 break;
             case "ctx-unpack":
-                await UnpackSelectedFolderAsync();
+                await UnpackSelectedFoldersAsync();
                 break;
             case "ctx-extract":
             case "ctx-extract-folder":

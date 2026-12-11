@@ -29,28 +29,6 @@ public sealed partial class SettingsWindow
         LastUpdateCheckText.Visibility = Visibility.Visible;
     }
 
-    private async void OnTransferOptionsClicked(object sender, RoutedEventArgs e)
-    {
-        TransferOptionsStatusText.Visibility = Visibility.Collapsed;
-        TransferOptionsButton.IsEnabled = false;
-        try
-        {
-            await TransferOptionsDialog.ShowDefaultsAsync(Content.XamlRoot);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception exception)
-        {
-            TransferOptionsStatusText.Text = exception.Message;
-            TransferOptionsStatusText.Visibility = Visibility.Visible;
-        }
-        finally
-        {
-            TransferOptionsButton.IsEnabled = true;
-        }
-    }
-
     private async Task LoadVersionAsync(FileOperationService fileOps, CancellationToken cancellationToken = default)
     {
         try

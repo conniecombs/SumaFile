@@ -5,7 +5,7 @@
 //! Nothing here touches a file, a clock or a setting store: the caller supplies
 //! measurements and applies the answers, so every rule is testable anywhere.
 
-use crate::policy::{Mode, OrderBy, Policy};
+use crate::policy::{Mode, OrderBy, Policy, SCANNERS_AT_MOST};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -428,6 +428,13 @@ impl Sampler {
         }
     }
 
+    /// Takes `paused` out of the open window: the task was paused for that
+    /// long and moved nothing.
+    pub fn skip(&mut self, paused: Duration) {
+        self.started += paused;
+        self.observed += paused;
+    }
+
     /// `current` is the lane's cumulative byte count; `saturated` whether the
     /// lane is full right now; `force` closes the window at once (an I/O retry).
     pub fn observe(
@@ -565,6 +572,16 @@ pub enum Profile {
     /// at either end, no hard disk involved) that wait is spent off the
     /// machine, so more files at once is the first thing to try.
     SmallFiles { latency_bound: bool },
+    /// The folders one side of a transfer reads at once: entries listed per
+    /// second. Its limit is a number of folders, not what memory allows.
+    Scan(ScanSide),
+}
+
+/// One end of a transfer, as its folders are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanSide {
+    Source,
+    Destination,
 }
 
 impl Profile {
@@ -575,7 +592,7 @@ impl Profile {
     }
 
     fn counts_files(self) -> bool {
-        matches!(self, Self::SmallFiles { .. })
+        matches!(self, Self::SmallFiles { .. } | Self::Scan(_))
     }
 
     fn eager(self) -> bool {
@@ -599,6 +616,9 @@ const MEASURED_DROP: f64 = 0.05;
 /// applies), but only in Automatic and Maximum modes and only while the
 /// ceiling is the default: any other value is the user's and is kept.
 fn lane_limit(policy: &Policy, buffer_bytes: usize, profile: Profile) -> usize {
+    if let Profile::Scan(side) = profile {
+        return scan_limit(policy, side);
+    }
     let default_ceiling = policy.max_concurrency == Policy::default().max_concurrency;
     if profile.eager() && matches!(policy.mode, Mode::Automatic | Mode::Maximum) && default_ceiling
     {
@@ -609,6 +629,54 @@ fn lane_limit(policy: &Policy, buffer_bytes: usize, profile: Profile) -> usize {
         .limit(buffer_bytes)
     } else {
         policy.limit(buffer_bytes)
+    }
+}
+
+/// The folders a side reads at once in Custom: the number set for it.
+fn scan_fixed(policy: &Policy, side: ScanSide) -> usize {
+    let (source, destination) = policy.scan_limits();
+    match side {
+        ScanSide::Source => source,
+        ScanSide::Destination => destination,
+    }
+}
+
+/// The most folders a side may read at once. While "Folder scanners" is
+/// still its default, a side may rise to 32; a number the user chose is the
+/// ceiling of both sides. Conservative stays within four. In Custom the
+/// number of the side is all there is.
+fn scan_limit(policy: &Policy, side: ScanSide) -> usize {
+    if policy.mode == Mode::Manual {
+        return scan_fixed(policy, side);
+    }
+    let chosen = policy.checkers_limit().min(SCANNERS_AT_MOST);
+    let ceiling = if policy.checkers == Policy::default().checkers {
+        SCANNERS_AT_MOST
+    } else {
+        chosen
+    };
+    if policy.mode == Mode::Conservative {
+        ceiling.min(4)
+    } else {
+        ceiling
+    }
+}
+
+/// Where a side starts: at the number the engine read folders with before
+/// a side was tuned, "Folder scanners". Conservative starts at two.
+fn scan_start(policy: &Policy) -> usize {
+    if policy.mode == Mode::Conservative {
+        2
+    } else {
+        policy.checkers_limit().min(SCANNERS_AT_MOST)
+    }
+}
+
+/// The number a lane keeps to in Custom.
+fn manual_number(policy: &Policy, profile: Profile) -> usize {
+    match profile {
+        Profile::Scan(side) => scan_fixed(policy, side),
+        _ => policy.manual_concurrency,
     }
 }
 
@@ -625,6 +693,60 @@ fn small_lane_start(mode: Mode, route: DriveKind, profile: Profile) -> usize {
         }
     } else {
         starting_concurrency(mode, route, true).0
+    }
+}
+
+/// Where a lane starts when nothing is remembered for its route. A lane keeps
+/// it, so that one a task's own limit held starts from there again when the
+/// task is put back on automatic tuning.
+#[derive(Clone, Copy, Debug)]
+enum Origin {
+    /// The bytes lane, or the one lane of a job.
+    Workload {
+        route: DriveKind,
+        small_file_burst: bool,
+    },
+    /// The small-file lane.
+    SmallFiles { route: DriveKind },
+    /// The folders a side reads at once.
+    Scan,
+}
+
+impl Origin {
+    /// The files to start with under `policy`, and the reason shown for them.
+    fn start(self, policy: &Policy, profile: Profile) -> (usize, &'static str) {
+        let mode = policy.mode;
+        match self {
+            Self::Scan => (scan_start(policy), "Measuring entries listed per second"),
+            Self::Workload {
+                route,
+                small_file_burst,
+            } => {
+                let (start, kind_reason) = starting_concurrency(mode, route, small_file_burst);
+                let explanation = if let Some(reason) = kind_reason.filter(|_| {
+                    // A small-file batch on fast storage is better described as that.
+                    !(small_file_burst && route == DriveKind::SolidState)
+                }) {
+                    reason
+                } else if small_file_burst {
+                    "Scaling concurrency for small-file batch"
+                } else {
+                    "Measuring transfer speed"
+                };
+                (start, explanation)
+            }
+            Self::SmallFiles { route } => {
+                let cautious = matches!(
+                    route,
+                    DriveKind::Rotational | DriveKind::Optical | DriveKind::Removable
+                );
+                let explanation = starting_concurrency(mode, route, true)
+                    .1
+                    .filter(|_| cautious)
+                    .unwrap_or("Measuring files per second");
+                (small_lane_start(mode, route, profile), explanation)
+            }
+        }
     }
 }
 
@@ -661,9 +783,39 @@ pub struct Controller {
     /// A step up has paid off, so there is no reason to suspect fewer would do.
     grew: bool,
     profile: Profile,
+    origin: Origin,
     /// Separate bouts of I/O retries so far; each doubles the hold after the
     /// next, so a provider that throttles is not pushed again right away.
     retry_bouts: u32,
+    /// The bout of I/O retries in progress, if any.
+    bout: Option<Bout>,
+    /// The setting the lane had settled on before the first retry of the
+    /// task lowered it (not a probe it was running then). A setting learned
+    /// below it was forced by the retries, not chosen for the route, and is
+    /// not offered to be remembered.
+    before_retries: Option<usize>,
+}
+
+/// I/O retries one lane saw in one window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Retries {
+    /// Every retry: a file's first and its later ones.
+    pub all: u64,
+    /// Files whose first retry came in the window. A file retried again and
+    /// again counts once.
+    pub files: u64,
+}
+
+/// A bout of I/O retries: from a retry until the lane has gone long enough
+/// without one, or its hold has run out.
+#[derive(Clone, Copy, Debug)]
+struct Bout {
+    /// Time measured since the bout's last retry.
+    quiet: Duration,
+    /// Files that have started retrying in the bout.
+    files: u64,
+    /// `files` when the bout last halved the lane; 0 before it has.
+    halved_at: u64,
 }
 
 impl Controller {
@@ -704,25 +856,19 @@ impl Controller {
         } else {
             buffer_bytes
         };
-        let (start, kind_reason) = starting_concurrency(policy.mode, route, small_file_burst);
-        let explanation = if let Some(reason) = kind_reason.filter(|_| {
-            // A small-file batch on fast storage is better described as that.
-            !(small_file_burst && route == DriveKind::SolidState)
-        }) {
-            reason
-        } else if small_file_burst {
-            "Scaling concurrency for small-file batch"
-        } else {
-            "Measuring transfer speed"
+        let origin = Origin::Workload {
+            route,
+            small_file_burst,
         };
+        let start = origin.start(&policy, Profile::General);
         Self::build(
             policy,
             buffer_bytes,
             effective_buffer,
             remembered,
             start,
-            explanation,
             Profile::General,
+            origin,
         )
     }
 
@@ -741,24 +887,26 @@ impl Controller {
         let avg_size = bytes / (files as u64).max(1);
         let effective_buffer =
             buffer_bytes.min(usize::try_from(avg_size.max(64 * 1024)).unwrap_or(buffer_bytes));
-        let start = small_lane_start(policy.mode, route, profile);
-        let cautious = matches!(
-            route,
-            DriveKind::Rotational | DriveKind::Optical | DriveKind::Removable
-        );
-        let explanation = starting_concurrency(policy.mode, route, true)
-            .1
-            .filter(|_| cautious)
-            .unwrap_or("Measuring files per second");
+        let origin = Origin::SmallFiles { route };
+        let start = origin.start(&policy, profile);
         Self::build(
             policy,
             buffer_bytes,
             effective_buffer,
             remembered,
             start,
-            explanation,
             profile,
+            origin,
         )
+    }
+
+    /// The controller for the folders `side` reads at once. It counts the
+    /// entries the side lists, starts at "Folder scanners" (at `remembered`
+    /// when the drive is known) and is bounded by a number of folders.
+    pub fn new_for_scan(policy: Policy, side: ScanSide, remembered: Option<usize>) -> Self {
+        let profile = Profile::Scan(side);
+        let start = Origin::Scan.start(&policy, profile);
+        Self::build(policy, 1, 1, remembered, start, profile, Origin::Scan)
     }
 
     fn build(
@@ -766,13 +914,13 @@ impl Controller {
         buffer_bytes: usize,
         effective_buffer: usize,
         remembered: Option<usize>,
-        start: usize,
-        start_explanation: &'static str,
+        (start, start_explanation): (usize, &'static str),
         profile: Profile,
+        origin: Origin,
     ) -> Self {
         let limit = lane_limit(&policy, effective_buffer, profile);
         let concurrency = if policy.mode == Mode::Manual {
-            policy.manual_concurrency.clamp(1, limit)
+            manual_number(&policy, profile).clamp(1, limit)
         } else if let Some(remembered) = remembered {
             // What worked last time on this route, within the configured ceiling.
             remembered.clamp(1, limit)
@@ -811,7 +959,10 @@ impl Controller {
             hold: false,
             grew: false,
             profile,
+            origin,
             retry_bouts: 0,
+            bout: None,
+            before_retries: None,
         }
     }
 
@@ -824,20 +975,36 @@ impl Controller {
         let limit = lane_limit(&policy, effective_buffer, self.profile);
         if policy.mode != self.policy.mode
             || limit != self.limit
-            || policy.manual_concurrency != self.policy.manual_concurrency
+            || manual_number(&policy, self.profile) != manual_number(&self.policy, self.profile)
         {
+            // A task's own limit taught the lane nothing about its route. Put
+            // back on automatic tuning, it starts as a new lane does; between
+            // the automatic modes it goes on from where it is.
+            let (remembered, start) =
+                if self.policy.mode == Mode::Manual && policy.mode != Mode::Manual {
+                    (None, self.origin.start(&policy, self.profile))
+                } else {
+                    (
+                        Some(self.concurrency.min(limit)),
+                        (self.concurrency, self.explanation),
+                    )
+                };
             let mut updated = Self::build(
                 policy,
                 buffer_bytes,
                 effective_buffer,
-                Some(self.concurrency.min(limit)),
-                self.concurrency,
-                self.explanation,
+                remembered,
+                start,
                 self.profile,
+                self.origin,
             );
             updated.decisions = self.decisions;
             updated.hold = self.hold;
             updated.retry_bouts = self.retry_bouts;
+            // What retries did to the lane outlives a change of settings: the
+            // level they forced is not to be remembered either way.
+            updated.bout = self.bout;
+            updated.before_retries = self.before_retries;
             let ceiling = self.ceiling;
             *self = updated;
             self.set_ceiling(ceiling);
@@ -869,8 +1036,18 @@ impl Controller {
 
     /// One measuring window. Windows shorter than a second, or during which
     /// the lane was not kept full, are not evidence for any setting.
+    /// Each of `retries` is taken for the first retry of a file of its own.
     pub fn sample(&mut self, bytes: u64, elapsed: Duration, saturated: bool, retries: u64) {
-        self.sample_with_latency(bytes, elapsed, saturated, retries, None);
+        self.sample_retrying(
+            bytes,
+            elapsed,
+            saturated,
+            Retries {
+                all: retries,
+                files: retries,
+            },
+            None,
+        );
     }
 
     /// As [`Self::sample`], with the window's median write latency when enough
@@ -883,14 +1060,58 @@ impl Controller {
         retries: u64,
         latency: Option<u64>,
     ) {
+        self.sample_retrying(
+            bytes,
+            elapsed,
+            saturated,
+            Retries {
+                all: retries,
+                files: retries,
+            },
+            latency,
+        );
+    }
+
+    /// As [`Self::sample`], with the window's retries told apart by file and
+    /// its median write latency when enough writes were timed.
+    pub fn sample_retrying(
+        &mut self,
+        bytes: u64,
+        elapsed: Duration,
+        saturated: bool,
+        retries: Retries,
+        latency: Option<u64>,
+    ) {
         // Custom settings are authoritative; errors only delay their failing file.
         if self.policy.mode == Mode::Manual {
-            self.concurrency = self.policy.manual_concurrency.clamp(1, self.cap());
+            self.concurrency = manual_number(&self.policy, self.profile).clamp(1, self.cap());
             self.explanation = "Custom limits (memory and provider limits still apply)";
             return;
         }
-        if retries > 0 {
-            self.concurrency = (self.concurrency / 2).max(1);
+        if retries.all > 0 || retries.files > 0 {
+            // A file's first retry is evidence about the transport; its later
+            // ones are about that file. The first file to retry in a bout
+            // halves the lane, and the lane halves again each time the number
+            // of files retrying in the bout doubles: one file retried again
+            // and again halves it once, many files failing bring it down fast.
+            let bout = self.bout.get_or_insert(Bout {
+                quiet: Duration::ZERO,
+                files: 0,
+                halved_at: 0,
+            });
+            bout.quiet = Duration::ZERO;
+            bout.files = bout.files.saturating_add(retries.files);
+            let first = bout.halved_at == 0;
+            if retries.files > 0 && bout.files >= bout.halved_at.saturating_mul(2).max(1) {
+                bout.halved_at = bout.files;
+                // What the lane had settled on, not the probe it may be running.
+                self.before_retries.get_or_insert(self.best_concurrency);
+                self.concurrency = (self.concurrency / 2).max(1);
+                // A new bout after the last one ended doubles the next hold.
+                if first {
+                    self.retry_bouts = self.retry_bouts.saturating_add(1);
+                }
+            }
             self.best_concurrency = self.concurrency;
             self.best_rate = 0.0;
             self.estimator.reset();
@@ -899,15 +1120,20 @@ impl Controller {
             self.probing = false;
             self.learned = false;
             self.try_lower = false;
-            // Retries in consecutive windows are one bout and keep halving; a
-            // new bout after the hold ran out doubles the next hold.
-            if self.cooldown == 0 {
-                self.retry_bouts = self.retry_bouts.saturating_add(1);
-            }
             let hold = COOLDOWN_SAMPLES << (self.retry_bouts.max(1) - 1).min(MAX_PROBE_BACKOFF);
             self.cooldown = self.cooldown.max(hold);
             self.explanation = "Reduced concurrency after an I/O retry";
             return;
+        }
+        // The bout ends once the lane has gone longer without a retry than a
+        // file waits between two tries (and a window more), or once its hold
+        // has run out and it may grow again.
+        let gap = self.bout_gap();
+        if let Some(bout) = &mut self.bout {
+            bout.quiet = bout.quiet.saturating_add(elapsed);
+            if bout.quiet > gap || self.cooldown == 0 {
+                self.bout = None;
+            }
         }
         if self.settle {
             self.settle = false;
@@ -1127,8 +1353,22 @@ impl Controller {
         }
     }
 
+    /// The longest a file waits between two tries (the retry wait, doubled
+    /// up to sixteen times; see `Retry::failed_with`), and a window more.
+    fn bout_gap(&self) -> Duration {
+        Duration::from_millis(self.policy.retry_sleep_ms.saturating_mul(16)) + SLOW_WINDOW_CAP
+    }
+
+    /// The setting worth remembering for the route, if this lane learned
+    /// one. A setting below the one retries pulled the lane down from is not:
+    /// remembered, it started every later transfer on the route that low.
     pub fn learned_concurrency(&self) -> Option<usize> {
-        (self.learned && self.policy.mode != Mode::Manual).then_some(self.best_concurrency)
+        (self.learned
+            && self.policy.mode != Mode::Manual
+            && self
+                .before_retries
+                .is_none_or(|before| self.best_concurrency >= before))
+        .then_some(self.best_concurrency)
     }
 
     /// Trusted readings acted on so far.
@@ -1171,6 +1411,9 @@ pub struct LaneReport {
     pub demand: bool,
     /// I/O retries in this lane since the previous report.
     pub retries: u64,
+    /// Files in this lane whose first I/O retry came since the previous
+    /// report: a file retried again and again counts once.
+    pub retrying_files: u64,
     /// Files this lane has finished copying in total.
     pub files: u64,
 }
@@ -1218,6 +1461,13 @@ impl Lanes {
 
     pub fn two(&self) -> bool {
         self.two
+    }
+
+    /// The task was paused for `paused`: no lane counts that time.
+    pub fn skip(&mut self, paused: Duration) {
+        for lane in &mut self.lanes {
+            lane.sampler.skip(paused);
+        }
     }
 
     pub fn started(&self, lane: usize) -> bool {
@@ -1339,11 +1589,14 @@ impl Lanes {
             let median = lane.reader.window_median(latency[index]);
             let before = (lane.controller.concurrency, lane.controller.explanation);
             lane.controller.hold_experiments(other_testing);
-            lane.controller.sample_with_latency(
+            lane.controller.sample_retrying(
                 window.bytes,
                 window.elapsed,
                 window.saturated,
-                report.retries,
+                Retries {
+                    all: report.retries,
+                    files: report.retrying_files,
+                },
                 median,
             );
             if before != (lane.controller.concurrency, lane.controller.explanation) {
@@ -1417,6 +1670,82 @@ impl Lanes {
             [false, true] => self.lanes[1].controller.explanation.into(),
             _ => self.lanes[0].controller.explanation.into(),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The folders a side reads at once
+// ---------------------------------------------------------------------------
+
+/// What one side of a scan says of itself, every few tens of milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanReport {
+    /// Entries listed at this side, in all so far.
+    pub entries: u64,
+    /// Whether every folder the side may read at once is being read now.
+    pub full: bool,
+    /// Listings tried again since the last report.
+    pub retries: u64,
+}
+
+/// Tunes how many folders one side of a transfer reads at once, from the
+/// entries it lists: a [`Controller`] with the windows it is fed by.
+pub struct ScanTuner {
+    controller: Controller,
+    sampler: Sampler,
+}
+
+impl ScanTuner {
+    pub fn new(policy: Policy, side: ScanSide, remembered: Option<usize>, now: Instant) -> Self {
+        let controller = Controller::new_for_scan(policy, side, remembered);
+        Self {
+            sampler: Sampler::new(now, 0, controller.window_work()),
+            controller,
+        }
+    }
+
+    /// The folders the side reads at once now.
+    pub fn folders(&self) -> usize {
+        self.controller.concurrency
+    }
+
+    /// The most the side may come to read at once under its settings.
+    pub fn most(&self) -> usize {
+        self.controller.limit()
+    }
+
+    /// Takes a report, and returns the folders to read at once from now on.
+    /// A window counts when the side was full for most of it; a listing
+    /// tried again closes the window at once and halves the side.
+    pub fn observe(&mut self, now: Instant, report: ScanReport) -> usize {
+        if let Some(window) =
+            self.sampler
+                .observe(now, report.entries, report.full, report.retries > 0)
+        {
+            self.controller.sample(
+                window.bytes,
+                window.elapsed,
+                window.saturated,
+                report.retries,
+            );
+        }
+        self.controller.concurrency
+    }
+
+    /// The settings were read again.
+    pub fn update_policy(&mut self, policy: Policy) {
+        self.controller.update_policy(policy, 1);
+    }
+
+    /// Takes `paused` out of the open window: nothing was listed meanwhile.
+    pub fn skip(&mut self, paused: Duration) {
+        self.sampler.skip(paused);
+    }
+
+    /// The number worth remembering for the side's drive, when one was
+    /// measured: not in Custom, and not one that only errors forced.
+    pub fn learned(&self) -> Option<usize> {
+        self.controller.learned_concurrency()
     }
 }
 

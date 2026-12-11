@@ -21,6 +21,19 @@ public class IpcExceptionTests
     }
 
     [Fact]
+    public void IpcException_RecognisesNeedsElevation()
+    {
+        var error = new IpcException(
+            Protocol.ErrApplication,
+            "NEEDS_ELEVATION: Symbolic links need Developer Mode on this PC (Settings > System > For developers).");
+
+        Assert.True(error.IsNeedsElevation);
+        Assert.False(error.IsConflict);
+        Assert.False(new IpcException(Protocol.ErrApplication, "CONFLICT: destination already exists: C:\\x").IsNeedsElevation);
+        Assert.Equal("NEEDS_ELEVATION:", Protocol.PrefixNeedsElevation);
+    }
+
+    [Fact]
     public void TrashUnavailablePrefix_IsPreservedExactly()
     {
         var error = new IpcException(

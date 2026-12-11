@@ -1,3 +1,4 @@
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
@@ -109,6 +110,7 @@ public sealed partial class MainWindow
         LazyColumns.DateTaken => "dates taken",
         LazyColumns.Camera => "cameras",
         LazyColumns.Pages => "page counts",
+        LazyColumns.Names => "numbers of names",
         _ => kind,
     };
 
@@ -130,12 +132,14 @@ public sealed partial class MainWindow
         var calculate = new MenuFlyoutItem { Text = $"Calculate {label} for this folder" };
         calculate.Click += (_, _) => workspace.ReadColumnForFolder(pane, kind);
         flyout.Items.Add(calculate);
-        if (workspace.LazyColumnFill is { Done: false } fill && fill.Pane == workspace.Normalize(pane))
-        {
-            var stop = new MenuFlyoutItem { Text = "Stop calculating" };
-            stop.Click += (_, _) => workspace.CancelColumnFill(pane);
-            flyout.Items.Add(stop);
-        }
+        // The menu is built once and opened many times: whether a fill runs is looked at when it opens.
+        var stop = new MenuFlyoutItem { Text = "Stop calculating", Visibility = Visibility.Collapsed };
+        stop.Click += (_, _) => workspace.CancelColumnFill(pane);
+        flyout.Items.Add(stop);
+        flyout.Opening += (_, _) =>
+            stop.Visibility = workspace.LazyColumnFill is { Done: false } fill && fill.Pane == workspace.Normalize(pane)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
 
         var automatic = new ToggleMenuFlyoutItem
         {

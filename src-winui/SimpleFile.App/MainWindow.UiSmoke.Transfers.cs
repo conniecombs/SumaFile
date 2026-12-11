@@ -26,6 +26,35 @@ public sealed partial class MainWindow
         await Task.Delay(200);
     }
 
+    private static async Task SmokeTransferDetailsVerticalResizeAsync(Window transferWindow, FrameworkElement view)
+    {
+        var expander = SmokeDescendants<Expander>(view).First(e => Equals(e.Header, "Details") && e.IsExpanded);
+        var detailsScroll = ((Grid)expander.Content).Children.OfType<ScrollViewer>().Single();
+        await SmokeWaitAsync(() => detailsScroll.ActualHeight >= TransferWindowLayout.MinDetailsHeight, "stretched Details pane height");
+
+        // Both heights leave the one expanded pane above its minimum, so the pane has room to follow the window.
+        SecondaryWindowChrome.Resize(transferWindow, 800, 600);
+        await Task.Delay(150);
+        view.UpdateLayout();
+        var shorterViewHeight = view.ActualHeight;
+        var shorterDetailsHeight = detailsScroll.ActualHeight;
+
+        SecondaryWindowChrome.Resize(transferWindow, 800, 720);
+        await Task.Delay(150);
+        view.UpdateLayout();
+        var tallerViewHeight = view.ActualHeight;
+        var tallerDetailsHeight = detailsScroll.ActualHeight;
+
+        var viewDelta = tallerViewHeight - shorterViewHeight;
+        var detailsDelta = tallerDetailsHeight - shorterDetailsHeight;
+        SmokeAssert(viewDelta > 40 && Math.Abs(detailsDelta - viewDelta) <= 6,
+            $"Details pane did not resize vertically with the window (details delta {detailsDelta:0.#} vs window delta {viewDelta:0.#})");
+
+        SecondaryWindowChrome.Resize(transferWindow, 800, 620);
+        await Task.Delay(100);
+        view.UpdateLayout();
+    }
+
     // FittedText is where the Transfers window shortens text itself, and only a live layout pass shows that it
     // measures: hand it text far wider than its width and read back what it drew.
     private static async Task SmokeFittedTextAsync(Grid host)
@@ -88,14 +117,21 @@ public sealed partial class MainWindow
         {
             dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(view.XamlRoot).Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault();
             return dialog is { IsLoaded: true }
-                && SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, "Mode"))
+                && SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, "Transfer speed"))
                 && SmokeDescendants<Button>(dialog).Any(b => b.Name == "PrimaryButton");
         }, "transfer options dialog controls");
+        var speed = SmokeDescendants<ComboBox>(dialog!).Single(c => Equals(c.Header, "Transfer speed"));
+        speed.SelectedIndex = 1;
+        SmokeDescendants<NumberBox>(dialog!).Single(n => Equals(n.Header, "Bandwidth limit (MiB/s)")).Value = 4;
+        SmokeInvoke(SmokeDescendants<Button>(dialog!).Single(button => Equals(button.Content, "Advanced options…")));
+        await SmokeWaitAsync(() => SmokeDescendants<ComboBox>(dialog!).Any(c => Equals(c.Header, "Mode") && c.ActualHeight > 0), "advanced performance options");
+        // The focus follows the switch, to the button that switches back.
+        await SmokeWaitAsync(
+            () => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog!.XamlRoot) is Button { Content: "Back" },
+            "the focus on Back once the advanced options are shown");
         var mode = SmokeDescendants<ComboBox>(dialog!).Single(c => Equals(c.Header, "Mode"));
-        var numbers = SmokeDescendants<NumberBox>(dialog!).ToArray();
         mode.SelectedIndex = 3;
-        numbers.Single(n => Equals(n.Header, "Files at once")).Value = 4;
-        numbers.Single(n => Equals(n.Header, "Bandwidth limit (MB/s, 0 = unlimited)")).Value = 4;
+        SmokeDescendants<NumberBox>(dialog!).Single(n => Equals(n.Header, "Files at once")).Value = 4;
         var apply = SmokeDescendants<Button>(dialog!).Single(b => b.Name == "PrimaryButton");
         ((IInvokeProvider)new ButtonAutomationPeer(apply).GetPattern(PatternInterface.Invoke)).Invoke();
         await optionsTask;
@@ -111,6 +147,9 @@ public sealed partial class MainWindow
         for (var i = 0; i < 8; i++) await File.WriteAllBytesAsync(Path.Combine(source, $"image-{i}.bin"), block);
         var expectedHash = SHA256.HashData(block);
         await checkpoint("adaptive-transfer-ui");
+        // The cancelled row of the previous scenario would otherwise be expanded below as well: two Details
+        // panes then share the viewport, both sit at their minimum height, and the resize check measures nothing.
+        _transfer!.ClearCompleted();
         var clock = Stopwatch.StartNew();
         var transfer = TransferWithConflictAsync([source], destination, move: false);
         await SmokeWaitAsync(() => _transfer!.Operations.Any(o => o.Sources.Contains(source) && o.ActiveFiles.Count == 4), "four active file rows");
@@ -127,6 +166,7 @@ public sealed partial class MainWindow
         SmokeAssert(operation.ActiveFolders.Count == 1, $"Files from one folder were listed under {operation.ActiveFolders.Count} headings");
         await SmokeWaitAsync(() => SmokeDescendants<TextBlock>(view).Any(t => t.Text.EndsWith("adaptive-source" + Path.DirectorySeparatorChar, StringComparison.Ordinal)),
             "the source folder heading in Details");
+        await SmokeTransferDetailsVerticalResizeAsync(_transferProgressWindow!, view);
         await SmokeFittedTextAsync((Grid)view);
         var bitmap = new RenderTargetBitmap();
         await bitmap.RenderAsync(view);
@@ -138,6 +178,13 @@ public sealed partial class MainWindow
                 (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels);
             await encoder.FlushAsync();
         }
+        // The guide's picture of a running task: once bytes have moved and the row has a speed. At 4 MB/s the 64 MB
+        // take sixteen seconds; should the row never name a speed, the picture is taken part-way all the same.
+        await SmokeWaitAsync(
+            () => (operation.ProgressPercent >= 15 && !operation.StatusDetailText.Contains("Calculating speed", StringComparison.Ordinal))
+                || operation.ProgressPercent >= 40 || operation.IsTerminal,
+            "a running transfer with bytes moved for the guide's picture");
+        await SmokeGuideShotAsync("transfers-running", view);
         operation.PolicyOverride = saved with { ManualConcurrency = 1, MaxConcurrency = 1 };
         await TransferPolicyStore.SetOverrideAsync(backend, operation.OperationId!, operation.PolicyOverride);
         await SmokeWaitAsync(() => operation.TuningText.Contains("up to 1 file", StringComparison.Ordinal), "live concurrency override");
@@ -174,7 +221,9 @@ public sealed partial class MainWindow
                     new Progress<SimpleFile.Ipc.TuningUpdate>(op.ApplyTuning));
                 return TransferOperationStatus.Completed;
             });
-            await SmokeWaitAsync(() => pressureOperation.TuningText.Contains("Retrying failed I/O", StringComparison.Ordinal), "storage pressure wait");
+            bool IsRetrying() => pressureOperation.TuningText.Contains("Retrying failed I/O", StringComparison.Ordinal);
+            await SmokeWaitAsync(() => pressureOperation.IsTerminal || IsRetrying(), "storage pressure wait");
+            SmokeAssert(IsRetrying(), $"Locked replacement ended before a visible retry: {pressureOperation.Status}, {pressureOperation.ErrorMessage}, {pressureOperation.TuningText}");
             await SmokeExpandTransferDetailsAsync(view);
             SmokeAssert(SmokeDescendants<TextBlock>(view).Any(t => t.Text.Contains("Retrying failed I/O", StringComparison.Ordinal)),
                 "Storage wait did not render in the transfer window");
@@ -182,6 +231,7 @@ public sealed partial class MainWindow
             SmokeAssert(!pressureOperation.TuningText.Contains("safety limit", StringComparison.Ordinal), "A file retry introduced a hidden bandwidth cap");
             using var reader = new StreamReader(held, leaveOpen: true);
             SmokeAssert(await reader.ReadToEndAsync() == "original destination", "Replacement changed the original before storage recovered");
+            await SmokeGuideShotAsync("transfers-retrying", view);
             var pressureBitmap = new RenderTargetBitmap();
             await pressureBitmap.RenderAsync(view);
             var pressurePixels = (await pressureBitmap.GetPixelsAsync()).ToArray();
@@ -198,18 +248,36 @@ public sealed partial class MainWindow
         results.Add(new { scenario = "storage-pressure-recovery", waitingRendered = true, originalProtected = true,
             automaticRecovery = true, customConcurrencyRespected = true, noHiddenBandwidthCap = true, contentsMatch = true, completedRowsRemoved = true });
 
+        // Pause and Resume, with the row's own button, while the limit above still slows the copy.
+        await checkpoint("transfer-pause");
+        await SmokeTransferPauseAsync(root, view, results);
+
+        // A row whose task kept a large file to be continued: what it says, and what its buttons do.
+        await checkpoint("transfer-kept-files");
+        await SmokeTransferKeptFilesAsync(root, view, results);
+
         await TransferPolicyStore.SaveAsync(backend, new TransferPolicy());
         var bulkDestination = Path.Combine(root, "adaptive-bulk");
         Directory.CreateDirectory(bulkDestination);
         await checkpoint($"adaptive-bulk-copy-{Path.GetFileName(manyFiles)}");
-        clock.Restart();
-        var copies = await backend.CopyAsync([manyFiles], bulkDestination, "error");
-        var copiedFolder = Path.Combine(bulkDestination, Path.GetFileName(manyFiles));
         var inputs = Directory.GetFiles(manyFiles);
-        SmokeAssert(copies.Length == 1 && Directory.GetFiles(copiedFolder).Length == inputs.Length, "Bulk transfer count differs");
+        var copiedFolder = Path.Combine(bulkDestination, Path.GetFileName(manyFiles));
+        var expected = inputs.Select(path => Path.Combine(copiedFolder, Path.GetFileName(path))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        long firstCommitTicks = -1;
+        using var published = new FileSystemWatcher(bulkDestination) { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName };
+        published.Renamed += (_, e) =>
+        {
+            if (expected.Contains(e.FullPath)) Interlocked.CompareExchange(ref firstCommitTicks, clock.ElapsedTicks, -1);
+        };
+        published.EnableRaisingEvents = true;
+        clock.Restart();
+        var status = await TransferWithConflictAsync([manyFiles], bulkDestination, move: false);
+        clock.Stop();
+        published.EnableRaisingEvents = false;
+        SmokeAssert(status == TransferRunStatus.Completed && Directory.GetFiles(copiedFolder).Length == inputs.Length, "Bulk transfer count differs");
         foreach (var file in inputs)
             SmokeAssert(File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(Path.Combine(copiedFolder, Path.GetFileName(file)))), "Bulk file content differs");
-        results.Add(new { scenario = "adaptive-bulk-copy", files = inputs.Length, elapsedMs = clock.Elapsed.TotalMilliseconds, contentsMatch = true });
+        results.Add(new { scenario = "adaptive-bulk-copy", files = inputs.Length, elapsedMs = clock.Elapsed.TotalMilliseconds, firstPublishedMs = firstCommitTicks >= 0 ? firstCommitTicks * 1000.0 / Stopwatch.Frequency : (double?)null, contentsMatch = true });
     }
 }
 #endif

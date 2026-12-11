@@ -111,6 +111,8 @@ public sealed partial class SettingsWindow : Window
         _initialCategory = NormalizeCategoryName(initialCategory);
         InitializeComponent();
         SecondaryWindowChrome.Apply(this, "Settings", 1120, 760);
+        // The root's minimum in the markup: below it Save and Cancel are outside the window.
+        SecondaryWindowChrome.ApplyMinimum(this, 920, 640);
 
         Closed += OnClosed;
         AppWindow.Closing += OnAppWindowClosing;
@@ -135,6 +137,7 @@ public sealed partial class SettingsWindow : Window
 
         Activate();
         IsShown = true;
+        _xamlRoot ??= Content?.XamlRoot;
         OwnerHwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         return _resultSource.Task;
     }
@@ -191,7 +194,13 @@ public sealed partial class SettingsWindow : Window
             case "Appearance": AppearancePanel.Visibility = Visibility.Visible; break;
             case "Navigation": NavigationPanel.Visibility = Visibility.Visible; break;
             case "Behavior": BehaviorPanel.Visibility = Visibility.Visible; break;
-            case "Storage & Cache": StoragePanel.Visibility = Visibility.Visible; break;
+            case "Transfers": TransfersPanel.Visibility = Visibility.Visible; break;
+            case "Backup": BackupPanel.Visibility = Visibility.Visible; break;
+            case "Diagnostics": DiagnosticsPanel.Visibility = Visibility.Visible; break;
+            case "Storage & Cache":
+                StoragePanel.Visibility = Visibility.Visible;
+                _ = RefreshVideoThumbnailStatusAsync();
+                break;
             case "Shortcuts": ShortcutsPanel.Visibility = Visibility.Visible; break;
             case "Toolbar": ToolbarPanel.Visibility = Visibility.Visible; break;
             case "Tools": ToolsPanel.Visibility = Visibility.Visible; break;
@@ -211,6 +220,8 @@ public sealed partial class SettingsWindow : Window
 
                 break;
         }
+
+        ResetPageButton.IsEnabled = PageHasDefaults(TopLevelCategory(category));
     }
 
     private FrameworkElement? _firstSearchMatch;
@@ -220,11 +231,14 @@ public sealed partial class SettingsWindow : Window
         yield return ("Appearance", AppearancePanel);
         yield return ("Navigation", NavigationPanel);
         yield return ("Behavior", BehaviorPanel);
+        yield return ("Transfers", TransfersPanel);
         yield return ("Storage & Cache", StoragePanel);
         yield return ("Shortcuts", ShortcutsPanel);
         yield return ("Toolbar", ToolbarPanel);
         yield return ("Tools", ToolsPanel);
         yield return ("Plugins", PluginsPanel);
+        yield return ("Backup", BackupPanel);
+        yield return ("Diagnostics", DiagnosticsPanel);
         yield return ("Updates", UpdatesPanel);
         yield return ("About", AboutPanel);
     }
@@ -457,6 +471,9 @@ public sealed partial class SettingsWindow : Window
         AppearancePanel.Visibility = Visibility.Collapsed;
         NavigationPanel.Visibility = Visibility.Collapsed;
         BehaviorPanel.Visibility = Visibility.Collapsed;
+        TransfersPanel.Visibility = Visibility.Collapsed;
+        BackupPanel.Visibility = Visibility.Collapsed;
+        DiagnosticsPanel.Visibility = Visibility.Collapsed;
         StoragePanel.Visibility = Visibility.Collapsed;
         ShortcutsPanel.Visibility = Visibility.Collapsed;
         ToolbarPanel.Visibility = Visibility.Collapsed;
@@ -853,9 +870,15 @@ public sealed partial class SettingsWindow : Window
             return ((int)key - (int)VirtualKey.NumberPad0).ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
+        // Punctuation and PrintScreen are named as the shared table names them, so the shortcut
+        // written here is registered on the key that was pressed.
+        if (KeyboardShortcutMap.KeyNameForVirtualKeyCode((int)key) is { } named)
+        {
+            return named;
+        }
+
         return key switch
         {
-            VirtualKey.Back => "Backspace",
             VirtualKey.Escape => "Escape",
             VirtualKey.Enter => "Enter",
             VirtualKey.Space => "Space",
@@ -865,17 +888,6 @@ public sealed partial class SettingsWindow : Window
             VirtualKey.Right => "Right",
             VirtualKey.Up => "Up",
             VirtualKey.Down => "Down",
-            VirtualKey.Add => "Plus",
-            VirtualKey.Subtract => "Minus",
-            VirtualKey.Separator => "Comma",
-            VirtualKey.Decimal => "Period",
-            VirtualKey.Divide => "Divide",
-            VirtualKey.Multiply => "Multiply",
-            // Main-keyboard OEM keys have no named VirtualKey member; emit the names
-            // KeyboardShortcutMap.NormalizeKey accepts (` terminal, , settings, / help).
-            (VirtualKey)188 => "OemComma",
-            (VirtualKey)191 => "Oem2",
-            (VirtualKey)192 => "Oem3",
             _ => key.ToString(),
         };
     }
@@ -937,6 +949,12 @@ public sealed partial class SettingsWindow : Window
 
     private bool _discardConfirmed;
 
+    // True while "Discard changes?" is open: a second close (X twice, Alt+F4) does not queue a second one behind
+    // DialogHost's gate for a window the first one may then close.
+    private bool _askingToDiscard;
+
+    private XamlRoot? _xamlRoot;
+
     private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_result == ContentDialogResult.Primary || _discardConfirmed || !HasUnsavedChanges)
@@ -945,30 +963,58 @@ public sealed partial class SettingsWindow : Window
         }
 
         args.Cancel = true;
-        var dialog = new ContentDialog
+        if (_askingToDiscard)
         {
-            Title = "Discard changes?",
-            Content = "You have unsaved settings changes.",
-            PrimaryButtonText = "Discard",
-            CloseButtonText = "Keep editing",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = Content.XamlRoot,
-        };
-        if (await DialogHost.ShowAsync(dialog) == ContentDialogResult.Primary)
+            return;
+        }
+
+        _askingToDiscard = true;
+        try
         {
-            _discardConfirmed = true;
-            Close();
+            var dialog = new ContentDialog
+            {
+                Title = "Discard changes?",
+                Content = "You have unsaved settings changes.",
+                PrimaryButtonText = "Discard",
+                CloseButtonText = "Keep editing",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot,
+            };
+            if (await DialogHost.ShowAsync(dialog) == ContentDialogResult.Primary)
+            {
+                _discardConfirmed = true;
+                Close();
+            }
+        }
+        catch (Exception)
+        {
+            // The window went meanwhile: there is nothing left to ask about, and an async void handler that throws
+            // would end the app.
+        }
+        finally
+        {
+            _askingToDiscard = false;
         }
     }
 
     private void OnRestoreDefaultsClicked(object sender, RoutedEventArgs e)
     {
         ApplySettingsSnapshot(UiSettings.CreateDefault());
+        // The pages that keep their settings elsewhere go back too; Save writes them as it does any change.
+        if (_loadedTransferPolicy is not null)
+        {
+            ShowTransferForm(new TransferPolicy().Normalize());
+        }
+
+        SelectLogLevel(DiagnosticSettings.DefaultLogLevel);
     }
 
     private void OnClosed(object sender, WindowEventArgs args)
     {
         IsClosed = true;
+        // WinUI may never complete the ShowAsync of a dialog whose window closed, and the dialog would hold
+        // DialogHost's app-wide gate: no dialog in the app would open again.
+        DialogHost.HideDialogsOn(_xamlRoot ?? Content?.XamlRoot);
         DetachPlugins();
         _pluginsCts.Cancel();
         _resultSource.TrySetResult(_result);

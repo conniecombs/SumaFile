@@ -28,14 +28,17 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
     private int _nextId;
     private int _disposed;
 
+    // Written by the read loop and read by every caller: a caller must see the loop's end at once.
+    private volatile bool _connected;
+
     private NamedPipeJsonClient(NamedPipeClientStream pipe)
     {
         _pipe = pipe;
-        IsConnected = true;
+        _connected = true;
         _receiveLoop = Task.Run(ReceiveLoopAsync);
     }
 
-    public bool IsConnected { get; private set; }
+    public bool IsConnected => _connected;
 
     public int InFlightCount => _pending.Count;
 
@@ -88,6 +91,19 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
             Protocol.HandshakeMethod,
             new HandshakeParams { AuthToken = authToken },
             cancellationToken);
+    }
+
+    public Task WatchDirectoriesAsync(string[] paths, CancellationToken ct = default)
+    {
+        if (paths.Length == 0)
+        {
+            return UnwatchDirectoryAsync(ct);
+        }
+
+        return InvokeAsync<object?>(
+            Protocol.WatchDirectoryMethod,
+            new { path = paths[0], paths },
+            ct);
     }
 
     public async Task<SearchResult[]> SearchFilesAsync(
@@ -233,6 +249,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
                         IncludeHidden = request.IncludeHidden,
                         Filter = string.IsNullOrWhiteSpace(request.Filter) ? null : request.Filter,
                         Locale = string.IsNullOrWhiteSpace(request.Locale) ? null : request.Locale,
+                        NumericNames = request.NumericNames ? true : null,
                         PageSize = request.PageSize == 0 ? null : request.PageSize,
                         Reload = request.Reload ? true : null,
                         Reuse = request.Reuse ? true : null,
@@ -269,6 +286,13 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
             if (change.Entry is { } entry)
             {
                 NormalizeEntries(folderPath, [entry]);
+            }
+
+            // The name the entry had becomes the path it had. A name holds no separator, so a delta that passes
+            // here twice is left as the first pass made it.
+            if (change.RenamedFrom is { Length: > 0 } hadName && hadName.IndexOfAny(['\\', '/']) < 0)
+            {
+                change.RenamedFrom = JoinEntryPath(folderPath, hadName);
             }
         }
     }
@@ -388,6 +412,16 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
             throw new IpcException(Protocol.ErrInternal, $"Duplicate IPC request id {id}.");
         }
 
+        // The read loop fails the calls that are waiting once, when it ends, and it can end between the check
+        // above and the line that added this call. Looked at again now, after the call is in the table: either
+        // the loop sees this call when it ends, or this line sees that the loop has ended.
+        if (!IsConnected || Volatile.Read(ref _disposed) != 0)
+        {
+            _pending.TryRemove(id, out _);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            throw IpcException.Transport("IPC client is not connected.");
+        }
+
         // Cancel only drops this await. It must not write a JSON-RPC cancel;
         // backend cancellation stays named commands when those exist.
         using var registration = cancellationToken.Register(() =>
@@ -413,7 +447,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
                 Params = args,
             };
             var requestPayload = JsonSerializer.SerializeToUtf8Bytes(request, IpcJson.Options);
-            await WriteFrameAsync(requestPayload, _loopCts.Token).ConfigureAwait(false);
+            await WriteFrameAsync(requestPayload, _loopCts.Token, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -580,7 +614,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
         }
         finally
         {
-            IsConnected = false;
+            _connected = false;
             if (_disposed == 0)
             {
                 FailAllPending(IpcException.Transport("IPC pipe closed.", fault));
@@ -848,12 +882,34 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
         }
     }
 
-    private async Task WriteFrameAsync(byte[] payload, CancellationToken cancellationToken)
+    /// <summary>
+    /// Writes one frame. <paramref name="caller"/> ends the wait for a turn to write, and a frame whose
+    /// caller gave up while it waited is not sent. Once the write has begun only the session can stop it:
+    /// half a frame would leave the pipe unreadable for every call after it.
+    /// </summary>
+    private async Task WriteFrameAsync(byte[] payload, CancellationToken cancellationToken, CancellationToken caller = default)
     {
         var frame = FrameCodec.Encode(payload);
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (caller.CanBeCanceled)
+        {
+            using var either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, caller);
+            try
+            {
+                await _writeLock.WaitAsync(either.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (caller.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(caller);
+            }
+        }
+        else
+        {
+            await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         try
         {
+            caller.ThrowIfCancellationRequested();
             await _pipe.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
             await _pipe.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -911,7 +967,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
         }
 
         FailAllPending(new ObjectDisposedException(nameof(NamedPipeJsonClient)));
-        IsConnected = false;
+        _connected = false;
         await _pipe.DisposeAsync().ConfigureAwait(false);
         _writeLock.Dispose();
         _loopCts.Dispose();

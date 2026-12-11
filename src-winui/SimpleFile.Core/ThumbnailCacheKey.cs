@@ -7,21 +7,8 @@ public static class ThumbnailCacheKey
 {
     private const char Separator = '\u001f';
 
-    public static string NormalizePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return "";
-        }
-
-        var trimmed = path.Trim().Replace('/', '\\');
-        while (trimmed.Length > 3 && trimmed.EndsWith('\\'))
-        {
-            trimmed = trimmed[..^1];
-        }
-
-        return trimmed;
-    }
+    public static string NormalizePath(string? path) =>
+        string.IsNullOrWhiteSpace(path) ? "" : PathRules.NormalizeSeparators(path.Trim());
 
     public static string BuildVersionToken(ulong size, string? modified, string? fallbackPath = null)
     {
@@ -90,7 +77,9 @@ public static class ThumbnailCacheKey
         string path,
         bool isDirectory,
         bool fileSpecific,
-        int displayPixelSize)
+        int displayPixelSize,
+        ulong knownSize = 0,
+        string? knownModified = null)
     {
         var normalizedSize = Math.Max(1, displayPixelSize);
         if (isDirectory)
@@ -101,7 +90,9 @@ public static class ThumbnailCacheKey
         if (fileSpecific)
         {
             var normalizedPath = NormalizePath(path);
-            var version = ProbeFileVersionToken(normalizedPath);
+            var version = knownSize > 0 || !string.IsNullOrWhiteSpace(knownModified)
+                ? BuildVersionToken(knownSize, knownModified)
+                : ProbeFileVersionToken(normalizedPath);
             return $"{normalizedPath}{Separator}{version}{Separator}{normalizedSize}{Separator}icon";
         }
 

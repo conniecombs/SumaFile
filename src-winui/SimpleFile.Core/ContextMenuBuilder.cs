@@ -16,6 +16,12 @@ public sealed class ContextMenuEntry
     public string? CommandParameter { get; init; }
     public bool Disabled { get; init; }
     public bool Hidden { get; init; }
+
+    /// <summary>
+    /// Why the item does nothing here, or null. An item with a reason is shown dimmed but enabled, with the reason as its
+    /// tooltip and in the status bar when clicked: a disabled item shows no tooltip.
+    /// </summary>
+    public string? UnavailableReason { get; init; }
     public IReadOnlyList<ContextMenuEntry> Children { get; init; } = [];
 }
 
@@ -36,6 +42,12 @@ public sealed class ContextMenuRequest
     public bool HasFolderSelection { get; init; }
     public int FolderSelectionCount { get; init; }
     public bool AllSelectedAreFiles { get; init; }
+
+    /// <summary>The selected items are inside an archive, where only one folder can be unpacked at a time.</summary>
+    public bool SelectionInsideArchive { get; init; }
+
+    /// <summary>The selected items lie in different folders (search results), which are not unpacked together.</summary>
+    public bool SelectionInSeveralFolders { get; init; }
     public bool SelectedIsArchive { get; init; }
     public string? ArchiveExtractFolderName { get; init; }
     public string? SelectedExtension { get; init; }
@@ -44,6 +56,24 @@ public sealed class ContextMenuRequest
     public IReadOnlyList<string> ToolbarActionOrder { get; init; } = [];
     public string ToolbarDisplayMode { get; init; } = ToolbarActionCatalog.IconOnlyDisplayMode;
     public bool InRecycleBin { get; init; }
+
+    /// <summary>The link kind of the one selected item (<c>junction</c>, <c>symbolic-file</c>…), or null.</summary>
+    public string? SelectedLinkKind { get; init; }
+
+    /// <summary>Whether the one selected link's target is there (<c>ok</c>, <c>broken</c>, <c>not-checked</c>), or null.</summary>
+    public string? SelectedLinkState { get; init; }
+
+    /// <summary>Whether the clipboard holds copied items (not cut ones); true when only another program's copy is known.</summary>
+    public bool ClipboardIsCopy { get; init; } = true;
+
+    /// <summary>Why Paste as hard link fits none of the copied items, or null.</summary>
+    public string? PasteAsHardLinkReason { get; init; }
+
+    /// <summary>Why Paste as symbolic link fits none of the copied items, or null.</summary>
+    public string? PasteAsSymbolicLinkReason { get; init; }
+
+    /// <summary>Why Paste as junction fits none of the copied items, or null.</summary>
+    public string? PasteAsJunctionReason { get; init; }
     public IReadOnlyList<PluginContextMenuGroup> PluginMenus { get; init; } = [];
 
     /// <summary>Flags set on the current folder, formatted <c>pluginId:flag</c>.</summary>
@@ -63,7 +93,11 @@ public static class ContextMenuBuilder
         var hasOtherPane = request.DualPaneEnabled && request.OtherPaneHasPath;
         var canCompare = request.SelectionCount == 2 && request.AllSelectedAreFiles;
         var canCompareFolders = request.FolderSelectionCount > 1;
-        var canUnpack = request.SelectionCount == 1 && request.SelectedIsDirectory;
+        // Every selected item is a folder, all in one place. Inside an archive, one folder at a time.
+        var canUnpack = request.SelectionCount >= 1
+            && request.FolderSelectionCount == request.SelectionCount
+            && !request.SelectionInSeveralFolders
+            && (request.SelectionCount == 1 || !request.SelectionInsideArchive);
         var extractFolder = string.IsNullOrEmpty(request.ArchiveExtractFolderName)
             ? "Extract to folder"
             : $"Extract to {request.ArchiveExtractFolderName}/";
@@ -95,6 +129,10 @@ public static class ContextMenuBuilder
             OpenWithMenu(request),
             Item("ctx-open-tab", "Open in new tab", request.SelectionCount != 1 || !request.SelectedIsDirectory, "Ctrl+Enter"),
             Item("ctx-open-other-pane", "Open in other pane", request.SelectionCount != 1 || !request.SelectedIsDirectory),
+            Item(
+                "ctx-go-to-target",
+                "Go to link target",
+                hidden: request.SelectionCount != 1 || request.SelectedLinkKind is null or "mount-point"),
             Item("ctx-preview", "Quick Look", request.SelectionCount != 1, "Space"),
             Divider(),
             Item("ctx-copy", "Copy", request.SelectionCount == 0, "Ctrl+C"),
@@ -105,6 +143,7 @@ public static class ContextMenuBuilder
                 !request.HasClipboard,
                 "Ctrl+V",
                 commandParameter: request.SelectedIsDirectory ? request.SelectedDirectoryPath : null),
+            PasteAsMenu(request, request.SelectedIsDirectory ? request.SelectedDirectoryPath : null),
             SendToMenu(request, hasOtherPane),
             Divider(),
             Item("ctx-rename", "Rename", request.SelectionCount != 1, "F2"),
@@ -140,6 +179,7 @@ public static class ContextMenuBuilder
             NewItemMenu(),
             Divider(),
             Item("ctx-paste", "Paste", !request.HasClipboard, "Ctrl+V"),
+            PasteAsMenu(request, destination: null),
             Divider(),
             Item("ctx-refresh", "Refresh", false, "F5"),
             Divider(),
@@ -311,6 +351,7 @@ public static class ContextMenuBuilder
                     IconGlyph = entry.IconGlyph,
                     CommandParameter = entry.CommandParameter,
                     Disabled = entry.Disabled,
+                    UnavailableReason = entry.UnavailableReason,
                     Children = children,
                 });
                 continue;
@@ -347,6 +388,29 @@ public static class ContextMenuBuilder
             request.OtherPanePath);
     }
 
+    /// <summary>
+    /// Paste as, after Paste, while the clipboard holds files: a hard link, a symbolic link or a junction to each copied
+    /// item, into <paramref name="destination"/> (the one folder selected) or the current folder. An item that fits
+    /// none of the copied items carries its reason.
+    /// </summary>
+    private static ContextMenuEntry PasteAsMenu(ContextMenuRequest request, string? destination)
+    {
+        string? Reason(string? reason) => request.ClipboardIsCopy ? reason : "Paste as needs copied items, not cut ones";
+        return new ContextMenuEntry
+        {
+            Id = "ctx-paste-as",
+            Label = "Paste as",
+            IconGlyph = ContextMenuIconCatalog.GlyphFor("ctx-paste-as"),
+            Hidden = !request.HasClipboard,
+            Children =
+            [
+                Item("ctx-paste-as-hard-link", "Hard link", commandParameter: destination, showIcon: false, unavailableReason: Reason(request.PasteAsHardLinkReason)),
+                Item("ctx-paste-as-symbolic-link", "Symbolic link", commandParameter: destination, showIcon: false, unavailableReason: Reason(request.PasteAsSymbolicLinkReason)),
+                Item("ctx-paste-as-junction", "Junction", commandParameter: destination, showIcon: false, unavailableReason: Reason(request.PasteAsJunctionReason)),
+            ],
+        };
+    }
+
     private static ContextMenuEntry Item(
         string id,
         string label,
@@ -355,7 +419,8 @@ public static class ContextMenuBuilder
         string? iconGlyph = null,
         string? commandParameter = null,
         bool showIcon = true,
-        bool hidden = false)
+        bool hidden = false,
+        string? unavailableReason = null)
     {
         return new ContextMenuEntry
         {
@@ -367,6 +432,7 @@ public static class ContextMenuBuilder
             CommandParameter = commandParameter,
             Disabled = disabled,
             Hidden = hidden,
+            UnavailableReason = unavailableReason,
         };
     }
 
@@ -441,6 +507,9 @@ public static class ContextMenuBuilder
         var moveLabel = hasOtherPane
             ? CrossPaneTransferFormatter.CommandLabel("Move", targetPane, request.OtherPanePath)
             : "Move to other pane";
+        var compareLabel = hasOtherPane
+            ? CrossPaneTransferFormatter.CompareLabel(targetPane, request.OtherPanePath)
+            : "Compare with other pane…";
 
         return new ContextMenuEntry
         {
@@ -451,6 +520,7 @@ public static class ContextMenuBuilder
             [
                 Item("ctx-copy-to-pane", copyLabel, request.SelectionCount == 0 || !hasOtherPane, "Ctrl+Alt+C", showIcon: false),
                 Item("ctx-move-to-pane", moveLabel, request.SelectionCount == 0 || !hasOtherPane, "Ctrl+Alt+M", showIcon: false),
+                Item("ctx-compare-to-pane", compareLabel, request.SelectionCount == 0 || !hasOtherPane, showIcon: false),
             ],
         };
     }
@@ -488,7 +558,7 @@ public static class ContextMenuBuilder
             Children =
             [
                 Item("ctx-pack", "Pack into folder...", request.SelectionCount == 0, showIcon: false),
-                Item("ctx-unpack", "Unpack folder here", !canUnpack, showIcon: false),
+                Item("ctx-unpack", UnpackText.MenuLabel(Math.Max(1, request.FolderSelectionCount)), !canUnpack, showIcon: false),
                 Item("ctx-compress", "Create archive...", request.SelectionCount == 0, showIcon: false),
                 Divider(),
                 Item("ctx-extract-folder", extractFolder, showIcon: false, hidden: !request.SelectedIsArchive),
@@ -534,6 +604,7 @@ public static class ContextMenuBuilder
                 Item("new:text", "Text document", iconGlyph: ContextMenuIconCatalog.Document),
                 Item("new:empty", "Blank file...", iconGlyph: ContextMenuIconCatalog.Document),
                 Item("new:shortcut", "Shortcut...", iconGlyph: ContextMenuIconCatalog.Link),
+                Item("new:link", "Link...", iconGlyph: ContextMenuIconCatalog.Link),
             ],
         };
     }

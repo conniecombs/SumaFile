@@ -2,14 +2,68 @@
     x:Class="SimpleFile.App.DuplicateCheckerDialog"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:core="using:SimpleFile.Core"
+    xmlns:local="using:SimpleFile.App"
     Title="Find Duplicates">
 
     <Grid
         x:Name="DialogRoot"
-        MinWidth="720"
-        MinHeight="520"
         Background="{ThemeResource SfBgPrimaryBrush}"
         Loaded="OnLoaded">
+        <Grid.Resources>
+            <!-- A group: its line of figures. Its menu is on a right-click, so the line needs no width for buttons. -->
+            <DataTemplate x:Key="GroupRowTemplate" x:DataType="core:DuplicateGroupItem">
+                <Grid
+                    Padding="0,14,0,4"
+                    Background="Transparent"
+                    ContextRequested="GroupRow_ContextRequested">
+                    <TextBlock
+                        Text="{x:Bind HeaderText}"
+                        FontWeight="SemiBold"
+                        TextTrimming="CharacterEllipsis"
+                        ToolTipService.ToolTip="{x:Bind HeaderText}" />
+                </Grid>
+            </DataTemplate>
+            <!-- A file: its tick, name, folder, size and time. Preview, Open and Reveal are on a right-click and a double-click previews. -->
+            <DataTemplate x:Key="FileRowTemplate" x:DataType="core:DuplicateFileItem">
+                <Grid
+                    Padding="12,2,0,2"
+                    ColumnSpacing="8"
+                    Background="Transparent"
+                    DoubleTapped="FileRow_DoubleTapped"
+                    ContextRequested="FileRow_ContextRequested">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <CheckBox
+                        MinWidth="0"
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="Select this copy"
+                        IsChecked="{x:Bind IsSelected, Mode=OneWay}"
+                        IsEnabled="{x:Bind CanSelect, Mode=OneWay}"
+                        Click="FileCheckbox_Click" />
+                    <StackPanel Grid.Column="1" MinWidth="0">
+                        <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            Text="{x:Bind Folder}"
+                            FontSize="12"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            TextTrimming="CharacterEllipsis"
+                            ToolTipService.ToolTip="{x:Bind Path}" />
+                        <TextBlock
+                            Text="{x:Bind SizeAndDate}"
+                            FontSize="12"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </Grid>
+            </DataTemplate>
+            <local:DuplicateRowTemplateSelector
+                x:Key="RowTemplateSelector"
+                GroupTemplate="{StaticResource GroupRowTemplate}"
+                FileTemplate="{StaticResource FileRowTemplate}" />
+        </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -32,121 +86,205 @@
             </StackPanel>
         </Grid>
 
-        <Grid
-            Grid.Row="1"
-            Padding="24"
-            RowSpacing="16">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
+        <Grid Grid.Row="1" Padding="24,16,24,20">
 
-            <ScrollViewer
-                x:Name="PhaseConfig"
-                HorizontalScrollBarVisibility="Disabled"
-                HorizontalScrollMode="Disabled"
-                VerticalScrollBarVisibility="Auto"
-                VerticalScrollMode="Auto">
-                <StackPanel
-                    MaxWidth="760"
-                    HorizontalAlignment="Stretch"
-                    Spacing="16">
-                    <Grid ColumnSpacing="16">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
+            <!-- What to scan, and how. -->
+            <Grid x:Name="PhaseConfig" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <ScrollViewer
+                    HorizontalScrollBarVisibility="Disabled"
+                    HorizontalScrollMode="Disabled"
+                    VerticalScrollBarVisibility="Auto"
+                    VerticalScrollMode="Auto">
+                    <StackPanel MaxWidth="760" Padding="0,0,16,0" Spacing="14">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox
+                                x:Name="FoldersTextBox"
+                                Header="Folders to scan, one on each line"
+                                AcceptsReturn="True"
+                                MinHeight="64"
+                                MaxHeight="120"
+                                TextWrapping="NoWrap"
+                                ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                TextChanged="FoldersTextBox_TextChanged" />
+                            <Button
+                                x:Name="AddFolderButton"
+                                Grid.Column="1"
+                                VerticalAlignment="Bottom"
+                                Content="Add folder…"
+                                Click="AddFolderButton_Click" />
+                        </Grid>
 
-                        <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="16" RowSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
                             <NumberBox
                                 x:Name="MinSizeInput"
-                                Header="Minimum file size (KB)"
-                                Value="1"
+                                Header="Smallest file (KB)"
                                 Minimum="0"
                                 SpinButtonPlacementMode="Compact"
                                 HorizontalAlignment="Stretch" />
-                            <CheckBox x:Name="IncludeEmptyCheck" Content="Include empty files" />
-                        </StackPanel>
-
-                        <StackPanel
-                            Grid.Column="1"
-                            Spacing="12">
-                            <CheckBox
-                                x:Name="LimitDepthCheck"
-                                Content="Limit folder depth"
-                                Checked="LimitDepthCheck_Changed"
-                                Unchecked="LimitDepthCheck_Changed" />
                             <NumberBox
-                                x:Name="MaxDepthInput"
-                                Header="Folder depth"
-                                Value="4"
+                                x:Name="MaxSizeInput"
+                                Grid.Column="1"
+                                Header="Largest file (MB, 0 for no limit)"
                                 Minimum="0"
-                                IsEnabled="False"
                                 SpinButtonPlacementMode="Compact"
                                 HorizontalAlignment="Stretch" />
-                        </StackPanel>
-                    </Grid>
+                            <CheckBox x:Name="IncludeEmptyCheck" Grid.Row="1" Content="Include empty files" />
+                        </Grid>
 
-                    <TextBox
-                        x:Name="ExcludePatternsTextBox"
-                        Header="Skip folders or patterns"
-                        AcceptsReturn="True"
-                        Height="92"
-                        PlaceholderText="@eaDir; #recycle; *.tmp"
-                        TextWrapping="Wrap" />
-
-                    <Expander
-                        x:Name="AdvancedExpander"
-                        Header="Advanced"
-                        IsExpanded="False"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Stretch">
                         <Grid ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <NumberBox
-                                x:Name="PartialHashInput"
-                                Header="Partial hash size (KB)"
-                                Value="1024"
-                                Minimum="4"
-                                Maximum="16384"
-                                SpinButtonPlacementMode="Compact"
-                                HorizontalAlignment="Stretch" />
                             <ComboBox
-                                x:Name="NetworkModeBox"
-                                Grid.Column="1"
-                                Header="Network mode"
+                                x:Name="FileTypesBox"
+                                Header="Kinds of file"
                                 HorizontalAlignment="Stretch"
-                                SelectedIndex="0">
-                                <ComboBoxItem Content="Auto" Tag="Auto" />
-                                <ComboBoxItem Content="NAS optimized" Tag="On" />
-                                <ComboBoxItem Content="Local optimized" Tag="Off" />
+                                SelectionChanged="FileTypesBox_SelectionChanged">
+                                <ComboBoxItem Content="All files" Tag="all" />
+                                <ComboBoxItem Content="Photos" Tag="photos" />
+                                <ComboBoxItem Content="Videos" Tag="videos" />
+                                <ComboBoxItem Content="Music" Tag="music" />
+                                <ComboBoxItem Content="Documents" Tag="documents" />
+                                <ComboBoxItem Content="Archives" Tag="archives" />
+                                <ComboBoxItem Content="These extensions…" Tag="custom" />
                             </ComboBox>
+                            <TextBox
+                                x:Name="CustomExtensionsTextBox"
+                                Grid.Column="1"
+                                Header="Extensions to scan"
+                                PlaceholderText="jpg; png; raw"
+                                Visibility="Collapsed" />
                         </Grid>
-                    </Expander>
 
-                    <StackPanel
-                        Orientation="Horizontal"
-                        HorizontalAlignment="Right"
-                        Spacing="8">
-                        <Button
-                            Content="Cancel"
-                            Click="CloseButton_Click" />
-                        <Button
-                            x:Name="StartScanButton"
-                            Content="Start scan"
-                            Style="{StaticResource AccentButtonStyle}"
-                            Click="StartScanButton_Click" />
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox
+                                x:Name="ExcludePatternsTextBox"
+                                Header="Folders or patterns to skip"
+                                PlaceholderText="@eaDir; #recycle; *.tmp" />
+                            <TextBox
+                                x:Name="SkipExtensionsTextBox"
+                                Grid.Column="1"
+                                Header="Extensions to skip"
+                                PlaceholderText="tmp; bak" />
+                        </Grid>
+
+                        <ComboBox
+                            x:Name="MatchByBox"
+                            Header="Files are copies when they have the same"
+                            HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="Contents, byte for byte" Tag="content" />
+                            <ComboBoxItem Content="Size and name (quick, nothing is read; a preview only)" Tag="size_and_name" />
+                            <ComboBoxItem Content="Name (quick, nothing is read; a preview only)" Tag="name" />
+                        </ComboBox>
+
+                        <StackPanel Spacing="2">
+                            <CheckBox x:Name="SkipHiddenCheck" Content="Skip hidden and system files and folders" />
+                            <CheckBox x:Name="FollowLinksCheck" Content="Follow links and junctions to other folders" />
+                            <CheckBox
+                                x:Name="AcrossFoldersCheck"
+                                Content="Only copies that are in two or more of the folders above" />
+                        </StackPanel>
+
+                        <Expander
+                            x:Name="AdvancedExpander"
+                            Header="Advanced"
+                            IsExpanded="False"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="8">
+                                        <CheckBox
+                                            x:Name="LimitDepthCheck"
+                                            Content="Limit how deep folders are scanned"
+                                            Checked="LimitDepthCheck_Changed"
+                                            Unchecked="LimitDepthCheck_Changed" />
+                                        <NumberBox
+                                            x:Name="MaxDepthInput"
+                                            Header="Folder levels"
+                                            Minimum="0"
+                                            IsEnabled="False"
+                                            SpinButtonPlacementMode="Compact"
+                                            HorizontalAlignment="Stretch" />
+                                    </StackPanel>
+                                    <NumberBox
+                                        x:Name="PartialHashInput"
+                                        Grid.Column="1"
+                                        Header="Quick look: KB read at each end of a file"
+                                        Minimum="4"
+                                        Maximum="16384"
+                                        SpinButtonPlacementMode="Compact"
+                                        HorizontalAlignment="Stretch" />
+                                </Grid>
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox
+                                        x:Name="NetworkModeBox"
+                                        Header="Network folders"
+                                        HorizontalAlignment="Stretch">
+                                        <ComboBoxItem Content="Tell by the path" Tag="auto" />
+                                        <ComboBoxItem Content="Treat as a network share" Tag="on" />
+                                        <ComboBoxItem Content="Treat as a local drive" Tag="off" />
+                                    </ComboBox>
+                                    <CheckBox
+                                        x:Name="UseCacheCheck"
+                                        Grid.Column="1"
+                                        VerticalAlignment="Bottom"
+                                        Content="Remember hashes to make the next scan faster" />
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
                     </StackPanel>
+                </ScrollViewer>
+                <StackPanel
+                    Grid.Row="1"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="8">
+                    <Button x:Name="ConfigCancelButton" Content="Cancel" Click="CloseButton_Click" />
+                    <Button
+                        x:Name="StartScanButton"
+                        Content="Start scan"
+                        Style="{StaticResource AccentButtonStyle}"
+                        Click="StartScanButton_Click" />
                 </StackPanel>
-            </ScrollViewer>
+            </Grid>
 
+            <!-- While the scan runs. -->
             <Grid
                 x:Name="PhaseScan"
                 MaxWidth="680"
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Center"
+                RowSpacing="12"
                 Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -155,25 +293,20 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock
-                    Text="Scanning for duplicate files"
-                    FontSize="18"
-                    FontWeight="SemiBold" />
-                <ProgressBar AutomationProperties.Name="Scan progress"
+                <TextBlock Text="Scanning for duplicate files" FontSize="18" FontWeight="SemiBold" />
+                <ProgressBar
                     x:Name="ScanProgress"
                     Grid.Row="1"
-                    Margin="0,16,0,0"
+                    AutomationProperties.Name="Scan progress"
                     IsIndeterminate="True" />
                 <TextBlock
                     x:Name="ScanStatusText"
                     Grid.Row="2"
-                    Margin="0,12,0,0"
                     Text="Preparing scan"
                     Foreground="{ThemeResource SfTextMutedBrush}" />
                 <TextBlock
                     x:Name="ScanCurrentItem"
                     Grid.Row="3"
-                    Margin="0,6,0,0"
                     TextWrapping="Wrap"
                     TextTrimming="CharacterEllipsis"
                     MaxLines="2"
@@ -181,125 +314,141 @@
                 <Button
                     x:Name="CancelScanButton"
                     Grid.Row="4"
-                    Margin="0,20,0,0"
                     HorizontalAlignment="Right"
                     Content="Cancel scan"
                     Click="CancelScanButton_Click" />
             </Grid>
 
-            <Grid
-                x:Name="PhaseResults"
-                Visibility="Collapsed">
+            <!-- What the scan found. -->
+            <Grid x:Name="PhaseResults" RowSpacing="10" Visibility="Collapsed">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <Grid Margin="0,0,0,12">
+                <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0">
-                        <TextBlock Text="Groups" Foreground="{ThemeResource SfTextMutedBrush}" />
+                    <StackPanel>
+                        <TextBlock Text="Groups" Foreground="{ThemeResource SfTextMutedBrush}" TextTrimming="CharacterEllipsis" />
                         <TextBlock x:Name="SummaryGroups" Text="0" FontWeight="Bold" />
                     </StackPanel>
                     <StackPanel Grid.Column="1">
-                        <TextBlock Text="Files" Foreground="{ThemeResource SfTextMutedBrush}" />
+                        <TextBlock Text="Files" Foreground="{ThemeResource SfTextMutedBrush}" TextTrimming="CharacterEllipsis" />
                         <TextBlock x:Name="SummaryFiles" Text="0" FontWeight="Bold" />
                     </StackPanel>
                     <StackPanel Grid.Column="2">
-                        <TextBlock Text="Reclaimable" Foreground="{ThemeResource SfTextMutedBrush}" />
+                        <TextBlock Text="Can be freed" Foreground="{ThemeResource SfTextMutedBrush}" TextTrimming="CharacterEllipsis" />
                         <TextBlock x:Name="SummaryReclaimable" Text="0 B" FontWeight="Bold" Foreground="{ThemeResource SfAccentBrush}" />
                     </StackPanel>
                     <StackPanel Grid.Column="3">
-                        <TextBlock Text="Selected" Foreground="{ThemeResource SfTextMutedBrush}" />
-                        <TextBlock x:Name="SummarySelected" Text="0 B" FontWeight="Bold" />
+                        <TextBlock Text="Selected" Foreground="{ThemeResource SfTextMutedBrush}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="SummarySelected" Text="0 B" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </Grid>
 
-                <StackPanel
+                <InfoBar
+                    x:Name="ResultsNote"
                     Grid.Row="1"
-                    Orientation="Horizontal"
-                    Spacing="8"
-                    Margin="0,0,0,12">
-                    <Button Content="Keep newest" Click="GlobalKeepNewest_Click" />
-                    <Button Content="Keep the copy in the current folder" Click="GlobalKeepCurrentFolder_Click" />
-                    <Button Content="Clear selection" Click="GlobalClear_Click" />
+                    IsClosable="False"
+                    IsOpen="False"
+                    Severity="Informational" />
+
+                <!-- Selection, protection and export: menus, so the row is narrow. -->
+                <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
+                    <DropDownButton x:Name="SelectMenuButton" Content="Select" AutomationProperties.Name="Select copies">
+                        <DropDownButton.Flyout>
+                            <MenuFlyout x:Name="SelectMenu" Placement="BottomEdgeAlignedLeft">
+                                <MenuFlyoutItem Text="Keep the newest copy" Click="KeepNewest_Click" />
+                                <MenuFlyoutItem Text="Keep the oldest copy" Click="KeepOldest_Click" />
+                                <MenuFlyoutItem Text="Keep the copy with the shortest path" Click="KeepShortest_Click" />
+                                <MenuFlyoutSubItem x:Name="KeepInFolderMenu" Text="Keep the copies in" />
+                                <MenuFlyoutItem Text="Select files that match a pattern…" Click="SelectMatching_Click" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="Clear the selection" Click="GlobalClear_Click" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                    <DropDownButton x:Name="ProtectMenuButton" Content="Protect" AutomationProperties.Name="Protect folders">
+                        <DropDownButton.Flyout>
+                            <MenuFlyout x:Name="ProtectMenu" Placement="BottomEdgeAlignedLeft" />
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                    <Button x:Name="ExportButton" Content="Export list…" Click="ExportButton_Click" />
                 </StackPanel>
+
+                <Grid Grid.Row="3" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox
+                        x:Name="FilterTextBox"
+                        PlaceholderText="Show groups with this in a name or folder"
+                        AutomationProperties.Name="Filter"
+                        TextChanged="FilterTextBox_TextChanged" />
+                    <ComboBox
+                        x:Name="SortBox"
+                        Grid.Column="1"
+                        MinWidth="180"
+                        AutomationProperties.Name="Sort by"
+                        SelectionChanged="SortBox_SelectionChanged">
+                        <ComboBoxItem Content="Most space freed" Tag="reclaimable" />
+                        <ComboBoxItem Content="Largest files" Tag="size" />
+                        <ComboBoxItem Content="Most copies" Tag="copies" />
+                        <ComboBoxItem Content="Name" Tag="name" />
+                        <ComboBoxItem Content="Folder" Tag="folder" />
+                    </ComboBox>
+                </Grid>
 
                 <ListView
                     x:Name="GroupsList"
-                    Grid.Row="2"
-                    SelectionMode="None">
-                    <ListView.ItemTemplate>
-                        <DataTemplate>
-                            <StackPanel Margin="0,0,0,16">
-                                <Grid Margin="0,0,0,8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="{Binding HeaderText}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                                        <Button Content="Keep newest" Tag="{Binding}" Click="GroupKeepNewest_Click" Padding="4,2" FontSize="12" />
-                                        <Button Content="Keep the copy in the current folder" Tag="{Binding}" Click="GroupKeepCurrentFolder_Click" Padding="4,2" FontSize="12" />
-                                        <Button Content="Clear" Tag="{Binding}" Click="GroupClear_Click" Padding="4,2" FontSize="12" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <ItemsControl ItemsSource="{Binding Files}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Grid Margin="16,4,0,4">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-
-                                                <CheckBox Grid.Column="0" AutomationProperties.Name="Select for deletion" IsChecked="{Binding IsSelected, Mode=TwoWay}" IsEnabled="{Binding CanSelect}" Click="FileCheckbox_Click" Tag="{Binding}" VerticalAlignment="Center" />
-
-                                                <StackPanel Grid.Column="1" Margin="8,0">
-                                                    <TextBlock Text="{Binding FileName}" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{Binding Path}" Foreground="{ThemeResource SfTextMutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{Binding SizeAndDate}" Foreground="{ThemeResource SfTextMutedBrush}" FontSize="12" />
-                                                </StackPanel>
-
-                                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                                    <Button Content="Preview" Tag="{Binding}" Click="PreviewFile_Click" Padding="6,3" ToolTipService.ToolTip="Preview" />
-                                                    <Button Content="Open" Tag="{Binding}" Click="OpenFile_Click" Padding="6,3" ToolTipService.ToolTip="Open" />
-                                                    <Button Content="Reveal" Tag="{Binding}" Click="RevealFile_Click" Padding="6,3" ToolTipService.ToolTip="Reveal in folder" />
-                                                </StackPanel>
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
+                    Grid.Row="4"
+                    SelectionMode="None"
+                    ItemTemplateSelector="{StaticResource RowTemplateSelector}">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="MinHeight" Value="0" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
                 </ListView>
 
-                <StackPanel
-                    Grid.Row="3"
-                    HorizontalAlignment="Right"
-                    Margin="0,16,0,0"
-                    Orientation="Horizontal"
-                    Spacing="8">
+                <Grid Grid.Row="5" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox
+                        x:Name="ActionBox"
+                        Grid.Column="1"
+                        MinWidth="210"
+                        AutomationProperties.Name="What to do with the selected copies"
+                        SelectionChanged="ActionBox_SelectionChanged">
+                        <ComboBoxItem Content="Move to the Recycle Bin" Tag="recycle" />
+                        <ComboBoxItem Content="Move to a folder…" Tag="move" />
+                        <ComboBoxItem Content="Delete permanently" Tag="delete" />
+                        <ComboBoxItem Content="Replace with hard links" Tag="hardlink" />
+                    </ComboBox>
+                    <Button x:Name="ResultsCloseButton" Grid.Column="2" Content="Close" Click="CloseButton_Click" />
                     <Button
-                        Content="Close"
-                        Click="CloseButton_Click" />
-                    <Button
-                        x:Name="TrashButton"
+                        x:Name="ApplyButton"
+                        Grid.Column="3"
                         Style="{StaticResource AccentButtonStyle}"
-                        Content="Move selected to Recycle Bin"
+                        Content="Apply"
                         IsEnabled="False"
-                        Click="TrashButton_Click" />
-                </StackPanel>
+                        Click="ApplyButton_Click" />
+                </Grid>
             </Grid>
         </Grid>
     </Grid>

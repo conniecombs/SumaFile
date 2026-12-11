@@ -16,6 +16,7 @@ public sealed partial class FileRowView : UserControl
     private string _renderedColumnKey = "";
     private Ellipse? _tagPip;
     private Image? _iconImage;
+    private FontIcon? _linkBadge;
     private TextBlock? _nameText;
     private TextBlock? _metadataText;
     private TextBlock? _secondaryText;
@@ -52,6 +53,44 @@ public sealed partial class FileRowView : UserControl
     public bool IsRenaming => _renameRow is not null;
 
     /// <summary>
+    /// Whether the pointer is on the row's handle: its icon and the text of its name, where a press selects the row
+    /// or drags it. The rest of the row is empty space, where a drag-select can start. Worked out from where the
+    /// icon and the text are (<see cref="MarqueeStart.OnHandle"/>), not from the element under the pointer: the
+    /// name's text block is as wide as its column, and the name only as wide as its text.
+    /// </summary>
+    public bool IsOnIconOrName(PointerRoutedEventArgs e)
+    {
+        if (IsRenaming)
+        {
+            return true;
+        }
+
+        MarqueeBox? icon = null;
+        if (_iconImage is { ActualWidth: > 0, ActualHeight: > 0 } image)
+        {
+            var bounds = image.TransformToVisual(RowRoot).TransformBounds(new Windows.Foundation.Rect(0, 0, image.ActualWidth, image.ActualHeight));
+            icon = new MarqueeBox(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        }
+
+        MarqueeBox? name = null;
+        if (_nameText is { ActualWidth: > 0, ActualHeight: > 0 } text)
+        {
+            var side = text.TextAlignment switch
+            {
+                TextAlignment.Center => TextSide.Center,
+                TextAlignment.Right => TextSide.Right,
+                _ => TextSide.Left,
+            };
+            var (from, to) = MarqueeStart.TextSpan(text.ActualWidth, text.DesiredSize.Width, side);
+            var bounds = text.TransformToVisual(RowRoot).TransformBounds(new Windows.Foundation.Rect(from, 0, Math.Max(0, to - from), text.ActualHeight));
+            name = new MarqueeBox(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        }
+
+        var point = e.GetCurrentPoint(RowRoot).Position;
+        return MarqueeStart.OnHandle(point.X, point.Y, icon, name, RowRoot.ActualHeight);
+    }
+
+    /// <summary>
     /// Shows the rename box over the name cell with the current name, selecting the name
     /// without its extension. Enter commits through <paramref name="commit"/>; Escape or
     /// losing focus cancels. Returns false when the row cannot be edited in place.
@@ -63,16 +102,32 @@ public sealed partial class FileRowView : UserControl
             return false;
         }
 
+        RenameBox.HorizontalAlignment = HorizontalAlignment.Left;
+        RenameBox.VerticalAlignment = VerticalAlignment.Top;
         try
         {
+            // The box goes where the name is: on the row's one line in Details and List, on the first of a tile's
+            // two lines, under the icon in a tile that stacks them.
             var origin = _nameText.TransformToVisual(RowRoot).TransformPoint(new Windows.Foundation.Point(0, 0));
-            var left = Math.Max(0, origin.X - 6);
-            var available = RowRoot.ActualWidth > 0 ? RowRoot.ActualWidth - left : double.PositiveInfinity;
-            RenameBox.Margin = new Thickness(left, 0, 0, 0);
-            RenameBox.Width = Math.Max(80, Math.Min(Math.Max(160, _nameText.ActualWidth + 24), available));
+            var top = RenameBoxLayout.Top(origin.Y);
+            if (RenameBoxLayout.NameIsBelowIcon(origin.Y, _nameText.ActualHeight, RowRoot.ActualHeight))
+            {
+                // Across the tile: the name is centred under the icon and wraps.
+                RenameBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+                RenameBox.Margin = new Thickness(2, top, 2, 0);
+                RenameBox.Width = double.NaN;
+            }
+            else
+            {
+                var left = Math.Max(0, origin.X - 6);
+                var available = RowRoot.ActualWidth > 0 ? RowRoot.ActualWidth - left : double.PositiveInfinity;
+                RenameBox.Margin = new Thickness(left, top, 0, 0);
+                RenameBox.Width = RenameBoxLayout.RowWidth(_nameText.ActualWidth, available);
+            }
         }
         catch (ArgumentException)
         {
+            RenameBox.VerticalAlignment = VerticalAlignment.Center;
             RenameBox.Margin = new Thickness(0);
             RenameBox.Width = double.NaN;
         }
@@ -105,6 +160,13 @@ public sealed partial class FileRowView : UserControl
 
     /// <summary>Hides the rename box without renaming.</summary>
     public void CancelRename() => EndRename(restoreFocus: true);
+
+    /// <summary>Whether the row is shown as the folder a drag would drop into.</summary>
+    public bool IsDropTarget => DropTargetOutline.Visibility == Visibility.Visible;
+
+    /// <summary>Shows, or stops showing, this row as the folder a drag would drop into.</summary>
+    public void SetDropTarget(bool active) =>
+        DropTargetOutline.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
 
     private void SelectRenameStem(FileRow row)
     {
@@ -215,28 +277,27 @@ public sealed partial class FileRowView : UserControl
     {
         var normalizedIconSize = UiSettings.NormalizeIconSize(iconSize);
         var normalizedOffset = Math.Max(0, horizontalOffset);
-        var nextColumns = columns
-            .Select(column => new FileListColumn(
-                column.Id,
-                column.Label,
-                column.Sort,
-                column.Width,
-                column.MinWidth,
-                column.MaxWidth))
-            .ToArray();
-        var nextKey = $"details:{normalizedIconSize}:{ColumnSignature(nextColumns)}";
+        var nextKey = $"details:{normalizedIconSize}:{ColumnSignature(columns)}";
         var structureChanged = !string.Equals(_explicitView, "details", StringComparison.Ordinal)
             || _explicitIconSize != normalizedIconSize
             || !string.Equals(_explicitPresentationKey, nextKey, StringComparison.Ordinal);
 
         _explicitView = "details";
         _explicitIconSize = normalizedIconSize;
-        _explicitColumns = nextColumns;
         _explicitHorizontalOffset = normalizedOffset;
         _explicitPresentationKey = nextKey;
 
-        if (structureChanged)
+        if (structureChanged || _explicitColumns is null)
         {
+            _explicitColumns = columns
+                .Select(column => new FileListColumn(
+                    column.Id,
+                    column.Label,
+                    column.Sort,
+                    column.Width,
+                    column.MinWidth,
+                    column.MaxWidth))
+                .ToArray();
             _renderedColumnKey = "";
             ApplyRow();
             return;
@@ -255,6 +316,8 @@ public sealed partial class FileRowView : UserControl
                 view.EndRename(restoreFocus: false);
             }
 
+            // Nor mark another row as the folder a drag is over.
+            view.SetDropTarget(false);
             view.ApplyRow();
         }
     }
@@ -282,11 +345,12 @@ public sealed partial class FileRowView : UserControl
 
     private void OnIconsChanged(object? sender, EventArgs e)
     {
-        // A real file icon arrived; re-read it from the cache without restarting thumbnails.
+        // A real file icon arrived; re-read it from the cache only for the matching row.
         if (Row is { } row && _iconImage is not null
+            && (sender is not string changedPath || PathRules.PathsEqual(changedPath, row.Path))
             && !FileListThumbnailHost.ShouldUseThumbnails(row, IconSizeFor(row.Pane)))
         {
-            _iconImage.Source = ShellIconLoader.ForEntry(row.Path, row.IsDir, IconSizeFor(row.Pane));
+            _iconImage.Source = ShellIconLoader.ForEntry(row.Path, row.IsDir, IconSizeFor(row.Pane), row.Size, row.ModifiedText);
         }
     }
 
@@ -320,6 +384,7 @@ public sealed partial class FileRowView : UserControl
 
         ApplyColumns();
         ApplyIcon();
+        ApplyLinkBadge(Row);
         Opacity = EntryPresentation.RowOpacity(Row.IsCut, Row.IsHidden);
 
         if (_nameText is not null)
@@ -440,7 +505,7 @@ public sealed partial class FileRowView : UserControl
         _iconImage.Width = iconSize;
         _iconImage.Height = iconSize;
         CancelThumbnailLoad();
-        _iconImage.Source = ShellIconLoader.ForEntry(row.Path, row.IsDir, iconSize);
+        _iconImage.Source = ShellIconLoader.ForEntry(row.Path, row.IsDir, iconSize, row.Size, row.ModifiedText);
 
         if (!FileListThumbnailHost.ShouldUseThumbnails(row, iconSize))
         {
@@ -534,6 +599,7 @@ public sealed partial class FileRowView : UserControl
         _textCells.Clear();
         _tagPip = null;
         _iconImage = null;
+        _linkBadge = null;
         _nameText = null;
         _metadataText = null;
         _secondaryText = null;
@@ -581,6 +647,7 @@ public sealed partial class FileRowView : UserControl
         _iconImage = CreateIcon(iconSize);
         Grid.SetColumn(_iconImage, 1);
         RowGrid.Children.Add(_iconImage);
+        AddLinkBadge(RowGrid, 1);
 
         var text = new Grid { ColumnSpacing = 10 };
         text.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -613,6 +680,7 @@ public sealed partial class FileRowView : UserControl
         var iconHost = new Grid();
         _iconImage = CreateIcon(iconSize);
         iconHost.Children.Add(_iconImage);
+        AddLinkBadge(iconHost, 0);
         _tagPip = CreateTagPip();
         _tagPip.HorizontalAlignment = HorizontalAlignment.Right;
         _tagPip.VerticalAlignment = VerticalAlignment.Top;
@@ -652,6 +720,7 @@ public sealed partial class FileRowView : UserControl
         };
         _iconImage = CreateIcon(iconSize);
         iconHost.Children.Add(_iconImage);
+        AddLinkBadge(iconHost, 0);
         _tagPip = CreateTagPip();
         _tagPip.HorizontalAlignment = HorizontalAlignment.Right;
         _tagPip.VerticalAlignment = VerticalAlignment.Top;
@@ -690,6 +759,7 @@ public sealed partial class FileRowView : UserControl
         var iconHost = new Grid();
         _iconImage = CreateIcon(iconSize);
         iconHost.Children.Add(_iconImage);
+        AddLinkBadge(iconHost, 0);
         _tagPip = CreateTagPip();
         _tagPip.HorizontalAlignment = HorizontalAlignment.Right;
         _tagPip.VerticalAlignment = VerticalAlignment.Top;
@@ -729,6 +799,7 @@ public sealed partial class FileRowView : UserControl
         _iconImage = CreateIcon(iconSize);
         Grid.SetColumn(_iconImage, 1);
         cell.Children.Add(_iconImage);
+        AddLinkBadge(cell, 1);
 
         _nameText = CreateNameText(wrapName);
         Grid.SetColumn(_nameText, 2);
@@ -745,6 +816,34 @@ public sealed partial class FileRowView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
         };
+    }
+
+    /// <summary>A small glyph over the icon's lower left, shown for a link (another for a broken one).</summary>
+    private void AddLinkBadge(Panel parent, int column)
+    {
+        _linkBadge = new FontIcon
+        {
+            FontSize = 10,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+        };
+        Grid.SetColumn(_linkBadge, column);
+        parent.Children.Add(_linkBadge);
+    }
+
+    private void ApplyLinkBadge(FileRow row)
+    {
+        if (_linkBadge is null)
+        {
+            return;
+        }
+
+        _linkBadge.Glyph = row.LinkBadge ?? "";
+        _linkBadge.Visibility = row.LinkBadge is null ? Visibility.Collapsed : Visibility.Visible;
+        _linkBadge.Foreground = Brush(row.LinkState == "broken" ? "SfDecorationDeletedBrush" : "SfAccentBrush");
+        ToolTipService.SetToolTip(_linkBadge, row.LinkBadge is null ? null : row.LinkText);
     }
 
     private static Image CreateIcon(int iconSize)
@@ -925,6 +1024,9 @@ public sealed partial class FileRowView : UserControl
     private static string ColumnSignature(IReadOnlyList<FileListColumn> columns) =>
         string.Join('\u001f', columns.Select(column => $"{column.Id}:{column.Width:0.###}"));
 
+    [ThreadStatic]
+    private static Dictionary<string, SolidColorBrush>? s_tagBrushCache;
+
     private static Brush? TryBrush(string color)
     {
         if (string.IsNullOrWhiteSpace(color))
@@ -940,10 +1042,23 @@ public sealed partial class FileRowView : UserControl
                 return null;
             }
 
+            var cache = s_tagBrushCache ??= new Dictionary<string, SolidColorBrush>(StringComparer.OrdinalIgnoreCase);
+            if (cache.TryGetValue(hex, out var cached))
+            {
+                return cached;
+            }
+
             var r = Convert.ToByte(hex[..2], 16);
             var g = Convert.ToByte(hex[2..4], 16);
             var b = Convert.ToByte(hex[4..6], 16);
-            return new SolidColorBrush(Color.FromArgb(255, r, g, b));
+            if (cache.Count >= 128)
+            {
+                cache.Clear();
+            }
+
+            var brush = new SolidColorBrush(Color.FromArgb(255, r, g, b));
+            cache[hex] = brush;
+            return brush;
         }
         catch
         {
@@ -961,9 +1076,6 @@ public static class ColumnLayoutHost
     private static ColumnLayout? _effectivePrimary;
     private static ColumnLayout? _effectiveSecondary;
     private static string _effectiveSignature = "";
-
-    /// <summary>Legacy alias for the primary pane layout. Prefer <see cref="For"/>.</summary>
-    public static ColumnLayout Shared => _effectivePrimary ?? _primary;
 
     public static ColumnLayout For(PaneId pane) =>
         pane == PaneId.Secondary ? _effectiveSecondary ?? _secondary : _effectivePrimary ?? _primary;

@@ -63,11 +63,17 @@ public static class TransferProgressFormatter
             : $"{receipt} to {destination}";
     }
 
+    /// <param name="bytesPerSecond">The speed: bytes written per second.</param>
+    /// <param name="progressBytesPerSecond">
+    /// How fast the bytes done grow, skipped and renamed files included; the time remaining is taken from it. The
+    /// speed when not given.
+    /// </param>
     public static TransferProgressDisplay Format(
         TransferProgressContext context,
         ProgressUpdate update,
         double? bytesPerSecond,
-        double? averageFilesPerSecond)
+        double? averageFilesPerSecond,
+        double? progressBytesPerSecond = null)
     {
         var current = Math.Min(update.Current, update.Total > 0 ? update.Total : update.Current);
         var progressPercent = Percent(current, update.Total);
@@ -79,7 +85,7 @@ public static class TransferProgressFormatter
         var currentItemName = CurrentItemName(update.CurrentItem, update.Status);
         var summary = Summary(update, current);
         var speed = Speed(update, bytesPerSecond);
-        var eta = Eta(update, current, bytesPerSecond);
+        var eta = Eta(update, current, progressBytesPerSecond ?? bytesPerSecond);
 
         return new TransferProgressDisplay(
             Title(context, update),
@@ -182,11 +188,24 @@ public static class TransferProgressFormatter
 
     private static string CurrentItemName(string currentItem, string status)
     {
+        if (status == "waiting")
+        {
+            // The task waits for a drive that dropped out, and names it in place of a file: "E:\", "\\nas\media\".
+            var drive = currentItem.Trim();
+            if (!drive.EndsWith(":\\", StringComparison.Ordinal))
+            {
+                drive = drive.TrimEnd('\\', '/');
+            }
+
+            return drive.Length == 0 ? "Waiting for a drive to come back" : $"Waiting for {drive} to come back";
+        }
+
         if (string.IsNullOrWhiteSpace(currentItem))
         {
             return status switch
             {
                 "finalizing" => "Finishing transfer",
+                "paused" => "Paused",
                 "completed" => "Transfer complete",
                 "cancelled" => "Transfer cancelled",
                 "error" => "Transfer failed",

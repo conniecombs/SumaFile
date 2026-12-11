@@ -87,7 +87,7 @@ public class RemoteBackendClientTests
                 ("fs.rename", """{"remoteSessionId":"s1","path":"/old","newName":"café 資料"}"""),
                 ("fs.delete", """{"remoteSessionId":"s1","paths":["/a","/b"]}"""),
                 ("session.disconnect", """{"remoteSessionId":"s1"}"""),
-                ("transfer.run", """{"remoteSessionId":"s1","direction":"upload","sources":["C:\\a.bin"],"destination":"/","conflictAction":"replace","operationId":"op-1"}"""),
+                ("transfer.run", """{"remoteSessionId":"s1","direction":"upload","sources":["C:\\a.bin"],"destination":"/","conflictAction":"replace","operationId":"op-1","finishedSources":[]}"""),
             ],
             host.Calls.Select(call => (call.Method, Normalize(call.ArgsJson))).ToArray());
 

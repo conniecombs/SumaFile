@@ -5,7 +5,8 @@ public sealed record TransferConflictPromptContext(
     int SourceCount,
     string Destination,
     PaneId? TargetPane,
-    IReadOnlyList<string> Conflicts);
+    IReadOnlyList<string> Conflicts,
+    bool Links = false);
 
 public sealed record TransferConflictPromptText(
     string Title,
@@ -16,6 +17,19 @@ public sealed record TransferConflictPromptText(
 
 public static class TransferConflictPromptFormatter
 {
+    /// <summary>What Replace does to the existing file on a network share, whose server has no Recycle Bin for it.</summary>
+    public const string ShareReplaceConsequence = "Replace removes the existing file from this share. Windows cannot restore it from the Recycle Bin.";
+
+    /// <summary>What Replace does to the existing file elsewhere.</summary>
+    public const string LocalReplaceConsequence = "Undo cannot restore a replaced file. Recovery depends on this drive's Recycle Bin and your transfer settings.";
+
+    /// <summary>
+    /// The line under Replace for a conflict at <paramref name="destination"/>: the share text for any network
+    /// destination (a server-named path, its \\?\UNC form, a mapped letter), the usual text otherwise.
+    /// </summary>
+    public static string ReplaceConsequence(string? destination, NetworkPaths? network = null) =>
+        (network ?? NetworkPaths.Shared).IsNetwork(destination) ? ShareReplaceConsequence : LocalReplaceConsequence;
+
     public static TransferConflictPromptText Format(TransferConflictPromptContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -27,6 +41,16 @@ public static class TransferConflictPromptFormatter
         var destinationSummary = context.TargetPane is { } pane
             ? $"Destination: {CrossPaneTransferFormatter.TargetPaneName(pane)} - {destination}"
             : $"Destination: {destination}";
+
+        if (context.Links)
+        {
+            return new TransferConflictPromptText(
+                "Name already taken",
+                sourceCount == 1 ? "Make 1 link" : $"Make {sourceCount} links",
+                destinationSummary,
+                ConflictSummary(context.Conflicts),
+                "Choose what to do with this name.");
+        }
 
         return new TransferConflictPromptText(
             $"{verb} conflict",

@@ -1,5 +1,6 @@
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -16,7 +17,6 @@ namespace SimpleFile.App;
 
 public sealed partial class MainWindow
 {
-    private const string InternalDragFormat = "simplefile-internal";
     private enum TransferRunStatus
     {
         NoOp,
@@ -42,7 +42,8 @@ public sealed partial class MainWindow
 
     private void OnFileDragItemsStarting(object sender, DragItemsStartingEventArgs e)
     {
-        if (!PopulateFileDragData(e.Items.OfType<FileRow>(), e.Data))
+        // A drag from the empty part of a row is a drag-select, not a drag of the row.
+        if (MarqueeTakesListDrag() || !PopulateFileDragData(e.Items.OfType<FileRow>(), e.Data))
         {
             e.Cancel = true;
         }
@@ -50,11 +51,12 @@ public sealed partial class MainWindow
 
     private void OnDetailsRowsDragStarting(object? sender, DetailsFileRowsDragStartingEventArgs e)
     {
-        e.Cancel = !PopulateFileDragData(e.Rows, e.Data);
+        e.Cancel = MarqueeTakesListDrag() || !PopulateFileDragData(e.Rows, e.Data);
     }
 
     private void OnDetailsRowsDragCompleted(object? sender, EventArgs e)
     {
+        ClearPaneDragHighlights();
         _dragPaths = [];
     }
 
@@ -66,7 +68,7 @@ public sealed partial class MainWindow
             return false;
         }
 
-        data.SetText($"{InternalDragFormat}|{string.Join('\n', _dragPaths)}");
+        data.SetText(InternalDragText.Write(_dragPaths));
         data.RequestedOperation = DataPackageOperation.Copy | DataPackageOperation.Move;
 
         // Defer StorageItem resolution so we don't block the UI thread on slow/network paths.
@@ -123,8 +125,41 @@ public sealed partial class MainWindow
         SecondaryPaneRoot.BorderThickness = new Thickness(secondaryHighlighted ? 1.5 : 0);
     }
 
+    // The folder row a drag is over, shown as the drop's destination.
+    private FileRowView? _dropTargetRowView;
+
+    /// <summary>
+    /// Shows <paramref name="folder"/>'s row as where a drop would go, and no other row. Null shows none.
+    /// </summary>
+    private void ShowDropTargetRow(PaneId pane, FileRow? folder)
+    {
+        var view = folder is null ? null : RealizedRowView(pane, folder);
+        if (!ReferenceEquals(view, _dropTargetRowView))
+        {
+            _dropTargetRowView?.SetDropTarget(false);
+            _dropTargetRowView = view;
+        }
+
+        // Set again on every move: a view recycled since the last one has cleared itself.
+        view?.SetDropTarget(true);
+    }
+
+    private FileRowView? RealizedRowView(PaneId pane, FileRow row)
+    {
+        var details = pane == PaneId.Secondary ? SecondaryDetailsFileList : PrimaryDetailsFileList;
+        if (details.Visibility == Visibility.Visible)
+        {
+            return details.RealizedRowView(row);
+        }
+
+        var list = pane == PaneId.Secondary ? SecondaryFileList : PrimaryFileList;
+        return list.ContainerFromItem(row) is ListViewItem item ? FindDescendant<FileRowView>(item) : null;
+    }
+
     private void ClearPaneDragHighlights()
     {
+        ShowDropTargetRow(PaneId.Primary, null);
+        ShowDropTargetChrome(null);
         PrimaryPaneRoot.BorderBrush = Brush("SfBorderBrush");
         PrimaryPaneRoot.BorderThickness = new Thickness(0);
         SecondaryPaneRoot.BorderBrush = Brush("SfBorderBrush");
@@ -158,10 +193,13 @@ public sealed partial class MainWindow
         var hovered = HoveredFileRow(e, pane);
         var target = DropDestination.Resolve(_workspace.Pane(pane).Path, hovered?.Path, hovered?.IsDir == true);
         var sources = _dragPaths.Length > 0 ? _dragPaths : [];
-        var valid = sources.Length == 0 || DropDestination.IsValidDrop(sources, target.Destination);
-        var copy = (e.Modifiers & Windows.ApplicationModel.DataTransfer.DragDrop.DragDropModifiers.Control) != 0
-            || sources.Length == 0;
-        SetPaneDragHighlight(pane, valid);
+        var copy = !DropDestination.IsMove(
+            internalDrag: sources.Length > 0,
+            controlHeld: (e.Modifiers & Windows.ApplicationModel.DataTransfer.DragDrop.DragDropModifiers.Control) != 0);
+        var valid = sources.Length == 0 || DropDestination.IsValidDrop(sources, target.Destination, move: !copy);
+        // The highlight is where the files would land: the folder row under the pointer, or else the pane.
+        SetPaneDragHighlight(pane, valid && !target.OntoFolder);
+        ShowDropTargetRow(pane, valid && target.OntoFolder ? hovered : null);
         e.AcceptedOperation = valid
             ? (copy ? DataPackageOperation.Copy : DataPackageOperation.Move)
             : DataPackageOperation.None;
@@ -186,15 +224,15 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (!DropDestination.IsValidDrop(sources, target.Destination))
+        var move = DropDestination.IsMove(
+            internalDrag: _dragPaths.Length > 0,
+            controlHeld: (e.Modifiers & Windows.ApplicationModel.DataTransfer.DragDrop.DragDropModifiers.Control) != 0);
+        if (!DropDestination.IsValidDrop(sources, target.Destination, move))
         {
             SetStatusText("Cannot drop into that location");
             return;
         }
 
-        var internalDrag = _dragPaths.Length > 0;
-        var move = internalDrag
-            && (e.Modifiers & Windows.ApplicationModel.DataTransfer.DragDrop.DragDropModifiers.Control) == 0;
         var transfer = TransferWithConflictAsync(sources.ToArray(), target.Destination, move);
         _dragPaths = [];
         await transfer;
@@ -211,22 +249,29 @@ public sealed partial class MainWindow
         var list = pane == PaneId.Secondary ? SecondaryFileList : PrimaryFileList;
         var rows = pane == PaneId.Secondary ? SecondaryFiles : PrimaryFiles;
         var point = e.GetPosition(list);
-        foreach (var row in rows)
+        foreach (var (index, container) in DetailsFileListView.RealizedContainers(list))
         {
-            if (list.ContainerFromItem(row) is not ListViewItem container)
-            {
-                continue;
-            }
-
             var bounds = container.TransformToVisual(list)
                 .TransformBounds(new Windows.Foundation.Rect(0, 0, container.ActualWidth, container.ActualHeight));
             if (bounds.Contains(point))
             {
-                return row;
+                return index < rows.Count ? rows[index] : container.Content as FileRow;
             }
         }
 
         return null;
+    }
+
+    /// <summary>A small picture of a file for the conflict dialog's card, from the file service; null without one.</summary>
+    private async Task<ImageSource?> LoadConflictThumbnailAsync(string path, CancellationToken token)
+    {
+        if (_workspace?.FileOps is not { } fileOps)
+        {
+            return null;
+        }
+
+        var bytes = await fileOps.GenerateThumbnailAsync(path, 128, token);
+        return bytes is { Length: > 0 } ? await PreviewImageSourceFactory.FromBytesAsync(bytes, path) : null;
     }
 
     private async Task<List<string>> ReadDroppedPathsAsync(DragEventArgs e)
@@ -240,11 +285,7 @@ public sealed partial class MainWindow
         {
             if (e.DataView.Contains(StandardDataFormats.Text))
             {
-                var text = await e.DataView.GetTextAsync();
-                if (text.StartsWith(InternalDragFormat, StringComparison.Ordinal))
-                {
-                    return text.Split('\n').Skip(1).Where(path => path.Length > 0).ToList();
-                }
+                return [.. InternalDragText.Read(await e.DataView.GetTextAsync())];
             }
 
             return [];
@@ -254,7 +295,145 @@ public sealed partial class MainWindow
         return items.Select(item => item.Path).Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
     }
 
-    private async Task<TransferRunStatus> TransferWithConflictAsync(string[] sources, string destination, bool move)
+    // The offer to continue interrupted transfers. It outlives the messages that take the bar from it: the file
+    // service offers a transfer once in its life.
+    private readonly ContinueOffer<IReadOnlyList<InterruptedTransferContinuation>> _continueOffer = new();
+    private bool _continueHooked;
+
+    /// <summary>
+    /// Shows the message about interrupted transfers with a Continue button, when one of them can be continued.
+    /// The button starts each through the queue, like a transfer the user starts, as a pass of the items that
+    /// are left. Another message that takes the bar takes the button with it; the offer waits behind it and is
+    /// shown again when the bar is closed, until it is used or closed itself.
+    /// </summary>
+    private void OfferToContinue(
+        string title,
+        string message,
+        InfoBarSeverity severity,
+        IReadOnlyList<InterruptedTransferContinuation> continuations)
+    {
+        if (continuations.Count == 0)
+        {
+            return;
+        }
+
+        if (!_continueHooked)
+        {
+            _continueHooked = true;
+            MessageBar.RegisterPropertyChangedCallback(InfoBar.MessageProperty, (_, _) =>
+            {
+                if (_continueOffer.MessageChanged(MessageBar.Message))
+                {
+                    MessageBar.ActionButton = null;
+                    MessageBar.Content = null;
+                }
+            });
+            MessageBar.Closed += (_, _) =>
+            {
+                if (_continueOffer.Closed() is null)
+                {
+                    return;
+                }
+
+                // Once the bar has finished closing. Another message may have taken it by then: the offer
+                // then waits again.
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_continueOffer.Current is { } again)
+                    {
+                        ShowContinueOffer(again);
+                    }
+                });
+            };
+        }
+
+        ShowContinueOffer(_continueOffer.Offer(title, message, (int)severity, continuations));
+    }
+
+    private void ShowContinueOffer(ContinueOffer<IReadOnlyList<InterruptedTransferContinuation>>.Shown offer)
+    {
+        ShowMessage(offer.Title, offer.Message, (InfoBarSeverity)offer.Severity);
+        var button = new Button { Content = "Continue" };
+        AutomationProperties.SetName(
+            button,
+            offer.What.Count == 1 ? "Continue the interrupted transfer" : "Continue the interrupted transfers");
+        button.Click += (_, _) =>
+        {
+            if (_continueOffer.Use() is not { } continuations)
+            {
+                return;
+            }
+
+            MessageBar.ActionButton = null;
+            MessageBar.Content = null;
+            MessageBar.IsOpen = false;
+            foreach (var transfer in continuations)
+            {
+                _ = TransferWithConflictAsync(transfer.Sources, transfer.Destination, transfer.Move, transfer.Items, transfer.Kept);
+            }
+        };
+        MessageBar.ActionButton = button;
+
+        // Large files that were kept to be continued take room on the destination until they are continued or
+        // seven days have passed. Who does not want them deletes them here. That deletes the kept files and
+        // nothing else: a transfer of the same message that was only cut short stays on offer.
+        string[] keptDestinations = [.. offer.What.SelectMany(transfer => transfer.Kept).Select(kept => kept.Destination)];
+        if (keptDestinations.Length == 0)
+        {
+            MessageBar.Content = null;
+            return;
+        }
+
+        var delete = new Button { Content = "Delete kept files" };
+        AutomationProperties.SetName(
+            delete,
+            keptDestinations.Length == 1
+                ? "Delete the file that was kept to be continued"
+                : "Delete the files that were kept to be continued");
+        delete.Click += (_, _) =>
+        {
+            if (_continueOffer.Use() is not { } continuations)
+            {
+                return;
+            }
+
+            MessageBar.ActionButton = null;
+            MessageBar.Content = null;
+            _ = DiscardKeptFilesAsync(keptDestinations);
+            // What was cut short is continued over what was selected; a file that had been kept is then
+            // copied from its first byte. The message that stays says so without the kept files.
+            var left = InterruptedTransfersText.WithoutKeptFiles(continuations);
+            if (left.Count == 0 || InterruptedTransfersText.ContinueMessage(left) is not { } remaining)
+            {
+                MessageBar.IsOpen = false;
+                return;
+            }
+
+            ShowContinueOffer(_continueOffer.Offer(offer.Title, remaining, (int)InfoBarSeverity.Informational, left));
+        };
+        MessageBar.Content = delete;
+    }
+
+    /// <param name="startItems">
+    /// For a transfer that is continued after it was cut short: the items that are left, each with its exact
+    /// destination. The transfer then begins as a pass of these items, which recognizes what was already
+    /// transferred, instead of a first pass over <paramref name="sources"/>.
+    /// </param>
+    /// <param name="kept">
+    /// The large files an earlier task kept for this one to continue (a row's Retry, or Continue at start). The
+    /// row has them from its first moment: cancelling it, also while it waits in the queue, deletes them.
+    /// </param>
+    /// <param name="decidedAction">
+    /// The answer for files that are already there, when it was given before the transfer was started (a button
+    /// of the comparison's result). The transfer then asks nothing at its start.
+    /// </param>
+    private async Task<TransferRunStatus> TransferWithConflictAsync(
+        string[] sources,
+        string destination,
+        bool move,
+        TransferItemRequest[]? startItems = null,
+        IReadOnlyList<TransferKept>? kept = null,
+        string? decidedAction = null)
     {
         var workspace = _workspace;
         var fileOps = workspace?.FileOps;
@@ -279,10 +458,25 @@ public sealed partial class MainWindow
                 sources,
                 destination,
                 move,
-                token));
+                token,
+                startItems,
+                decidedAction));
+        if (kept is { Count: > 0 })
+        {
+            operation.NoteKept(kept);
+        }
+
         ShowTransferProgressWindow(activate: false);
 
         var status = await operation.CompletionTask;
+        if (status == TransferOperationStatus.Cancelled && !operation.EndedByReset)
+        {
+            // Cancel deletes what the task kept: here, for a task that ran and for one cancelled in the queue.
+            // A task that ended with the queue (SumaFile closing, the file service gone) was not cancelled by
+            // anyone: what it kept stays, and is offered at the next start.
+            await DiscardKeptFilesOfAsync(operation);
+        }
+
         var finalStatus = TransferStatusToRunStatus(status);
         if (finalStatus != TransferRunStatus.NoOp && ReferenceEquals(_workspace, workspace))
         {
@@ -303,6 +497,19 @@ public sealed partial class MainWindow
         return finalStatus;
     }
 
+    /// <summary>Deletes the large files a task the user cancelled had kept, and takes them off its row.</summary>
+    private async Task DiscardKeptFilesOfAsync(TransferOperationViewModel operation)
+    {
+        string[] destinations = [.. operation.KeptFiles.Select(file => file.Destination)];
+        if (destinations.Length == 0)
+        {
+            return;
+        }
+
+        await DiscardKeptFilesAsync(destinations);
+        operation.ForgetKept(destinations);
+    }
+
     private async Task<TransferOperationStatus> RunTransferOperationAsync(
         TransferOperationViewModel operation,
         ExplorerWorkspace workspace,
@@ -310,7 +517,9 @@ public sealed partial class MainWindow
         string[] sources,
         string destination,
         bool move,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TransferItemRequest[]? startItems = null,
+        string? decidedAction = null)
     {
         var conflictSession = new TransferConflictSession();
         // Per-name choices made up front when several top-level names conflict; the engine
@@ -320,7 +529,27 @@ public sealed partial class MainWindow
 
         try
         {
-            var action = await ChooseConflictActionAsync(
+            // What cannot work is said before the first question and the first byte. A transfer that is
+            // continued is not checked: much of what it counts is at the destination already, and the check
+            // would say that it does not fit. Nor is one started from a comparison, for the same reason: the
+            // comparison has just shown how much of the selection is there.
+            TransferPreflight? preflight = null;
+            if (startItems is null && decidedAction is null && !await ConfirmPreflightAsync(fileOps, sources, destination, move, cancellationToken, found => preflight = found))
+            {
+                return TransferOperationStatus.Cancelled;
+            }
+
+            // An earlier pass may have saved which of these folders it finished. The same job going on goes by
+            // that without a question: a transfer that is continued, and a copy started from a comparison's
+            // result. A move saves and uses nothing of the kind.
+            var useSavedScan = !move && (startItems is not null || decidedAction is not null);
+
+            // A continued transfer asks nothing at the top either: its folders are there, half filled. Its pass
+            // of exact items recognizes what was transferred and reports what differs as a conflict. A transfer
+            // whose answer was given with its start (a comparison's button) does not ask for it again.
+            var action = startItems is not null
+                ? "error"
+                : decidedAction ?? await ChooseConflictActionAsync(
                 sources,
                 destination,
                 move,
@@ -332,9 +561,43 @@ public sealed partial class MainWindow
                 return TransferOperationStatus.Cancelled;
             }
 
-            var progress = new Progress<ProgressUpdate>(update => OnTransferProgress(operation, update));
+            // A copy the user starts is asked each time whether to go by what was saved, since not looking
+            // misses what changed since, and reading everything is the default. The question comes once the
+            // answer for files that are there is known: what was saved under one answer does not hold under
+            // every other, and the check says what a copy under this one would really skip.
+            if (!move && !useSavedScan && SavedScanText.For(preflight, action) is { } saved)
+            {
+                if (await AskAboutSavedScanAsync(saved, sources.Length, cancellationToken) is not { } skipFinished)
+                {
+                    return TransferOperationStatus.Cancelled;
+                }
+
+                useSavedScan = skipFinished;
+            }
+
+            var progressAccumulator = new TransferProgressAccumulator();
+            if (!string.Equals(action, "skip", StringComparison.OrdinalIgnoreCase) && preDecided.Count > 0)
+            {
+                await Task.Run(
+                    () => progressAccumulator.SeedPreDecidedConflicts(
+                        sources,
+                        destination,
+                        preDecided,
+                        NativePath.ExistsNoFollow,
+                        NativePath.IsDirectoryNoFollow,
+                        TransferProgressAccumulator.MeasureSourceItem),
+                    cancellationToken);
+            }
+
+            var progress = new Progress<ProgressUpdate>(update =>
+                OnTransferProgress(operation, progressAccumulator.Apply(update)));
             var tuning = new Progress<TuningUpdate>(operation.ApplyTuning);
-            var canRegisterUndo = !string.Equals(action, "replace", StringComparison.OrdinalIgnoreCase);
+            void OnPassStarted(string operationId)
+            {
+                progressAccumulator.BeginPass(operationId);
+                StartTransferProgress(operation, operationId);
+            }
+            var canRegisterUndo = !TransferConflictActions.MayReplace(action);
             // Everything committed across the first pass and any retry passes is undone as one
             // entry, and skipped conflicts are counted so the receipt is honest.
             var committedAll = new List<TransferResult>();
@@ -376,52 +639,79 @@ public sealed partial class MainWindow
 
             // After the first pass, failures are resolved one file at a time and
             // sent back as exact (source, destination, action) items.
-            TransferItemRequest[]? retryItems = null;
+            TransferItemRequest[]? retryItems = startItems;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     TransferResult[] results;
-                    if (retryItems is not null)
+                    try
                     {
-                        results = move
-                            ? await fileOps.MoveItemsAsync(
-                                retryItems,
+                        if (retryItems is not null)
+                        {
+                            results = move
+                                ? await fileOps.MoveItemsAsync(
+                                    retryItems,
+                                    destination,
+                                    progress,
+                                    OnPassStarted,
+                                    cancellationToken, tuning, operation.PolicyOverride)
+                                // A pass of exact items is the same job going on (Retry, Continue): it does
+                                // not read again the folders the passes before it finished.
+                                : await fileOps.CopyItemsAsync(
+                                    retryItems,
+                                    destination,
+                                    progress,
+                                    OnPassStarted,
+                                    cancellationToken, tuning, operation.PolicyOverride, useSavedScan: true);
+                        }
+                        else if (move)
+                        {
+                            results = await fileOps.MoveAsync(
+                                sources,
                                 destination,
+                                action,
                                 progress,
-                                operationId => StartTransferProgress(operation, operationId),
-                                cancellationToken, tuning, operation.PolicyOverride)
-                            : await fileOps.CopyItemsAsync(
-                                retryItems,
-                                destination,
-                                progress,
-                                operationId => StartTransferProgress(operation, operationId),
+                                OnPassStarted,
                                 cancellationToken, tuning, operation.PolicyOverride);
+                        }
+                        else
+                        {
+                            results = await fileOps.CopyAsync(
+                                sources,
+                                destination,
+                                action,
+                                progress,
+                                OnPassStarted,
+                                cancellationToken, tuning, operation.PolicyOverride, useSavedScan);
+                        }
                     }
-                    else if (move)
+                    finally
                     {
-                        results = await fileOps.MoveAsync(
-                            sources,
-                            destination,
-                            action,
-                            progress,
-                            operationId => StartTransferProgress(operation, operationId),
-                            cancellationToken, tuning, operation.PolicyOverride);
+                        // The file service has no task of this row until the next pass begins: its
+                        // Pause button is off while the user is asked about what failed.
+                        operation.PassEnded();
                     }
-                    else
+
+                    if (string.Equals(action, "skip", StringComparison.OrdinalIgnoreCase) && retryItems is null)
                     {
-                        results = await fileOps.CopyAsync(
-                            sources,
-                            destination,
-                            action,
-                            progress,
-                            operationId => StartTransferProgress(operation, operationId),
-                            cancellationToken, tuning, operation.PolicyOverride);
+                        // One set of what arrived, asked once for each selected item.
+                        var arrived = new PathSet(results.Select(item => item.Source));
+                        foreach (var source in sources)
+                        {
+                            if (!arrived.Contains(source)
+                                && skippedSelections.Add(source))
+                            {
+                                skippedCount++;
+                            }
+                        }
                     }
 
                     committedAll.AddRange(results);
                     PushUndoIfAny();
+                    // What the task had kept of these files is kept no longer: they arrived.
+                    operation.NotePassDone(results);
 
                     if (ReferenceEquals(_workspace, workspace) && !cancellationToken.IsCancellationRequested)
                     {
@@ -452,6 +742,14 @@ public sealed partial class MainWindow
                 {
                     var committed = exception.Outcome.Committed;
                     committedAll.AddRange(committed);
+                    var selected = new PathSet(sources);
+                    foreach (var skippedItem in exception.Outcome.Skipped)
+                    {
+                        if (selected.TryGetWritten(skippedItem.Source, out var matched) && skippedSelections.Add(matched))
+                        {
+                            skippedCount++;
+                        }
+                    }
 
                     if (ReferenceEquals(_workspace, workspace))
                     {
@@ -460,6 +758,9 @@ public sealed partial class MainWindow
                             cancellationToken);
                     }
 
+                    // The row knows what the pass kept and left before the user is asked: whatever the
+                    // answer, the row says it, and its Retry goes on with it.
+                    operation.NotePassLeft(retryItems, exception.Outcome);
                     var failures = exception.Outcome.Failed;
                     if (failures.Length == 0)
                     {
@@ -475,20 +776,41 @@ public sealed partial class MainWindow
                         var retryAction = await ChooseConflictActionFromBackendConflictAsync(
                             exception.Message, destination, move, remaining, conflictSession, cancellationToken);
                         if (retryAction is null) return TransferOperationStatus.Cancelled;
+                        progressAccumulator.CompletePass([], TransferProgressAccumulator.MeasureSourceItem);
                         sources = remaining;
                         action = retryAction;
-                        canRegisterUndo &= !string.Equals(action, "replace", StringComparison.OrdinalIgnoreCase);
+                        canRegisterUndo &= !TransferConflictActions.MayReplace(action);
                         continue;
                     }
 
                     var items = await ResolveTransferFailuresAsync(
-                        failures, destination, move, sources, conflictSession, cancellationToken, preDecided);
+                        failures, destination, move, sources, conflictSession, cancellationToken, preDecided,
+                        TransferRetryPlan.NotStarted(exception.Outcome.Pending, failures), exception.Outcome.KeptFiles);
                     if (items is null)
                     {
                         return TransferOperationStatus.Cancelled;
                     }
+
+                    // A pass the service stopped (a full destination) left selections it never started.
+                    // Retry goes on with them. Letting the failed file go ends the task here: going on
+                    // would only meet the same answer.
+                    var pending = exception.Outcome.Pending;
+                    if (pending.Length > 0 && items.Length == 0)
+                    {
+                        PushUndoIfAny();
+                        // Why the pass was stopped, not the first thing it reported: that can be a conflict.
+                        var stopped = TransferRetryPlan.StopReason(failures);
+                        var (reason, _) = TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source, move);
+                        operation.SetErrorMessage(reason);
+                        ShowMessage(
+                            move ? "Move stopped" : "Copy stopped",
+                            TransferRetryPlan.StoppedMessage(reason, TransferRetryPlan.NotStarted(pending, failures), move),
+                            InfoBarSeverity.Warning);
+                        return TransferOperationStatus.Failed;
+                    }
                     var retrySources = items.Select(item => item.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    foreach (var failure in failures.Where(f => !retrySources.Contains(f.Source)))
+                    var skippedFailures = failures.Where(f => !retrySources.Contains(f.Source)).ToArray();
+                    foreach (var failure in skippedFailures)
                     {
                         skippedCount++;
                         if (selection.Contains(failure.Source)) skippedSelections.Add(failure.Source);
@@ -504,10 +826,23 @@ public sealed partial class MainWindow
                         break;
                     }
 
-                    retryItems = items;
+                    await Task.Run(
+                        () => progressAccumulator.CompletePass(
+                            skippedFailures,
+                            TransferProgressAccumulator.MeasureSourceItem),
+                        cancellationToken);
+
+                    // Counted above by what the user chose; the pending selections join them only now.
+                    // A conflict the user skipped inside a folder that goes on is sent as a skip, or the
+                    // folder's walk would meet the file again.
+                    var skippedConflicts = skippedFailures
+                        .Where(failure => failure.IsConflict)
+                        .Select(failure => new TransferItemRequest { Source = failure.Source, Destination = failure.Destination })
+                        .ToArray();
+                    retryItems = TransferRetryPlan.WithPending(items, pending, destination, retryItems, skippedConflicts);
                     // The service marks replaced files ineligible. Other additions in this merge
                     // remain undoable, including files copied before the conflict was reported.
-                    replacedOnRetry |= items.Any(item => item.Action == "replace");
+                    replacedOnRetry |= items.Any(item => TransferConflictActions.MayReplace(item.Action));
                 }
                 catch (IpcException exception) when (FileOperationService.IsConflict(exception) && !cancellationToken.IsCancellationRequested)
                 {
@@ -523,8 +858,9 @@ public sealed partial class MainWindow
                         return TransferOperationStatus.Cancelled;
                     }
 
+                    progressAccumulator.CompletePass([], TransferProgressAccumulator.MeasureSourceItem);
                     action = retryAction;
-                    canRegisterUndo &= !string.Equals(action, "replace", StringComparison.OrdinalIgnoreCase);
+                    canRegisterUndo &= !TransferConflictActions.MayReplace(action);
                 }
             }
 
@@ -538,7 +874,7 @@ public sealed partial class MainWindow
         }
         catch (Exception exception)
         {
-            var (summary, details) = TransferFailureText.Describe(null, exception.Message, null);
+            var (summary, details) = TransferFailureText.Describe(null, exception.Message, null, move);
             operation.SetErrorMessage(summary);
             ShowMessage(
                 move ? "Move" : "Copy",
@@ -641,6 +977,14 @@ public sealed partial class MainWindow
             preDecided[name] = chosen;
         }
 
+        if (session.TryGetSticky(out var stickyAll)
+            && string.Equals(stickyAll, "skip", StringComparison.OrdinalIgnoreCase)
+            && preDecided.Values.All(choice => string.Equals(choice, "skip", StringComparison.OrdinalIgnoreCase)))
+        {
+            preDecided.Clear();
+            return "skip";
+        }
+
         return "error";
     }
 
@@ -722,10 +1066,15 @@ public sealed partial class MainWindow
         string[] sources,
         TransferConflictSession session,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<string, string>? preDecided = null)
+        IReadOnlyDictionary<string, string>? preDecided = null,
+        int notStarted = 0,
+        IReadOnlyList<TransferKept>? kept = null)
     {
         var items = new List<TransferItemRequest>();
         var errors = new List<TransferFailure>();
+        // Two conflicts can have one destination: two files of one name from different folders. Replace is
+        // offered for the first only, or the second would replace what the first had just put there.
+        var replaced = new TransferReplaceTargets();
         foreach (var failure in failures)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -741,14 +1090,15 @@ public sealed partial class MainWindow
 
             var allowReplace = !failure.Error.Contains("different type", StringComparison.OrdinalIgnoreCase)
                 && !failure.Error.Contains("multiple sources would replace", StringComparison.OrdinalIgnoreCase)
-                && !PathRules.PathsEqual(failure.Source, failure.Destination);
+                && !PathRules.PathsEqual(failure.Source, failure.Destination)
+                && !replaced.Contains(failure.Destination);
             string? chosen;
             // A per-name answer given up front wins over a later "do this for all" choice.
-            if (TryGetPreDecidedAction(preDecided, destination, failure, out var decided) && (allowReplace || decided != "replace"))
+            if (TryGetPreDecidedAction(preDecided, destination, failure, out var decided) && (allowReplace || !TransferConflictActions.MayReplace(decided)))
             {
                 chosen = decided;
             }
-            else if (session.TryGetSticky(out var sticky) && (allowReplace || sticky != "replace"))
+            else if (session.TryGetSticky(out var sticky) && (allowReplace || !TransferConflictActions.MayReplace(sticky)))
             {
                 chosen = sticky;
             }
@@ -777,6 +1127,10 @@ public sealed partial class MainWindow
             {
                 continue;
             }
+            if (TransferConflictActions.MayReplace(chosen))
+            {
+                replaced.Add(failure.Destination);
+            }
             items.Add(new TransferItemRequest
             {
                 Source = failure.Source,
@@ -787,7 +1141,7 @@ public sealed partial class MainWindow
 
         if (errors.Count > 0)
         {
-            var retry = await PromptRetryFailedTransfersAsync(errors, move, cancellationToken);
+            var retry = await PromptRetryFailedTransfersAsync(errors, move, notStarted, kept ?? [], cancellationToken);
             if (retry is null)
             {
                 return null;
@@ -806,10 +1160,130 @@ public sealed partial class MainWindow
         return items.ToArray();
     }
 
+    /// <summary>
+    /// Asks the file service what is in the way of the transfer (too little room, files the destination's file
+    /// system cannot hold, a destination that takes no file) and, when something is, asks the user whether to go
+    /// on. Nothing found shows nothing. False ends the task before it started.
+    /// </summary>
+    private async Task<bool> ConfirmPreflightAsync(
+        FileOperationService fileOps,
+        string[] sources,
+        string destination,
+        bool move,
+        CancellationToken cancellationToken,
+        Action<TransferPreflight>? answered = null)
+    {
+        TransferPreflight result;
+        try
+        {
+            // Off the UI thread: the service walks the sources for up to two seconds. A share that is half
+            // offline can hold its answer for much longer: after AnswerWithin the transfer starts without it.
+            result = await Task.Run(
+                    () => fileOps.PreflightTransferAsync(sources, destination, move, cancellationToken),
+                    cancellationToken)
+                .WaitAsync(TransferPreflightText.AnswerWithin, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // A file service that cannot be asked: the transfer starts, and the engine refuses what it must.
+            return true;
+        }
+
+        answered?.Invoke(result);
+        var lines = TransferPreflightText.Lines(result, destination, move);
+        return lines.Count == 0 || await AskAboutPreflightAsync(lines, move, cancellationToken);
+    }
+
+    /// <summary>
+    /// The question before a copy whose folders were found finished earlier: true to skip the finished folders,
+    /// false to read everything, which is the default, and null for Cancel.
+    /// </summary>
+    private async Task<bool?> AskAboutSavedScanAsync(SavedScans saved, int selected, CancellationToken cancellationToken)
+    {
+        await _transferPromptGate.WaitAsync(cancellationToken);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var dialog = new ContentDialog
+            {
+                Title = SavedScanText.Title,
+                Content = new TextBlock { Text = SavedScanText.Question(saved, selected), TextWrapping = TextWrapping.Wrap },
+                PrimaryButtonText = SavedScanText.ReadEverything,
+                SecondaryButtonText = SavedScanText.SkipFinished,
+                CloseButtonText = SavedScanText.Cancel,
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = Content.XamlRoot,
+            };
+            using var cancelDialog = cancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
+            var answer = await DialogHost.ShowAsync(dialog);
+            cancellationToken.ThrowIfCancellationRequested();
+            return answer switch
+            {
+                ContentDialogResult.Primary => false,
+                ContentDialogResult.Secondary => true,
+                _ => null,
+            };
+        }
+        finally
+        {
+            _transferPromptGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// The dialog for what the check before a transfer found: a line for each finding, Cancel as the default and
+    /// "Continue anyway". True when the user goes on.
+    /// </summary>
+    private async Task<bool> AskAboutPreflightAsync(IReadOnlyList<string> lines, bool move, CancellationToken cancellationToken)
+    {
+        await _transferPromptGate.WaitAsync(cancellationToken);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var rows = new StackPanel { Spacing = 8 };
+            foreach (var line in lines)
+            {
+                rows.Children.Add(new TextBlock { Text = line, TextWrapping = TextWrapping.Wrap });
+            }
+
+            var dialog = new ContentDialog
+            {
+                Title = TransferPreflightText.Title(move),
+                Content = rows,
+                PrimaryButtonText = "Continue anyway",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot,
+            };
+            using var cancelDialog = cancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
+            var answer = await DialogHost.ShowAsync(dialog);
+            cancellationToken.ThrowIfCancellationRequested();
+            return answer == ContentDialogResult.Primary;
+        }
+        finally
+        {
+            _transferPromptGate.Release();
+        }
+    }
+
     /// <summary>True = retry the failed files, false = skip them, null = cancel the operation.</summary>
+    /// <param name="notStarted">
+    /// The selected items a stopped pass (a full destination) never started. The prompt says how many: Retry
+    /// goes on with them, and Skip leaves them.
+    /// </param>
+    /// <param name="kept">
+    /// The large files the pass kept to be continued. A failed file that is one of them says so, and a line
+    /// says what Retry, Skip and Cancel do with it.
+    /// </param>
     private async Task<bool?> PromptRetryFailedTransfersAsync(
         IReadOnlyList<TransferFailure> errors,
         bool move,
+        int notStarted,
+        IReadOnlyList<TransferKept> kept,
         CancellationToken cancellationToken)
     {
         await _transferPromptGate.WaitAsync(cancellationToken);
@@ -819,8 +1293,19 @@ public sealed partial class MainWindow
             var rows = new StackPanel { Spacing = 4 };
             foreach (var failure in errors.Take(6))
             {
-                var (summary, details) = TransferFailureText.Describe(failure.Kind, failure.Error, failure.Source);
-                var row = new TextBlock { Text = FailureRowText(failure.Source, summary), TextWrapping = TextWrapping.Wrap };
+                var (summary, details) = TransferFailureText.Describe(failure.Kind, failure.Error, failure.Source, move);
+                var text = FailureRowText(failure.Source, summary);
+                if (TransferKeptFiles.IsKept(failure, kept))
+                {
+                    text += " (can be continued)";
+                }
+
+                if (!string.IsNullOrWhiteSpace(details) && TransferFailureText.ShowsDetailsInRow(summary))
+                {
+                    text += Environment.NewLine + details;
+                }
+
+                var row = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
                 if (!string.IsNullOrWhiteSpace(details))
                 {
                     // Compact rows keep the raw error in a tooltip.
@@ -833,6 +1318,26 @@ public sealed partial class MainWindow
             if (errors.Count > 6)
             {
                 rows.Children.Add(new TextBlock { Text = $"… and {errors.Count - 6} more", Opacity = 0.8 });
+            }
+
+            if (TransferKeptFiles.PromptLine(errors, kept) is { } continued)
+            {
+                rows.Children.Add(new TextBlock
+                {
+                    Text = continued,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 8, 0, 0),
+                });
+            }
+
+            if (TransferRetryPlan.NotStartedLine(notStarted, move) is { } left)
+            {
+                rows.Children.Add(new TextBlock
+                {
+                    Text = left,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 8, 0, 0),
+                });
             }
 
             var dialog = new ContentDialog
@@ -927,9 +1432,10 @@ public sealed partial class MainWindow
         ConflictDialog? reuse = null,
         (int Index, int Count)? position = null,
         bool allowReplace = true,
-        string? incomingConflictPath = null)
+        string? incomingConflictPath = null,
+        bool links = false)
     {
-        if (session.TryGetSticky(out var sticky) && (allowReplace || sticky != "replace"))
+        if (session.TryGetSticky(out var sticky) && (allowReplace || !TransferConflictActions.MayReplace(sticky)))
         {
             return sticky;
         }
@@ -944,7 +1450,8 @@ public sealed partial class MainWindow
                 SourceCount: sources.Length,
                 Destination: destination,
                 TargetPane: PaneForDestination(destination),
-                Conflicts: conflicts));
+                Conflicts: conflicts,
+                Links: links));
             if (position is { } at)
             {
                 dialog.Title = $"{dialog.Title} ({at.Index} of {at.Count})";
@@ -952,6 +1459,7 @@ public sealed partial class MainWindow
             var comparisons = await Task.Run(() => TransferConflictComparisonLoader.Load(
                 sources, destination, conflicts, cancellationToken, existingConflictPath, incomingConflictPath), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
+            dialog.ThumbnailLoader ??= LoadConflictThumbnailAsync;
             dialog.SetComparisons(comparisons, allowReplace);
             using var cancelDialog = cancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
             await DialogHost.ShowAsync(dialog);
@@ -959,9 +1467,11 @@ public sealed partial class MainWindow
             // The dialog's own Result is the radio choice made with Continue; Stop / Escape is Cancel.
             string? action = dialog.Result switch
             {
-                ConflictResolution.Replace => "replace",
-                ConflictResolution.Skip => "skip",
-                ConflictResolution.KeepBoth => "keep-both",
+                ConflictResolution.Replace => TransferConflictActions.Replace,
+                ConflictResolution.Skip => TransferConflictActions.Skip,
+                ConflictResolution.KeepBoth => TransferConflictActions.KeepBoth,
+                ConflictResolution.ReplaceIfNewer => TransferConflictActions.ReplaceOlder,
+                ConflictResolution.ReplaceIfDifferent => TransferConflictActions.ReplaceDifferent,
                 _ => null,
             };
             if (action is null)
@@ -999,13 +1509,14 @@ public sealed partial class MainWindow
 
     private async Task CopyOrMoveToOtherPaneAsync(bool move)
     {
+        var workspace = _workspace;
         var paths = SelectedPaths;
-        if (_workspace is null || paths is null || paths.Length == 0)
+        if (workspace is null || paths is null || paths.Length == 0)
         {
             return;
         }
 
-        var destination = _workspace.OtherPanePath();
+        var destination = workspace.OtherPanePath();
         if (destination is null)
         {
             // The cross-pane buttons are disabled in single-pane mode; a stray command just says why.
@@ -1013,8 +1524,25 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (PathRules.AllLieDirectlyIn(paths, destination))
+        {
+            // Both panes show the folder the selection is in: every item would land on itself.
+            SetStatusText("The other pane shows the same folder. Open another folder there first.");
+            return;
+        }
+
+        // The pane is named now. After the transfer the active pane can be a different one, and "the other
+        // pane" would then be the pane the files came from.
+        var destinationPane = workspace.OtherPane().Id;
         await TransferWithConflictAsync(paths, destination, move);
-        await _workspace.NavigatePaneAsync(_workspace.OtherPane().Id, destination, HistoryMode.None, activate: false);
+        if (!ReferenceEquals(_workspace, workspace)
+            || !PathRules.PathsEqual(workspace.Pane(destinationPane).Path, destination))
+        {
+            // The window moved on, or that pane was taken elsewhere meanwhile: leave it where the user put it.
+            return;
+        }
+
+        await workspace.NavigatePaneAsync(destinationPane, destination, HistoryMode.None, activate: false);
     }
 
     private async Task PromptPackIntoFolderAsync()
@@ -1063,30 +1591,130 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task UnpackSelectedFolderAsync()
+    /// <summary>
+    /// "Unpack folder here" for every selected folder: one action with one Undo step. A question is asked first
+    /// when names collide, and what stayed behind is said in the message bar.
+    /// </summary>
+    private async Task UnpackSelectedFoldersAsync()
     {
         var workspace = _workspace;
-        if (workspace is null || ActiveSelectedRow is not { IsDir: true } row)
+        var rows = ActiveSelectedRows;
+        if (workspace is null || rows.Count == 0 || rows.Any(row => !row.IsDir))
         {
             return;
         }
 
-        var utilityCts = BeginUtilityOperation("UnpackSelectedFolderAsync");
+        // In the pane's order, not the order of the clicks: with "Keep both, numbered" the folder that comes
+        // first keeps the plain name.
+        var files = workspace.ActivePane == PaneId.Secondary ? SecondaryFiles : PrimaryFiles;
+        var selected = rows.ToHashSet(ReferenceEqualityComparer.Instance);
+        var place = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
+        for (var index = 0; index < files.Count && place.Count < selected.Count; index++)
+        {
+            if (selected.Contains(files[index]))
+            {
+                place[files[index]] = index;
+            }
+        }
+
+        var folders = rows.OrderBy(row => place.GetValueOrDefault(row, int.MaxValue)).Select(row => row.Path).ToArray();
+        var utilityCts = BeginUtilityOperation("UnpackSelectedFoldersAsync");
         try
         {
-            await workspace.UnpackFolderAsync(row.Path, utilityCts.Token);
+            // The unpack lists the folders off this thread; the question is shown on it.
+            var outcome = await workspace.UnpackFoldersAsync(
+                folders,
+                collisions => PluginUiDispatch.RunAsync(
+                    DispatcherQueue,
+                    () => AskAboutUnpackCollisionsAsync(folders.Length, collisions)),
+                utilityCts.Token);
+            if (UnpackText.Result(outcome) is { } text && ReferenceEquals(_workspace, workspace))
+            {
+                // A warning when an item could not be moved; what else stayed, the user chose.
+                ShowMessage("Unpack", text, outcome.NotMoved > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Informational);
+            }
         }
         catch (OperationCanceledException)
         {
         }
         catch (Exception exception)
         {
-            ShowMessage("Unpack folder", exception.Message, InfoBarSeverity.Error);
+            ShowMessage("Unpack", exception.Message, InfoBarSeverity.Error);
         }
         finally
         {
             FinishUtilityOperation(utilityCts);
         }
+    }
+
+    /// <summary>
+    /// Asks what to do with the items whose names are taken: the folder's name in front, a number, or leaving
+    /// them where they are. Null when the dialog is closed any other way than with Unpack.
+    /// </summary>
+    private async Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions)
+    {
+        var (dialog, answers) = BuildUnpackQuestion(folders, collisions);
+        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary)
+        {
+            return null;
+        }
+
+        return UnpackAnswerOf(answers);
+    }
+
+    /// <summary>The question, with the three answers and the first of them selected. The UI smoke shows it too.</summary>
+    private (ContentDialog Dialog, RadioButtons Answers) BuildUnpackQuestion(int folders, UnpackCollisions collisions)
+    {
+        var options = new RadioButtons();
+        // The group is read with the question, and each answer with its words and its example: a radio button
+        // whose content is a panel has no name of its own for a screen reader.
+        AutomationProperties.SetName(options, UnpackText.Question(collisions));
+        foreach (var answer in Enum.GetValues<UnpackCollisionAnswer>())
+        {
+            // The example goes below the words, so a long name is cut at the dialog's edge, not pushed past it.
+            var label = new StackPanel { Orientation = Orientation.Vertical, Spacing = 2 };
+            label.Children.Add(new TextBlock { Text = UnpackText.OptionLabel(answer) });
+            var example = UnpackText.OptionExample(answer, collisions);
+            if (example.Length > 0)
+            {
+                label.Children.Add(new TextBlock
+                {
+                    Text = example,
+                    Opacity = 0.7,
+                    TextWrapping = TextWrapping.NoWrap,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
+            }
+
+            var option = new RadioButton { Content = label };
+            AutomationProperties.SetName(option, UnpackText.OptionSpoken(answer, collisions));
+            ToolTipService.SetToolTip(option, UnpackText.OptionSpoken(answer, collisions));
+            options.Items.Add(option);
+        }
+
+        // The first answer, the folder's name in front, is the one the question exists for.
+        options.SelectedIndex = 0;
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(new TextBlock { Text = UnpackText.Question(collisions), TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(options);
+        var dialog = new ContentDialog
+        {
+            Title = UnpackText.Title(folders),
+            Content = content,
+            PrimaryButtonText = "Unpack",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot,
+        };
+        return (dialog, options);
+    }
+
+    /// <summary>The answer that is selected, in the order the answers are shown.</summary>
+    private static UnpackCollisionAnswer? UnpackAnswerOf(RadioButtons answers)
+    {
+        var all = Enum.GetValues<UnpackCollisionAnswer>();
+        var chosen = answers.SelectedIndex;
+        return chosen >= 0 && chosen < all.Length ? all[chosen] : null;
     }
 
     private async Task ExtractSelectedArchiveAsync(string mode)
@@ -1258,30 +1886,49 @@ public sealed partial class MainWindow
         if (workspace is null || !workspace.Undo.CanUndo)
         {
             SetStatusText(_lastTransferReplaced
-                ? "Nothing to undo (replaced files can't be restored)"
+                ? "Nothing to undo: a transfer that was allowed to replace files is not recorded for Undo"
                 : "Nothing to undo");
             return;
         }
 
         // Captured before undoing: the entry is gone afterwards.
         var description = workspace.Undo.NextUndoDescription;
+        var failed = workspace.Undo.NextUndo;
         var utilityCts = BeginUtilityOperation("UndoLastAsync");
         try
         {
-            await workspace.Undo.UndoAsync(utilityCts.Token);
+            try
+            {
+                await workspace.Undo.UndoAsync(utilityCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                ShowUndoFailure(workspace, failed, exception.Message);
+                return;
+            }
+
             ClearTransferUndoable();
             if (ReferenceEquals(_workspace, workspace) && !utilityCts.IsCancellationRequested)
             {
-                await workspace.RefreshAffectedPanesAsync(VisiblePanePaths(workspace), utilityCts.Token);
-                SetStatusText(string.IsNullOrWhiteSpace(description) ? "Undone" : $"Undid: {description}");
+                // The step is undone by now: a refresh that fails is reported on its own, not as a failed Undo.
+                var undone = string.IsNullOrWhiteSpace(description) ? "Undone" : $"Undid: {description}";
+                try
+                {
+                    await workspace.RefreshAffectedPanesAsync(VisiblePanePaths(workspace), utilityCts.Token);
+                    SetStatusText(undone);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception exception)
+                {
+                    ShowMessage("Undo", $"{undone}. The folder view could not be refreshed: {exception.Message}", InfoBarSeverity.Warning);
+                }
             }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception exception)
-        {
-            ShowMessage("Undo", exception.Message, InfoBarSeverity.Error);
         }
         finally
         {
@@ -1305,7 +1952,7 @@ public sealed partial class MainWindow
             if (ReferenceEquals(_workspace, workspace) && !utilityCts.IsCancellationRequested)
             {
                 await workspace.RefreshAffectedPanesAsync(VisiblePanePaths(workspace), utilityCts.Token);
-                SetStatusText("Redone");
+                SetStatusText(workspace.Undo.LastNotice is { } notice ? $"Redone. {notice}" : "Redone");
             }
         }
         catch (OperationCanceledException)
@@ -1372,7 +2019,7 @@ public sealed partial class MainWindow
             return;
         }
 
-        await ToggleSidebarAsync();
+        await RunUiActionAsync("Sidebar", () => ToggleSidebarAsync());
     }
 
     private void OnPreviewDividerPressed(object sender, PointerRoutedEventArgs e)
@@ -1535,13 +2182,10 @@ public sealed partial class MainWindow
 
     private static void ClearDetailsItemWidths(ListView list)
     {
-        for (var index = 0; index < list.Items.Count; index++)
+        foreach (var (_, item) in DetailsFileListView.RealizedContainers(list))
         {
-            if (list.ContainerFromIndex(index) is ListViewItem item)
-            {
-                item.MinWidth = 0;
-                item.Width = double.NaN;
-            }
+            item.MinWidth = 0;
+            item.Width = double.NaN;
         }
     }
 

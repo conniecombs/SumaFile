@@ -37,10 +37,10 @@ jobs:
       notes: ${{ steps.version.outputs.notes }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -64,7 +64,7 @@ jobs:
     runs-on: windows-2025
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -74,12 +74,12 @@ jobs:
           components: rustfmt, clippy
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
           key: release-quality
@@ -89,6 +89,11 @@ jobs:
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      # This runner is Windows Server, which has no Media Foundation until it is installed. The video program
+      # (sumafile-video) cannot start without it.
+      - name: Install Media Foundation
+        uses: ./.github/actions/setup-media-foundation
 
       - name: Run Rust tests
         run: cargo test --locked --all-features
@@ -103,7 +108,7 @@ jobs:
         run: npm run test:maintenance
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-audit
 
@@ -114,6 +119,11 @@ jobs:
     name: Build ${{ matrix.name }}
     needs: [validate, checks]
     runs-on: ${{ matrix.os }}
+    # Contents to upload the release assets; id-token and attestations for the attestation of where they were built.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -124,7 +134,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -134,67 +144,23 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Setup Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
           key: ${{ matrix.target }}-release
 
-      - name: Install WiX Toolset (MSI)
-        shell: pwsh
-        run: |
-          # The release build's own resolver: WiX 3.14.1 or later with WixUtilExtension (Product.wxs needs both), so
-          # an older WiX on the runner never skips the bootstrap.
-          . ./scripts/lib/wix-msi.ps1
-          $wixBin = Resolve-WixBin
-          if (-not $wixBin) {
-            choco install wixtoolset -y --no-progress
-            $wixBin = Resolve-WixBin
-          }
-          if (-not $wixBin) {
-            throw 'WiX 3.14.1 or later (candle, light, heat and WixUtilExtension.dll) not found after install.'
-          }
-          echo "$wixBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          Write-Host "WiX on PATH: $wixBin"
-          & (Join-Path $wixBin 'candle.exe') -? | Select-Object -First 1
+      - name: Set up WiX and NSIS
+        uses: ./.github/actions/setup-installer-tools
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-
-      - name: Install NSIS
-        shell: pwsh
-        run: |
-          function Resolve-NsisDir {
-            $command = Get-Command makensis.exe -ErrorAction SilentlyContinue
-            if ($command) { return $command.Source | Split-Path -Parent }
-
-            $candidates = @(
-              'C:\Program Files (x86)\NSIS',
-              'C:\Program Files\NSIS'
-            )
-            $candidate = $candidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'makensis.exe') } | Select-Object -First 1
-            if ($candidate) { return $candidate }
-
-            return $null
-          }
-
-          $nsis = Resolve-NsisDir
-          if (-not $nsis) {
-            choco install nsis -y --no-progress
-            $nsis = Resolve-NsisDir
-          }
-          if (-not $nsis) {
-            throw 'NSIS directory not found after install.'
-          }
-          echo "$nsis" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          Write-Host "NSIS on PATH: $nsis"
-          & (Join-Path $nsis 'makensis.exe') /VERSION
 
       - name: Build WinUI host, Rust IPC service, and installers
         shell: pwsh
@@ -266,8 +232,21 @@ jobs:
             Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "| ``$($asset.Name)`` | $sizeMb MB |"
           }
 
+      # The packages the release is built from, as a release asset beside the installers.
+      - name: Make the software bill of materials
+        uses: ./.github/actions/make-sbom
+        with:
+          output-file: release-assets/SumaFile-sbom.spdx.json
+
+      # A signed statement, kept by GitHub, that these files were built by this workflow from this commit. Anyone can
+      # check a downloaded file against it: gh attestation verify <file> --repo conniecombs/SumaFile
+      - name: Attest where the release assets were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
       - name: Upload release assets
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.validate.outputs.version }}
           name: SumaFile ${{ needs.validate.outputs.version }}
@@ -286,7 +265,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.validate.outputs.version }}
           draft: false

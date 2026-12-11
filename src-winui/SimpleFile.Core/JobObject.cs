@@ -118,6 +118,10 @@ public sealed class JobObject : IDisposable
         }
     }
 
+    /// <summary>
+    /// Ties <paramref name="process"/> to the job, so that it ends with it. A process that has already ended
+    /// cannot be tied to a job (Windows refuses, with "access denied") and needs none: nothing is left to orphan.
+    /// </summary>
     public void Assign(Process process)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -127,9 +131,27 @@ public sealed class JobObject : IDisposable
         }
 
         var error = Marshal.GetLastWin32Error();
+        if (HasEnded(process))
+        {
+            return;
+        }
+
         throw new InvalidOperationException(
             $"Failed to assign SumaFile's file service (PID {process.Id}) to the job object (Win32 error {error}). " +
             "Refusing to leave an orphanable service process that would rely on PID polling.");
+    }
+
+    private static bool HasEnded(Process process)
+    {
+        try
+        {
+            return process.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            // Not known to have ended: the refusal stands.
+            return false;
+        }
     }
 
     public bool TryAssign(Process process)

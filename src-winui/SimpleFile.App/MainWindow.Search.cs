@@ -78,13 +78,43 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (_search.Pane == PaneId.Secondary)
+        // A batch extends the list, so the rows already shown are left alone: the pane keeps its
+        // scroll position and its selection while a search is still finding files.
+        var pane = _search.Pane == PaneId.Secondary ? PaneId.Secondary : PaneId.Primary;
+        var rows = pane == PaneId.Secondary ? SecondaryFiles : PrimaryFiles;
+        var details = pane == PaneId.Secondary ? SecondaryDetailsFileList : PrimaryDetailsFileList;
+        details.BeginUpdate();
+        try
         {
-            Replace(SecondaryFiles, _search.Results.Select(result => SearchRowFrom(result, PaneId.Secondary)));
+            // A batch that only adds results gets rows for those results alone. Every batch used to make a row
+            // of every result so far, to find that all but the last few were there: for a thousand results in
+            // batches of 32, seventeen thousand rows made to add a thousand.
+            var results = _search.Results;
+            var extends = rows.Count <= results.Count
+                && (rows.Count == 0 || SameFileRow(rows[0], SearchRowFrom(results[0], pane)));
+            for (var index = 1; extends && index < rows.Count; index++)
+            {
+                extends = string.Equals(rows[index].Path, results[index].Path, StringComparison.Ordinal);
+            }
+
+            if (extends)
+            {
+                for (var index = rows.Count; index < results.Count; index++)
+                {
+                    rows.Add(SearchRowFrom(results[index], pane));
+                }
+            }
+            else
+            {
+                ReplaceIfChanged(
+                    rows,
+                    results.Select(result => SearchRowFrom(result, pane)).ToList(),
+                    SameFileRow);
+            }
         }
-        else
+        finally
         {
-            Replace(PrimaryFiles, _search.Results.Select(result => SearchRowFrom(result, PaneId.Primary)));
+            details.EndUpdate();
         }
 
         var suffix = _search.UseIndex ? " (indexed)" : "";

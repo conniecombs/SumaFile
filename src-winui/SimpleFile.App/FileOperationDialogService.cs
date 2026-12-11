@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
 using SimpleFile.PluginHost;
@@ -124,6 +125,207 @@ internal sealed partial class FileOperationDialogService
         if (createdPath is not null && ReferenceEquals(_workspace(), workspace))
         {
             await PromptRenameCreatedItemAsync(workspace, createdPath, template);
+        }
+    }
+
+    /// <summary>
+    /// The Create link dialog: kind, target (typed or browsed), name and folder, and for a symbolic link whether its
+    /// target is written relative or absolute. The kind's rules show under the fields, and Create stays off with the
+    /// reason while a rule is not met. A link the file service refuses opens the dialog again with its reason.
+    /// </summary>
+    public async Task PromptAndCreateLinkAsync(PaneId pane, string? initialTarget = null)
+    {
+        var workspace = _workspace();
+        if (workspace is null)
+        {
+            return;
+        }
+
+        (string Kind, string Label)[] kinds = [("hard", "Hard link"), ("symbolic", "Symbolic link"), ("junction", "Junction")];
+        var kindBox = new ComboBox { Header = "Kind", ItemsSource = kinds.Select(kind => kind.Label).ToList(), SelectedIndex = 1, MinWidth = 200 };
+        var targetBox = new TextBox { Header = "Target", PlaceholderText = "Path to a file or folder" };
+        var nameBox = new TextBox { Header = "Name", PlaceholderText = "Link name" };
+        var folderBox = new TextBox { Header = "Folder", Text = workspace.Pane(pane).Path };
+        var relativeBox = new RadioButtons { Header = "Target written as", SelectedIndex = 0 };
+        relativeBox.Items.Add("Relative to the link's folder");
+        relativeBox.Items.Add("Absolute");
+        var rules = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
+        var whyNot = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        if (Application.Current.Resources.TryGetValue("SfDecorationDeletedBrush", out var warning) && warning is Brush warningBrush)
+        {
+            whyNot.Foreground = warningBrush;
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = "Create link",
+            PrimaryButtonText = "Create",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = _xamlRoot(),
+        };
+
+        // TextChanged and SelectionChanged come after the change, so what was suggested is compared, not a flag.
+        var autoName = true;
+        var suggestedName = "";
+        var relativeChosen = false;
+        var suggestedRelative = 0;
+        string? refusal = null;
+        string KindNow() => kinds[Math.Clamp(kindBox.SelectedIndex, 0, kinds.Length - 1)].Kind;
+
+        TargetKind LookAt(string path)
+        {
+            // A share, or a drive that is a share, is not looked at: the file service decides there.
+            if (path.StartsWith(@"\\", StringComparison.Ordinal)
+                || !System.IO.Path.IsPathFullyQualified(path)
+                || workspace.DrivesController.FindDriveForPath(path) is { } drive && DrivePresentation.IsNetwork(drive))
+            {
+                return TargetKind.Unknown;
+            }
+
+            try
+            {
+                return System.IO.Directory.Exists(path) ? TargetKind.Folder
+                    : System.IO.File.Exists(path) ? TargetKind.File
+                    : TargetKind.Missing;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return TargetKind.Unknown;
+            }
+        }
+
+        LinkDialogCheck Current() => LinkDialogRules.Check(
+            new LinkDialogState(KindNow(), targetBox.Text, nameBox.Text, folderBox.Text, relativeBox.SelectedIndex == 0),
+            LookAt,
+            workspace.DrivesController.FindDriveForPath);
+
+        void Refresh()
+        {
+            relativeBox.Visibility = KindNow() == "symbolic" ? Visibility.Visible : Visibility.Collapsed;
+            if (!relativeChosen)
+            {
+                suggestedRelative = LinkDialogRules.RelativeByDefault(folderBox.Text.Trim(), targetBox.Text.Trim()) ? 0 : 1;
+                relativeBox.SelectedIndex = suggestedRelative;
+            }
+
+            var check = Current();
+            rules.Text = check.Rules;
+            whyNot.Text = refusal ?? check.WhyNot ?? "";
+            whyNot.Visibility = whyNot.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            dialog.IsPrimaryButtonEnabled = check.CanCreate;
+        }
+
+        void ApplyTarget(string? picked)
+        {
+            if (string.IsNullOrWhiteSpace(picked))
+            {
+                return;
+            }
+
+            targetBox.Text = picked;
+        }
+
+        targetBox.TextChanged += (_, _) =>
+        {
+            refusal = null;
+            if (autoName)
+            {
+                suggestedName = PathRules.Basename(targetBox.Text.Trim().TrimEnd('\\', '/'));
+                nameBox.Text = suggestedName;
+            }
+
+            Refresh();
+        };
+        nameBox.TextChanged += (_, _) =>
+        {
+            autoName = nameBox.Text == suggestedName;
+            refusal = null;
+            Refresh();
+        };
+        folderBox.TextChanged += (_, _) => { refusal = null; Refresh(); };
+        kindBox.SelectionChanged += (_, _) => { refusal = null; Refresh(); };
+        relativeBox.SelectionChanged += (_, _) =>
+        {
+            relativeChosen |= relativeBox.SelectedIndex != suggestedRelative;
+            refusal = null;
+            Refresh();
+        };
+
+        if (!string.IsNullOrWhiteSpace(initialTarget))
+        {
+            kindBox.SelectedIndex = LookAt(initialTarget) == TargetKind.Folder ? 2 : LookAt(initialTarget) == TargetKind.File ? 0 : 1;
+            ApplyTarget(initialTarget);
+        }
+
+        var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
+        panel.Children.Add(kindBox);
+        panel.Children.Add(targetBox);
+        panel.Children.Add(ButtonRow(
+            ("Browse file", (_, _) => _ = PickAsync(_pickFileAsync, targetBox.Text, ApplyTarget)),
+            ("Browse folder", (_, _) => _ = PickAsync(_pickFolderAsync, targetBox.Text, ApplyTarget))));
+        panel.Children.Add(nameBox);
+        panel.Children.Add(folderBox);
+        panel.Children.Add(ButtonRow(("Browse folder", (_, _) => _ = PickAsync(_pickFolderAsync, folderBox.Text, picked => folderBox.Text = picked ?? folderBox.Text))));
+        panel.Children.Add(relativeBox);
+        panel.Children.Add(rules);
+        panel.Children.Add(whyNot);
+        dialog.Content = new ScrollViewer { Content = panel };
+        Refresh();
+
+        while (true)
+        {
+            var result = await DialogHost.ShowAsync(dialog);
+            if (result != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+            {
+                return;
+            }
+
+            var check = Current();
+            if (!check.CanCreate)
+            {
+                continue;
+            }
+
+            var utilityCts = _beginUtilityOperation("PromptAndCreateLinkAsync");
+            try
+            {
+                var outcome = await workspace.CreateLinksAsync(
+                    pane,
+                    [new LinkRequest(KindNow(), check.TargetToSend, check.LinkPath)],
+                    utilityCts.Token);
+                if (outcome.Made.Count > 0)
+                {
+                    return;
+                }
+
+                // Stage 3 brings the admin prompt here for a symbolic link that needs it; until then the reason says
+                // how to turn on Developer Mode.
+                refusal = outcome.NotMade.FirstOrDefault()?.Message ?? "The link was not made.";
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                refusal = exception.Message;
+            }
+            finally
+            {
+                _finishUtilityOperation(utilityCts);
+            }
+
+            Refresh();
+        }
+    }
+
+    private static async Task PickAsync(Func<string?, Task<string?>> pick, string start, Action<string?> apply)
+    {
+        var picked = await pick(start.Trim());
+        if (!string.IsNullOrWhiteSpace(picked))
+        {
+            apply(picked);
         }
     }
 
@@ -485,6 +687,14 @@ internal sealed partial class FileOperationDialogService
             return;
         }
 
+        // A file inside an archive cannot go to the Recycle Bin: the file service takes it out of the archive, for
+        // good. That used to happen behind "Move to the Recycle Bin?", or with that question turned off, behind none.
+        if (ArchivePaths.IsInsideArchivePath(workspace.Active.Path) || ArchivePaths.IsInsideArchivePath(paths[0]))
+        {
+            await DeleteArchiveMembersAsync(workspace, paths);
+            return;
+        }
+
         if (workspace.Settings.ConfirmDelete && !await ConfirmRecycleAsync(paths))
         {
             return;
@@ -512,6 +722,47 @@ internal sealed partial class FileOperationDialogService
             }
 
             _showMessage("Trash", exception.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            _finishUtilityOperation(utilityCts);
+        }
+    }
+
+    /// <summary>
+    /// Deletes the selected items from the archive they are in, after a question that says what happens: they do
+    /// not go to the Recycle Bin, and it cannot be undone. Always asked, with Cancel as the default.
+    /// </summary>
+    private async Task DeleteArchiveMembersAsync(ExplorerWorkspace workspace, string[] paths)
+    {
+        var what = paths.Length == 1 ? $"\"{PathRules.Basename(paths[0])}\"" : $"{paths.Length:N0} items";
+        var dialog = new ContentDialog
+        {
+            Title = "Delete from the archive",
+            Content = $"Delete {what} from the archive? Files in an archive do not go to the Recycle Bin: this cannot be undone.",
+            PrimaryButtonText = "Delete permanently",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = _xamlRoot(),
+        };
+        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        var utilityCts = _beginUtilityOperation("DeleteArchiveMembersAsync");
+        try
+        {
+            // One request for the whole selection, so that the archive is written once. For paths inside an
+            // archive this request deletes; nothing is recycled, and no Undo is offered for it.
+            await workspace.TrashSelectedAsync(paths, utilityCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            _showMessage("Delete", exception.Message, InfoBarSeverity.Error);
         }
         finally
         {
@@ -559,10 +810,7 @@ internal sealed partial class FileOperationDialogService
             var utilityCts = _beginUtilityOperation("DeleteSelectedAsync");
             try
             {
-                foreach (var path in paths)
-                {
-                    await workspace.DeleteSelectedAsync(path, utilityCts.Token);
-                }
+                await workspace.DeleteEachAsync(paths, utilityCts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -616,6 +864,38 @@ internal sealed partial class FileOperationDialogService
 
         var utilityCts = _beginUtilityOperation("ShowSettingsAsync");
         settingsWindow.ClearRecentHistoryAction = () => _clearRecentHistoryAsync(utilityCts.Token);
+        settingsWindow.StartedWithoutPlugins = StartedWithoutPlugins;
+        settingsWindow.RestartWithoutPluginsAction = RestartWithoutPlugins;
+        settingsWindow.CurrentSettings = () => _workspace()?.Settings;
+        settingsWindow.ExportSettingsAction = async () =>
+        {
+            var (current, ops) = WorkspaceForSettingsFile();
+            return await current.ExportSettingsAsync(await ops.GetAppVersionAsync(CancellationToken.None), CancellationToken.None);
+        };
+        settingsWindow.ImportSettingsAction = async json =>
+        {
+            var (current, ops) = WorkspaceForSettingsFile();
+            var listedWith = current.Settings.FileListKey;
+            var result = await current.ImportSettingsAsync(json, await ops.GetAppVersionAsync(CancellationToken.None), CancellationToken.None);
+            if (result.Applied > 0)
+            {
+                ApplyChangedSettings(current, listedWith);
+            }
+
+            return result;
+        };
+        settingsWindow.UndoImportAction = async () =>
+        {
+            var (current, _) = WorkspaceForSettingsFile();
+            var listedWith = current.Settings.FileListKey;
+            var undone = await current.UndoSettingsImportAsync(CancellationToken.None);
+            if (undone)
+            {
+                ApplyChangedSettings(current, listedWith);
+            }
+
+            return undone;
+        };
         try
         {
             try
@@ -624,34 +904,51 @@ internal sealed partial class FileOperationDialogService
             }
             catch (OperationCanceledException)
             {
+                CloseUnshown(settingsWindow);
                 return;
             }
             catch (Exception exception)
             {
+                CloseUnshown(settingsWindow);
                 _showMessage("Settings", exception.Message, InfoBarSeverity.Error);
-                return;
-            }
-
-            if (!ReferenceEquals(_workspace(), workspace)
-                || utilityCts.IsCancellationRequested
-                || await settingsWindow.ShowAsync() != ContentDialogResult.Primary)
-            {
                 return;
             }
 
             if (!ReferenceEquals(_workspace(), workspace) || utilityCts.IsCancellationRequested)
             {
+                CloseUnshown(settingsWindow);
+                return;
+            }
+
+            if (await settingsWindow.ShowAsync() != ContentDialogResult.Primary)
+            {
+                return;
+            }
+
+            // What the user saved goes to the workspace there is now. A reconnect while Settings was open cancels
+            // the operation that opened it and can replace the workspace; the Save was dropped without a word.
+            var current = _workspace();
+            if (current is null)
+            {
+                _showMessage(
+                    "Settings",
+                    "The settings were not saved: SumaFile is reconnecting to its file service. Open Settings again in a moment.",
+                    InfoBarSeverity.Warning);
                 return;
             }
 
             try
             {
-                settingsWindow.ApplyTo(workspace.Settings);
-                workspace.ApplyUiSettings(workspace.Settings, applyViewDefaultsToPanes: false);
-                _applyTheme(workspace.Settings.Theme);
-                _applyKeyboardShortcuts();
-                _applyCommandSurfaceLayout();
-                await workspace.SaveUiSettingsAsync(utilityCts.Token);
+                var listedWith = current.Settings.FileListKey;
+                settingsWindow.ApplyTo(current.Settings);
+                current.ApplyUiSettings(current.Settings, applyViewDefaultsToPanes: false);
+                ApplyChangedSettings(current, listedWith);
+                await current.SaveUiSettingsAsync(CancellationToken.None);
+                // The transfer defaults and the log detail, which are not among the app's own UI settings.
+                if (current.FileOps is { } ops)
+                {
+                    await settingsWindow.SaveOwnSettingsAsync(ops, CancellationToken.None);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -664,6 +961,27 @@ internal sealed partial class FileOperationDialogService
         finally
         {
             _finishUtilityOperation(utilityCts);
+        }
+    }
+
+    /// <summary>
+    /// Closes a Settings window that was never shown (its settings could not be loaded) and forgets it. Left as it
+    /// was, every later click on Settings only activated that window.
+    /// </summary>
+    private void CloseUnshown(SettingsWindow settingsWindow)
+    {
+        if (ReferenceEquals(_settingsWindow, settingsWindow))
+        {
+            _settingsWindow = null;
+        }
+
+        try
+        {
+            settingsWindow.Close();
+        }
+        catch (Exception)
+        {
+            // Already closing.
         }
     }
 
@@ -839,8 +1157,10 @@ internal sealed partial class FileOperationDialogService
             return;
         }
 
-        var dialog = new DuplicateCheckerDialog();
-        dialog.ConfigureForPath(path, workspace.Active.PathIsNetwork);
+        var isNetwork = workspace.Active.PathIsNetwork;
+        var options = DuplicateCheckerOptions.Parse(await ReadSettingAsync(fileOps, DuplicateCheckerOptions.SettingKey), isNetwork);
+        var dialog = new DuplicateCheckerDialog { PickFolderAsync = _pickFolderAsync };
+        dialog.ConfigureForPath(path, isNetwork, options);
         dialog.PreviewRequested += (_, filePath) =>
         {
             if (!ReferenceEquals(_workspace(), workspace))
@@ -871,64 +1191,300 @@ internal sealed partial class FileOperationDialogService
                     : Task.CompletedTask);
         };
 
-        await RunScanDialogAsync(
-            workspace,
-            fileOps,
-            dialog,
-            "Duplicate checker",
-            (scanDialog, progress, token) => fileOps.DuplicateCheckAsync(
-                path,
-                scanDialog.ScanOptions,
-                progress: progress,
-                ct: token),
-            async (scanDialog, _, token) =>
+        try
+        {
+            await RunScanDialogAsync(
+                workspace,
+                fileOps,
+                dialog,
+                "Duplicate checker",
+                (scanDialog, progress, token) => fileOps.DuplicateCheckAsync(
+                    scanDialog.Folders.FirstOrDefault() ?? path,
+                    scanDialog.ScanOptions,
+                    progress: progress,
+                    ct: token),
+                (scanDialog, _, token) => ActOnDuplicatesAsync(scanDialog, workspace, fileOps, token),
+                exception =>
+                {
+                    if (exception is IpcException ipcException && FileOperationService.IsTrashUnavailable(ipcException))
+                    {
+                        _showMessage(
+                            "Recycle Bin unavailable",
+                            FileOperationService.TrashUnavailableMessage(ipcException),
+                            InfoBarSeverity.Warning);
+                    }
+                    else
+                    {
+                        _showMessage("Duplicate checker", exception.Message, InfoBarSeverity.Error);
+                    }
+                });
+        }
+        finally
+        {
+            // The options, the protected folders and the window's size are kept for the next scan.
+            try
             {
-                if (!scanDialog.DeleteRequested)
-                {
-                    return;
-                }
-
-                var trash = scanDialog.PathsToDelete;
-                if (trash.Length == 0)
-                {
-                    return;
-                }
-
-                if (workspace.Settings.ConfirmDelete && !await ConfirmRecycleAsync(trash))
-                {
-                    return;
-                }
-
-                try
-                {
-                    // Through the workspace so the pane refreshes and the trash is undoable.
-                    await workspace.TrashSelectedAsync(trash, token);
-                }
-                catch (IpcException ipcException) when (FileOperationService.IsTrashUnavailable(ipcException))
-                {
-                    await PromptPermanentDeleteAfterTrashUnavailableAsync(trash, workspace, ipcException, token);
-                    return;
-                }
-
-                if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
-                {
-                    await workspace.RefreshAffectedPanesAsync(trash, token);
-                }
-            },
-            exception =>
+                await fileOps.SetSettingAsync(DuplicateCheckerOptions.SettingKey, dialog.CurrentOptions.ToJson());
+            }
+            catch (Exception exception) when (exception is IpcException or IOException or OperationCanceledException or InvalidOperationException)
             {
-                if (exception is IpcException ipcException && FileOperationService.IsTrashUnavailable(ipcException))
+            }
+        }
+    }
+
+    /// <summary>
+    /// Moves the given paths into a folder with the transfer engine (conflicts asked as in any move). Set by the main
+    /// window, which owns the Transfers window.
+    /// </summary>
+    public Func<string[], string, Task>? MoveToFolderAsync { get; set; }
+
+    /// <summary>
+    /// Makes the file lists follow the settings. Its argument is true when the order of names or the way sizes and
+    /// dates are written changed: the folders on screen are then listed again.
+    /// </summary>
+    public Action<bool>? ApplyFileListChoices { get; set; }
+
+    /// <summary>True when this SumaFile was started without plugins.</summary>
+    public bool StartedWithoutPlugins { get; set; }
+
+    /// <summary>Starts SumaFile again without plugins and closes this one.</summary>
+    public Action? RestartWithoutPlugins { get; set; }
+
+    /// <summary>What follows every change of the settings the app runs with: a Save in Settings, an import, an undo.</summary>
+    /// <param name="current">The workspace whose settings changed.</param>
+    /// <param name="listedWith">Its <see cref="UiSettings.FileListKey"/> from before the change.</param>
+    private void ApplyChangedSettings(ExplorerWorkspace current, string listedWith)
+    {
+        _applyTheme(current.Settings.Theme);
+        _applyKeyboardShortcuts();
+        _applyCommandSurfaceLayout();
+        ApplyFileListChoices?.Invoke(!string.Equals(listedWith, current.Settings.FileListKey, StringComparison.Ordinal));
+    }
+
+    private (ExplorerWorkspace Workspace, FileOperationService FileOps) WorkspaceForSettingsFile() =>
+        _workspace() is { FileOps: { } ops } current
+            ? (current, ops)
+            : throw new InvalidOperationException("SumaFile is reconnecting to its file service. Try again in a moment.");
+
+    private static async Task<string?> ReadSettingAsync(ISettingsBackend settings, string key)
+    {
+        try
+        {
+            return await settings.GetSettingAsync(key);
+        }
+        catch (Exception exception) when (exception is IpcException or IOException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// What the duplicate checker's Apply asked for. Every group with a selection is first checked by the file service:
+    /// the copies to act on, and at least one that stays, must be as the scan found them, and a copy whose hash came
+    /// from the hash cache is read again. Groups that fail are left as they are and named. The action is then taken
+    /// on the others: the Recycle Bin, a move into a folder, a permanent delete, or hard links.
+    /// </summary>
+    private async Task ActOnDuplicatesAsync(
+        DuplicateCheckerDialog dialog,
+        ExplorerWorkspace workspace,
+        FileOperationService fileOps,
+        CancellationToken token)
+    {
+        if (dialog.RequestedAction is not { } action || dialog.Results is not { CanAct: true } results)
+        {
+            return;
+        }
+
+        var groups = results.ToVerify();
+        if (groups.Length == 0)
+        {
+            return;
+        }
+
+        var passed = await CheckDuplicatesAsync(groups, fileOps, token);
+        if (passed.Count == 0 || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        // What an action goes by is checked a second time once the user has confirmed it: a file can change, or the
+        // last kept copy go, while a folder picker or a dialog is open.
+        async Task<string[]> StillAsScannedAsync()
+        {
+            var still = await CheckDuplicatesAsync(passed, fileOps, token);
+            return ReferenceEquals(_workspace(), workspace)
+                ? [.. still.SelectMany(group => group.ActOn).Select(file => file.Path)]
+                : [];
+        }
+
+        switch (action)
+        {
+            case "move":
+                if (MoveToFolderAsync is not null
+                    && await _pickFolderAsync(null) is { Length: > 0 } destination
+                    && await StillAsScannedAsync() is { Length: > 0 } toMove)
                 {
-                    _showMessage(
-                        "Recycle Bin unavailable",
-                        FileOperationService.TrashUnavailableMessage(ipcException),
-                        InfoBarSeverity.Warning);
+                    await MoveToFolderAsync(toMove, destination);
                 }
-                else
-                {
-                    _showMessage("Duplicate checker", exception.Message, InfoBarSeverity.Error);
-                }
-            });
+
+                return;
+            case "delete":
+                await DeleteDuplicatesPermanentlyAsync(
+                    passed.Sum(group => group.ActOn.Count), StillAsScannedAsync, workspace, token);
+                return;
+            case "hardlink":
+                await ReplaceDuplicatesWithHardLinksAsync(passed, workspace, fileOps, token);
+                return;
+        }
+
+        if (workspace.Settings.ConfirmDelete
+            && !await ConfirmRecycleAsync([.. passed.SelectMany(group => group.ActOn).Select(file => file.Path)]))
+        {
+            return;
+        }
+
+        var trash = await StillAsScannedAsync();
+        if (trash.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            // Through the workspace so the pane refreshes and the trash is undoable.
+            await workspace.TrashSelectedAsync(trash, token);
+        }
+        catch (IpcException ipcException) when (FileOperationService.IsTrashUnavailable(ipcException))
+        {
+            await PromptPermanentDeleteAfterTrashUnavailableAsync(trash, workspace, ipcException, token);
+            return;
+        }
+
+        if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
+        {
+            await workspace.RefreshAffectedPanesAsync(trash, token);
+        }
+    }
+
+    /// <summary>
+    /// Asks the file service whether each group is still as the scan found it, says so when some are not, and gives
+    /// back the groups that are.
+    /// </summary>
+    private async Task<List<DuplicateGroupToCheck>> CheckDuplicatesAsync(
+        IReadOnlyList<DuplicateGroupToCheck> groups,
+        FileOperationService fileOps,
+        CancellationToken token)
+    {
+        var checks = await fileOps.DuplicateVerifyAsync([.. groups], token);
+        var (passed, reasons) = DuplicateResults.Passing(groups, checks);
+        if (reasons.Count > 0)
+        {
+            var groupsText = reasons.Count == 1 ? "One group was" : $"{reasons.Count} groups were";
+            _showMessage(
+                "Duplicate checker",
+                $"{groupsText} left as they were, as the files are not as the scan found them: {reasons[0]}.",
+                InfoBarSeverity.Warning);
+        }
+
+        return passed;
+    }
+
+    private async Task DeleteDuplicatesPermanentlyAsync(
+        int count,
+        Func<Task<string[]>> stillAsScanned,
+        ExplorerWorkspace workspace,
+        CancellationToken token)
+    {
+        var itemText = count == 1 ? "this copy" : $"these {count:N0} copies";
+        var confirm = new ContentDialog
+        {
+            Title = "Delete permanently",
+            Content = $"Delete {itemText} permanently? They do not go to the Recycle Bin, and this cannot be undone. One copy of each file stays.",
+            PrimaryButtonText = "Delete permanently",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = _xamlRoot(),
+        };
+        if (await DialogHost.ShowAsync(confirm) != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        // Checked again now that the answer is in: nothing is deleted on the word of the check before the dialog.
+        var paths = await stillAsScanned();
+        if (paths.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var deleted = await workspace.DeleteEachAsync(paths, token);
+            _showMessage("Deleted permanently", $"Deleted {deleted:N0} copies.", InfoBarSeverity.Success);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (DeleteStoppedException stopped)
+        {
+            _showMessage("Delete", $"{stopped.Deleted:N0} copies were deleted; then: {stopped.Message}", InfoBarSeverity.Error);
+        }
+        catch (Exception exception)
+        {
+            _showMessage("Delete", exception.Message, InfoBarSeverity.Error);
+        }
+
+        if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
+        {
+            await workspace.RefreshAffectedPanesAsync(paths, token);
+        }
+    }
+
+    private async Task ReplaceDuplicatesWithHardLinksAsync(
+        IReadOnlyList<DuplicateGroupToCheck> groups,
+        ExplorerWorkspace workspace,
+        FileOperationService fileOps,
+        CancellationToken token)
+    {
+        var count = groups.Sum(group => group.ActOn.Count);
+        var confirm = new ContentDialog
+        {
+            Title = "Replace with hard links",
+            Content = $"Replace {count:N0} copies with hard links to the copy that stays? Each keeps its name and folder and takes no space of its own. "
+                + "Afterwards the names are one file: a change made under one name is seen under all of them. "
+                + "Hard links need the copies on the same NTFS drive; a copy where that is not so is left as it is.",
+            PrimaryButtonText = "Replace",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = _xamlRoot(),
+        };
+        if (await DialogHost.ShowAsync(confirm) != ContentDialogResult.Primary || !ReferenceEquals(_workspace(), workspace))
+        {
+            return;
+        }
+
+        var replaced = 0;
+        var failures = new List<string>();
+        foreach (var group in groups)
+        {
+            token.ThrowIfCancellationRequested();
+            // The whole group, as scanned: the file service looks at its files again as it links, and links to a
+            // kept copy that is still as the scan found it.
+            var outcomes = await fileOps.DuplicateHardLinkAsync(group, token);
+            replaced += outcomes.Count(outcome => outcome.Error is null);
+            failures.AddRange(outcomes.Where(outcome => outcome.Error is not null).Select(outcome => $"{Path.GetFileName(outcome.Path)}: {outcome.Error}"));
+        }
+
+        _showMessage(
+            "Replace with hard links",
+            failures.Count == 0
+                ? $"Replaced {replaced:N0} copies with hard links."
+                : $"Replaced {replaced:N0} copies; {failures.Count:N0} were left as they were. {failures[0]}",
+            failures.Count == 0 ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        if (ReferenceEquals(_workspace(), workspace) && !token.IsCancellationRequested)
+        {
+            await workspace.RefreshAffectedPanesAsync([.. groups.SelectMany(group => group.ActOn).Select(file => file.Path)], token);
+        }
     }
 
     public async Task ShowDiskCleanupAsync()
@@ -1161,11 +1717,7 @@ internal sealed partial class FileOperationDialogService
 
         try
         {
-            foreach (var path in paths)
-            {
-                await workspace.DeleteSelectedAsync(path, cancellationToken);
-            }
-
+            await workspace.DeleteEachAsync(paths, cancellationToken);
             _showMessage("Deleted permanently", $"Deleted {itemText}.", InfoBarSeverity.Success);
         }
         catch (OperationCanceledException)

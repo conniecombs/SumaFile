@@ -1,20 +1,73 @@
 //! Progress tracking and cancellation for bulk file transfers.
 
+// Only the hardware benchmark collects phase timings. The application evaluates the expression directly.
+macro_rules! measured {
+    ($phase:ident, $work:expr) => {{
+        #[cfg(test)]
+        let _clock = crate::progress::bench::phase(crate::progress::bench::Phase::$phase);
+        $work
+    }};
+}
+
 mod adaptive;
+#[cfg(test)]
+mod bench;
+mod checkpoint;
+mod comparing;
+#[cfg(test)]
+mod control;
+#[cfg(test)]
+mod copied_again;
+#[cfg(test)]
+mod crash;
+mod drives;
 mod execute;
+#[cfg(test)]
+mod fidelity;
+#[cfg(test)]
+mod kept;
+#[cfg(test)]
+mod listed;
+#[cfg(all(test, windows))]
+mod native_trials;
+#[cfg(test)]
+mod on_server;
 mod parallel;
+#[cfg(test)]
+mod past_cache;
 mod plan;
+#[cfg(test)]
+mod readout;
 mod registry;
 mod reporting;
+#[cfg(test)]
+mod rules;
+#[cfg(test)]
+mod safety;
+mod scan;
+mod scans;
+#[cfg(test)]
+mod sides;
 mod tuning;
 
 // Moved to the leaf crate `sumafile-transfer`; re-exported under the old names.
 use sumafile_transfer::resources;
 
+pub(crate) use adaptive::duplicate_reads_at_once;
+pub use adaptive::{transfer_drives, TransferDrive};
+pub(crate) use comparing::compare_with_tuning_blocking;
+pub(crate) use drives::root_of as drive_root_of;
 pub(crate) use parallel::ConflictAction;
 #[cfg(test)]
 pub(crate) use parallel::TuningUpdate;
 pub use registry::OperationRegistry;
+#[cfg(test)]
+pub(crate) use scans::keep_under as keep_saved_scans_under;
+pub use scans::SavedScans;
+pub(crate) use scans::{
+    forget as forget_saved_scan_request, saved_for_a_copy as saved_scans_for,
+    use_earlier_for as go_by_saved_scans,
+};
 pub(crate) use tuning::policy_for_operation;
 #[cfg(test)]
 pub(crate) use tuning::Policy;
@@ -54,6 +107,34 @@ pub struct TransferResult {
     pub changes: Option<TransferChanges>,
 }
 
+impl TransferResult {
+    /// The paths this result moved, each before and after, for what is kept by
+    /// path (labels). A whole item is one pair that stands for everything
+    /// below it; a merge moved only the files it lists.
+    pub(crate) fn moved_paths(&self) -> Vec<(String, String)> {
+        match &self.changes {
+            None => vec![(self.source.clone(), self.destination.clone())],
+            Some(changes) => changes
+                .files
+                .iter()
+                .chain(&changes.replaced)
+                .map(|relative| {
+                    let join = |root: &str| {
+                        if relative.is_empty() {
+                            return root.to_string();
+                        }
+                        std::path::Path::new(root)
+                            .join(relative)
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    (join(&self.source), join(&self.destination))
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Clone)]
 pub struct TransferChanges {
     /// Paths relative to the selected source/destination roots.
@@ -64,6 +145,12 @@ pub struct TransferChanges {
     /// Set by the IPC writer when these paths were sent before the response.
     #[serde(skip_serializing_if = "is_zero")]
     pub streamed_paths: usize,
+    /// Files that were moved but cannot be undone, because they replaced
+    /// what was there: relative paths, the empty one for the item itself.
+    /// Not sent to the app, which reads `files` for what Undo can take
+    /// back; what is kept by path (labels) follows these too.
+    #[serde(skip)]
+    pub replaced: Vec<String>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -126,6 +213,20 @@ pub struct TransferBatchOutcome {
     pub skipped: Vec<TransferResult>,
     pub failed: Vec<TransferFailure>,
     pub pending: Vec<String>,
+    /// The large files this pass did not finish and left on the drive to be
+    /// continued (`sumafile_transfer::resume`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_files: Vec<TransferKept>,
+}
+
+/// A file that was kept to be continued: `bytes` of it are on the drive.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct TransferKept {
+    pub source: String,
+    /// The destination the file is written for, as its record names it: the
+    /// name `discard_kept_files` deletes it by.
+    pub destination: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -256,6 +357,75 @@ pub(crate) fn transfer_items_with_tuning_blocking(
     )
 }
 
+/// The list of the folders a pass writes into, for as long as the pass runs.
+///
+/// A list that is still there when SumaFile next starts names the folders
+/// of a transfer that did not end, which recovery at start then cleans up
+/// (`sumafile_transfer::open_list`). The records of the pass find the list
+/// by the task's ID. Kept only where the process named a folder for lists:
+/// the file service does when it starts.
+struct ListedPass {
+    task: String,
+}
+
+impl ListedPass {
+    fn begin(operation_type: &str, request: &Request, destination: &str, task: &str) -> Self {
+        use sumafile_transfer::open_list::{self, Origin, TaskKind};
+        let kind = if operation_type == "move" {
+            TaskKind::Move
+        } else {
+            TaskKind::Copy
+        };
+        let origin = match request {
+            Request::Selection { sources, .. } => Origin::of_selection(sources),
+            Request::Items(items) => Origin::of_items(
+                &items
+                    .iter()
+                    .map(|item| (item.source.clone(), item.destination.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+        };
+        #[cfg(test)]
+        let lists =
+            execute::test_faults::lists_for(Path::new(destination)).or_else(open_list::directory);
+        #[cfg(not(test))]
+        let lists = open_list::directory();
+        open_list::start_in(
+            lists.as_deref(),
+            task,
+            kind,
+            Path::new(destination),
+            &origin,
+        );
+        Self {
+            task: task.to_string(),
+        }
+    }
+}
+
+impl Drop for ListedPass {
+    fn drop(&mut self) {
+        sumafile_transfer::open_list::finish(&self.task);
+    }
+}
+
+/// A pass ends before it is done. When that is because SumaFile is closing
+/// (the task was stopped), and not because the user gave the transfer up,
+/// the pass's list stays as the list of a transfer that was cut short: the
+/// next start offers everything that was selected to be continued, as it
+/// does after a crash, and not only a large file that was kept.
+///
+/// For a pass that had begun to transfer. One that was stopped before its
+/// first file is in the place of a transfer still waiting in the queue,
+/// which no start offers: nothing of it was done.
+fn cut_short_when_stopped(task: &sumafile_transfer::task::Task, operation_id: &str) {
+    if task.stopped() {
+        if let Some(list) = sumafile_transfer::open_list::of(operation_id) {
+            list.cut_short();
+        }
+    }
+}
+
 enum Request {
     Selection {
         sources: Vec<String>,
@@ -300,96 +470,198 @@ impl Request {
     }
 }
 
+/// What a targeted retry planned, and the items it could not plan.
+#[derive(Default)]
+struct ItemPlans {
+    plans: Vec<TransferPlan>,
+    /// Items that fail alone: `(source, destination, failure)`.
+    failed: Vec<(PathBuf, PathBuf, Failure)>,
+    skipped: Vec<plan::PlanSkip>,
+}
+
+/// One item of a targeted retry, planned.
+enum ItemPlan {
+    Transfer(TransferPlan),
+    Skip(plan::PlanSkip),
+}
+
 /// Plans for a targeted retry: each item is an exact source → destination pair.
+///
+/// An item that cannot be planned fails alone, with its source and its
+/// destination, and the others are transferred. Only a destination root that
+/// cannot be used fails the whole retry.
 fn plans_for_items(
     items: &[TransferItem],
     destination: &str,
     volumes: &mut VolumeKindCache,
-) -> Result<Vec<TransferPlan>, String> {
+) -> Result<ItemPlans, String> {
     let dest_root = simplefile_core::utils::validate_existing_path_no_resolve(destination)?;
     if !dest_root.is_dir() {
         return Err(format!("Destination is not a directory: {destination}"));
     }
     crate::transfer_journal::recover_directory(&dest_root)?;
     let dest_network = volumes.is_network(&dest_root);
-    let mut plans = Vec::with_capacity(items.len());
+    let mut planned = ItemPlans::default();
     let mut scanned_dirs = HashSet::new();
     let mut reserved = HashSet::new();
     for item in items {
-        let source_path = simplefile_core::utils::validate_path_no_follow(&item.source)?;
-        let mut final_dest = PathBuf::from(item.destination.trim());
-        if final_dest.file_name().is_none() || !final_dest.is_absolute() {
-            return Err(format!(
-                "Retry destination must be an absolute file path: {}",
-                item.destination
-            ));
-        }
-        let meta = std::fs::symlink_metadata(&source_path)
-            .map_err(|error| format!("Failed to stat {}: {error}", source_path.display()))?;
-        let file_type = meta.file_type();
-        // A failed folder is walked again; what it already copied is
-        // recognised file by file, so only the missing part is transferred.
-        let is_dir = file_type.is_dir() && !file_type.is_symlink();
-        let conflict = ConflictAction::parse(&item.action);
-        if conflict == ConflictAction::CreateOnly
-            && simplefile_core::path_conflict::path_exists_no_follow(&final_dest)
-        {
-            return Err(crate::transfer_staging::conflict_for_existing_destination(
-                &final_dest,
-            ));
-        }
-        if matches!(conflict, ConflictAction::Error | ConflictAction::Replace)
-            && simplefile_core::path_conflict::paths_refer_to_same_entry(&source_path, &final_dest)
-        {
-            return Err("Cannot copy or move an item onto itself".into());
-        }
-        if is_dir {
-            if conflict == ConflictAction::KeepBoth
-                && (simplefile_core::path_conflict::path_exists_no_follow(&final_dest)
-                    || reserved.contains(&simplefile_core::path_conflict::path_collision_key(
-                        &final_dest,
-                    )))
-            {
-                final_dest = unique_destination_path(
-                    final_dest.parent().unwrap(),
-                    final_dest.file_name().unwrap(),
-                    &reserved,
-                )?;
+        match plan_item(item, dest_network, volumes, &mut scanned_dirs, &reserved) {
+            Ok(ItemPlan::Transfer(plan)) => {
+                reserved.insert(simplefile_core::path_conflict::path_collision_key(
+                    &plan.final_dest,
+                ));
+                planned.plans.push(plan);
             }
-            plan::ensure_dir_not_inside_itself(&source_path, &final_dest)?;
+            Ok(ItemPlan::Skip(skip)) => planned.skipped.push(skip),
+            Err(failure) => planned.failed.push((
+                PathBuf::from(item.source.trim()),
+                PathBuf::from(item.destination.trim()),
+                failure,
+            )),
         }
-        if let Some(parent) = final_dest.parent() {
-            if scanned_dirs.insert(parent.to_path_buf()) {
-                if !parent.is_dir() {
-                    std::fs::create_dir_all(parent).map_err(|error| {
-                        format!("Failed to create {}: {error}", parent.display())
-                    })?;
-                }
-                crate::transfer_journal::recover_directory(parent)?;
-            }
-        }
-        reserved.insert(simplefile_core::path_conflict::path_collision_key(
-            &final_dest,
-        ));
-        let is_symlink = file_type.is_symlink();
-        plans.push(TransferPlan {
-            network: dest_network || volumes.is_network(&source_path),
-            source_path,
-            final_dest,
-            conflict,
-            file_count: u64::from(!is_dir),
-            is_dir,
-            is_symlink,
-            byte_size: if file_type.is_file() { meta.len() } else { 0 },
-        });
     }
-    Ok(plans)
+    Ok(planned)
+}
+
+/// Plans one item of a targeted retry. `reserved` holds the destinations of
+/// the items planned before it in the same retry.
+fn plan_item(
+    item: &TransferItem,
+    dest_network: bool,
+    volumes: &mut VolumeKindCache,
+    scanned_dirs: &mut HashSet<PathBuf>,
+    reserved: &HashSet<String>,
+) -> Result<ItemPlan, Failure> {
+    use simplefile_core::path_conflict::{
+        path_collision_key, path_exists_no_follow, paths_refer_to_same_entry,
+    };
+
+    let source_path = simplefile_core::utils::validate_path_no_follow(&item.source)?;
+    let mut final_dest = PathBuf::from(item.destination.trim());
+    if final_dest.file_name().is_none() || !final_dest.is_absolute() {
+        return Err(Failure::from(format!(
+            "Retry destination must be an absolute file path: {}",
+            item.destination
+        )));
+    }
+    let meta = std::fs::symlink_metadata(&source_path)
+        .map_err(|error| format!("Failed to stat {}: {error}", source_path.display()))?;
+    let file_type = meta.file_type();
+    // A failed folder is walked again; what it already copied is
+    // recognised file by file, so only the missing part is transferred.
+    let is_dir = file_type.is_dir() && !file_type.is_symlink();
+    let conflict = ConflictAction::parse(&item.action);
+    // A rule is planned as Replace is; each file settles it for itself.
+    let planned = conflict.for_folders();
+    // Before any name in the folder is looked at: recovery removes what an
+    // interrupted transfer left there and puts back what it had moved aside,
+    // and both change which names are taken. A folder that is not there yet
+    // holds nothing to recover; it is created once the item passed its checks.
+    if let Some(parent) = final_dest.parent() {
+        if !scanned_dirs.contains(parent) && parent.is_dir() {
+            crate::transfer_journal::recover_directory(parent)?;
+            // Only once it worked: the next item for this folder tries again.
+            scanned_dirs.insert(parent.to_path_buf());
+        }
+    }
+    if planned == ConflictAction::CreateOnly && path_exists_no_follow(&final_dest) {
+        return Err(Failure::conflict(
+            crate::transfer_staging::conflict_for_existing_destination(&final_dest),
+        ));
+    }
+    if matches!(planned, ConflictAction::Error | ConflictAction::Replace)
+        && paths_refer_to_same_entry(&source_path, &final_dest)
+    {
+        return Err(Failure::from("Cannot copy or move an item onto itself"));
+    }
+    // Another item of this retry already has this destination. Transferred
+    // all the same, the later item would replace what the earlier one had
+    // just put there; in a move, that file would be gone from both places.
+    let taken = reserved.contains(&path_collision_key(&final_dest));
+    if taken {
+        match planned {
+            ConflictAction::KeepBoth => {}
+            ConflictAction::Skip => {
+                return Ok(ItemPlan::Skip(plan::PlanSkip {
+                    source: source_path,
+                    destination: final_dest,
+                    byte_size: if file_type.is_file() { meta.len() } else { 0 },
+                    file_count: u64::from(!is_dir),
+                }));
+            }
+            _ => {
+                return Err(Failure::conflict(format!(
+                    "multiple sources would replace the same destination: {}",
+                    final_dest.display()
+                )));
+            }
+        }
+    }
+    // "Keep both" gets its name here, where the names the earlier items
+    // took are known. Left to the copy, two items could pick the same one.
+    if planned == ConflictAction::KeepBoth && (taken || path_exists_no_follow(&final_dest)) {
+        let (Some(parent), Some(name)) = (final_dest.parent(), final_dest.file_name()) else {
+            return Err(Failure::from("Cannot get destination directory"));
+        };
+        final_dest = unique_destination_path(parent, name, reserved)?;
+    }
+    if is_dir {
+        plan::ensure_dir_not_inside_itself(&source_path, &final_dest)?;
+    }
+    if let Some(parent) = final_dest.parent() {
+        if !parent.is_dir() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
+            scanned_dirs.insert(parent.to_path_buf());
+        }
+    }
+    let is_symlink = file_type.is_symlink();
+    Ok(ItemPlan::Transfer(TransferPlan {
+        network: dest_network || volumes.is_network(&source_path),
+        source_path,
+        final_dest,
+        conflict,
+        file_count: u64::from(!is_dir),
+        is_dir,
+        is_symlink,
+        byte_size: if file_type.is_file() { meta.len() } else { 0 },
+    }))
+}
+
+/// The sources of `items` that lie inside the folder `root`, by
+/// `path_collision_key`: in a pass of exact items, the folder's walk leaves
+/// them to their own items.
+fn items_inside<'a>(items: impl Iterator<Item = &'a Path>, root: &Path) -> HashSet<String> {
+    let root_key = simplefile_core::path_conflict::path_collision_key(root);
+    items
+        .map(simplefile_core::path_conflict::path_collision_key)
+        .filter(|key| {
+            key.len() > root_key.len()
+                && key.starts_with(&root_key)
+                && key[root_key.len()..].starts_with(['\\', '/'])
+        })
+        .collect()
 }
 
 enum RenameOutcome {
     Done(PathBuf),
     Conflict(String),
     Fallback,
+    /// The rename was refused because the folder is on another volume than
+    /// its path shows (a drive mounted in a folder): it is copied.
+    OtherVolume,
+}
+
+/// What a refused rename of a whole folder on one drive leads to. Only a
+/// refusal that crossed volumes means the folder is copied, which needs room;
+/// any other (a file in it in use, access denied) leaves each file to its own
+/// rename, which needs none.
+fn after_folder_rename_error(error: &std::io::Error) -> RenameOutcome {
+    if execute::crosses_volumes(error) {
+        RenameOutcome::OtherVolume
+    } else {
+        RenameOutcome::Fallback
+    }
 }
 
 /// A whole selected directory moves by one rename when its destination is free.
@@ -422,10 +694,28 @@ fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) ->
                     Err(error) => return RenameOutcome::Conflict(error),
                 }
             }
-            Err(_) => return RenameOutcome::Fallback,
+            Err(error) => return after_folder_rename_error(&error),
         }
     }
     RenameOutcome::Fallback
+}
+
+/// Whether a move of `source` into `destination` stays on one volume, where
+/// it is a rename and needs no room.
+pub(crate) fn same_volume_for_move(source: &Path, destination: &Path) -> bool {
+    plan::same_volume(source, destination)
+}
+
+/// The largest file the destination's file system holds, with its name, when
+/// it has a limit a file can meet (the FAT family: 4 GiB less one byte).
+fn destination_file_size_limit(destination: &Path) -> Option<(String, u64)> {
+    #[cfg(test)]
+    if let Some(planted) = execute::test_faults::file_size_limit(destination) {
+        return Some(planted);
+    }
+    let file_system = simplefile_core::utils::volume_facts(destination).file_system?;
+    let limit = sumafile_transfer::task::max_file_size_on(&file_system)?;
+    Some((file_system, limit))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -445,9 +735,35 @@ fn transfer_with_policy_blocking(
     let request = request.normalized();
     let destination = collapse_separators(&destination);
     let requested_sources = request.requested_sources();
+    // From here to the end of the pass, whichever way it ends, the pass
+    // keeps a list of the folders it writes into; see `ListedPass`.
+    let _listed = ListedPass::begin(operation_type, &request, &destination, &operation_id);
     let total_bytes = Arc::new(AtomicU64::new(0));
     let total_files = Arc::new(AtomicU64::new(0));
     let completed_files = Arc::new(AtomicU64::new(0));
+    let transferred = AtomicU64::new(0);
+    // Registered under the task's ID for as long as the pass runs.
+    let task = sumafile_transfer::task::begin(&operation_id);
+    if let Some((file_system, limit)) = destination_file_size_limit(Path::new(&destination)) {
+        task.limit_file_size(&file_system, Some(limit));
+    }
+    #[cfg(test)]
+    if let Some(bin) = execute::test_faults::bin_under(Path::new(&destination)) {
+        task.recycle_into(bin);
+    }
+    // What the task's drives are, so that one that drops out and comes back
+    // can be told from another.
+    drives::remember(
+        &task,
+        std::iter::once(destination.as_str())
+            .chain(request.requested_sources().iter().map(String::as_str))
+            .map(Path::new)
+            .collect::<Vec<_>>(),
+    );
+    #[cfg(test)]
+    if execute::test_faults::drive_of(Path::new(&destination)).is_some() {
+        task.poll_drives_every(std::time::Duration::from_millis(20));
+    }
     let progress = ProgressContext {
         emit,
         operation_id: &operation_id,
@@ -460,6 +776,8 @@ fn transfer_with_policy_blocking(
         retry_count: None,
         rate_limit: None,
         write_latency: None,
+        transferred: Some(&transferred),
+        task: &task,
     };
     // The first event precedes every volume probe and destination scan.
     progress.emit_now(0, 0, "Preparing transfer...".to_string(), "running", None);
@@ -467,6 +785,8 @@ fn transfer_with_policy_blocking(
     let mut volumes = VolumeKindCache::default();
     let mut failed: Vec<TransferFailure> = Vec::new();
     let mut skipped: Vec<TransferResult> = Vec::new();
+    let mut planned_skipped_bytes = 0u64;
+    let mut planned_skipped_files = 0u64;
     let planned = match &request {
         Request::Selection {
             sources,
@@ -485,16 +805,34 @@ fn transfer_with_policy_blocking(
                     &Failure::conflict(message),
                 ));
             }
-            for (source, final_dest) in planned_skips {
+            for skip in planned_skips {
+                planned_skipped_bytes = planned_skipped_bytes.saturating_add(skip.byte_size);
+                planned_skipped_files = planned_skipped_files.saturating_add(skip.file_count);
                 skipped.push(TransferResult {
-                    source: source.to_string_lossy().into(),
-                    destination: final_dest.to_string_lossy().into(),
+                    source: skip.source.to_string_lossy().into(),
+                    destination: skip.destination.to_string_lossy().into(),
                     changes: None,
                 });
             }
             plans
         }),
-        Request::Items(items) => plans_for_items(items, &destination, &mut volumes),
+        Request::Items(items) => {
+            plans_for_items(items, &destination, &mut volumes).map(|planned| {
+                for (source, final_dest, failure) in &planned.failed {
+                    failed.push(TransferFailure::new(source, final_dest, failure));
+                }
+                for skip in planned.skipped {
+                    planned_skipped_bytes = planned_skipped_bytes.saturating_add(skip.byte_size);
+                    planned_skipped_files = planned_skipped_files.saturating_add(skip.file_count);
+                    skipped.push(TransferResult {
+                        source: skip.source.to_string_lossy().into(),
+                        destination: skip.destination.to_string_lossy().into(),
+                        changes: None,
+                    });
+                }
+                planned.plans
+            })
+        }
     };
     let mut plans = match planned {
         Ok(plans) => plans,
@@ -548,12 +886,16 @@ fn transfer_with_policy_blocking(
             TransferEstimate::default()
         }
     };
-    total_bytes.store(estimated.bytes, Ordering::Relaxed);
-    total_files.store(estimated.files, Ordering::Relaxed);
+    let initial_total_bytes = estimated.bytes.saturating_add(planned_skipped_bytes);
+    let initial_total_files = estimated.files.saturating_add(planned_skipped_files);
+    total_bytes.store(initial_total_bytes, Ordering::Relaxed);
+    total_files.store(initial_total_files, Ordering::Relaxed);
+    completed_files.store(planned_skipped_files, Ordering::Relaxed);
+    // Skipped while planning: done, and never transferred.
     progress.emit_with_total(
-        0,
-        estimated.bytes,
-        if estimated.bytes > 0 || estimated.files > 0 {
+        planned_skipped_bytes,
+        initial_total_bytes,
+        if initial_total_bytes > 0 || initial_total_files > 0 {
             "Starting transfer...".to_string()
         } else {
             String::new()
@@ -564,7 +906,7 @@ fn transfer_with_policy_blocking(
 
     let is_move = operation_type == "move";
     let retry = matches!(request, Request::Items(_));
-    let mut completed_bytes = 0u64;
+    let mut completed_bytes = planned_skipped_bytes;
     let mut transferred: Vec<TransferResult> = Vec::with_capacity(plans.len());
     let mut files: Vec<FileTask> = Vec::new();
     let mut roots: Vec<RootTask> = Vec::new();
@@ -603,6 +945,19 @@ fn transfer_with_policy_blocking(
                         ));
                         continue;
                     }
+                    RenameOutcome::OtherVolume => {
+                        if let Some(message) = crate::preflight::room_for_folder_copy(
+                            &plan.source_path,
+                            &plan.final_dest,
+                        ) {
+                            failed.push(TransferFailure::new(
+                                &plan.source_path,
+                                &plan.final_dest,
+                                &Failure::from(message),
+                            ));
+                            continue;
+                        }
+                    }
                     RenameOutcome::Fallback => {}
                 }
             }
@@ -613,6 +968,14 @@ fn transfer_with_policy_blocking(
                 conflict: plan.conflict,
                 delete_source: is_move,
                 retry,
+                left_to_items: if retry {
+                    items_inside(
+                        plans.iter().map(|other| other.source_path.as_path()),
+                        &plan.source_path,
+                    )
+                } else {
+                    HashSet::new()
+                },
             });
         } else {
             files.push(FileTask {
@@ -621,31 +984,88 @@ fn transfer_with_policy_blocking(
                 size: plan.byte_size,
                 network: plan.network,
                 conflict: plan.conflict,
-                owned_tree: false,
                 symlink: plan.is_symlink,
                 top_level: true,
                 merge_root: None,
                 delete_source: is_move,
                 retry,
+                // The selected destination folder was there before.
+                in_new_folder: false,
+                absent: false,
+                scan: None,
             });
         }
     }
 
     let cancelled_early = cancel.load(Ordering::Relaxed);
     let mut cancelled = cancelled_early;
+    // The pass stopped itself because the destination is full; see
+    // `CopyResult::stopped`. Like a cancelled pass it leaves work undone.
+    let mut stopped: Option<String> = None;
     let mut partial_roots = HashSet::new();
     let mut failed_bytes = 0u64;
+    let mut kept_files = Vec::new();
     if !cancelled_early && (!files.is_empty() || !roots.is_empty()) {
+        let records = crate::transfer_journal::FolderRecords::new(&operation_id);
         let ctx = reporting::CopyContext {
             progress: &progress,
             operation_id: &operation_id,
+            records: &records,
             network: plans.iter().any(|plan| plan.network),
-            resume_existing: false,
             policy: session.policy().clone(),
         };
-        let result =
-            parallel::copy_selection(&roots, files, &ctx, &mut completed_bytes, &mut session);
+        // A copy keeps, for each selected folder, which folders below it
+        // it finished, and goes by what an earlier pass kept when it was
+        // asked to. A move keeps none: what it finished is gone from its
+        // source. Nor does a copy whose files are not flushed: a folder
+        // must not be called finished before its files are on the disk.
+        let scans = if operation_type == "copy" {
+            let check = scans::check_name(ctx.policy.check_mode);
+            scans::Scans::begin(
+                &scans::Pass {
+                    operation_id: &operation_id,
+                    check,
+                    writes: ctx.policy.flush_on_close,
+                    holds: true,
+                    // A copy sees a file only as far as its answer makes it look.
+                    presence: false,
+                },
+                &roots
+                    .iter()
+                    .map(|root| {
+                        Some((
+                            root.source.clone(),
+                            root.destination.clone(),
+                            root.conflict.name(),
+                        ))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            scans::Scans::none(roots.len())
+        };
+        let result = parallel::copy_selection(
+            &roots,
+            files,
+            &ctx,
+            &mut completed_bytes,
+            &mut session,
+            &scans,
+        );
+        kept_files = result
+            .copy
+            .kept_files
+            .iter()
+            .map(|kept| TransferKept {
+                source: kept.source.clone(),
+                destination: kept.destination.to_string_lossy().into_owned(),
+                bytes: kept.bytes,
+            })
+            .collect();
         cancelled = result.copy.cancelled || cancel.load(Ordering::Relaxed);
+        stopped = result.copy.stopped.clone().filter(|_| !cancelled);
+        // Either way, folders may hold files that were never started.
+        let interrupted = cancelled || stopped.is_some();
         failed_bytes = result.copy.failed_bytes;
 
         for index in &result.copy.completed {
@@ -661,9 +1081,13 @@ fn transfer_with_policy_blocking(
             transferred.push(TransferResult {
                 source: task.source.to_string_lossy().into(),
                 destination: destination.to_string_lossy().into(),
-                changes: (result.copy.reused.contains(index)
-                    || task.conflict == ConflictAction::Replace)
-                    .then(TransferChanges::default),
+                // Not undoable, and still moved.
+                changes: (result.copy.reused.contains(index) || task.conflict.may_replace()).then(
+                    || TransferChanges {
+                        replaced: vec![String::new()],
+                        ..TransferChanges::default()
+                    },
+                ),
             });
         }
         for (_, task) in &result.copy.skipped {
@@ -708,7 +1132,8 @@ fn transfer_with_policy_blocking(
         for (root, mut outcome) in roots.iter().zip(result.roots) {
             let mut record_root = false;
             match outcome.error {
-                Some(error) if error.is_cancelled() => cancelled = true,
+                Some(error) if error.is_cancelled() && stopped.is_none() => cancelled = true,
+                Some(error) if error.is_cancelled() => {}
                 Some(error) => {
                     failed.push(TransferFailure::new(
                         &root.source,
@@ -716,14 +1141,50 @@ fn transfer_with_policy_blocking(
                         &error,
                     ));
                 }
-                None if cancelled => {}
+                None if interrupted => {}
                 None => {
                     if is_move {
+                        let folder_metadata = std::mem::take(&mut outcome.folder_metadata);
                         if let Err(error) =
-                            crate::transfer_staging::delete_verified_source_tree_recording(
+                            crate::transfer_staging::delete_verified_tree_with_destination(
                                 &root.source,
                                 &outcome.manifest,
                                 &failed_paths,
+                                |path, source| {
+                                    // What retiring a source folder needs follows
+                                    // from what became of its own metadata.
+                                    #[cfg(windows)]
+                                    {
+                                        use simplefile_core::file_ops::{
+                                            folder_retirement, FolderRetirement,
+                                        };
+                                        let relative = path
+                                            .strip_prefix(&root.source)
+                                            .map_err(|e| e.to_string())?;
+                                        let destination = root.destination.join(relative);
+                                        match folder_retirement(folder_metadata.get(path)) {
+                                            FolderRetirement::OnceTheDestinationIsAFolder => {
+                                                simplefile_core::file_ops::pin_destination_folder(
+                                                    &destination,
+                                                )
+                                                .map(Some)
+                                            }
+                                            FolderRetirement::OnceTheCopyStillMatches => {
+                                                simplefile_core::file_ops::guard_folder_metadata(
+                                                    source,
+                                                    path,
+                                                    &destination,
+                                                )
+                                            }
+                                            FolderRetirement::Keep(reason) => Err(reason),
+                                        }
+                                    }
+                                    #[cfg(not(windows))]
+                                    {
+                                        let _ = (path, source, &folder_metadata);
+                                        Ok(None)
+                                    }
+                                },
                                 |path| {
                                     if let Some(changes) = &mut outcome.changes {
                                         changes.removed_source_dirs.push(
@@ -752,7 +1213,7 @@ fn transfer_with_policy_blocking(
                 }
             }
             // A cancelled merge can have both committed additions and work left at the root.
-            if cancelled && !record_root {
+            if (cancelled || interrupted) && !record_root {
                 partial_roots.insert(root.source.to_string_lossy().into_owned());
             }
             // A partial merge has individually undoable additions even after cancellation.
@@ -773,8 +1234,13 @@ fn transfer_with_policy_blocking(
     }
 
     let final_total = total_bytes.load(Ordering::Relaxed);
+    #[cfg(test)]
+    execute::test_faults::memory_held(&operation_id, session.memory.peak());
     session.display(Vec::new(), true);
-    if !cancelled && failed.is_empty() {
+    // A file that failed or met a conflict says nothing about the route, and
+    // a setting retries forced down is not offered to be saved; see
+    // `Controller::learned_concurrency`.
+    if !cancelled {
         session.save();
     }
 
@@ -801,12 +1267,53 @@ fn transfer_with_policy_blocking(
             })
             .cloned()
             .collect();
-        return Err(TransferBatchError::cancelled(
+        cut_short_when_stopped(&task, &operation_id);
+        return Err(
+            TransferBatchError::cancelled(operation_id, transferred, skipped, pending)
+                .keeping(kept_files),
+        );
+    }
+
+    if let Some(message) = stopped {
+        // Files the stop interrupted are pending, not failed.
+        failed.retain(|item| item.kind != "cancelled");
+        progress.emit_with_total(
+            completed_bytes.saturating_add(failed_bytes),
+            final_total,
+            String::new(),
+            "error",
+            Some(message.clone()),
+        );
+        // The file that met the stop is done again with the rest, but a
+        // conflict waits for the user's answer: handed back as not started,
+        // it went into the next pass without that answer.
+        let settled: HashSet<&str> = transferred
+            .iter()
+            .chain(skipped.iter())
+            .map(|item| item.source.as_str())
+            .chain(
+                failed
+                    .iter()
+                    .filter(|item| item.is_conflict())
+                    .map(|item| item.source.as_str()),
+            )
+            .collect();
+        let pending = requested_sources
+            .iter()
+            .filter(|source| {
+                !settled.contains(source.as_str()) || partial_roots.contains(source.as_str())
+            })
+            .cloned()
+            .collect();
+        return Err(TransferBatchError::failed(
             operation_id,
+            message,
             transferred,
             skipped,
+            failed,
             pending,
-        ));
+        )
+        .keeping(kept_files));
     }
 
     if !failed.is_empty() {
@@ -827,7 +1334,8 @@ fn transfer_with_policy_blocking(
             skipped,
             failed,
             Vec::new(),
-        ));
+        )
+        .keeping(kept_files));
     }
 
     progress.emit_with_total(final_total, final_total, String::new(), "completed", None);
@@ -835,6 +1343,12 @@ fn transfer_with_policy_blocking(
 }
 
 impl TransferBatchError {
+    /// Names the files the pass left on the drive to be continued.
+    fn keeping(mut self, kept_files: Vec<TransferKept>) -> Self {
+        self.outcome.kept_files = kept_files;
+        self
+    }
+
     fn cancelled(
         operation_id: String,
         committed: Vec<TransferResult>,
@@ -850,6 +1364,7 @@ impl TransferBatchError {
                 skipped,
                 failed: Vec::new(),
                 pending,
+                kept_files: Vec::new(),
             }),
         }
     }
@@ -871,6 +1386,7 @@ impl TransferBatchError {
                 skipped,
                 failed,
                 pending,
+                kept_files: Vec::new(),
             }),
         }
     }
@@ -878,6 +1394,7 @@ impl TransferBatchError {
 
 #[cfg(test)]
 mod tests {
+    use super::execute::Partial;
     use super::{
         copy_file_attempt, copy_file_with_progress, prepare_transfer_inputs,
         transfer_with_progress_blocking, CopyContext, ProgressContext,
@@ -889,6 +1406,33 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    /// A whole folder moved on one drive whose rename is refused for any
+    /// reason but another volume (a file in it in use, access denied) moves
+    /// file by file, renaming each, as before the rebuild: that needs no room.
+    /// Only a rename refused because the folder is on another volume than its
+    /// path shows (a drive mounted in a folder) copies it, and checks room.
+    #[test]
+    fn a_folder_rename_refused_for_anything_but_another_volume_moves_file_by_file() {
+        use std::io::{Error, ErrorKind};
+        for error in [
+            Error::from(ErrorKind::PermissionDenied),
+            Error::from_raw_os_error(32),
+            Error::from(ErrorKind::Other),
+        ] {
+            assert!(
+                matches!(
+                    super::after_folder_rename_error(&error),
+                    super::RenameOutcome::Fallback
+                ),
+                "{error}"
+            );
+        }
+        assert!(matches!(
+            super::after_folder_rename_error(&Error::from(ErrorKind::CrossesDevices)),
+            super::RenameOutcome::OtherVolume
+        ));
+    }
 
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -1095,7 +1639,10 @@ mod tests {
         fs::create_dir_all(photos.join("nested")).unwrap();
         fs::write(source.join("added.jpg"), b"new").unwrap();
         fs::write(source.join("nested").join("same.jpg"), b"incoming").unwrap();
-        fs::write(photos.join("nested").join("same.jpg"), b"existing").unwrap();
+        // Another length: of the same length and written a moment apart, the
+        // two would be the same file by size and time, which is up to date
+        // and no conflict.
+        fs::write(photos.join("nested").join("same.jpg"), b"the existing one").unwrap();
         fs::write(photos.join("original.jpg"), b"keep").unwrap();
 
         let failure = transfer_with_progress_blocking(
@@ -1452,8 +1999,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dst_dir);
     }
 
+    /// "Write directly" is for new files. A file that replaces an existing one
+    /// is copied under a temporary name like any other, so the existing file
+    /// is there until the new one is complete.
     #[test]
-    fn inplace_policy_replaces_existing_file_without_staging() {
+    fn inplace_policy_replaces_an_existing_file_and_leaves_nothing_else() {
         let src_dir = unique_temp_path("inplace_replace_src");
         let dst_dir = unique_temp_path("inplace_replace_dst");
         fs::create_dir_all(&src_dir).unwrap();
@@ -1462,11 +2012,8 @@ mod tests {
         fs::write(&source, b"source").unwrap();
         let destination = dst_dir.join("a.txt");
         fs::write(&destination, b"original").unwrap();
-        let artifacts = Arc::new(Mutex::new(Vec::<String>::new()));
-        let artifacts_target = artifacts.clone();
         let finalizing_seen = Arc::new(AtomicBool::new(false));
         let finalizing_target = finalizing_seen.clone();
-        let dst_for_emit = dst_dir.clone();
 
         super::transfer_with_policy_blocking(
             "copy",
@@ -1481,10 +2028,6 @@ mod tests {
                 if update.status == "finalizing" {
                     finalizing_target.store(true, Ordering::Relaxed);
                 }
-                artifacts_target
-                    .lock()
-                    .unwrap()
-                    .extend(staging_artifacts_in(&dst_for_emit));
             },
             &|_| {},
             &|| super::tuning::Policy {
@@ -1500,13 +2043,124 @@ mod tests {
             finalizing_seen.load(Ordering::Relaxed),
             "no finalizing update was observed"
         );
-        let artifacts = artifacts.lock().unwrap();
-        assert!(
-            artifacts.is_empty(),
-            "replace used staging artifacts: {artifacts:?}"
-        );
         assert_eq!(fs::read(&destination).unwrap(), b"source");
         assert_eq!(fs::read_dir(&dst_dir).unwrap().count(), 1);
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// "Write directly" with Replace used to empty the existing file when the
+    /// copy started and keep no backup, so a copy that was then cancelled or
+    /// failed left neither the old file nor the new one.
+    #[test]
+    fn inplace_replace_keeps_the_existing_file_when_the_copy_is_cancelled() {
+        let src_dir = unique_temp_path("inplace_cancel_src");
+        let dst_dir = unique_temp_path("inplace_cancel_dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let source = src_dir.join("big.bin");
+        // Several progress steps long, so the cancel arrives mid-copy.
+        fs::write(&source, vec![7u8; 24 * 1024 * 1024]).unwrap();
+        let destination = dst_dir.join("big.bin");
+        fs::write(&destination, b"existing").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_from_progress = cancel.clone();
+
+        let result = super::transfer_with_policy_blocking(
+            "copy",
+            super::Request::Selection {
+                sources: vec![source.to_string_lossy().to_string()],
+                conflict_action: "replace".to_string(),
+            },
+            dst_dir.to_string_lossy().to_string(),
+            "op_inplace_cancelled_replace".to_string(),
+            cancel,
+            &|update| {
+                if update.status == "running" && update.current > 0 {
+                    cancel_from_progress.store(true, Ordering::Relaxed);
+                }
+            },
+            &|_| {},
+            &|| super::tuning::Policy {
+                mode: super::tuning::Mode::Manual,
+                manual_concurrency: 1,
+                inplace: true,
+                buffer_size_kib: 64,
+                ..super::tuning::Policy::default()
+            },
+        );
+
+        // Whether the cancel landed before the last byte or not, the name
+        // never held anything but one complete file.
+        // The cancel can also land after the file has its name: the pass then
+        // ends as cancelled with the file among what it committed.
+        match result {
+            Ok(_) => assert_eq!(fs::metadata(&destination).unwrap().len(), 24 * 1024 * 1024),
+            Err(error) if !error.outcome.committed.is_empty() => {
+                assert_eq!(fs::metadata(&destination).unwrap().len(), 24 * 1024 * 1024)
+            }
+            Err(_) => assert_eq!(fs::read(&destination).unwrap(), b"existing"),
+        }
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// A source that cannot even be opened costs the existing file nothing.
+    #[test]
+    fn inplace_replace_keeps_the_existing_file_when_the_source_cannot_be_opened() {
+        let src_dir = unique_temp_path("inplace_unopenable_src");
+        let dst_dir = unique_temp_path("inplace_unopenable_dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let source = src_dir.join("report.txt");
+        let destination = dst_dir.join("report.txt");
+        fs::write(&destination, b"existing").unwrap();
+        // On Windows another program holds the source and shares nothing.
+        #[cfg(windows)]
+        let _unopenable = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::write(&source, b"incoming").unwrap();
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&source)
+                .unwrap()
+        };
+        // Elsewhere a socket stands in: it exists and cannot be opened.
+        #[cfg(unix)]
+        let _unopenable = std::os::unix::net::UnixListener::bind(&source).unwrap();
+
+        let error = super::transfer_with_policy_blocking(
+            "copy",
+            super::Request::Selection {
+                sources: vec![source.to_string_lossy().to_string()],
+                conflict_action: "replace".to_string(),
+            },
+            dst_dir.to_string_lossy().to_string(),
+            "op_inplace_unopenable_source".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+            &|_| {},
+            &|| super::tuning::Policy {
+                mode: super::tuning::Mode::Manual,
+                manual_concurrency: 1,
+                inplace: true,
+                retry_sleep_ms: 10,
+                ..super::tuning::Policy::default()
+            },
+        )
+        .expect_err("a source that cannot be opened is not copied");
+
+        assert_eq!(error.outcome.failed.len(), 1);
+        assert!(error.message.contains("Open source"), "{}", error.message);
+        assert_eq!(fs::read(&destination).unwrap(), b"existing");
+        assert_eq!(
+            fs::read_dir(&dst_dir).unwrap().count(),
+            1,
+            "nothing else was left in the destination folder"
+        );
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&dst_dir);
@@ -1650,12 +2304,14 @@ mod tests {
             retry_count: None,
             rate_limit: None,
             write_latency: None,
+            transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let ctx = CopyContext {
             progress: &progress,
             operation_id,
+            records: &crate::transfer_journal::FolderRecords::new(operation_id),
             network: false,
-            resume_existing: false,
             policy: super::Policy::default(),
         };
         let mut completed_bytes = 0;
@@ -1704,18 +2360,20 @@ mod tests {
             retry_count: None,
             rate_limit: None,
             write_latency: None,
+            transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
         let ctx = CopyContext {
             progress: &progress,
             operation_id,
+            records: &crate::transfer_journal::FolderRecords::new(operation_id),
             network: true,
-            resume_existing: false,
             policy: super::Policy::default(),
         };
 
         for partial in [b"".as_slice(), b"abc".as_slice(), b"abcdef".as_slice()] {
             fs::write(&destination, partial).unwrap();
-            let copied = copy_file_attempt(&source, &destination, &ctx, 0, 2, 6)
+            let copied = copy_file_attempt(&source, &destination, Partial::Compare, &ctx, 0, 2, 6)
                 .expect("empty, partial and complete operation-owned files should resume");
             assert_eq!(copied, 6);
             assert_eq!(fs::read(&destination).unwrap(), b"abcdef");
@@ -1723,12 +2381,233 @@ mod tests {
         fs::write(&source, b"").unwrap();
         fs::write(&destination, b"").unwrap();
         assert_eq!(
-            copy_file_attempt(&source, &destination, &ctx, 0, 2, 0).unwrap(),
+            copy_file_attempt(&source, &destination, Partial::Compare, &ctx, 0, 2, 0).unwrap(),
             0
         );
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// A partial file whose bytes are in doubt is emptied and written again.
+    /// Continued at its length, as a partial left by a failed read is, the
+    /// attempt would write nothing and keep the wrong bytes.
+    #[test]
+    fn copy_file_attempt_writes_a_distrusted_partial_again_from_the_first_byte() {
+        let src_dir = unique_temp_path("distrust_src");
+        let dst_dir = unique_temp_path("distrust_dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let source = src_dir.join("data.bin");
+        let destination = dst_dir.join("data.bin.partial");
+        fs::write(&source, b"abcdef").unwrap();
+
+        let operation_id = "op_distrust_test";
+        let total_bytes = Arc::new(AtomicU64::new(6));
+        let total_files = Arc::new(AtomicU64::new(1));
+        let completed_files = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let emit = |_| {};
+        let progress = ProgressContext {
+            emit: &emit,
+            operation_id,
+            operation_type: "copy",
+            cancel: &cancel,
+            total_bytes: &total_bytes,
+            total_files: &total_files,
+            completed_files: &completed_files,
+            last_running_emit: Mutex::new(Instant::now()),
+            retry_count: None,
+            rate_limit: None,
+            write_latency: None,
+            transferred: None,
+            task: sumafile_transfer::task::detached(),
+        };
+        let ctx = CopyContext {
+            progress: &progress,
+            operation_id,
+            records: &crate::transfer_journal::FolderRecords::new(operation_id),
+            network: true,
+            policy: super::Policy {
+                check_mode: super::tuning::CheckMode::Checksum,
+                ..super::Policy::default()
+            },
+        };
+
+        // Full length, wrong bytes: what a failed checksum leaves behind.
+        fs::write(&destination, b"abcXYZ").unwrap();
+        let continued = copy_file_attempt(&source, &destination, Partial::Continue, &ctx, 0, 2, 6)
+            .expect_err("a partial continued at its full length keeps its wrong bytes");
+        assert!(
+            continued.restart,
+            "a checksum mismatch must ask for a new copy: {continued}"
+        );
+        assert!(continued.retryable(), "{continued}");
+
+        let copied = copy_file_attempt(&source, &destination, Partial::Discard, &ctx, 0, 2, 6)
+            .expect("a distrusted partial is written again");
+        assert_eq!(copied, 6);
+        assert_eq!(fs::read(&destination).unwrap(), b"abcdef");
+
+        // Shorter than the source.
+        fs::write(&destination, b"zz").unwrap();
+        copy_file_attempt(&source, &destination, Partial::Discard, &ctx, 0, 2, 6).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"abcdef");
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// A failed write leaves the destination's bytes in doubt; a failed read
+    /// of the source says nothing about them.
+    #[test]
+    fn a_failed_write_asks_for_a_new_copy_and_a_failed_read_does_not() {
+        use std::io::{self, Read, Write};
+
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::from(io::ErrorKind::TimedOut))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        struct FailingFlush(Vec<u8>);
+        impl Write for FailingFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::from(io::ErrorKind::TimedOut))
+            }
+        }
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from(io::ErrorKind::TimedOut))
+            }
+        }
+
+        let operation_id = "op_restart_mark_test";
+        let total_bytes = Arc::new(AtomicU64::new(6));
+        let total_files = Arc::new(AtomicU64::new(1));
+        let completed_files = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let emit = |_| {};
+        let progress = ProgressContext {
+            emit: &emit,
+            operation_id,
+            operation_type: "copy",
+            cancel: &cancel,
+            total_bytes: &total_bytes,
+            total_files: &total_files,
+            completed_files: &completed_files,
+            last_running_emit: Mutex::new(Instant::now()),
+            retry_count: None,
+            rate_limit: None,
+            write_latency: None,
+            transferred: None,
+            task: sumafile_transfer::task::detached(),
+        };
+        let ctx = CopyContext {
+            progress: &progress,
+            operation_id,
+            records: &crate::transfer_journal::FolderRecords::new(operation_id),
+            network: true,
+            policy: super::Policy::default(),
+        };
+        let src = std::path::Path::new("source.bin");
+        let dst = std::path::Path::new("destination.bin");
+        let copy = |reader: &mut dyn Read, writer: &mut dyn Write| {
+            super::execute::copy_file_stream(reader, writer, src, dst, &ctx, 0, 0, 6, 2)
+        };
+
+        let write = copy(&mut &b"abcdef"[..], &mut FailingWriter).unwrap_err();
+        assert!(write.restart, "{write}");
+        assert!(write.retryable(), "{write}");
+
+        let flush = copy(&mut &b"abcdef"[..], &mut FailingFlush(Vec::new())).unwrap_err();
+        assert!(flush.restart, "{flush}");
+
+        let read = copy(&mut FailingReader, &mut Vec::new()).unwrap_err();
+        assert!(!read.restart, "{read}");
+        assert!(read.retryable(), "{read}");
+    }
+
+    fn copy_with_one_corrupted_attempt(name: &str, read_only_source: bool) {
+        let src_dir = unique_temp_path(&format!("{name}_src"));
+        let dst_dir = unique_temp_path(&format!("{name}_dst"));
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let source = src_dir.join("data.bin");
+        let content: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+        fs::write(&source, &content).unwrap();
+        if read_only_source {
+            let mut permissions = fs::metadata(&source).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(&source, permissions).unwrap();
+        }
+        let destination = dst_dir.join("data.bin");
+        super::execute::test_faults::corrupt_once_under(&dst_dir);
+
+        let result = super::transfer_with_policy_blocking(
+            "copy",
+            super::Request::Selection {
+                sources: vec![source.to_string_lossy().to_string()],
+                conflict_action: "error".to_string(),
+            },
+            dst_dir.to_string_lossy().to_string(),
+            format!("op_{name}"),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+            &|_| {},
+            &|| super::tuning::Policy {
+                mode: super::tuning::Mode::Manual,
+                manual_concurrency: 1,
+                check_mode: super::tuning::CheckMode::Checksum,
+                retry_sleep_ms: 10,
+                ..super::tuning::Policy::default()
+            },
+        );
+
+        assert!(
+            !super::execute::test_faults::pending_under(&dst_dir),
+            "the first attempt's bytes were never changed, so the test proved nothing"
+        );
+        result.expect("the attempt after a checksum mismatch copies the file again");
+        assert_eq!(fs::read(&destination).unwrap(), content);
+        let leftovers: Vec<_> = fs::read_dir(&dst_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "data.bin")
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        for path in [&source, &destination] {
+            let mut permissions = fs::metadata(path).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(path, permissions);
+        }
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// A retry after a checksum mismatch used to continue the partial file at
+    /// its full length. It wrote nothing, verified the same wrong bytes, and
+    /// failed again until the attempts ran out.
+    #[test]
+    fn a_checksum_mismatch_is_followed_by_a_complete_new_copy() {
+        copy_with_one_corrupted_attempt("checksum_retry", false);
+    }
+
+    /// The copy of a read-only file became read-only before it was verified,
+    /// so the attempt after a mismatch could not open it for writing.
+    #[test]
+    fn a_checksum_mismatch_on_a_read_only_file_is_followed_by_a_new_copy() {
+        copy_with_one_corrupted_attempt("checksum_retry_read_only", true);
     }
 
     #[cfg(windows)]
@@ -1942,11 +2821,11 @@ mod tests {
         fs::create_dir_all(source.join("nested")).unwrap();
         fs::create_dir_all(&destination).unwrap();
         fs::write(source.join("nested").join("good.txt"), b"good").unwrap();
-        // A name longer than the staging suffix leaves room for: the hidden
-        // partial file cannot be created, so this one file fails.
-        let long_name = format!("{}.txt", "n".repeat(240));
-        fs::write(source.join("nested").join(&long_name), b"long").unwrap();
-        let expected = destination.join("source").join("nested").join(&long_name);
+        // This one file fails for good once it is written.
+        let failing = "fails-op_failure_final_destination.txt";
+        super::execute::test_faults::fail_files_named(failing);
+        fs::write(source.join("nested").join(failing), b"fails").unwrap();
+        let expected = destination.join("source").join("nested").join(failing);
 
         let error = transfer_with_progress_blocking(
             "copy",
@@ -1957,7 +2836,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             &|_| {},
         )
-        .expect_err("the over-long name cannot be staged");
+        .expect_err("one file fails");
 
         let failed: Vec<_> = error
             .outcome
@@ -2011,6 +2890,310 @@ mod tests {
             .unwrap()
             .iter()
             .any(|update| update.status == "completed"));
+
+        let _ = fs::remove_dir_all(&src_root);
+        let _ = fs::remove_dir_all(&dst_root);
+    }
+
+    /// A program that holds a file and lets others rename or delete it, but
+    /// not read it, does not stop a same-drive move: the rename is the move.
+    /// Opening the renamed file afterwards reported it as failed.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_can_be_renamed_but_not_read_is_moved_by_rename() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+
+        let src_dir = unique_temp_path("rename_held_src");
+        let dst_dir = unique_temp_path("rename_held_dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let source = src_dir.join("held.bin");
+        fs::write(&source, b"held").unwrap();
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_DELETE)
+            .open(&source)
+            .unwrap();
+
+        let results = transfer_with_progress_blocking(
+            "move",
+            vec![source.to_string_lossy().to_string()],
+            dst_dir.to_string_lossy().to_string(),
+            "op_rename_held_file".to_string(),
+            "error".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+        )
+        .expect("the file was renamed, so it was moved");
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].destination,
+            dst_dir.join("held.bin").to_string_lossy()
+        );
+        assert!(!source.exists());
+        drop(holder);
+        assert_eq!(fs::read(dst_dir.join("held.bin")).unwrap(), b"held");
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// A file that another program holds open cannot be renamed, and could
+    /// not be deleted after a copy either. A same-drive move of it used to
+    /// copy the whole file, fail to delete the source, and leave both.
+    #[cfg(windows)]
+    #[test]
+    fn a_same_drive_move_of_a_file_in_use_reports_it_busy_without_copying_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+
+        let src_dir = unique_temp_path("rename_busy_src");
+        let dst_dir = unique_temp_path("rename_busy_dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let source = src_dir.join("open-elsewhere.bin");
+        fs::write(&source, b"in use").unwrap();
+        // Others may read the file; nobody may rename or delete it.
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&source)
+            .unwrap();
+
+        let error = transfer_with_progress_blocking(
+            "move",
+            vec![source.to_string_lossy().to_string()],
+            dst_dir.to_string_lossy().to_string(),
+            "op_rename_busy_file".to_string(),
+            "error".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+        )
+        .expect_err("a file in use cannot be moved");
+
+        assert_eq!(error.outcome.failed.len(), 1);
+        assert_eq!(error.outcome.failed[0].source, source.to_string_lossy());
+        assert_eq!(error.outcome.failed[0].kind, "error");
+        assert!(
+            !error.message.contains("Copied but failed to delete source"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !dst_dir.join("open-elsewhere.bin").exists(),
+            "the file was copied although its source could not be removed"
+        );
+        assert!(staging_artifacts_in(&dst_dir).is_empty());
+        drop(holder);
+        assert_eq!(fs::read(&source).unwrap(), b"in use");
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// A folder moved on one drive with a file in it held open: the folder's
+    /// rename is refused, and each file is then renamed on its own. The held
+    /// file is reported, the rest moves, and nothing is said of free space,
+    /// which renames do not need.
+    #[cfg(windows)]
+    #[test]
+    fn a_same_drive_folder_move_with_a_file_in_use_moves_the_rest_by_renaming() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+
+        let src_dir = unique_temp_path("rename_folder_busy_src");
+        let dst_dir = unique_temp_path("rename_folder_busy_dst");
+        let video = src_dir.join("Video");
+        fs::create_dir_all(&video).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        fs::write(video.join("open.bin"), b"in use").unwrap();
+        fs::write(video.join("other.bin"), b"free").unwrap();
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(video.join("open.bin"))
+            .unwrap();
+
+        let error = transfer_with_progress_blocking(
+            "move",
+            vec![video.to_string_lossy().to_string()],
+            dst_dir.to_string_lossy().to_string(),
+            "op_rename_folder_busy".to_string(),
+            "error".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+        )
+        .expect_err("the file in use cannot be moved");
+
+        drop(holder);
+        assert_eq!(error.outcome.failed.len(), 1, "{:?}", error.outcome.failed);
+        assert!(
+            error.outcome.failed[0].source.ends_with("open.bin"),
+            "{:?}",
+            error.outcome.failed
+        );
+        assert!(
+            !error.message.to_lowercase().contains("space"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            fs::read(dst_dir.join("Video").join("other.bin")).unwrap(),
+            b"free"
+        );
+        assert!(!video.join("other.bin").exists());
+        assert_eq!(fs::read(video.join("open.bin")).unwrap(), b"in use");
+        assert!(staging_artifacts_in(&dst_dir.join("Video")).is_empty());
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    /// With one file at a time nothing is in flight between two files. That
+    /// used to force a tuning update after every file: one event, serialized
+    /// and sent to the window, per copied file.
+    #[test]
+    fn one_file_at_a_time_does_not_send_a_tuning_update_for_every_file() {
+        let src_root = unique_temp_path("tuning_flood_src");
+        let dst_root = unique_temp_path("tuning_flood_dst");
+        let source = src_root.join("batch");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&dst_root).unwrap();
+        let files = 400;
+        for index in 0..files {
+            fs::write(source.join(format!("file-{index:03}.txt")), b"tiny").unwrap();
+        }
+        let tuning_updates = AtomicU64::new(0);
+        let saw_empty_list = AtomicBool::new(false);
+        let listed_after_empty = AtomicU64::new(0);
+        let unnamed_updates = AtomicU64::new(0);
+
+        let results = super::transfer_with_policy_blocking(
+            "copy",
+            super::Request::Selection {
+                sources: vec![source.to_string_lossy().to_string()],
+                conflict_action: "error".to_string(),
+            },
+            dst_root.to_string_lossy().to_string(),
+            "op_tuning_flood".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|update| {
+                // Once a file is done there is always one to name.
+                if update.status == "running"
+                    && update.current_files > 0
+                    && update.current_item.is_empty()
+                {
+                    unnamed_updates.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            &|update| {
+                tuning_updates.fetch_add(1, Ordering::Relaxed);
+                if update.active_files.is_empty() {
+                    saw_empty_list.store(true, Ordering::Relaxed);
+                } else if saw_empty_list.load(Ordering::Relaxed) {
+                    listed_after_empty.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            &|| super::tuning::Policy {
+                mode: super::tuning::Mode::Manual,
+                manual_concurrency: 1,
+                flush_on_close: false,
+                ..super::tuning::Policy::default()
+            },
+        )
+        .expect("the folder copies");
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(fs::read_dir(dst_root.join("batch")).unwrap().count(), files);
+        let sent = tuning_updates.load(Ordering::Relaxed);
+        assert!(sent >= 1, "the final state is always shown");
+        // Updates are spaced 200 ms apart; this copy would have to take
+        // forty seconds to send this many.
+        assert!(
+            sent <= (files / 2) as u64,
+            "{sent} tuning updates for {files} files"
+        );
+        // Between two files nothing is in flight. An update then named no
+        // file (the window showed "Preparing transfer") and listed no file
+        // (Details lost every row); only the final updates list none.
+        assert_eq!(unnamed_updates.load(Ordering::Relaxed), 0);
+        assert!(saw_empty_list.load(Ordering::Relaxed), "the end is shown");
+        assert_eq!(listed_after_empty.load(Ordering::Relaxed), 0);
+
+        let _ = fs::remove_dir_all(&src_root);
+        let _ = fs::remove_dir_all(&dst_root);
+    }
+
+    /// Details is emptied only once no file has been in flight for half a
+    /// second (a slow scan). A copy of one file at a time that ran longer
+    /// than that in all emptied it in the middle: the time was counted from
+    /// the first moment between two files, not from the last file.
+    #[test]
+    fn a_long_copy_of_one_file_at_a_time_keeps_its_file_in_details() {
+        let src_root = unique_temp_path("details_kept_src");
+        let dst_root = unique_temp_path("details_kept_dst");
+        let source = src_root.join("batch");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&dst_root).unwrap();
+        let files = 40;
+        for index in 0..files {
+            fs::write(source.join(format!("file-{index:02}.txt")), b"tiny").unwrap();
+            // Each file takes a while to get its name: the copy runs well
+            // past half a second whatever the machine.
+            super::execute::test_faults::before_naming_under(&dst_root, |_| {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            });
+        }
+        let copied = dst_root.join("batch");
+        let saw_empty_list = AtomicBool::new(false);
+        // Files that had their names when Details was told no file is in
+        // flight, each time it was told before the last one had its name.
+        let emptied_at = Mutex::new(Vec::new());
+
+        super::transfer_with_policy_blocking(
+            "copy",
+            super::Request::Selection {
+                sources: vec![source.to_string_lossy().to_string()],
+                conflict_action: "error".to_string(),
+            },
+            dst_root.to_string_lossy().to_string(),
+            "op_details_kept".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+            &|update| {
+                if update.active_files.is_empty() {
+                    saw_empty_list.store(true, Ordering::Relaxed);
+                    let named = fs::read_dir(&copied).map_or(0, |entries| {
+                        entries
+                            .filter_map(Result::ok)
+                            .filter(|entry| {
+                                entry.file_name().to_string_lossy().starts_with("file-")
+                            })
+                            .count()
+                    });
+                    if named < files {
+                        emptied_at.lock().unwrap().push(named);
+                    }
+                }
+            },
+            &|| super::tuning::Policy {
+                mode: super::tuning::Mode::Manual,
+                manual_concurrency: 1,
+                flush_on_close: false,
+                ..super::tuning::Policy::default()
+            },
+        )
+        .expect("the folder copies");
+
+        assert_eq!(fs::read_dir(dst_root.join("batch")).unwrap().count(), files);
+        assert!(saw_empty_list.load(Ordering::Relaxed), "the end is shown");
+        assert_eq!(
+            *emptied_at.lock().unwrap(),
+            Vec::<usize>::new(),
+            "Details was emptied with this many of {files} files copied"
+        );
 
         let _ = fs::remove_dir_all(&src_root);
         let _ = fs::remove_dir_all(&dst_root);
@@ -2104,12 +3287,298 @@ mod tests {
         )
     }
 
+    /// A retried folder headed into itself is refused before anything is
+    /// created: the folder its destination was to go into, inside the source,
+    /// used to be created first.
+    #[test]
+    fn a_retried_folder_into_itself_is_refused_without_creating_anything() {
+        let root = unique_temp_path("retry_into_itself");
+        let source = root.join("A");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("file.txt"), b"file").unwrap();
+        let inside = source.join("sub").join("A");
+
+        let error = retry_items("move", vec![retry_item(&source, &inside)], &root)
+            .expect_err("a folder cannot go into itself");
+
+        assert!(!source.join("sub").exists(), "{}", error.message);
+        assert_eq!(fs::read(source.join("file.txt")).unwrap(), b"file");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     fn retry_item(source: &std::path::Path, destination: &std::path::Path) -> super::TransferItem {
         super::TransferItem {
             source: source.to_string_lossy().into(),
             destination: destination.to_string_lossy().into(),
             action: "error".into(),
         }
+    }
+
+    fn retry_item_with(
+        source: &std::path::Path,
+        destination: &std::path::Path,
+        action: &str,
+    ) -> super::TransferItem {
+        super::TransferItem {
+            action: action.into(),
+            ..retry_item(source, destination)
+        }
+    }
+
+    /// A moved file that replaced what was there cannot be undone, and says so
+    /// with an empty list of files. It was still moved: the labels kept by
+    /// its path follow it. Said by that list alone, a replaced file's labels
+    /// stayed behind on a path that no longer exists.
+    #[test]
+    fn a_move_that_replaced_still_names_the_paths_it_moved() {
+        let root = unique_temp_path("moved_replaced");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(source.join("Album")).unwrap();
+        fs::create_dir_all(destination.join("Album")).unwrap();
+        let loose = source.join("loose.txt");
+        fs::write(&loose, b"new").unwrap();
+        fs::write(destination.join("loose.txt"), b"old").unwrap();
+        fs::write(source.join("Album").join("a.jpg"), b"new a").unwrap();
+        fs::write(destination.join("Album").join("a.jpg"), b"old a").unwrap();
+        fs::write(source.join("Album").join("b.jpg"), b"new b").unwrap();
+
+        let results = retry_items(
+            "move",
+            vec![
+                retry_item_with(&loose, &destination.join("loose.txt"), "replace"),
+                retry_item_with(&source.join("Album"), &destination.join("Album"), "replace"),
+            ],
+            &destination,
+        )
+        .expect("both are moved");
+
+        let mut moved: Vec<(PathBuf, PathBuf)> = results
+            .iter()
+            .flat_map(super::TransferResult::moved_paths)
+            .map(|(from, to)| (PathBuf::from(from), PathBuf::from(to)))
+            .collect();
+        moved.sort();
+        assert_eq!(
+            moved,
+            [
+                (
+                    source.join("Album").join("a.jpg"),
+                    destination.join("Album").join("a.jpg")
+                ),
+                (
+                    source.join("Album").join("b.jpg"),
+                    destination.join("Album").join("b.jpg")
+                ),
+                (loose.clone(), destination.join("loose.txt")),
+            ]
+        );
+        // Still not undoable: the app reads `files` for that.
+        for result in &results {
+            assert!(result
+                .changes
+                .as_ref()
+                .is_some_and(|changes| changes.files.is_empty()));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// One retried item whose source is gone used to fail the whole retry
+    /// before anything was transferred, with no failure reported per item.
+    #[test]
+    fn retry_fails_an_item_whose_source_is_gone_and_transfers_the_others() {
+        let root = unique_temp_path("retry_vanished_source");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(source.join("present.txt"), b"present").unwrap();
+
+        let error = retry_items(
+            "copy",
+            vec![
+                retry_item(&source.join("gone.txt"), &destination.join("gone.txt")),
+                retry_item(
+                    &source.join("present.txt"),
+                    &destination.join("present.txt"),
+                ),
+            ],
+            &destination,
+        )
+        .expect_err("the item whose source is gone is a failure");
+
+        assert_eq!(
+            fs::read(destination.join("present.txt")).unwrap(),
+            b"present"
+        );
+        assert_eq!(error.outcome.committed.len(), 1, "{:?}", error.outcome);
+        assert_eq!(error.outcome.failed.len(), 1, "{:?}", error.outcome);
+        let failure = &error.outcome.failed[0];
+        assert!(failure.source.ends_with("gone.txt"), "{failure:?}");
+        assert!(failure.destination.ends_with("gone.txt"), "{failure:?}");
+        assert_eq!(failure.kind, "error", "{failure:?}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Two items answered with Replace for one destination: the second
+    /// replaced what the first had just put there. In a move the first file
+    /// was then gone from both places.
+    #[test]
+    fn retry_refuses_a_second_item_for_a_destination_another_item_has() {
+        let root = unique_temp_path("retry_same_destination");
+        let destination = root.join("destination");
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(root.join("a").join("x.txt"), b"from a").unwrap();
+        fs::write(root.join("b").join("x.txt"), b"from b").unwrap();
+        fs::write(destination.join("x.txt"), b"old").unwrap();
+
+        let error = retry_items(
+            "move",
+            vec![
+                retry_item_with(
+                    &root.join("a").join("x.txt"),
+                    &destination.join("x.txt"),
+                    "replace",
+                ),
+                retry_item_with(
+                    &root.join("b").join("x.txt"),
+                    &destination.join("x.txt"),
+                    "replace",
+                ),
+            ],
+            &destination,
+        )
+        .expect_err("the second item for the same destination is refused");
+
+        assert_eq!(fs::read(destination.join("x.txt")).unwrap(), b"from a");
+        assert!(!root.join("a").join("x.txt").exists());
+        assert_eq!(
+            fs::read(root.join("b").join("x.txt")).unwrap(),
+            b"from b",
+            "the refused item's source must stay"
+        );
+        assert_eq!(error.outcome.failed.len(), 1, "{:?}", error.outcome);
+        let failure = &error.outcome.failed[0];
+        assert!(failure.is_conflict(), "{failure:?}");
+        assert!(
+            failure
+                .error
+                .contains("multiple sources would replace the same destination"),
+            "{failure:?}"
+        );
+        assert!(
+            failure.source.ends_with("x.txt") && failure.source.contains("b"),
+            "{failure:?}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// "Keep both" for two items with one destination gives each its own name.
+    #[test]
+    fn retry_gives_a_second_keep_both_item_a_name_of_its_own() {
+        let root = unique_temp_path("retry_keep_both_twice");
+        let destination = root.join("destination");
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(root.join("a").join("x.txt"), b"from a").unwrap();
+        fs::write(root.join("b").join("x.txt"), b"from b").unwrap();
+
+        let results = retry_items(
+            "copy",
+            vec![
+                retry_item_with(
+                    &root.join("a").join("x.txt"),
+                    &destination.join("x.txt"),
+                    "keep-both",
+                ),
+                retry_item_with(
+                    &root.join("b").join("x.txt"),
+                    &destination.join("x.txt"),
+                    "keep-both",
+                ),
+            ],
+            &destination,
+        )
+        .expect("both items are copied");
+
+        assert_eq!(results.len(), 2, "{results:?}");
+        assert_ne!(results[0].destination, results[1].destination);
+        let mut contents: Vec<Vec<u8>> = results
+            .iter()
+            .map(|result| fs::read(&result.destination).unwrap())
+            .collect();
+        contents.sort();
+        assert_eq!(contents, vec![b"from a".to_vec(), b"from b".to_vec()]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A second item with Skip for a destination another item has is left
+    /// where it is and reported as skipped.
+    #[test]
+    fn retry_skips_a_second_skip_item_for_a_destination_another_item_has() {
+        let root = unique_temp_path("retry_skip_twice");
+        let destination = root.join("destination");
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(root.join("a").join("x.txt"), b"from a").unwrap();
+        fs::write(root.join("b").join("x.txt"), b"from b").unwrap();
+
+        let results = retry_items(
+            "move",
+            vec![
+                retry_item(&root.join("a").join("x.txt"), &destination.join("x.txt")),
+                retry_item_with(
+                    &root.join("b").join("x.txt"),
+                    &destination.join("x.txt"),
+                    "skip",
+                ),
+            ],
+            &destination,
+        )
+        .expect("a skipped item is not a failure");
+
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(fs::read(destination.join("x.txt")).unwrap(), b"from a");
+        assert_eq!(fs::read(root.join("b").join("x.txt")).unwrap(), b"from b");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A move within one drive replaces a file by two renames, recorded so
+    /// that a stop between them can be recovered. A swap that ran to its end
+    /// leaves the file and nothing else: no backup and no record.
+    #[test]
+    fn a_replacing_move_within_one_drive_leaves_only_the_file() {
+        let root = unique_temp_path("swap_leaves_nothing");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(source.join("x.txt"), b"new").unwrap();
+        fs::write(destination.join("x.txt"), b"old").unwrap();
+
+        transfer_with_progress_blocking(
+            "move",
+            vec![source.join("x.txt").to_string_lossy().to_string()],
+            destination.to_string_lossy().to_string(),
+            "op_swap_leaves_nothing".to_string(),
+            "replace".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+        )
+        .expect("the move replaces the file");
+
+        assert_eq!(fs::read(destination.join("x.txt")).unwrap(), b"new");
+        assert!(!source.join("x.txt").exists());
+        let names: Vec<_> = fs::read_dir(&destination)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("x.txt")]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// A failed folder is retried together with failed files: the folder is
@@ -2178,6 +3647,157 @@ mod tests {
         assert_eq!(results[0].destination, copied.to_string_lossy());
         assert!(!file.exists(), "the retried move left its source behind");
         assert_eq!(fs::read(&copied).unwrap(), vec![3u8; 4096]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A folder retried after a stopped pass carries the answers the user gave
+    /// for its files as items of their own. The folder's walk leaves those
+    /// files to their items: walked as retries, a Skipped file whose
+    /// destination already held the same bytes had its source deleted.
+    #[test]
+    fn a_retried_folder_leaves_its_answered_files_to_their_items() {
+        let root = unique_temp_path("retry_answered");
+        let source = root.join("source").join("Docs");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(destination.join("Docs")).unwrap();
+        let skipped = source.join("report.txt");
+        fs::write(&skipped, b"same bytes").unwrap();
+        let there = destination.join("Docs").join("report.txt");
+        fs::write(&there, b"same bytes").unwrap();
+        let replaced = source.join("notes.txt");
+        fs::write(&replaced, b"new notes").unwrap();
+        let old_notes = destination.join("Docs").join("notes.txt");
+        fs::write(&old_notes, b"old notes").unwrap();
+        let rest = source.join("rest.bin");
+        fs::write(&rest, vec![5u8; 4096]).unwrap();
+
+        let results = retry_items(
+            "move",
+            vec![
+                retry_item(&source, &destination.join("Docs")),
+                retry_item_with(&skipped, &there, "skip"),
+                retry_item_with(&replaced, &old_notes, "replace"),
+            ],
+            &destination,
+        )
+        .expect("the folder and its answered files are done");
+
+        assert!(!results.is_empty());
+        assert!(skipped.exists(), "a Skipped file's source was deleted");
+        assert_eq!(fs::read(&there).unwrap(), b"same bytes");
+        assert!(!replaced.exists(), "the replaced file was not moved");
+        assert_eq!(fs::read(&old_notes).unwrap(), b"new notes");
+        assert!(!rest.exists());
+        assert_eq!(
+            fs::read(destination.join("Docs").join("rest.bin")).unwrap(),
+            vec![5u8; 4096]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A file in a retried folder that the destination already holds, the
+    /// same bytes, was never transferred by this task: the stopped pass did
+    /// not reach it, or it would have been reported. It is a conflict, as it
+    /// was in the first pass. Counted as moved, its source was deleted
+    /// without a question, and with it the times and streams it had.
+    #[test]
+    fn a_retried_folder_asks_about_a_file_the_destination_already_had() {
+        let root = unique_temp_path("retry_unreached");
+        let source = root.join("source").join("Docs");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(destination.join("Docs")).unwrap();
+        let unreached = source.join("unreached.txt");
+        fs::write(&unreached, b"same bytes").unwrap();
+        let there = destination.join("Docs").join("unreached.txt");
+        fs::write(&there, b"same bytes").unwrap();
+
+        let error = retry_items(
+            "move",
+            vec![retry_item(&source, &destination.join("Docs"))],
+            &destination,
+        )
+        .expect_err("the file the destination already had is the user's to answer");
+
+        assert_eq!(error.outcome.failed.len(), 1);
+        assert!(error.outcome.failed[0].is_conflict());
+        assert_eq!(error.outcome.failed[0].source, unreached.to_string_lossy());
+        assert!(
+            unreached.exists(),
+            "its source was deleted without a question"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// "create-only" is the exact move of a step the app undoes or redoes, and
+    /// of an unpack: a folder whose destination is already there is not merged
+    /// into it, as a retry's would be, and nothing on either side changes.
+    #[test]
+    fn create_only_refuses_a_folder_whose_destination_is_there() {
+        let root = unique_temp_path("create_only_folder");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(source.join("Scans")).unwrap();
+        fs::create_dir_all(destination.join("Scans")).unwrap();
+        fs::write(source.join("Scans").join("front.png"), b"front").unwrap();
+        fs::write(destination.join("Scans").join("back.png"), b"back").unwrap();
+
+        let error = retry_items(
+            "move",
+            vec![retry_item_with(
+                &source.join("Scans"),
+                &destination.join("Scans"),
+                "create-only",
+            )],
+            &destination,
+        )
+        .expect_err("a folder that is there already is not merged into");
+
+        assert_eq!(error.outcome.failed.len(), 1);
+        assert!(error.outcome.failed[0].is_conflict());
+        assert!(error.outcome.committed.is_empty());
+        assert_eq!(
+            fs::read(source.join("Scans").join("front.png")).unwrap(),
+            b"front"
+        );
+        assert!(!destination.join("Scans").join("front.png").exists());
+        assert_eq!(
+            fs::read(destination.join("Scans").join("back.png")).unwrap(),
+            b"back"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Nor is a file "finished" by deleting its source when the same bytes are
+    /// at its destination: under "create-only" that is somebody's file.
+    #[test]
+    fn create_only_refuses_a_file_whose_destination_holds_the_same_bytes() {
+        let root = unique_temp_path("create_only_identical");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        let file = source.join("file.bin");
+        fs::write(&file, vec![5u8; 4096]).unwrap();
+        let copied = destination.join("file.bin");
+        fs::copy(&file, &copied).unwrap();
+        simplefile_core::file_ops::preserve_basic_metadata(&file, &copied).unwrap();
+
+        let error = retry_items(
+            "move",
+            vec![retry_item_with(&file, &copied, "create-only")],
+            &destination,
+        )
+        .expect_err("a file that is there already is not taken for the moved one");
+
+        assert_eq!(error.outcome.failed.len(), 1);
+        assert!(error.outcome.failed[0].is_conflict());
+        assert_eq!(
+            fs::read(&file).unwrap(),
+            vec![5u8; 4096],
+            "the source is kept"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2288,6 +3908,8 @@ mod tests {
             retry_count: None,
             rate_limit: None,
             write_latency: None,
+            transferred: None,
+            task: sumafile_transfer::task::detached(),
         };
 
         progress.emit_with_total(1, 100, "first".to_string(), "running", None);
@@ -2308,9 +3930,14 @@ mod tests {
         let destination = dst_dir.join("report.txt");
         fs::write(&source, b"incoming-content").unwrap();
 
-        let destination_for_emit = destination.clone();
-        let created = Arc::new(AtomicBool::new(false));
-        let created_for_emit = created.clone();
+        // Created by another program in the moment before the copy gets its
+        // name, on the copying thread itself. (Written from the progress
+        // callback, as this test used to do it, the file raced that thread:
+        // on a busy machine the copy had its name first, and the callback
+        // then wrote over it.)
+        super::execute::test_faults::before_naming_under(&dst_dir, |destination| {
+            fs::write(destination, b"concurrent-destination").unwrap();
+        });
 
         let err = transfer_with_progress_blocking(
             "copy",
@@ -2319,11 +3946,7 @@ mod tests {
             "op_atomic_no_overwrite".to_string(),
             "error".to_string(),
             Arc::new(AtomicBool::new(false)),
-            &|update| {
-                if update.status == "finalizing" && !created_for_emit.swap(true, Ordering::SeqCst) {
-                    fs::write(&destination_for_emit, b"concurrent-destination").unwrap();
-                }
-            },
+            &|_| {},
         )
         .expect_err("concurrent destination creation must report conflict");
 
@@ -2403,7 +4026,7 @@ mod tests {
         let modified = Arc::new(AtomicBool::new(false));
         let modified_for_emit = modified.clone();
 
-        // A verbatim destination prefix forces streaming (copy + verified delete).
+        super::crash::declare_other_volume(&dst_dir);
         let results = super::transfer_with_policy_blocking(
             "move",
             super::Request::Selection {
@@ -2413,7 +4036,7 @@ mod tests {
                 ],
                 conflict_action: "error".to_string(),
             },
-            format!(r"\\?\{}", dst_dir.to_string_lossy()),
+            dst_dir.to_string_lossy().into_owned(),
             "op_move_modified_source".to_string(),
             Arc::new(AtomicBool::new(false)),
             &|update| {
@@ -2457,6 +4080,77 @@ mod tests {
         let _ = fs::remove_dir_all(&dst_dir);
     }
 
+    /// A pass keeps one ownership record in a folder for all the files it
+    /// copies there, however many it copies at once, and leaves none behind.
+    #[test]
+    fn a_pass_keeps_one_ownership_record_in_a_destination_folder() {
+        let src_dir = unique_temp_path("folder_record_src");
+        let dst_dir = unique_temp_path("folder_record_dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let files = 300;
+        let sources: Vec<String> = (0..files)
+            .map(|index| {
+                let path = src_dir.join(format!("file-{index:03}.bin"));
+                fs::write(&path, vec![b'x'; 8 * 1024]).unwrap();
+                path.to_string_lossy().to_string()
+            })
+            .collect();
+
+        let records_in = |folder: &std::path::Path| -> Vec<String> {
+            fs::read_dir(folder)
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .map(|entry| entry.file_name().to_string_lossy().to_string())
+                        .filter(|name| name.ends_with(".sumafile-partial.state"))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        // The folder is watched for as long as the pass runs. A record per
+        // file shows a new name with every file; the folder's record shows
+        // one name. However the watcher is scheduled, it never sees more.
+        let finished = AtomicBool::new(false);
+        let (results, seen) = std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let mut seen = std::collections::HashSet::new();
+                while !finished.load(Ordering::SeqCst) {
+                    seen.extend(records_in(&dst_dir));
+                    std::thread::yield_now();
+                }
+                seen
+            });
+            let results = super::transfer_with_policy_blocking(
+                "copy",
+                super::Request::Selection {
+                    sources,
+                    conflict_action: "error".to_string(),
+                },
+                dst_dir.to_string_lossy().to_string(),
+                "op_folder_record".to_string(),
+                Arc::new(AtomicBool::new(false)),
+                &|_| {},
+                &|_| {},
+                &|| super::tuning::Policy {
+                    mode: super::tuning::Mode::Manual,
+                    manual_concurrency: 8,
+                    ..super::tuning::Policy::default()
+                },
+            );
+            finished.store(true, Ordering::SeqCst);
+            (results, watcher.join().unwrap())
+        });
+
+        assert_eq!(results.expect("the files copy").len(), files);
+        assert!(seen.len() <= 1, "records seen: {seen:?}");
+        assert!(records_in(&dst_dir).is_empty());
+        assert_eq!(fs::read_dir(&dst_dir).unwrap().count(), files);
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
     #[test]
     fn folder_move_retains_uncopied_file_added_after_enumeration() {
         let src_root = unique_temp_path("folder_move_added_src");
@@ -2470,9 +4164,8 @@ mod tests {
 
         let new_file = source_folder.join("added_after_enum.txt");
         let new_file_for_emit = new_file.clone();
-        // A verbatim destination prefix forces a staged tree copy + verified
-        // tree deletion instead of a same-volume rename.
-        let verbatim_root = format!(r"\\?\{}", dst_root.to_string_lossy());
+        super::crash::declare_other_volume(&dst_root);
+        let verbatim_root = dst_root.to_string_lossy().into_owned();
         let final_dest_text = format!(r"{verbatim_root}\Project");
         let injected = Arc::new(AtomicBool::new(false));
         let injected_for_emit = injected.clone();
@@ -2577,6 +4270,137 @@ mod tests {
             );
         }
         drop(held_reader);
+
+        let _ = fs::remove_dir_all(&src_root);
+        let _ = fs::remove_dir_all(&dst_root);
+    }
+
+    #[test]
+    fn planning_time_skipped_files_count_as_completed_progress() {
+        let src_dir = unique_temp_path("skip_progress_plan_src");
+        let dst_dir = unique_temp_path("skip_progress_plan_dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let existing_src = src_dir.join("existing.bin");
+        let fresh_src = src_dir.join("fresh.bin");
+        let existing_len = 128 * 1024u64;
+        let fresh_len = 64 * 1024u64;
+        fs::write(&existing_src, vec![1u8; existing_len as usize]).unwrap();
+        fs::write(&fresh_src, vec![2u8; fresh_len as usize]).unwrap();
+        fs::write(dst_dir.join("existing.bin"), b"already there").unwrap();
+
+        let updates = Arc::new(Mutex::new(Vec::<ProgressUpdate>::new()));
+        let updates_target = updates.clone();
+        let result = transfer_with_progress_blocking(
+            "copy",
+            vec![
+                existing_src.to_string_lossy().to_string(),
+                fresh_src.to_string_lossy().to_string(),
+            ],
+            dst_dir.to_string_lossy().to_string(),
+            "op_skip_plan_progress".to_string(),
+            "skip".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|update| updates_target.lock().unwrap().push(update),
+        )
+        .expect("copy with skip should succeed");
+
+        assert_eq!(result.len(), 1);
+        let updates = updates.lock().unwrap();
+        let sized_running: Vec<&ProgressUpdate> = updates
+            .iter()
+            .filter(|u| u.status == "running" && u.total > 0)
+            .collect();
+        assert!(
+            !sized_running.is_empty(),
+            "expected at least one sized running update: {updates:?}"
+        );
+        for update in &sized_running {
+            assert_eq!(update.total, existing_len + fresh_len);
+            assert!(
+                update.current >= existing_len,
+                "skipped file bytes must be counted as completed: {update:?}"
+            );
+            assert_eq!(update.total_files, 2);
+            assert!(update.current_files >= 1);
+        }
+        let completed = updates
+            .iter()
+            .find(|u| u.status == "completed")
+            .expect("expected completed update");
+        assert_eq!(completed.current, existing_len + fresh_len);
+        assert_eq!(completed.total, existing_len + fresh_len);
+        assert_eq!(completed.current_files, 2);
+        assert_eq!(completed.total_files, 2);
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn merged_folder_skipped_files_count_as_completed_progress() {
+        let src_root = unique_temp_path("skip_progress_merge_src");
+        let dst_root = unique_temp_path("skip_progress_merge_dst");
+        let src_folder = src_root.join("Proj");
+        let dst_folder = dst_root.join("Proj");
+        fs::create_dir_all(&src_folder).unwrap();
+        fs::create_dir_all(&dst_folder).unwrap();
+        let existing_len = 128 * 1024u64;
+        let fresh_len = 64 * 1024u64;
+        fs::write(
+            src_folder.join("a_existing.bin"),
+            vec![1u8; existing_len as usize],
+        )
+        .unwrap();
+        fs::write(
+            src_folder.join("b_fresh.bin"),
+            vec![2u8; fresh_len as usize],
+        )
+        .unwrap();
+        fs::write(dst_folder.join("a_existing.bin"), b"already there").unwrap();
+
+        let updates = Arc::new(Mutex::new(Vec::<ProgressUpdate>::new()));
+        let updates_target = updates.clone();
+        let result = super::transfer_with_policy_blocking(
+            "copy",
+            super::Request::Selection {
+                sources: vec![src_folder.to_string_lossy().to_string()],
+                conflict_action: "skip".to_string(),
+            },
+            dst_root.to_string_lossy().to_string(),
+            "op_skip_merge_progress".to_string(),
+            Arc::new(AtomicBool::new(false)),
+            &|update| updates_target.lock().unwrap().push(update),
+            &|_| {},
+            &|| super::tuning::Policy {
+                mode: super::tuning::Mode::Manual,
+                manual_concurrency: 1,
+                order_by: super::tuning::OrderBy::Name,
+                ..super::tuning::Policy::default()
+            },
+        )
+        .expect("merge copy with skip should succeed");
+
+        assert_eq!(result.len(), 1);
+        let updates = updates.lock().unwrap();
+        let finalizing = updates
+            .iter()
+            .find(|u| u.status == "finalizing")
+            .expect("expected finalizing update");
+        assert_eq!(
+            finalizing.current,
+            existing_len + fresh_len,
+            "finalizing progress must include skipped bytes: {finalizing:?}"
+        );
+        assert_eq!(finalizing.total, existing_len + fresh_len);
+        let completed = updates
+            .iter()
+            .find(|u| u.status == "completed")
+            .expect("expected completed update");
+        assert_eq!(completed.current, existing_len + fresh_len);
+        assert_eq!(completed.total, existing_len + fresh_len);
+        assert_eq!(completed.current_files, 2);
+        assert_eq!(completed.total_files, 2);
 
         let _ = fs::remove_dir_all(&src_root);
         let _ = fs::remove_dir_all(&dst_root);

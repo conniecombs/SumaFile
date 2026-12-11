@@ -29,7 +29,8 @@ export function safeDependencyFile(file) {
   if (/^\.github\/(?:workflows\/[^/]+\.ya?ml|actions\/[^/]+\/action\.ya?ml)$/.test(file.filename)) {
     if (!changes.every(line => /^\s*(?:-\s+)?uses:\s*[\w/-]+@[\w./-]+(?:\s+#.*)?$/.test(line))) return false;
     const normalized = sign => file.patch.split('\n').filter(line => line.startsWith(sign) && !line.startsWith(sign.repeat(3)))
-      .map(line => line.slice(1).trim().replace(/@[^\s]+/, '@VERSION')).sort();
+      // An action pinned to a commit carries its version in a comment, which changes with the commit.
+      .map(line => line.slice(1).trim().replace(/@[^\s]+(?:\s+#\s*v[\d.]+\s*$)?/, '@VERSION')).sort();
     return JSON.stringify(normalized('+')) === JSON.stringify(normalized('-'));
   }
   if (/^(?:src-winui|plugins\/(?:git|remote)\/ui|templates\/sumafile-plugin\/ui)\/[^/]+\/[^/]+\.csproj$/.test(file.filename)) {

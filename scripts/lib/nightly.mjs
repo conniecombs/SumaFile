@@ -9,6 +9,12 @@ export const NIGHTLY_TAG = 'nightly';
 /** The workflow whose run for a commit is that commit's gate. */
 export const CI_WORKFLOW = 'ci.yml';
 
+/**
+ * The branches whose every push runs CI in full, with the installer verification (`.github/workflows/ci.yml`, job
+ * `installer`). A passing push run of one of them is a commit's gate, as a run started by hand is.
+ */
+export const FULLY_TESTED_ON_PUSH = ['WorkingBranch'];
+
 // The files a nightly publishes, and the name each keeps from night to night so that a link to it never changes.
 // The updater manifest (latest-winui.json) and the setup's signature are not among them, on purpose: a nightly is
 // not signed with the updater's key and must never be offered as an update.
@@ -64,7 +70,8 @@ export function planNightly({ sha, nightlySha, force }) {
  * still going is waited for; a failed one means this commit is not published; with none, CI is to be started.
  */
 export function gateState(runs, sha) {
-  const mine = runs.filter(run => run.head_sha === sha && run.event === 'workflow_dispatch');
+  const mine = runs.filter(run => run.head_sha === sha
+    && (run.event === 'workflow_dispatch' || (run.event === 'push' && FULLY_TESTED_ON_PUSH.includes(run.head_branch))));
   const passed = mine.find(run => run.conclusion === 'success');
   if (passed) return { state: 'passed', run: passed };
   const going = mine.find(run => run.status !== 'completed');
@@ -117,8 +124,12 @@ export function nightlyNotes({ repository, branch, sha, previousSha, version, da
  * The steps that publish a nightly, in order. `gh` steps are arguments for the GitHub CLI, `api` steps a REST call.
  *
  * A release marked as a prerelease is never "the latest release", so the stable channel and the app's updater do
- * not see it; every publish sets the mark again. With a release already there, the new files go up first and the
- * tag and the notes follow, so the page names a version only once its files are in place.
+ * not see it; every publish sets the mark again. With a release already there, the new files go up first, then the
+ * title and the notes, with the release taken back to a draft, then it is published again, and the tag moves last.
+ * An edit leaves a release's date where it was, and GitHub dates a release when it is published: without being
+ * published again, the Nightly page went on showing the day of the first nightly. The tag is what the next run goes by (a tag on the branch's head is
+ * "published"), so it moves only when everything before it is done: a run that fails earlier leaves the tag where
+ * it was, and the next run publishes again.
  */
 export function publishSteps({ repository, sha, title, notesFile, files, releaseExists, tagExists }) {
   const moveTag = { api: { endpoint: `repos/${repository}/git/refs/tags/${NIGHTLY_TAG}`, method: 'PATCH', body: { sha, force: true } } };
@@ -131,7 +142,8 @@ export function publishSteps({ repository, sha, title, notesFile, files, release
   }
   return [
     { gh: ['release', 'upload', NIGHTLY_TAG, '--repo', repository, ...files, '--clobber'] },
+    { gh: ['release', 'edit', NIGHTLY_TAG, '--repo', repository, ...marks, '--draft'] },
+    { gh: ['release', 'edit', NIGHTLY_TAG, '--repo', repository, '--prerelease', '--latest=false', '--draft=false'] },
     moveTag,
-    { gh: ['release', 'edit', NIGHTLY_TAG, '--repo', repository, ...marks] },
   ];
 }

@@ -8,7 +8,7 @@ pub const JSONRPC_VERSION: &str = "2.0";
 pub const MAX_FRAME_BYTES: u32 = 80 * 1024 * 1024;
 
 pub const BINARY_FRAME_MAGIC: [u8; 4] = *b"SFB1";
-pub const BINARY_FRAME_VERSION: u8 = 2;
+pub const BINARY_FRAME_VERSION: u8 = 4;
 
 pub const ERR_APPLICATION: i32 = -32000;
 pub const ERR_HOST_OWNED: i32 = -32001;
@@ -22,6 +22,9 @@ pub const PREFIX_CONFLICT: &str = "CONFLICT:";
 pub const PREFIX_TRASH_UNAVAILABLE: &str = "TRASH_UNAVAILABLE:";
 pub const PREFIX_RESULT_TOO_LARGE: &str = "RESULT_TOO_LARGE:";
 pub const PREFIX_HOST_OWNED: &str = "HOST_OWNED:";
+/// A symbolic link could not be made for want of the right (Developer Mode
+/// off, not elevated): the app can offer the admin prompt.
+pub const PREFIX_NEEDS_ELEVATION: &str = "NEEDS_ELEVATION:";
 
 pub const APP_IDENTIFIER: &str = "com.simplefile.desktop";
 

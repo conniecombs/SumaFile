@@ -201,7 +201,7 @@ public class ListingViewIpcTests
     /// page frame byte for byte.
     /// </summary>
     private const string GoldenListingViewPage =
-        "5346423102090700000002000000763104000000433A5C7700010300000002010000000000000100000002000000010000006400000000090000000000000000010000006D00000000000000000000000000000000000005000000662E74787408000000583A5C662E74787406010200000000000000000000030000007478740102000000727701010000007401000000630100000061020000005241";
+        "5346423104090700000002000000763104000000433A5C7700010300000002010000000000000100000002000000010000006400000000AB0000000000000000010000006D00000000000000000000000000000000000005000000662E74787408000000583A5C662E74787406010200000000000000000000030000007478740102000000727701010000007401000000630100000061020000005241";
 
     [Fact]
     public void BinaryPage_DecodesTheServicesGoldenFrame()
@@ -214,13 +214,57 @@ public class ListingViewIpcTests
         Assert.Equal(("v1", @"C:\w", (string?)null, true, 3u, 258ul, 1u), (page.ViewId, page.Path, page.Parent, page.IsNetwork, page.Total, page.Revision, page.Offset));
         Assert.Equal(2, page.Entries.Count);
         var folder = page.Entries[0];
-        Assert.Equal(("d", "", true, false, false, true, 0ul, "m"), (folder.Name, folder.Path, folder.IsDir, folder.IsSymlink, folder.IsHidden, folder.IsSystem, folder.Size, folder.Modified));
+        Assert.Equal(("d", "", true, true, false, true, 0ul, "m"), (folder.Name, folder.Path, folder.IsDir, folder.IsSymlink, folder.IsHidden, folder.IsSystem, folder.Size, folder.Modified));
+        Assert.Equal(("junction", "broken"), (folder.LinkKind, folder.LinkState));
         var file = page.Entries[1];
         Assert.Equal(("f.txt", @"X:\f.txt", false, true, true, false, 513ul, "txt"), (file.Name, file.Path, file.IsDir, file.IsSymlink, file.IsHidden, file.IsSystem, file.Size, file.Extension));
         Assert.Equal(("rw", "t"), (file.Permissions, file.SymlinkTarget));
+        Assert.Equal(((string?)null, (string?)null), (file.LinkKind, file.LinkState));
         Assert.Equal(("", "", ""), (folder.Created, folder.Accessed, folder.Attributes));
         Assert.Equal(("c", "a", "RA"), (file.Created, file.Accessed, file.Attributes));
         // And the host's own encoder writes the same bytes.
         Assert.Equal(GoldenListingViewPage, Convert.ToHexString(BinaryFrameCodec.EncodeListingViewPage(7, page)));
+    }
+
+    public static TheoryData<string?, bool, string?> LinkCases()
+    {
+        var cases = new TheoryData<string?, bool, string?>();
+        string?[] states = [null, "ok", "broken", "not-checked"];
+        foreach (var (kind, isDir) in new (string?, bool)[] { (null, false), ("symbolic-file", false), ("symbolic-folder", true), ("junction", true), ("mount-point", true) })
+        {
+            foreach (var state in states)
+            {
+                cases.Add(kind, isDir, state);
+            }
+        }
+
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(LinkCases))]
+    public void Entries_RoundTripEveryLinkKindAndState(string? kind, bool isDir, string? state)
+    {
+        var entry = new FileEntry
+        {
+            Name = "x",
+            Path = @"C:\x",
+            IsDir = isDir,
+            IsSymlink = kind is not null,
+            LinkKind = kind,
+            LinkState = state,
+        };
+
+        Assert.True(BinaryFrameCodec.TryDecode(
+            BinaryFrameCodec.EncodeListingViewPage(1, new ListingViewPage { ViewId = "v", Path = @"C:\", Entries = [entry] }),
+            out var pageMessage));
+        var fromPage = Assert.IsType<ListingViewPage>(pageMessage!.Payload).Entries[0];
+        Assert.Equal((kind, state, isDir), (fromPage.LinkKind, fromPage.LinkState, fromPage.IsDir));
+
+        Assert.True(BinaryFrameCodec.TryDecode(
+            BinaryFrameCodec.EncodeDirectoryListingResult(1, new DirectoryListing { Path = @"C:\", Entries = [entry] }),
+            out var listingMessage));
+        var fromListing = Assert.IsType<DirectoryListing>(listingMessage!.Payload).Entries[0];
+        Assert.Equal((kind, state, isDir), (fromListing.LinkKind, fromListing.LinkState, fromListing.IsDir));
     }
 }

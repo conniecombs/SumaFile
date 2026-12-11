@@ -1,4 +1,5 @@
 using SimpleFile.Core;
+using SimpleFile.Ipc;
 using Xunit;
 
 namespace SimpleFile.Tests;
@@ -111,6 +112,57 @@ public class DualPaneAndTabsTests
     }
 
     [Fact]
+    public async Task MoveTab_ReordersTheStripAndKeepsTheActiveTab()
+    {
+        var workspace = await Started();
+        var first = workspace.Primary.ActiveTabId!;
+        await workspace.OpenNewTabAsync(PaneId.Primary, @"C:\Users\test\Desktop");
+        var second = workspace.Primary.ActiveTabId!;
+        await workspace.OpenNewTabAsync(PaneId.Primary, @"C:\");
+        var third = workspace.Primary.ActiveTabId!;
+        var changes = 0;
+        workspace.Changed += (_, _) => changes++;
+
+        Assert.True(workspace.MoveTab(third, PaneId.Primary, 0));
+
+        Assert.Equal([third, first, second], workspace.Primary.Tabs.Select(tab => tab.Id));
+        Assert.Equal(third, workspace.Primary.ActiveTabId);
+        Assert.Equal(@"C:\", workspace.Primary.Path);
+        Assert.Equal(1, changes);
+
+        // A tab that is not the active one moves without becoming it; a place past the end is the end.
+        Assert.True(workspace.MoveTab(first, PaneId.Primary, 99));
+        Assert.Equal([third, second, first], workspace.Primary.Tabs.Select(tab => tab.Id));
+        Assert.Equal(third, workspace.Primary.ActiveTabId);
+        Assert.True(workspace.MoveTab(second, PaneId.Primary, -5));
+        Assert.Equal([second, third, first], workspace.Primary.Tabs.Select(tab => tab.Id));
+
+        // Nothing changes, and nothing is announced, for a tab already in its place or one that is not there.
+        changes = 0;
+        Assert.False(workspace.MoveTab(second, PaneId.Primary, 0));
+        Assert.False(workspace.MoveTab("no-such-tab", PaneId.Primary, 1));
+        Assert.Equal(0, changes);
+        Assert.Equal([second, third, first], workspace.Primary.Tabs.Select(tab => tab.Id));
+    }
+
+    [Fact]
+    public async Task MoveColumn_MovesOnePanesColumnAndAnnouncesIt()
+    {
+        var workspace = await Started();
+        var changes = 0;
+        workspace.Changed += (_, _) => changes++;
+
+        Assert.True(workspace.MoveColumn(PaneId.Primary, "type", 1));
+
+        Assert.Equal(["name", "type", "size", "date"], workspace.ColumnsFor(PaneId.Primary).VisibleIds);
+        // The other pane keeps its own order. (With one pane open, ColumnsFor answers with the left pane's for both.)
+        Assert.Equal(["name", "size", "date", "type"], workspace.SecondaryColumns.VisibleIds);
+        Assert.Equal(1, changes);
+        Assert.False(workspace.MoveColumn(PaneId.Primary, "type", 1));
+        Assert.Equal(1, changes);
+    }
+
+    [Fact]
     public async Task CloseActiveTab_SelectsNeighbor()
     {
         var workspace = await Started();
@@ -122,6 +174,30 @@ public class DualPaneAndTabsTests
         Assert.Equal(first, workspace.Primary.ActiveTabId);
         Assert.Single(workspace.Primary.Tabs);
         Assert.Equal(@"C:\Users\test", workspace.Primary.Path);
+    }
+
+    /// <summary>
+    /// Two tabs can show one folder. Closing one and reopening it brings that tab back, with the folders it
+    /// had been through: it used to be dropped when another tab showed the same folder, which was switched to
+    /// instead.
+    /// </summary>
+    [Fact]
+    public void ReopenClosedTab_BringsTheTabBackWhenAnotherTabShowsTheSameFolder()
+    {
+        var pane = new ExplorerPane(PaneId.Primary);
+        var stays = ExplorerPane.CreateTab(@"C:\Work");
+        pane.Tabs.Add(stays);
+        var closed = ExplorerPane.CreateTab(@"C:\Work");
+        closed.History = [@"C:\Start", @"C:\Work"];
+        closed.HistoryIndex = 1;
+
+        var restored = ClosedTabController.RestoreIntoPane(pane, new ClosedTabEntry(PaneId.Primary, closed, 1));
+
+        Assert.NotSame(stays, restored);
+        Assert.Equal(2, pane.Tabs.Count(tab => tab.Path == @"C:\Work"));
+        Assert.Equal([@"C:\Start", @"C:\Work"], restored.History);
+        Assert.Same(restored, pane.Tabs[^1]);
+        Assert.Equal(pane.Tabs.Count, pane.Tabs.Select(tab => tab.Id).Distinct().Count());
     }
 
     [Fact]
@@ -265,6 +341,32 @@ public class DualPaneAndTabsTests
         Assert.Equal(PaneId.Primary, workspace.ActivePane);
         await workspace.ToggleDualPaneAsync();
         Assert.Equal(@"C:\", workspace.Secondary.Path);
+    }
+
+    /// <summary>
+    /// A hidden pane's folder is not watched. Shown again, the pane is listed anew: it used to show the rows
+    /// it had when it was hidden, and what changed meanwhile stayed out of sight until a manual refresh.
+    /// </summary>
+    [Fact]
+    public async Task ShowingTheSecondPaneAgain_ListsItsFolderAnew()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        var workspace = new ExplorerWorkspace(backend);
+        await workspace.InitializeAsync();
+        await workspace.ToggleDualPaneAsync();
+        await workspace.NavigatePaneAsync(PaneId.Secondary, @"C:\");
+        await workspace.ToggleDualPaneAsync();
+        // The folder changes while the pane is hidden and unwatched.
+        backend.Listings[@"C:\"] = new DirectoryListing
+        {
+            Path = @"C:\",
+            Entries = [new FileEntry { Name = "arrived-while-hidden.txt", Path = @"C:\arrived-while-hidden.txt" }],
+        };
+
+        await workspace.ToggleDualPaneAsync();
+
+        Assert.Equal(@"C:\", workspace.Secondary.Path);
+        Assert.Equal(["arrived-while-hidden.txt"], workspace.Secondary.Entries.Select(entry => entry.Name));
     }
 
     [Fact]

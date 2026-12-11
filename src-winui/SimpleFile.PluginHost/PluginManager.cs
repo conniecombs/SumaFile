@@ -417,7 +417,9 @@ public sealed partial class PluginManager : IAsyncDisposable
         // The bytes discovery hashed, so plugin.json is read once per scan (spec §5.2).
         var signature = PluginSignatureVerifier.Verify(plugin.Folder, plugin.Manifest!, plugin.ManifestBytes);
         var approval = store.Resolve(plugin.Id, hash, signature.Status, plugin.Folder, approvals);
-        if (approval == ApprovalState.NeedsConsent && IsBundled(plugin, hash, bundled, bundledRoot))
+        if (approval == ApprovalState.NeedsConsent
+            && IsBundled(plugin, hash, bundled, bundledRoot)
+            && SignatureHolds(plugin.Manifest!, signature))
         {
             // Shipped with SumaFile: trusted without consent, and nothing is written to the store. Only a Disabled
             // the user stored for this folder holds, whatever manifest it was stored with, so it survives upgrades.
@@ -437,6 +439,15 @@ public sealed partial class PluginManager : IAsyncDisposable
         };
         return new PluginEvaluation(plugin, state, signature, signature.Error, hash, isBundledId);
     }
+
+    /// <summary>
+    /// Whether a bundled plugin's signature lets it be trusted without consent. One whose manifest names no key is
+    /// trusted for being listed (the bundled plugins ship unsigned today). One that names a key must be verified:
+    /// a signature that fails says a binary was changed or a file was added, and a missing one says nothing.
+    /// </summary>
+    private static bool SignatureHolds(PluginManifest manifest, SignatureState signature) =>
+        signature.Status == SignatureStatus.Verified
+        || (signature.Status == SignatureStatus.Unsigned && string.IsNullOrWhiteSpace(manifest.Publisher.PublicKey));
 
     /// <summary>
     /// The plugin sits in <paramref name="bundledRoot"/> (<see cref="PluginManagerOptions.BundledRoot"/>) and that

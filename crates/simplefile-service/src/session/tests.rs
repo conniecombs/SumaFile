@@ -356,6 +356,35 @@ async fn serve_test_session() -> (
     (client, server)
 }
 
+/// A watch whose folders take their time to open (a share slow to answer)
+/// no longer holds the session: the session read no further request until
+/// the watcher's thread had opened them.
+#[tokio::test]
+async fn a_slow_watch_does_not_hold_the_session() {
+    let (mut client, _server) = serve_test_session().await;
+    let answer = crate::watcher::test_hold::hold_next();
+
+    send_request(
+        &mut client,
+        "watch_directory",
+        2,
+        json!({ "paths": ["/slow"] }),
+    )
+    .await;
+    send_request(&mut client, "health", 3, json!({})).await;
+
+    let health = read_response_with_id(&mut client, 3, std::time::Duration::from_secs(5)).await;
+    assert!(
+        health.is_some(),
+        "health was not answered while the watch was opening"
+    );
+    answer.send(Ok(())).unwrap();
+    let watched = read_response_with_id(&mut client, 2, std::time::Duration::from_secs(5))
+        .await
+        .expect("the watch is answered once its folders are open");
+    assert!(watched.get("error").is_none(), "{watched}");
+}
+
 /// Reads frames until the response carrying `id` arrives, or the deadline passes.
 async fn read_response_with_id(
     client: &mut tokio::io::DuplexStream,
@@ -778,8 +807,54 @@ async fn listing_view_of_a_watched_folder_reports_new_and_removed_files_as_delta
     )
     .await;
     assert_eq!(vec!["b.txt"], row_names(&page["result"]));
-    let _ = call_skipping_notifications(&mut client, "unwatch_directory", 5, json!({})).await;
-    let _ = std::fs::remove_dir_all(&dir);
+
+    // A rename is one delta: the old row leaves, and the row that arrives
+    // says which name it had.
+    std::fs::rename(dir.join("b.txt"), dir.join("c.txt")).unwrap();
+    let renamed = read_message_where(&mut client, std::time::Duration::from_secs(20), is_delta)
+        .await
+        .expect("a delta for the rename");
+    let changes = renamed["params"]["changes"].as_array().unwrap();
+    assert_eq!(
+        vec!["remove", "insert"],
+        changes
+            .iter()
+            .map(|change| change["kind"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!("c.txt", changes[1]["entry"]["name"].as_str().unwrap());
+    assert_eq!("b.txt", changes[1]["renamed_from"].as_str().unwrap());
+    assert!(changes[0].get("renamed_from").is_none());
+
+    // The watched folder itself goes away: the host is told so.
+    std::fs::remove_file(dir.join("c.txt")).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    let gone = read_message_where(&mut client, std::time::Duration::from_secs(20), |message| {
+        message.get("method").and_then(Value::as_str) == Some("file-change")
+            && message["params"]["kind"] == "gone"
+    })
+    .await
+    .expect("the watched folder is reported gone");
+    assert_eq!(path, gone["params"]["path"].as_str().unwrap());
+    // The view still shows the folder's rows, but the folder is not opened
+    // from them: only an enumeration says what is there now, and there is nothing.
+    let reopened = call_skipping_notifications(
+        &mut client,
+        "open_listing_view",
+        8,
+        json!({ "viewId": "primary", "path": path }),
+    )
+    .await;
+    assert!(reopened["error"]["message"].is_string(), "{reopened}");
+    let unwatched =
+        call_skipping_notifications(&mut client, "unwatch_directory", 5, json!({})).await;
+    assert!(unwatched.get("error").is_none());
+
+    // A folder that cannot be watched is an error of the request.
+    let refused =
+        call_skipping_notifications(&mut client, "watch_directory", 6, json!({ "path": path }))
+            .await;
+    assert!(refused["error"]["message"].is_string(), "{refused}");
 }
 
 /// A cached listing too old to trust blindly opens the view at once; the
@@ -970,6 +1045,49 @@ async fn entry_facts_stream_for_files_and_folders_and_the_reply_counts_them() {
     );
 }
 
+/// The number of names is read each time: a second name made between two
+/// requests is counted at once, though the file's size and time are the same.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_name_is_counted_at_once() {
+    let _db = facts_scratch_db();
+    let (mut client, _server) = serve_test_session().await;
+    let dir = scratch_dir("facts-names");
+    let file = dir.join("a.txt");
+    std::fs::write(&file, b"x").unwrap();
+    let file_path = file.to_string_lossy().to_string();
+
+    let (before, _) = entry_facts_round_trip(
+        &mut client,
+        2,
+        json!({ "requestId": "p", "paths": [file_path], "kinds": ["names"] }),
+    )
+    .await;
+    std::fs::hard_link(&file, dir.join("b.txt")).unwrap();
+    let (after, _) = entry_facts_round_trip(
+        &mut client,
+        3,
+        json!({ "requestId": "p", "paths": [file_path], "kinds": ["names"] }),
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        ("ready", "1"),
+        (
+            before[0]["state"].as_str().unwrap(),
+            before[0]["text"].as_str().unwrap()
+        )
+    );
+    assert_eq!(
+        ("ready", "2"),
+        (
+            after[0]["state"].as_str().unwrap(),
+            after[0]["text"].as_str().unwrap()
+        )
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn put_entry_facts_is_served_from_the_cache_next_time() {
     let _db = facts_scratch_db();
@@ -1055,4 +1173,442 @@ async fn cancel_entry_facts_replies_and_a_cancelled_request_still_settles() {
     }
     assert_eq!(Value::Null, replies[&3]["result"]);
     assert!(replies[&2]["result"]["settled"].as_u64().unwrap() <= 40);
+}
+
+/// A video's thumbnail is asked of the provider with the position the app
+/// sent, and the counts of what was decoded can be read back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generate_thumbnail_passes_the_position_to_the_provider() {
+    use simplefile_core::media::{
+        EncodedImage, MediaProvider, SoftwareReason, VideoDecoder, VideoThumbnail,
+    };
+
+    #[derive(Default)]
+    struct Fake(std::sync::Mutex<Vec<(u32, u8)>>);
+    impl MediaProvider for Fake {
+        fn thumbnail(&self, _path: &std::path::Path, _size: u32) -> Result<Vec<u8>, String> {
+            Err("not asked for".to_string())
+        }
+
+        fn preview(
+            &self,
+            _path: &std::path::Path,
+            _max_dimension: u32,
+        ) -> Result<EncodedImage, String> {
+            Err("not asked for".to_string())
+        }
+
+        fn video_thumbnail(
+            &self,
+            _path: &std::path::Path,
+            size: u32,
+            position_percent: u8,
+            _hardware: bool,
+        ) -> Result<VideoThumbnail, String> {
+            self.0.lock().unwrap().push((size, position_percent));
+            Ok(VideoThumbnail {
+                jpeg: b"frame".to_vec(),
+                decoder: VideoDecoder::Software,
+                reason: Some(SoftwareReason::NoHardwareDecoder),
+            })
+        }
+    }
+
+    let _turn = crate::media_provider::PROVIDER_TURN.lock().await;
+    let fake = std::sync::Arc::new(Fake::default());
+    simplefile_core::media::register_media_provider(fake.clone());
+    let (mut client, _server) = serve_test_session().await;
+    let dir = scratch_dir("video-thumbnail");
+    let clip = dir.join("clip.mp4");
+    let other = dir.join("other.mkv");
+    std::fs::write(&clip, b"not really a video").unwrap();
+    std::fs::write(&other, b"not really a video").unwrap();
+
+    let picked = call(
+        &mut client,
+        "generate_thumbnail",
+        2,
+        json!({ "path": clip.to_string_lossy(), "size": 96, "positionPercent": 40 }),
+    )
+    .await;
+    let default = call(
+        &mut client,
+        "generate_thumbnail",
+        3,
+        json!({ "path": other.to_string_lossy(), "size": 96 }),
+    )
+    .await;
+    simplefile_core::media::unregister_media_provider();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(picked["result"], json!("ZnJhbWU="), "{picked}");
+    assert_eq!(default["result"], json!("ZnJhbWU="), "{default}");
+    assert_eq!(*fake.0.lock().unwrap(), [(96, 40), (96, 25)]);
+}
+
+/// Settings reads the counts of what the video process decoded. The answer
+/// has the three fields, whatever has or has not been decoded yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_media_status_answers_the_counts() {
+    let (mut client, _server) = serve_test_session().await;
+
+    let status = call(&mut client, "get_media_status", 2, json!({})).await;
+
+    let result = &status["result"];
+    assert!(result["videoHardware"].is_u64(), "{status}");
+    assert!(result["videoSoftware"].is_u64(), "{status}");
+    assert!(
+        result["lastSoftwareReason"].is_null() || result["lastSoftwareReason"].is_string(),
+        "{status}"
+    );
+}
+
+/// Before a transfer starts the app asks what is in its way, and gets the
+/// sources counted and the destination's volume described.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preflight_transfer_counts_the_sources_and_describes_the_destination() {
+    let (mut client, _server) = serve_test_session().await;
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_preflight_ipc_{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    let source = root.join("album");
+    let destination = root.join("out");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&destination).unwrap();
+    std::fs::write(source.join("a.bin"), vec![0u8; 1234]).unwrap();
+
+    let reply = call_skipping_notifications(
+        &mut client,
+        "preflight_transfer",
+        2,
+        json!({
+            "sources": [source.to_string_lossy()],
+            "destination": destination.to_string_lossy(),
+            "operation": "copy",
+        }),
+    )
+    .await;
+
+    let result = &reply["result"];
+    assert_eq!(result["files"], 1, "{reply}");
+    assert_eq!(result["bytes"], 1234, "{reply}");
+    assert_eq!(result["neededBytes"], 1234, "{reply}");
+    assert_eq!(result["complete"], true, "{reply}");
+    assert!(
+        result["findings"].as_array().is_some_and(Vec::is_empty),
+        "{reply}"
+    );
+    assert!(result["fileSystem"].is_string(), "{reply}");
+    // A destination is required: without one the request is refused.
+    let refused =
+        call_skipping_notifications(&mut client, "preflight_transfer", 3, json!({})).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A comparison travels the pipe as a copy does, with its own method: it
+/// answers with every selected item's classes and their total, tells how
+/// far it is as progress of the type `compare`, and writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compare_with_progress_answers_with_the_classes_of_each_item() {
+    let (mut client, _server) = serve_test_session().await;
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_compare_ipc_{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    let album = root.join("src").join("album");
+    let there = root.join("out").join("album");
+    std::fs::create_dir_all(&album).unwrap();
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(album.join("new.bin"), vec![0u8; 30]).unwrap();
+    std::fs::write(album.join("grown.bin"), vec![0u8; 20]).unwrap();
+    std::fs::write(there.join("grown.bin"), vec![0u8; 10]).unwrap();
+    std::fs::write(there.join("only.bin"), vec![0u8; 7]).unwrap();
+    let id = format!(
+        "session-compare-{}",
+        crate::progress::generate_transfer_operation_id()
+    );
+
+    send_request(
+        &mut client,
+        "compare_with_progress",
+        2,
+        json!({
+            "sources": [album.to_string_lossy()],
+            "destination": root.join("out").to_string_lossy(),
+            "operationId": id,
+        }),
+    )
+    .await;
+    let told = std::sync::Mutex::new(Vec::new());
+    let reply = read_message_where(&mut client, std::time::Duration::from_secs(20), |message| {
+        if message["method"] == "operation-progress" {
+            told.lock().unwrap().push(message["params"].clone());
+        }
+        message["id"] == 2
+    })
+    .await
+    .expect("compare_with_progress never replied");
+    let progress = told.into_inner().unwrap();
+
+    let result = &reply["result"];
+    assert_eq!(result["files"], 2, "{reply}");
+    assert_eq!(result["folders"], 1, "{reply}");
+    let item = &result["items"][0];
+    assert_eq!(item["source"], json!(album.to_string_lossy()), "{reply}");
+    assert_eq!(
+        item["destination"],
+        json!(there.to_string_lossy()),
+        "{reply}"
+    );
+    let counts = &item["counts"];
+    assert_eq!(counts["missing"]["files"], 1, "{reply}");
+    assert_eq!(counts["missing"]["bytes"], 30, "{reply}");
+    assert_eq!(
+        counts["missing"]["examples"],
+        json!([album.join("new.bin").to_string_lossy()]),
+        "{reply}"
+    );
+    assert_eq!(counts["differentSize"]["files"], 1, "{reply}");
+    assert_eq!(counts["otherTime"]["files"], 0, "{reply}");
+    assert_eq!(counts["same"]["files"], 0, "{reply}");
+    assert_eq!(counts["inTheWay"]["files"], 0, "{reply}");
+    assert_eq!(counts["onlyThere"]["bytes"], 7, "{reply}");
+    assert_eq!(counts["foldersOnlyThere"], 0, "{reply}");
+    assert_eq!(counts["unreadable"]["folders"], 0, "{reply}");
+    assert!(counts["unreadable"]["first"].is_null(), "{reply}");
+    assert_eq!(result["total"], *counts, "{reply}");
+    assert!(!progress.is_empty(), "no progress was told");
+    assert!(
+        progress
+            .iter()
+            .all(|update| update["operation_type"] == "compare"
+                && update["operation_id"] == json!(id)),
+        "{progress:?}"
+    );
+    assert_eq!(progress.last().unwrap()["status"], "completed");
+    // Nothing was written: the file the destination lacks is still missing.
+    assert!(!there.join("new.bin").exists());
+
+    // Sources are required, and so is the folder they are compared with.
+    let refused =
+        call_skipping_notifications(&mut client, "compare_with_progress", 3, json!({})).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    let nothing = call_skipping_notifications(
+        &mut client,
+        "compare_with_progress",
+        4,
+        json!({ "sources": [], "destination": root.join("out").to_string_lossy() }),
+    )
+    .await;
+    assert!(nothing["error"].is_object(), "{nothing}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A copy saves which folders it finished. The check before the next copy
+/// says so, and a copy that asks for it (`savedScan: "use"`) does not read
+/// those folders again; one that does not ask reads everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_asks_for_the_saved_scan_does_not_read_finished_folders() {
+    use sumafile_transfer::ops::{Counter, Op};
+    let (mut client, _server) = serve_test_session().await;
+    let root = std::env::temp_dir().join(format!(
+        "sumafile_saved_scan_ipc_{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    let album = root.join("src").join("album");
+    let out = root.join("out");
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(album.join(folder)).unwrap();
+        std::fs::write(album.join(folder).join("x.bin"), vec![1u8; 20]).unwrap();
+    }
+    std::fs::create_dir_all(&out).unwrap();
+    crate::progress::keep_saved_scans_under(&out, &root.join("scans"));
+    let copy = |id: u64, saved: Option<&str>| {
+        let mut params = json!({
+            "sources": [album.to_string_lossy()],
+            "destination": out.to_string_lossy(),
+            "conflictAction": "skip",
+        });
+        if let Some(saved) = saved {
+            params["savedScan"] = json!(saved);
+        }
+        (id, params)
+    };
+    let preflight = json!({
+        "sources": [album.to_string_lossy()],
+        "destination": out.to_string_lossy(),
+        "operation": "copy",
+    });
+
+    let before =
+        call_skipping_notifications(&mut client, "preflight_transfer", 2, preflight.clone()).await;
+    assert_eq!(before["result"]["savedScans"], json!([]), "{before}");
+
+    let (id, params) = copy(3, None);
+    let first = call_skipping_notifications(&mut client, "copy_with_progress", id, params).await;
+    assert!(first["result"].is_array(), "{first}");
+
+    let after =
+        call_skipping_notifications(&mut client, "preflight_transfer", 4, preflight.clone()).await;
+    // Made under Skip: told to a copy that skips, and to no other.
+    assert_eq!(
+        after["result"]["savedScans"].as_array().map(Vec::len),
+        Some(1),
+        "{after}"
+    );
+    let saved = &after["result"]["savedScans"][0];
+    assert_eq!(saved["answer"], "skip", "{after}");
+    assert_eq!(saved["selected"], 1, "{after}");
+    assert_eq!(saved["whole"], 1, "{after}");
+    assert_eq!(saved["folders"], 3, "{after}");
+    assert!(
+        saved["since"].as_u64().is_some_and(|since| since > 0),
+        "{after}"
+    );
+    // A move is told of none: it uses none.
+    let moving = json!({
+        "sources": [album.to_string_lossy()],
+        "destination": out.to_string_lossy(),
+        "operation": "move",
+    });
+    let moved = call_skipping_notifications(&mut client, "preflight_transfer", 5, moving).await;
+    assert_eq!(moved["result"]["savedScans"], json!([]), "{moved}");
+
+    let source = Counter::under(&album);
+    let (id, params) = copy(6, Some("use"));
+    let again = call_skipping_notifications(&mut client, "copy_with_progress", id, params).await;
+    assert!(again["result"].is_array(), "{again}");
+    assert_eq!(source.counts().get(Op::List), 0, "the album is whole");
+    drop(source);
+
+    let source = Counter::under(&album);
+    let (id, params) = copy(7, Some("ignore"));
+    let all = call_skipping_notifications(&mut client, "copy_with_progress", id, params).await;
+    assert!(all["result"].is_array(), "{all}");
+    assert_eq!(source.counts().get(Op::List), 3, "album, a and b");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Pause and Resume travel the pipe like any request: they find a running
+/// transfer by its ID and answer whether there was one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pause_and_resume_answer_whether_a_transfer_with_that_id_runs() {
+    let (mut client, _server) = serve_test_session().await;
+    let id = format!(
+        "session-pause-{}",
+        crate::progress::generate_transfer_operation_id()
+    );
+    let params = json!({ "operationId": id });
+
+    let nobody =
+        call_skipping_notifications(&mut client, "pause_operation", 2, params.clone()).await;
+    assert_eq!(nobody["result"], false, "{nobody}");
+
+    let running = sumafile_transfer::task::begin(&id);
+    let paused =
+        call_skipping_notifications(&mut client, "pause_operation", 3, params.clone()).await;
+    assert_eq!(paused["result"], true, "{paused}");
+    assert!(running.is_paused());
+
+    let resumed =
+        call_skipping_notifications(&mut client, "resume_operation", 4, params.clone()).await;
+    assert_eq!(resumed["result"], true, "{resumed}");
+    assert!(!running.is_paused());
+
+    drop(running);
+    let ended = call_skipping_notifications(&mut client, "resume_operation", 5, params).await;
+    assert_eq!(ended["result"], false, "{ended}");
+}
+
+/// After its first folder is shown the app asks whether an interrupted
+/// transfer left anything, and gets the counts of what was cleaned up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_interrupted_transfers_answers_the_counts() {
+    let (mut client, _server) = serve_test_session().await;
+
+    let reply =
+        call_skipping_notifications(&mut client, "recover_interrupted_transfers", 2, json!({}))
+            .await;
+
+    let result = &reply["result"];
+    for count in [
+        "finishedMoves",
+        "removed",
+        "restored",
+        "keptCount",
+        "unreachableCount",
+        "failedCount",
+        "recycledCount",
+    ] {
+        assert!(result[count].is_u64(), "{count}: {reply}");
+    }
+    for names in ["kept", "unreachable", "failed", "recycled", "resumable"] {
+        assert!(result[names].is_array(), "{names}: {reply}");
+    }
+}
+
+/// A picture for the preview pane comes from the registered media provider,
+/// and its bytes cross as base64 for a client that did not ask for binary
+/// frames.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn render_image_preview_answers_through_the_media_provider() {
+    use simplefile_core::media::{EncodedImage, MediaProvider};
+
+    struct Fake;
+    impl MediaProvider for Fake {
+        fn thumbnail(&self, _path: &std::path::Path, _size: u32) -> Result<Vec<u8>, String> {
+            Err("not asked for".to_string())
+        }
+
+        fn preview(
+            &self,
+            _path: &std::path::Path,
+            max_dimension: u32,
+        ) -> Result<EncodedImage, String> {
+            Ok(EncodedImage {
+                format: "png".to_string(),
+                width: max_dimension,
+                height: 3,
+                data: b"picture".to_vec(),
+            })
+        }
+    }
+
+    let _turn = crate::media_provider::PROVIDER_TURN.lock().await;
+    simplefile_core::media::register_media_provider(std::sync::Arc::new(Fake));
+    let (mut client, _server) = serve_test_session().await;
+    let dir = scratch_dir("image-preview");
+    let art = dir.join("art.psd");
+    let other = dir.join("photo.heic");
+    std::fs::write(&art, b"8BPS").unwrap();
+    std::fs::write(&other, b"ftypheic").unwrap();
+
+    let preview = call(
+        &mut client,
+        "render_image_preview",
+        2,
+        json!({ "path": art.to_string_lossy(), "maxDimension": 1200 }),
+    )
+    .await;
+    let unsupported = call(
+        &mut client,
+        "render_image_preview",
+        3,
+        json!({ "path": other.to_string_lossy() }),
+    )
+    .await;
+    simplefile_core::media::unregister_media_provider();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        preview["result"],
+        json!({ "format": "png", "width": 1200, "height": 3, "data": "cGljdHVyZQ==" }),
+        "{preview}"
+    );
+    assert_eq!(
+        unsupported["error"]["message"], "Unsupported image format: heic",
+        "{unsupported}"
+    );
 }

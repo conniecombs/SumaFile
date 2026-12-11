@@ -36,11 +36,7 @@ pub fn get_image_metadata(path: String) -> Result<ImageMetadata, String> {
 pub fn get_file_metadata(path: String) -> Result<FileMetadata, String> {
     let path_buf = resolve_readable_path(&path)?;
     ensure_regular_file(&path_buf)?;
-    let extension = path_buf
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let extension = crate::utils::effective_extension(&path_buf);
 
     match classify_extension(&extension) {
         MetadataKind::Image => {
@@ -334,10 +330,29 @@ fn extract_pdf_metadata(path: &Path) -> Result<FileMetadata, String> {
 
 fn pdf_object_text(object: &lopdf::Object) -> Option<String> {
     match object {
-        lopdf::Object::String(bytes, _) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        lopdf::Object::String(bytes, _) => Some(decode_pdf_text_string(bytes)),
         lopdf::Object::Name(name) => Some(String::from_utf8_lossy(name).into_owned()),
         _ => None,
     }
+}
+
+/// A PDF text string says how it is encoded by how it starts: `FE FF` is
+/// UTF-16, high byte first, which is what most writers use for any title that
+/// is not plain ASCII; `EF BB BF` is UTF-8 (PDF 2.0). Read as UTF-8, a UTF-16
+/// title came out as its letters with a replacement mark and NULs between.
+fn decode_pdf_text_string(bytes: &[u8]) -> String {
+    if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        // An odd last byte is not a code unit and is left out.
+        let units: Vec<u16> = utf16
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_be_bytes(*pair))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn extract_audio_metadata(path: &Path) -> Result<FileMetadata, String> {
@@ -465,9 +480,7 @@ fn extract_mp4_metadata(path: &Path) -> Result<FileMetadata, String> {
         fields.push(("Brand".to_string(), brand.to_ascii_uppercase()));
     }
 
-    let duration = if timescale > 0 && duration_units > 0 {
-        let secs = duration_units as f64 / timescale as f64;
-        let duration = Duration::from_secs_f64(secs.max(0.0));
+    let duration = if let Some(duration) = mp4_duration(timescale, duration_units) {
         let text = format_duration(duration);
         fields.push(("Duration".to_string(), text.clone()));
         Some(text)
@@ -567,7 +580,9 @@ fn scan_mp4_atoms<R: Read + Seek>(
         }
 
         let content_size = size - header_len;
-        let content_end = atom_start + size;
+        let Some(content_end) = atom_end(atom_start, size) else {
+            break;
+        };
         if content_end > stream_end {
             break;
         }
@@ -646,6 +661,23 @@ fn scan_mp4_atoms<R: Read + Seek>(
     Ok(())
 }
 
+/// The duration a movie header gives, when it gives one: all ones, in the
+/// 32-bit or the 64-bit form, says that it is not known (fragmented and
+/// streamed files), and so does a number no `Duration` can hold.
+fn mp4_duration(timescale: u32, duration_units: u64) -> Option<Duration> {
+    let unknown = duration_units == u64::MAX || duration_units == u64::from(u32::MAX);
+    if timescale == 0 || duration_units == 0 || unknown {
+        return None;
+    }
+    Duration::try_from_secs_f64(duration_units as f64 / f64::from(timescale)).ok()
+}
+
+/// Where an atom of `size` bytes at `atom_start` ends; none when a crafted
+/// size would take it past what a u64 counts.
+fn atom_end(atom_start: u64, size: u64) -> Option<u64> {
+    atom_start.checked_add(size)
+}
+
 fn parse_mvhd(buf: &[u8], timescale: &mut u32, duration_units: &mut u64) {
     if buf.is_empty() {
         return;
@@ -669,8 +701,10 @@ fn parse_tkhd(buf: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     let version = buf[0];
+    // Version 1 has its two times and its duration in eight bytes each,
+    // twelve more than version 0 in all.
     let (width_off, height_off) = if version == 1 {
-        (90usize, 94usize)
+        (88usize, 92usize)
     } else {
         (76usize, 80usize)
     };
@@ -863,7 +897,7 @@ fn extract_archive_metadata(path: &Path, extension: &str) -> Result<FileMetadata
         "tgz" => {
             let file = File::open(path).map_err(|e| format!("Failed to open archive: {e}"))?;
             let decoder = flate2::read::GzDecoder::new(file);
-            extract_tar_archive_metadata(decoder, "Compressed tar archive")
+            extract_tar_archive_metadata(decoder, "Compressed tar archive", MAX_TAR_SCAN_BYTES)
         }
         "gz" if path
             .to_string_lossy()
@@ -872,7 +906,7 @@ fn extract_archive_metadata(path: &Path, extension: &str) -> Result<FileMetadata
         {
             let file = File::open(path).map_err(|e| format!("Failed to open archive: {e}"))?;
             let decoder = flate2::read::GzDecoder::new(file);
-            extract_tar_archive_metadata(decoder, "Compressed tar archive")
+            extract_tar_archive_metadata(decoder, "Compressed tar archive", MAX_TAR_SCAN_BYTES)
         }
         _ => Ok(format_only_metadata(
             "archive",
@@ -940,20 +974,67 @@ fn extract_seekable_tar_archive_metadata<R: Read + Seek>(
     summarize_tar_entries(entries, format_label)
 }
 
+/// How much of a compressed tar is decompressed to describe it. A compressed
+/// tar cannot be skipped through: reaching the next entry means inflating the
+/// one before it, so the first two thousand entries of an archive of large
+/// files used to cost gigabytes of decompression for a properties panel.
+const MAX_TAR_SCAN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Reads at most `left` bytes, then reports the end of the stream and
+/// remembers that it cut the stream short.
+struct ScanBudget<R> {
+    inner: R,
+    left: u64,
+    spent: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl<R: Read> Read for ScanBudget<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            if !buffer.is_empty() {
+                self.spent.set(true);
+            }
+            return Ok(0);
+        }
+        let allowed = buffer
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let read = self.inner.read(&mut buffer[..allowed])?;
+        self.left -= read as u64;
+        Ok(read)
+    }
+}
+
 fn extract_tar_archive_metadata<R: Read>(
     reader: R,
     format_label: &str,
+    scan_bytes: u64,
 ) -> Result<FileMetadata, String> {
-    let mut archive = tar::Archive::new(reader);
+    let spent = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut archive = tar::Archive::new(ScanBudget {
+        inner: reader,
+        left: scan_bytes,
+        spent: spent.clone(),
+    });
     let entries = archive
         .entries()
         .map_err(|e| format!("Failed to read archive: {e}"))?;
-    summarize_tar_entries(entries, format_label)
+    summarize_tar_entries_within(entries, format_label, &spent)
 }
 
 fn summarize_tar_entries<R: Read>(
     entries: tar::Entries<'_, R>,
     format_label: &str,
+) -> Result<FileMetadata, String> {
+    summarize_tar_entries_within(entries, format_label, &std::cell::Cell::new(false))
+}
+
+/// `budget_spent` is set by the reader when the scan was cut short; the
+/// entries counted until then are reported as the start of the archive.
+fn summarize_tar_entries_within<R: Read>(
+    entries: tar::Entries<'_, R>,
+    format_label: &str,
+    budget_spent: &std::cell::Cell<bool>,
 ) -> Result<FileMetadata, String> {
     const MAX_ARCHIVE_ENTRIES: usize = 2_000;
     let mut files = 0usize;
@@ -961,7 +1042,12 @@ fn summarize_tar_entries<R: Read>(
     let mut size = 0u64;
     let mut names = Vec::new();
     for entry in entries.take(MAX_ARCHIVE_ENTRIES) {
-        let entry = entry.map_err(|e| format!("Failed to read archive entry: {e}"))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            // The stream ended where the budget cut it, not where it is damaged.
+            Err(_) if budget_spent.get() => break,
+            Err(e) => return Err(format!("Failed to read archive entry: {e}")),
+        };
         if entry.header().entry_type().is_dir() {
             directories += 1;
         } else {
@@ -979,19 +1065,30 @@ fn summarize_tar_entries<R: Read>(
         }
     }
 
+    let partial = budget_spent.get();
     let mut fields = vec![
         ("Format".to_string(), format_label.to_string()),
         ("Files".to_string(), files.to_string()),
         ("Folders".to_string(), directories.to_string()),
         ("Stored size".to_string(), format_bytes(size)),
     ];
+    if partial {
+        fields.push((
+            "Counted".to_string(),
+            "The start of the archive only".to_string(),
+        ));
+    }
     if let Some(entries) = join_limited(names, 8) {
         fields.push(("Sample entries".to_string(), entries));
     }
 
     Ok(FileMetadata {
         kind: "archive".to_string(),
-        summary: Some(format!("{files} files, {directories} folders")),
+        summary: Some(if partial {
+            format!("At least {files} files, {directories} folders")
+        } else {
+            format!("{files} files, {directories} folders")
+        }),
         fields,
     })
 }
@@ -2169,6 +2266,39 @@ mod tests {
     }
 
     #[test]
+    fn pdf_text_strings_are_decoded_by_their_byte_order_mark() {
+        let title = "R\u{e9}sum\u{e9} \u{2013} \u{65e5}\u{672c}\u{8a9e} \u{1f4c4}";
+        let mut utf16 = vec![0xFE, 0xFF];
+        utf16.extend(title.encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_pdf_text_string(&utf16), title);
+
+        let mut utf8 = vec![0xEF, 0xBB, 0xBF];
+        utf8.extend_from_slice(title.as_bytes());
+        assert_eq!(decode_pdf_text_string(&utf8), title);
+
+        assert_eq!(decode_pdf_text_string(b"Plain title"), "Plain title");
+        assert_eq!(decode_pdf_text_string(b""), "");
+        // A truncated last unit is dropped, not read past.
+        assert_eq!(decode_pdf_text_string(&[0xFE, 0xFF, 0x00, b'A', 0x00]), "A");
+    }
+
+    #[test]
+    fn dotfiles_are_read_as_the_text_files_they_are() {
+        let dir = temp_dir("dotfiles");
+        let env = dir.join(".env");
+        let ignore = dir.join(".gitignore");
+        fs::write(&env, "API_URL=https://example.com\nDEBUG=true\n").unwrap();
+        fs::write(&ignore, "target/\nnode_modules/\n").unwrap();
+
+        for path in [&env, &ignore] {
+            let meta = get_file_metadata(path.to_string_lossy().into_owned()).unwrap();
+            assert_eq!(meta.kind, "data", "{}", path.display());
+        }
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn data_metadata_reads_markdown_json_and_csv_shapes() {
         let dir = temp_dir("data");
         let markdown = dir.join("notes.md");
@@ -2196,6 +2326,75 @@ mod tests {
         assert_eq!(field_value(&csv_meta, "Headers"), Some("Name, Role"));
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    fn tar_gz_of(entries: &[(&str, usize)]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        for (name, len) in entries {
+            let body = vec![b'x'; *len];
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, body.as_slice())
+                .unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn a_compressed_tar_is_described_from_a_bounded_scan() {
+        let archive = tar_gz_of(&[
+            ("first.bin", 200 * 1024),
+            ("second.bin", 200 * 1024),
+            ("third.bin", 200 * 1024),
+        ]);
+
+        // Enough budget for the whole archive: everything is counted.
+        let whole = extract_tar_archive_metadata(
+            flate2::read::GzDecoder::new(archive.as_slice()),
+            "Compressed tar archive",
+            MAX_TAR_SCAN_BYTES,
+        )
+        .unwrap();
+        assert_eq!(field_value(&whole, "Files"), Some("3"));
+        assert_eq!(field_value(&whole, "Counted"), None);
+        assert_eq!(whole.summary.as_deref(), Some("3 files, 0 folders"));
+
+        // A budget that ends inside the second entry: the scan stops there
+        // and says that it saw only the start.
+        let start = extract_tar_archive_metadata(
+            flate2::read::GzDecoder::new(archive.as_slice()),
+            "Compressed tar archive",
+            300 * 1024,
+        )
+        .unwrap();
+        assert_eq!(field_value(&start, "Files"), Some("2"));
+        assert_eq!(
+            field_value(&start, "Counted"),
+            Some("The start of the archive only")
+        );
+        assert_eq!(
+            start.summary.as_deref(),
+            Some("At least 2 files, 0 folders")
+        );
+        assert!(field_value(&start, "Sample entries").is_some_and(|v| v.contains("first.bin")));
+    }
+
+    #[test]
+    fn a_damaged_compressed_tar_is_still_an_error() {
+        let mut archive = tar_gz_of(&[("first.bin", 64 * 1024), ("second.bin", 64 * 1024)]);
+        archive.truncate(archive.len() / 2);
+        let result = extract_tar_archive_metadata(
+            flate2::read::GzDecoder::new(archive.as_slice()),
+            "Compressed tar archive",
+            MAX_TAR_SCAN_BYTES,
+        );
+        assert!(result.is_err(), "{result:?}");
     }
 
     #[test]
@@ -2329,6 +2528,38 @@ mod tests {
         let err = ensure_size_limit(&path, 16, "test").unwrap_err();
         assert!(err.contains("too large"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// "Unknown" is written as all ones, in the 64-bit form too, and a
+    /// duration is not said for it. Taken for a number, it was more seconds
+    /// than a `Duration` holds when the timescale was 1: the reader panicked.
+    #[test]
+    fn an_unknown_mp4_duration_is_not_a_duration() {
+        assert_eq!(mp4_duration(1, u64::MAX), None);
+        assert_eq!(mp4_duration(1000, u64::MAX), None);
+        assert_eq!(mp4_duration(1000, u64::from(u32::MAX)), None);
+        assert_eq!(mp4_duration(0, 5), None);
+        assert_eq!(mp4_duration(1000, 2500), Some(Duration::from_millis(2500)));
+    }
+
+    /// In the 64-bit track header the two times and the duration are eight
+    /// bytes each, twelve more in all: width and height are at 88 and 92.
+    #[test]
+    fn a_64_bit_track_header_gives_its_width_and_height() {
+        let mut buf = vec![0u8; 96];
+        buf[0] = 1;
+        buf[88..92].copy_from_slice(&(1920u32 << 16).to_be_bytes());
+        buf[92..96].copy_from_slice(&(1080u32 << 16).to_be_bytes());
+
+        assert_eq!(parse_tkhd(&buf), Some((1920, 1080)));
+    }
+
+    /// An atom that claims to end past the end of what a u64 counts is not
+    /// read: added without a check, its end wrapped around to the front.
+    #[test]
+    fn an_atom_that_would_end_past_u64_is_refused() {
+        assert_eq!(atom_end(16, u64::MAX - 4), None);
+        assert_eq!(atom_end(16, 32), Some(48));
     }
 
     #[test]

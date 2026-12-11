@@ -51,7 +51,9 @@ pub fn connect_typed(
                 Failure::new(message, retryable)
             })?;
             stream = stream.passive_stream_builder(connect_data_socket);
-            if !profile.passive_mode {
+            if profile.passive_mode {
+                stream.set_passive_nat_workaround(true);
+            } else {
                 stream = stream.active_mode(REMOTE_CONNECT_TIMEOUT);
             }
             stream.login(&username, &password).map_err(|error| {
@@ -59,6 +61,13 @@ pub fn connect_typed(
                 let retryable = ftp_failure(error).retryable();
                 Failure::new(message, retryable)
             })?;
+            stream
+                .transfer_type(suppaftp::types::FileType::Binary)
+                .map_err(|error| {
+                    let message = format!("FTP binary mode setup failed: {error}");
+                    let retryable = ftp_failure(error).retryable();
+                    Failure::new(message, retryable)
+                })?;
             FtpClient::Plain(stream)
         }
         RemoteProtocol::Ftps => {
@@ -68,7 +77,9 @@ pub fn connect_typed(
                 Failure::new(message, retryable)
             })?;
             stream = stream.passive_stream_builder(connect_data_socket);
-            if !profile.passive_mode {
+            if profile.passive_mode {
+                stream.set_passive_nat_workaround(true);
+            } else {
                 stream = stream.active_mode(REMOTE_CONNECT_TIMEOUT);
             }
             let connector = suppaftp::native_tls::TlsConnector::new()
@@ -84,6 +95,13 @@ pub fn connect_typed(
                 let retryable = ftp_failure(error).retryable();
                 Failure::new(message, retryable)
             })?;
+            stream
+                .transfer_type(suppaftp::types::FileType::Binary)
+                .map_err(|error| {
+                    let message = format!("FTPS binary mode setup failed: {error}");
+                    let retryable = ftp_failure(error).retryable();
+                    Failure::new(message, retryable)
+                })?;
             FtpClient::Tls(stream)
         }
         RemoteProtocol::Sftp => {
@@ -97,12 +115,72 @@ pub fn connect_typed(
     Ok(Box::new(FtpRemoteProvider {
         client,
         mlst_supported: true,
+        mlsd_supported: true,
+        known: None,
     }))
 }
 
 struct FtpRemoteProvider {
     client: FtpClient,
     mlst_supported: bool,
+    mlsd_supported: bool,
+    /// The folder last listed to answer a stat; see [`KnownNames`].
+    known: Option<KnownNames>,
+}
+
+/// The names one folder held when it was listed to answer a stat, kept up
+/// with what this session has done there since.
+///
+/// A server says of a file that is not there only that the stat failed,
+/// which it also says of one that may not be read; so the folder is listed
+/// before a file is called absent. An upload asks that of every file it is
+/// about to write, and each of those listings held every file written
+/// before it: N files into one folder read about N×N/2 listing records.
+///
+/// Only "not there" is answered from here, and only for a short while. A
+/// name that is here is listed again for what it is now, and a name another
+/// client put there meanwhile is caught by the server when the upload takes
+/// its final name, as before.
+struct KnownNames {
+    folder: String,
+    names: std::collections::HashSet<String>,
+    listed: std::time::Instant,
+}
+
+impl KnownNames {
+    /// For how long a listing answers for names that are not in it.
+    const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn of(folder: &str, entries: &[FileEntry], now: std::time::Instant) -> Self {
+        Self {
+            folder: folder.to_string(),
+            names: entries.iter().map(|entry| entry.name.clone()).collect(),
+            listed: now,
+        }
+    }
+
+    /// Whether `path` is known not to be there at `now`.
+    fn absent(&self, path: &str, now: std::time::Instant) -> bool {
+        let Some(folder) = parent_remote_path(path) else {
+            return false;
+        };
+        folder == self.folder
+            && now.duration_since(self.listed) < Self::KEPT_FOR
+            && !self.names.contains(&super::path::remote_file_name(path))
+    }
+
+    /// This session put `path` there, or took it away.
+    fn note(&mut self, path: &str, there: bool) {
+        if parent_remote_path(path).as_deref() != Some(self.folder.as_str()) {
+            return;
+        }
+        let name = super::path::remote_file_name(path);
+        if there {
+            self.names.insert(name);
+        } else {
+            self.names.remove(&name);
+        }
+    }
 }
 
 fn connect_data_socket(address: SocketAddr) -> suppaftp::FtpResult<TcpStream> {
@@ -118,6 +196,10 @@ fn connect_data_socket(address: SocketAddr) -> suppaftp::FtpResult<TcpStream> {
 }
 
 impl RemoteProvider for FtpRemoteProvider {
+    fn list_matches_stat_precision(&self) -> bool {
+        self.mlsd_supported || !self.mlst_supported
+    }
+
     fn stat(&mut self, path: &str) -> Result<Option<FileEntry>, String> {
         let path = normalize_remote_path(path);
         if self.mlst_supported {
@@ -125,7 +207,9 @@ impl RemoteProvider for FtpRemoteProvider {
                 Ok(line) => {
                     let mut entry = parse_ftp_list_line(
                         &parent_remote_path(&path).unwrap_or_else(|| "/".into()),
-                        line.trim(),
+                        // The line opens with a space (RFC 3659); a name
+                        // may end with one.
+                        line.trim_start().trim_end_matches(['\r', '\n']),
                     )?;
                     entry.path = path.clone();
                     entry.name = super::path::remote_file_name(&path);
@@ -144,19 +228,39 @@ impl RemoteProvider for FtpRemoteProvider {
             }
         }
         let parent = parent_remote_path(&path).ok_or("Remote path has no parent")?;
-        Ok(self
-            .list_directory(&parent)?
-            .entries
-            .into_iter()
-            .find(|entry| entry.path == path))
+        let now = std::time::Instant::now();
+        if self
+            .known
+            .as_ref()
+            .is_some_and(|known| known.absent(&path, now))
+        {
+            return Ok(None);
+        }
+        let listing = self.list_directory(&parent)?;
+        self.known = Some(KnownNames::of(&parent, &listing.entries, now));
+        Ok(listing.entries.into_iter().find(|entry| entry.path == path))
     }
 
     fn list_directory(&mut self, path: &str) -> Result<DirectoryListing, String> {
         let path = normalize_remote_path(path);
-        let lines = self
-            .client
-            .list(Some(&path))
-            .map_err(|error| format!("FTP list failed for {path}: {error}"))?;
+        let lines = if self.mlsd_supported {
+            match self.client.mlsd(Some(&path)) {
+                Ok(lines) => lines,
+                Err(suppaftp::FtpError::UnexpectedResponse(response))
+                    if matches!(response.status as u32, 500 | 501 | 502 | 504) =>
+                {
+                    self.mlsd_supported = false;
+                    self.client
+                        .list(Some(&path))
+                        .map_err(|error| format!("FTP list failed for {path}: {error}"))?
+                }
+                Err(error) => return Err(format!("FTP list failed for {path}: {error}")),
+            }
+        } else {
+            self.client
+                .list(Some(&path))
+                .map_err(|error| format!("FTP list failed for {path}: {error}"))?
+        };
         let entries = entries_from_list_lines(&path, &lines);
 
         Ok(DirectoryListing {
@@ -169,8 +273,8 @@ impl RemoteProvider for FtpRemoteProvider {
 
     fn create_directory(&mut self, path: &str, name: &str) -> Result<FileEntry, String> {
         let target = join_remote_path(path, name);
-        self.client
-            .mkdir(&target)
+        let made = self.client.mkdir(&target);
+        self.changed(&[], &[&target], made)
             .map_err(|error| format!("FTP create directory failed for {target}: {error}"))?;
         Ok(basic_remote_entry(&target, true, 0))
     }
@@ -178,8 +282,8 @@ impl RemoteProvider for FtpRemoteProvider {
     fn rename_entry(&mut self, path: &str, new_name: &str) -> Result<FileEntry, String> {
         let source = normalize_remote_path(path);
         let target = sibling_remote_path(&source, new_name);
-        self.client
-            .rename(&source, &target)
+        let renamed = self.client.rename(&source, &target);
+        self.changed(&[&source], &[&target], renamed)
             .map_err(|error| format!("FTP rename failed for {source}: {error}"))?;
         match self.find_entry(&target) {
             Ok(entry) => Ok(entry),
@@ -187,10 +291,20 @@ impl RemoteProvider for FtpRemoteProvider {
         }
     }
 
+    fn rename_path(&mut self, path: &str, new_name: &str) -> Result<(), String> {
+        let source = normalize_remote_path(path);
+        let target = sibling_remote_path(&source, new_name);
+        let renamed = self.client.rename(&source, &target);
+        self.changed(&[&source], &[&target], renamed)
+            .map_err(|error| format!("FTP rename failed for {source}: {error}"))
+    }
+
     fn delete_entries(&mut self, paths: &[String]) -> Result<Vec<String>, String> {
         let mut deleted = Vec::new();
         for path in paths {
             let normalized = normalize_remote_path(path);
+            // Whatever comes of it, what the folder holds is no longer what was listed.
+            self.known = None;
             if let Err(file_error) = self.client.rm(&normalized) {
                 self.client.rmdir(&normalized).map_err(|directory_error| {
                     format!(
@@ -217,7 +331,12 @@ impl RemoteProvider for FtpRemoteProvider {
         path: &str,
         source: &mut dyn Read,
     ) -> Result<u64, crate::provider::RemoteTransferError> {
-        self.client.upload(&normalize_remote_path(path), source)
+        let path = normalize_remote_path(path);
+        // There from now on, also when the upload fails part-way.
+        if let Some(known) = self.known.as_mut() {
+            known.note(&path, true);
+        }
+        self.client.upload(&path, source)
     }
 
     fn disconnect(&mut self) -> Result<(), String> {
@@ -228,6 +347,30 @@ impl RemoteProvider for FtpRemoteProvider {
 }
 
 impl FtpRemoteProvider {
+    /// Keeps [`KnownNames`] up with a change this session asked for: `gone`
+    /// are no longer there and `there` are. After a change that failed
+    /// nothing is known of the folder any more.
+    fn changed<T, E>(
+        &mut self,
+        gone: &[&str],
+        there: &[&str],
+        result: Result<T, E>,
+    ) -> Result<T, E> {
+        match (&result, self.known.as_mut()) {
+            (Ok(_), Some(known)) => {
+                for path in gone {
+                    known.note(path, false);
+                }
+                for path in there {
+                    known.note(path, true);
+                }
+            }
+            (Err(_), _) => self.known = None,
+            (Ok(_), None) => {}
+        }
+        result
+    }
+
     fn find_entry(&mut self, path: &str) -> Result<FileEntry, String> {
         self.stat(path)?
             .ok_or_else(|| format!("FTP entry not found after operation: {path}"))
@@ -244,6 +387,13 @@ impl FtpClient {
         match self {
             Self::Plain(stream) => stream.mlst(path),
             Self::Tls(stream) => stream.mlst(path),
+        }
+    }
+
+    fn mlsd(&mut self, path: Option<&str>) -> suppaftp::FtpResult<Vec<String>> {
+        match self {
+            Self::Plain(stream) => stream.mlsd(path),
+            Self::Tls(stream) => stream.mlsd(path),
         }
     }
 
@@ -295,9 +445,16 @@ impl FtpClient {
                     .get_ref()
                     .set_read_timeout(Some(REMOTE_CONNECT_TIMEOUT))
                     .map_err(|e| Failure::io("Configure remote data stream", path, e))?;
-                let result = super::transfer::copy_stream(&mut stream, destination);
-                let finished = stream.finish().map_err(ftp_failure);
-                result.and_then(|count| finished.map(|()| count))
+                match super::transfer::copy_stream(&mut stream, destination) {
+                    Ok(count) => {
+                        stream.finish().map_err(ftp_failure)?;
+                        Ok(count)
+                    }
+                    Err(error) => {
+                        let _ = $client.abort(stream);
+                        Err(error)
+                    }
+                }
             }};
         }
         match self {
@@ -319,9 +476,16 @@ impl FtpClient {
                     .get_ref()
                     .set_write_timeout(Some(REMOTE_CONNECT_TIMEOUT))
                     .map_err(|e| Failure::io("Configure remote data stream", path, e))?;
-                let result = super::transfer::copy_stream(source, &mut stream);
-                let finished = stream.finish().map_err(ftp_failure);
-                result.and_then(|count| finished.map(|()| count))
+                match super::transfer::copy_stream(source, &mut stream) {
+                    Ok(count) => {
+                        stream.finish().map_err(ftp_failure)?;
+                        Ok(count)
+                    }
+                    Err(error) => {
+                        let _ = $client.abort(stream);
+                        Err(error)
+                    }
+                }
             }};
         }
         match self {
@@ -474,6 +638,63 @@ fn ftp_failure(error: suppaftp::FtpError) -> Failure {
             )
         }
         error => Failure::new(error.to_string(), false),
+    }
+}
+
+#[cfg(test)]
+mod known_names_tests {
+    use super::{basic_remote_entry, KnownNames};
+    use std::time::{Duration, Instant};
+
+    fn listed(now: Instant) -> KnownNames {
+        KnownNames::of(
+            "/up",
+            &[
+                basic_remote_entry("/up/a.bin", false, 1),
+                basic_remote_entry("/up/sub", true, 0),
+            ],
+            now,
+        )
+    }
+
+    /// A file that was not in the folder's listing is not there, without
+    /// the folder being listed again for every file of an upload.
+    #[test]
+    fn a_name_the_listing_did_not_hold_is_absent_for_a_while() {
+        let now = Instant::now();
+        let known = listed(now);
+
+        assert!(known.absent("/up/new.bin", now));
+        assert!(known.absent("/up/new.bin", now + Duration::from_secs(29)));
+        // A name that is there is never answered from here: it is listed
+        // again for what it is now.
+        assert!(!known.absent("/up/a.bin", now));
+        assert!(!known.absent("/up/sub", now));
+        // Another folder, and a listing that has grown old, answer nothing.
+        assert!(!known.absent("/elsewhere/new.bin", now));
+        assert!(!known.absent("/up/sub/new.bin", now));
+        assert!(!known.absent("/up/new.bin", now + KnownNames::KEPT_FOR));
+    }
+
+    /// What this session wrote or removed there is kept up with.
+    #[test]
+    fn what_the_session_did_in_the_folder_is_kept_up_with() {
+        let now = Instant::now();
+        let mut known = listed(now);
+
+        // An upload under a temporary name, then its final name.
+        known.note("/up/.new.bin.part", true);
+        assert!(!known.absent("/up/.new.bin.part", now));
+        known.note("/up/.new.bin.part", false);
+        known.note("/up/new.bin", true);
+        assert!(known.absent("/up/.new.bin.part", now));
+        assert!(!known.absent("/up/new.bin", now));
+
+        known.note("/up/a.bin", false);
+        assert!(known.absent("/up/a.bin", now));
+        // A change in another folder says nothing about this one.
+        known.note("/elsewhere/b.bin", true);
+        assert!(known.absent("/up/b.bin", now));
     }
 }
 

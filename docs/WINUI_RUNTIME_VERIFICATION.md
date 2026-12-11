@@ -37,16 +37,19 @@ rendering performance measurement.
 | `-NoPlugins` | Plugins-off mode: load no plugin. It cannot be combined with `-PluginsDir` |
 | `-Baseline` | Record only the large-folder and navigation scenarios, without the virtualization assertion |
 | `-KeepResults` | Keep the run folder after a passing run |
+| `-PointerInput` | Also make the gestures that have no keyboard or automation route, with the real mouse: a marquee selection and a drag onto a folder's row in a file pane, the mouse's side buttons, middle-clicks, drops onto a tab, a breadcrumb and a bookmark, a tab drag and a column header drag (the `pane-pointer-gestures` scenario, in every mode), a drag-select in a folder longer than the pane (the `marquee-scroll` scenario, in every mode: a click on the empty part of a row selects it, a drag from there is a selection rectangle, held at the pane's bottom edge it scrolls the list and the rows that scroll away stay selected, and the wheel scrolls the list under it), and a click, a double-click, a right-click and drags in the FTP/SFTP manager (plugins-on mode). The pointer moves and its buttons are pressed for a few seconds, so leave the mouse alone meanwhile. A step fails, without clicking, if another window covers the point it is about to click. Off by default, and not used in CI |
 
 ## Modes
 
 The plugin switches select one of three modes. Every mode runs the common
 scenarios: `large-folder` and `navigate-during-loading` for each folder size,
-`thumbnails`, `dual-pane-layout`, `single-pane-layout`,
+`interrupted-transfer`, `transfer-preflight`, `compare-to-pane`, `links`, `unpack-folders`, `thumbnails`, `video-thumbnails`, `dual-pane-layout`, `single-pane-layout`,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
-`transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`
-and `adaptive-bulk-copy`.
+`transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
+`transfer-pause`, `transfer-kept-files`, `adaptive-bulk-copy`,
+`transfer-guide`, `duplicate-checker`, `settings-pages` and, last,
+`dialog-visibility`.
 
 | Mode | Switch | Plugins loaded | Additional scenarios | Needs |
 | --- | --- | --- | --- | --- |
@@ -78,7 +81,7 @@ What the additional scenarios check:
 | `plugins` | The Hello fixture is discovered and enabled, its command is in the command palette and runs, its backend starts and registers the `.hello` archive format, and its sidebar section, window, dialog, settings page, panels and row decorations work, including decorations of the folder shown at startup | No plugin, plugin command, plugin sidebar section or row decoration provider exists |
 | `sevenzip` | The bundled 7-Zip plugin is trusted through `bundled.json` and serves `.7z` listing, browsing, folder creation inside the archive, create and extract as Transfers rows, Cancel of a long create, and its executable override setting | `.7z` is unavailable everywhere, with the note that names the plugin |
 | `sevenzip-backend-loss` | Killing the 7-Zip backend faults the plugin and shows the note in the pane; a restart brings the listing back | Not run |
-| `remote` | The bundled FTP/SFTP plugin against the SFTP test server: a profile imported from a 1.0.4 database, the manager window, a new profile with a saved password, host-key trust, browsing, upload, download, Cancel from the Transfers row, folder operations, disabling the plugin during a transfer, profile deletion and the settings page | No remote command, toolbar action, menu entry or Settings text exists |
+| `remote` | The bundled FTP/SFTP plugin against the SFTP test server: a profile imported from a 1.0.4 database, the manager window, a new profile with a saved password, host-key trust, browsing (Enter on a folder, a typed remote path, Backspace), the Size column, a splitter moved with the keyboard, upload, download, Cancel from the Transfers row, folder operations by button, by F2 and Delete and from the context menu, disabling the plugin during a transfer, profile deletion and the settings page | No remote command, toolbar action, menu entry or Settings text exists |
 | `remote-backend-loss` | Killing the remote backend faults the plugin and removes its sidebar section; a restart brings both back | Not run |
 | `git` | The bundled Git plugin: trust and commands, the legacy setting migration, row decorations, the workbench panel, stage, unstage, diff, discard, fetch, pull, commit and push (each checked with the `git` command line), detaching and disabling, and a removed toolbar toggle staying removed | No Git command, toolbar action, menu entry, Settings text, decoration or backend exists |
 | `service-reconnect` | Killing the service reconnects the application; `.7z` is served through the plugin again and the remote and Git backends keep running | Not run |
@@ -151,6 +154,20 @@ run folder by hand.
   it is retrying, keeps the original file until the reader lets go, and then
   completes without a manual retry. A bulk copy of the smallest fixture folder
   must match its source byte for byte.
+- A copy slowed to 4 MB/s is paused and resumed with its row's own button in
+  the Transfers window, found by the name a screen reader reads (the
+  `transfer-pause` scenario). The copy runs in 64 KB buffers, because a
+  transfer stops between two buffers, and it is paused once its first bytes
+  have arrived. After Pause the row says Paused and its button Resume, it
+  shows no speed and no time left, and once what was in flight is written,
+  its percentage stands still for a second and a half and no further file
+  arrives. After Resume the copy completes, and each of its six files has the
+  bytes of its source.
+- A row whose task failed and kept a large file to be continued says so
+  ("1 file can be continued (3 GB kept)"), and its Retry button is on, found
+  by the name a screen reader reads (the `transfer-kept-files` scenario).
+  Clear completed leaves the row in the list, and its Remove button, whose
+  name says that the kept files are deleted, takes it out.
 - Pane-local filters remain visible across pane/omnibar changes; Clear filter
   affects only its pane. A real search exposes Return to folder and that button
   restores the listing.
@@ -161,10 +178,154 @@ run folder by hand.
 - The conflict dialog renders incoming/existing metadata and Keep both names.
   Choosing Keep both is checked against an actual backend copy without
   overwriting the existing file.
+- Typing in the omnibar and in a pane's path box brings up suggestions that
+  the keyboard works (Down, Tab, Enter, Esc); F2 renames in place in the List
+  and Tiles views with the box over the name; and a Details column moves from
+  its header's menu without passing Name (the `typing-and-columns` scenario).
+- Quick Look shows the item's place beside its name, has the Source | Rendered
+  switch for a Markdown file and none for plain text, steps with Right, zooms
+  a picture with + and - and fits it again with 0, and closes on Space (the
+  `quick-look` scenario).
+- A folder that changes from outside while a pane shows it (the
+  `live-folder-changes` scenario): a new file is one new row; a selected
+  row that is renamed stays selected, in the Details view and in the List
+  view; 700 files made at once are all shown and all gone again after they
+  are deleted; a pane whose folder is deleted or renamed goes to the folder
+  above it; and a folder that is removed and made again stays open, shows
+  its new contents and is followed again.
+- What a copy that was cut short left is cleaned up when the window asks, as
+  it does after a start (the `interrupted-transfer` scenario): the scenario
+  plants the list of a stopped copy in the file service's data folder and its
+  partial file in a folder, written as the service writes them; the message
+  bar then says "An interrupted transfer was cleaned up: 1 leftover removed.",
+  the partial file and the list are gone, and the folder's other file is
+  untouched. The file the copy was at is still at its source, so the message
+  goes on "The copy into ... was cut short and can be continued" and has a
+  **Continue** button; the scenario presses it, and the copy must end as
+  completed with the file at the destination, byte for byte. It runs before
+  any scenario that transfers files, because the service does this once in
+  its life.
+- The check before a transfer starts is asked of the real file service (the
+  `transfer-preflight` scenario): for a small tree it answers two files and
+  their bytes, nothing in the way, the drive's file system and free space,
+  and leaves nothing in the destination; a move within the drive needs no
+  room. The dialog a full FAT32 stick would bring is then opened with the
+  window's own code: it shows a line for each finding, Cancel is its default
+  button and ends the transfer, and "Continue anyway" goes on. A full drive
+  and a FAT32 drive themselves are not in the smoke; the file service's
+  tests cover what the engine does on them.
+- A comparison is asked of the real file service (the
+  `compare-to-pane` scenario): an album with one file that is the same, one
+  of another size, two that are missing (one in a folder the destination
+  does not have) and a file only the destination has is compared with that
+  destination. The answer must name each class with its count, and nothing
+  below either folder may have changed. The window's own result dialog is
+  then opened: it says what was read, shows every class and the rule the
+  classes go by, and Close is its default button and starts nothing.
+  **Copy missing files** must answer Skip, and the copy started with that
+  answer must bring the two missing files and leave the file of another
+  size as it is; a second comparison then finds nothing missing. The command
+  itself, which needs a second pane, is not pressed.
+- Links (the `links` scenario): a file and a folder are copied to SumaFile's
+  own clipboard. Paste as hard link links the file and reports the folder
+  ("1 link was not made"); Paste as junction links the folder and reports the
+  file; the clipboard stays. The pane lists the junction as `junction`, `ok`,
+  with "Junction to …" in the Link column, and the hard link as no link; the
+  file has two names. Go to link target opens the junction's folder. The
+  Create link dialog opens and closes through its Cancel button. Two Undo
+  steps remove both links, and the folder and file they point to stay as they
+  were. The scenario removes any junction it left before it ends, and captures
+  `links-polish.png`.
+- No dialog cuts a control off (the `dialog-visibility` scenario, which is
+  the report of a check that runs through all the others). A dialog cuts off
+  what does not fit without a scroll bar or any other sign of it: a check box
+  below the last line that fits is simply not there. So every dialog that is
+  open while the smoke runs is looked at, four times a second and twice when
+  a scenario opens it, whichever scenario that is. So is every window of the
+  app other than the main one (the duplicate checker, Transfers, Settings),
+  with the window's content in place of a dialog's card:
+  - each button, check box, choice, field, list box, switch and slider must
+    lie within the dialog's card, and within the part above the buttons that
+    holds the title and the content. Content that is larger than its place
+    in that part is cut off at the edges of the place.
+  - within a list or a pane that scrolls, a control is held only the way
+    that does not scroll, and the list or pane must be in view itself.
+  - a button with a plain text on one line must have room for it: its width
+    less its padding and border, against the width of the text.
+
+  A finding counts after two looks in a row at one dialog made it, since a
+  section that slides open passes through places it does not stay in. The
+  run fails at its end with every finding in the message, each as the
+  dialog's title and what is cut off by how many units, and it fails too
+  when fewer than 5 dialogs or 20 controls were looked at. The rules are
+  SimpleFile.Core's `DialogVisibility`, with tests of their own; the report
+  has the dialogs' titles, and the script prints them.
+  Running text is not held to anything, and nothing is looked for inside a
+  field, a list box, a switch or a slider.
+- The duplicate checker works with the real file service (the
+  `duplicate-checker` scenario). Its window opens on a made-up folder, a
+  second folder is added, and the scan finds the three groups of copies there
+  (three of a photo, two of a video, two of a document; a file of the photo's
+  size with other contents is not one). "Keep the newest copy" selects four
+  copies and enables Apply. The check before an action passes every group,
+  and after one selected file is changed it stops that group alone, saying
+  the file changed. A copy is replaced by a hard link and a change made under
+  the kept name shows under the other, with no temporary name left. At 620 by
+  520 the window cuts nothing off (the list scrolls). The run captures
+  `duplicates-options-polish.png`, `duplicates-results-polish.png` and
+  `duplicates-small-polish.png`.
+- The Settings pages added for transfers, the file lists, the settings file
+  and diagnostics work with the real file service (the `settings-pages`
+  scenario). A folder of names with numbers is listed by value (`scan2`
+  before `scan10`) and, with the setting off, character by character; on
+  Windows the first order comes from ICU's numeric collation in the file
+  service, which no test off Windows reaches. Settings opens on Transfers
+  with the transfer options on the page, and Transfers, Behavior,
+  Appearance, Backup & reset and Diagnostics are each shown and held to
+  cutting no control off; Reset this page is off on Backup & reset alone.
+  On Transfers, Mode is not shown until Advanced options… is pressed; the
+  advanced page, and its Engine tuning section opened, are held to the same
+  rules, and Back shows the opening page again.
+  A settings file is exported and read back, holds no plugin setting, puts
+  back a setting changed after the export, and the import is undone; a
+  damaged file is refused and changes nothing. The settings are left as they
+  were found. The run captures `settings-transfers-polish.png`,
+  `settings-transfers-advanced-polish.png`,
+  `settings-behavior-polish.png`, `settings-appearance-polish.png`,
+  `settings-backup-polish.png` and `settings-diagnostics-polish.png`.
+- The conflict prompt keeps its choices in view. It is shown for two
+  versions of a picture under long names (each card then has a thumbnail,
+  which leaves its path less width and more lines) in a window 620 units
+  tall, which is less than the prompt would take. The choices and "Do this
+  for all remaining conflicts" must lie above the dialog's buttons, and the
+  dialog within the window; `conflict-short-polish.png` is a picture of it.
+  A dialog cuts off what does not fit, from its end, and the check box is
+  the last thing in this one. The prompt is also held there to the rules of
+  `dialog-visibility`, which go by where the content is cut off and not by
+  where the buttons begin. The check runs with three choices, again with
+  all five once More rules… is pressed (`conflict-short-expanded-polish.png`),
+  and again after the prompt is set up anew and reused, as a transfer reuses
+  it; hiding the rules leaves no hidden rule chosen.
+- The conflict prompt offers five choices, with Skip selected. The fourth,
+  "Replace if the copied file is newer", is chosen and confirmed, and the
+  rule is then sent through the real file service for two files: the one
+  whose existing copy is older is replaced, the one whose existing copy is
+  newer is kept (part of the `conflict-comparison-dialog` scenario).
+- Two folders that both hold `cover.txt` are unpacked through the window's own
+  question and the real file service (the `unpack-folders` scenario): the
+  question opens with three answers, the first selected, each with its name
+  for a screen reader; pressing Unpack gives `Album 1 - cover.txt` and
+  `Album 2 - cover.txt` beside the other file, and the folders go. Undo puts
+  every file back into its folder under its own name, and Redo unpacks again.
+  The run captures `unpack-question.png`.
+- The conflict dialog's cards show a thumbnail for a picture and none for a
+  text file, and "Make the sidebar wider" and "narrower" move the sidebar by
+  one step.
 - Advanced Rename renders its Before/After columns aligned with their headers,
   disables Rename while the new names conflict, and preserves extensions. The
   run captures `workspace-polish.png`, `conflict-polish.png`, and
-  `rename-polish.png` alongside the JSON report.
+  `rename-polish.png` alongside the JSON report. The plugins-on run also
+  captures the connected FTP/SFTP manager as `remote-manager-polish.png`.
 
 ## Manual folder merge checks
 
@@ -172,6 +333,98 @@ The [1.1.5 verification cases](RELEASE_1.1.5.md#manual-verification) cover an
 empty destination folder, nested file conflicts, and Undo and Redo with
 destination-only files. Use copy/paste, drag and drop, or the other-pane commands
 to exercise the shared transfer path.
+
+## Video thumbnails on a real PC
+
+The automated runs cannot prove hardware decoding: the test machines have no graphics card, and
+the smoke's videos are uncompressed, which no graphics card decodes. Check by hand on a PC with a
+graphics card, after a change to `crates/sumafile-video` or to how video thumbnails are asked for.
+
+1. In Settings, Storage & Cache, choose a new, empty folder as the thumbnail cache location.
+   Thumbnails already cached are not decoded again, so they would not be counted.
+2. Browse a folder with a 4K H.264 file, an HEVC or AV1 file if the codec pack is installed, a
+   phone video shot upright, and a folder of a few hundred videos. Thumbnails appear and are
+   upright. Look at the bottom edge of a 1080p video's thumbnail: there is no stray line of green
+   or grey. A video with non-square pixels (a DVD rip, old DV footage) has its real shape.
+3. Open Settings, Storage & Cache. Under **Use the graphics card for video thumbnails** the first
+   line counts those thumbnails as decoded by the graphics card. After browsing an old AVI or WMV
+   file, the second line reads "the graphics card has no decoder for that video's format", not
+   "hardware decoding failed".
+4. Turn the switch off, choose another empty cache folder and browse the same folders. Thumbnails
+   still appear, and Settings counts processor decodes, with the reason "the graphics card is
+   turned off above".
+5. Restart SumaFile and open the folder again: the thumbnails come from the disk cache at once, and
+   the counts stay at zero.
+
+If the phone video shows on its side, the turn direction in `rules::Turn::from_degrees`
+(`crates/sumafile-video/src/rules.rs`) is the wrong way round.
+
+## Refresh the transfer guide's pictures
+
+Every picture in [the transfer guide](TRANSFER_GUIDE.md) is taken by the UI
+smoke. A scenario that already shows a transfer screen takes the guide's
+picture of it there (`SmokeGuideShotAsync`), and the `transfer-guide` scenario
+opens the screens no other scenario has: the main window with a folder in each
+pane, Settings on its Behavior page, the transfer options dialog (as it opens,
+with Advanced open, with Engine tuning open, in Custom mode, and for one
+task), and the questions about a saved scan and about failed files. It closes
+each dialog with Cancel and checks that the saved transfer defaults are as
+they were.
+
+A picture is written to the run folder as `guide-<name>.png`, laid over an
+opaque colour so that it reads on a dark page, and the run fails when the
+upper or the lower third of a picture has nothing drawn in it. A section
+that is longer than its dialog shows at once (Advanced, Engine tuning) is
+scrolled through and taken a screenful at a time: rendered in one piece,
+what is far out of view comes out empty. A passing run
+copies `guide-*.png` to `test-results/ui-smoke/last-passed/` with the polish
+screenshots, and prints their names and sizes. CI keeps them in the
+`sumafile-winui-runtime` artifact, under `last-passed/` and `plugins-passed/`.
+
+To take new pictures and bring them into the guide, on Windows, in one
+command (`npm run guide:screenshots` is the same):
+
+```powershell
+pwsh scripts/update-transfer-guide-screenshots.ps1 -Smoke
+```
+
+`-Smoke` runs the smoke first, as `scripts/smoke-winui-ui.ps1 -Counts 10000
+-NoPlugins`, in a process of its own; add `-SkipBuild` to use the build that
+is there. When the smoke fails, nothing is changed. The script then copies
+each picture the guide shows to `docs/assets/screenshots/transfer-guide/`,
+removes the pictures the guide no longer shows, and changes nothing when a
+picture is missing.
+
+To have a CI run put its pictures into a pull request, start the run by
+hand (Actions, **CI**, **Run workflow**, the branch) with "Open a pull
+request with new pictures for the transfer guide" chosen. When its smoke has
+passed, the run opens a pull request into that branch with the pictures that
+changed; [CI maintenance](CI_MAINTENANCE.md#options-of-a-run-started-by-hand)
+says what the job does and what it needs. Nothing has to be downloaded, and
+GitHub shows each old picture beside the new one.
+
+To bring the pictures of a CI run in by hand instead:
+
+1. Download the `sumafile-winui-runtime` artifact of a successful **WinUI
+   host** job and unpack it.
+
+2. Run the script without `-Smoke`, with the artifact's `last-passed` folder
+   as `-From`. Without `-From` it takes the pictures of the last smoke that
+   passed on this PC.
+
+   ```powershell
+   pwsh scripts/update-transfer-guide-screenshots.ps1 -From <unpacked>\last-passed
+   ```
+
+Either way, look at every picture at full size before committing it. The
+smoke checks that a picture has something drawn in it, not that it shows what
+the guide says: the first set had a leftover message above the panes and a
+transfer pictured before it had moved a byte.
+
+`scripts/tests/transfer-guide.test.mjs` holds the guide to the app: every
+setting, button and answer is named in it as the app names it, each picture
+it shows is one the smoke takes, and the pictures in the repository are all
+of the guide's or none.
 
 ## Refresh the README screenshots
 
@@ -199,6 +452,15 @@ The harness also atomically updates `progress.json` before each major scenario,
 including transfer options, concurrency, storage pressure and bulk copying.
 If the host exceeds its process timeout, the script prints the last checkpoint;
 both CI workflows retain it even when a final report could not be written.
+
+The `video-thumbnails` scenario makes thumbnails of 24 small videos the script writes itself
+(uncompressed, so they need no codec). It makes each through the file service's video process
+with a fresh cache (`coldMs`), then again from the cache (`warmMs`). Every video must get a
+thumbnail, each must be decoded exactly once, the thumbnail cache folder must hold a file for each
+(`thumbnailsOnDisk`), and none may be counted as decoded by the graphics card; those are gates.
+The times are for reading. The script builds the video program optimised, as it ships, and points
+the service at it with `SUMAFILE_VIDEO_HELPER`.
+The app and the file service are debug builds here, so the cold time is longer than in a release.
 
 The `thumbnails` scenario opens a folder of 96 camera-like photos (1600x1200
 JPEGs; every other one a portrait stored on its side with Exif orientation 6,

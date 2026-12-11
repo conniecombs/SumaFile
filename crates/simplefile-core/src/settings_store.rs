@@ -1,9 +1,9 @@
+use crate::APP_IDENTIFIER;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-const APP_IDENTIFIER: &str = "com.simplefile.desktop";
 const PRODUCT_NAME: &str = "SumaFile";
 const LEGACY_PRODUCT_NAME: &str = "SimpleFile";
 const METADATA_DB_NAME: &str = "metadata.db";
@@ -29,9 +29,9 @@ fn get_db_settings_at(
     path: &Path,
     keys: &[String],
 ) -> Result<HashMap<String, Option<String>>, String> {
-    let connection = open_metadata_db_at(path)?;
+    let connection = open_metadata_db_reader_at(path)?;
     let mut statement = connection
-        .prepare("SELECT value FROM settings WHERE key = ?1")
+        .prepare_cached("SELECT value FROM settings WHERE key = ?1")
         .map_err(|error| error.to_string())?;
     let mut values = HashMap::with_capacity(keys.len());
     for key in keys {
@@ -51,9 +51,74 @@ pub fn set_db_setting(key: String, value: String) -> Result<(), String> {
     set_db_setting_at(&path, &key, &value)
 }
 
+pub fn set_db_settings(entries: &[(String, String)]) -> Result<(), String> {
+    for (key, _) in entries {
+        validate_key(key)?;
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let path = metadata_db_path()?;
+    let connection = open_metadata_db_at(&path)?;
+    let tx = connection
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    {
+        let mut stmt = tx
+            .prepare_cached(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .map_err(|error| error.to_string())?;
+        for (key, value) in entries {
+            stmt.execute([key.as_str(), value.as_str()])
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    tx.commit().map_err(|error| error.to_string())
+}
+
+#[derive(PartialEq, Eq)]
+struct MetadataEnvFingerprint {
+    explicit_db: Option<std::ffi::OsString>,
+    app_data_override: Option<std::ffi::OsString>,
+    appdata: Option<std::ffi::OsString>,
+    localappdata: Option<std::ffi::OsString>,
+    xdg: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+}
+
+impl MetadataEnvFingerprint {
+    fn current() -> Self {
+        Self {
+            explicit_db: std::env::var_os(METADATA_DB_ENV).filter(|v| !v.is_empty()),
+            app_data_override: std::env::var_os(APP_DATA_DIR_ENV).filter(|v| !v.is_empty()),
+            appdata: std::env::var_os("APPDATA").filter(|v| !v.is_empty()),
+            localappdata: std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()),
+            xdg: std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()),
+            home: std::env::var_os("HOME").filter(|v| !v.is_empty()),
+        }
+    }
+}
+
+static CACHED_METADATA_DB_PATH: OnceLock<Mutex<Option<(MetadataEnvFingerprint, PathBuf)>>> =
+    OnceLock::new();
+
 pub fn metadata_db_path() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os(METADATA_DB_ENV).filter(|value| !value.is_empty()) {
+    let fingerprint = MetadataEnvFingerprint::current();
+    if let Some(path) = &fingerprint.explicit_db {
         return Ok(PathBuf::from(path));
+    }
+
+    let slot = CACHED_METADATA_DB_PATH.get_or_init(|| Mutex::new(None));
+    if let Some((cached_fp, cached_path)) = slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+    {
+        if cached_fp == &fingerprint && cached_path.exists() {
+            return Ok(cached_path.clone());
+        }
     }
 
     let candidates = app_data_dir_candidates();
@@ -61,15 +126,18 @@ pub fn metadata_db_path() -> Result<PathBuf, String> {
         return Err("Could not resolve an app data directory for settings".to_string());
     }
 
-    if let Some(existing) = candidates
+    let resolved = candidates
         .iter()
         .map(|candidate| candidate.join(METADATA_DB_NAME))
         .find(|candidate| candidate.exists())
-    {
-        return Ok(existing);
+        .unwrap_or_else(|| candidates[0].join(METADATA_DB_NAME));
+
+    if resolved.exists() {
+        *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((fingerprint, resolved.clone()));
     }
 
-    Ok(candidates[0].join(METADATA_DB_NAME))
+    Ok(resolved)
 }
 
 pub fn app_data_dir() -> Result<PathBuf, String> {
@@ -160,14 +228,52 @@ pub fn open_metadata_db() -> Result<MetadataDb, String> {
 }
 
 pub(crate) fn open_metadata_db_at(path: &Path) -> Result<MetadataDb, String> {
+    Ok(writer_for(path)?
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+/// The writing connection for `path`, opened and given its tables on first use.
+fn writer_for(path: &Path) -> Result<&'static Mutex<Connection>, String> {
     let registry = CONNECTIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut registry = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(shared) = registry.get(path) {
+        return Ok(*shared);
+    }
+    let connection = open_fresh_connection(path)?;
+    let shared: &'static Mutex<Connection> = Box::leak(Box::new(Mutex::new(connection)));
+    registry.insert(path.to_path_buf(), shared);
+    Ok(shared)
+}
+
+/// A second connection to the same database, for reads only.
+///
+/// The connection that writes is held for a whole batch of cached facts, and
+/// everything else that touched `metadata.db` waited behind it: a settings
+/// read for a thumbnail, the cached facts of the next rows. With the journal
+/// in WAL mode a reader on its own connection sees the last committed state
+/// without waiting for the writer.
+static READERS: OnceLock<Mutex<HashMap<PathBuf, &'static Mutex<Connection>>>> = OnceLock::new();
+
+pub fn open_metadata_db_reader() -> Result<MetadataDb, String> {
+    let path = metadata_db_path()?;
+    open_metadata_db_reader_at(&path)
+}
+
+pub(crate) fn open_metadata_db_reader_at(path: &Path) -> Result<MetadataDb, String> {
+    let registry = READERS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut registry = registry
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let shared = match registry.get(path) {
         Some(shared) => *shared,
         None => {
-            let connection = open_fresh_connection(path)?;
+            // The writer creates the file and its tables. It is only made to
+            // exist here, not locked: a caller may be holding it.
+            writer_for(path)?;
+            let connection = open_reader_connection(path)?;
             let shared: &'static Mutex<Connection> = Box::leak(Box::new(Mutex::new(connection)));
             registry.insert(path.to_path_buf(), shared);
             shared
@@ -177,6 +283,20 @@ pub(crate) fn open_metadata_db_at(path: &Path) -> Result<MetadataDb, String> {
     Ok(shared
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+fn open_reader_connection(path: &Path) -> Result<Connection, String> {
+    let connection = Connection::open(path).map_err(|error| error.to_string())?;
+    let _ = connection.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = connection.execute_batch(
+        "PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -8000;",
+    );
+    // A statement that would change the database fails on this connection.
+    connection
+        .execute_batch("PRAGMA query_only = ON;")
+        .map_err(|error| error.to_string())?;
+    Ok(connection)
 }
 
 #[cfg(test)]
@@ -195,6 +315,13 @@ fn open_fresh_connection(path: &Path) -> Result<Connection, String> {
     }
 
     let connection = Connection::open(path).map_err(|error| error.to_string())?;
+    let _ = connection.busy_timeout(std::time::Duration::from_secs(5));
+    let _ = connection.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -8000;",
+    );
     connection
         .execute("PRAGMA foreign_keys = ON", [])
         .map_err(|error| error.to_string())?;
@@ -280,23 +407,26 @@ fn seed_default_tags(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 fn get_db_setting_at(path: &Path, key: &str) -> Result<Option<String>, String> {
-    let connection = open_metadata_db_at(path)?;
-    connection
-        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-            row.get(0)
-        })
+    let connection = open_metadata_db_reader_at(path)?;
+    let mut statement = connection
+        .prepare_cached("SELECT value FROM settings WHERE key = ?1")
+        .map_err(|error| error.to_string())?;
+    statement
+        .query_row([key], |row| row.get(0))
         .optional()
         .map_err(|error| error.to_string())
 }
 
 fn set_db_setting_at(path: &Path, key: &str, value: &str) -> Result<(), String> {
     let connection = open_metadata_db_at(path)?;
-    connection
-        .execute(
+    let mut statement = connection
+        .prepare_cached(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [key, value],
         )
+        .map_err(|error| error.to_string())?;
+    statement
+        .execute([key, value])
         .map_err(|error| error.to_string())?;
 
     Ok(())
@@ -459,6 +589,76 @@ mod tests {
             probe, 1,
             "temp tables live on the connection, so a fresh connection would lose it"
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Users' data is found by this name. A different value would start every
+    /// installation with empty settings.
+    #[test]
+    fn the_app_identifier_is_the_name_existing_data_is_stored_under() {
+        assert_eq!(APP_IDENTIFIER, "com.simplefile.desktop");
+        assert_eq!(crate::APP_IDENTIFIER, APP_IDENTIFIER);
+    }
+
+    #[test]
+    fn the_reader_sees_what_the_writer_committed_and_cannot_write() {
+        let path = temp_db("reader");
+        set_db_setting_at(&path, "theme", "dark").expect("set");
+        assert_eq!(
+            get_db_setting_at(&path, "theme").expect("get").as_deref(),
+            Some("dark")
+        );
+        set_db_setting_at(&path, "theme", "light").expect("set again");
+        assert_eq!(
+            get_db_setting_at(&path, "theme").expect("get").as_deref(),
+            Some("light"),
+            "a read after a write returns the written value"
+        );
+
+        let reader = open_metadata_db_reader_at(&path).expect("reader");
+        let refused = reader.execute(
+            "INSERT INTO settings (key, value) VALUES ('from-reader', '1')",
+            [],
+        );
+        assert!(refused.is_err(), "the reader is read-only");
+        drop(reader);
+        assert_eq!(get_db_setting_at(&path, "from-reader").expect("get"), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_read_does_not_wait_for_the_connection_that_writes() {
+        let path = temp_db("reader-not-blocked");
+        set_db_setting_at(&path, "theme", "dark").expect("set");
+
+        // Someone holds the writing connection, as a batch of cached facts does.
+        let writer = open_metadata_db_at(&path).expect("writer");
+        let read_path = path.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let reading = std::thread::spawn(move || {
+            let _ = sender.send(get_db_setting_at(&read_path, "theme"));
+        });
+        let read = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the read finished while the writer was held");
+        assert_eq!(read.expect("get").as_deref(), Some("dark"));
+        drop(writer);
+        reading.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_reader_can_be_opened_while_the_writer_is_held() {
+        let path = temp_db("reader-first-open");
+        let writer = open_metadata_db_at(&path).expect("writer");
+        // The first reader for a path must not need the writer's lock.
+        let reader = open_metadata_db_reader_at(&path).expect("reader");
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+            .expect("the tables exist");
+        assert_eq!(count, 0);
+        drop(reader);
+        drop(writer);
         let _ = std::fs::remove_file(&path);
     }
 

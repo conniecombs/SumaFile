@@ -7,7 +7,7 @@ namespace SimpleFile.Ipc;
 
 public static partial class Protocol
 {
-    public const int DomainMethodCount = 82;
+    public const int DomainMethodCount = 98;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -17,6 +17,7 @@ public static partial class Protocol
     public const byte BinaryThumbnailResult = 7;
     public const byte BinaryThumbnailsResult = 8;
     public const byte BinaryListingViewPage = 9;
+    public const byte BinaryImagePreviewResult = 10;
 
     public const string HandshakeMethod = "ipc.handshake";
     public const string HealthMethod = "ipc.health";
@@ -36,9 +37,12 @@ public static partial class Protocol
     public const string CreateDirectoryMethod = "create_directory";
     public const string CreateFileMethod = "create_file";
     public const string CreateShortcutMethod = "create_shortcut";
+    public const string CreateLinkMethod = "create_link";
     public const string DeleteEntryMethod = "delete_entry";
     public const string MoveToTrashMethod = "move_to_trash";
     public const string RestoreRecycleBinMethod = "restore_recycle_bin";
+    public const string MoveToTrashEachMethod = "move_to_trash_each";
+    public const string RestoreRecycleBinEachMethod = "restore_recycle_bin_each";
     public const string EmptyRecycleBinMethod = "empty_recycle_bin";
     public const string RenameEntryMethod = "rename_entry";
     public const string BatchRenameMethod = "batch_rename";
@@ -50,11 +54,15 @@ public static partial class Protocol
     public const string CopyWithProgressMethod = "copy_with_progress";
     public const string MoveWithProgressMethod = "move_with_progress";
     public const string CancelOperationMethod = "cancel_operation";
+    public const string PauseOperationMethod = "pause_operation";
+    public const string TransferDrivesMethod = "transfer_drives";
+    public const string ResumeOperationMethod = "resume_operation";
     public const string WatchDirectoryMethod = "watch_directory";
     public const string UnwatchDirectoryMethod = "unwatch_directory";
     public const string ReadFilePreviewMethod = "read_file_preview";
     public const string GenerateThumbnailMethod = "generate_thumbnail";
     public const string GenerateThumbnailsMethod = "generate_thumbnails";
+    public const string RenderImagePreviewMethod = "render_image_preview";
     public const string CalculateFolderSizeMethod = "calculate_folder_size";
     public const string CountFolderItemsMethod = "count_folder_items";
     public const string GetFolderMetricsMethod = "get_folder_metrics";
@@ -67,6 +75,11 @@ public static partial class Protocol
     public const string OpenExternalUrlMethod = "open_external_url";
     public const string ListArchiveMethod = "list_archive";
     public const string GetArchiveCapabilitiesMethod = "get_archive_capabilities";
+    public const string GetMediaStatusMethod = "get_media_status";
+    public const string CompareWithProgressMethod = "compare_with_progress";
+    public const string PreflightTransferMethod = "preflight_transfer";
+    public const string RecoverInterruptedTransfersMethod = "recover_interrupted_transfers";
+    public const string DiscardKeptFilesMethod = "discard_kept_files";
     public const string ExtractArchiveMethod = "extract_archive";
     public const string CreateArchiveMethod = "create_archive";
     public const string RegisterArchiveEngineMethod = "register_archive_engine";
@@ -87,6 +100,10 @@ public static partial class Protocol
     public const string CancelDiskCleanupMethod = "cancel_disk_cleanup";
     public const string DuplicateCheckMethod = "duplicate_check";
     public const string CancelDuplicateCheckMethod = "cancel_duplicate_check";
+    public const string DuplicateVerifyMethod = "duplicate_verify";
+    public const string DuplicateHardLinkMethod = "duplicate_hard_link";
+    public const string FileIdentityMethod = "file_identity";
+    public const string GetLinkInfoMethod = "get_link_info";
     public const string ComputeChecksumMethod = "compute_checksum";
     public const string GetImageMetadataMethod = "get_image_metadata";
     public const string GetFileMetadataMethod = "get_file_metadata";
@@ -105,6 +122,7 @@ public static partial class Protocol
     public const string GetFilesWithTagMethod = "get_files_with_tag";
 
     public const string TransferChangesEvent = "transfer-changes";
+    public const string TransferResultsEvent = "transfer-results";
     public const string TransferTuningEvent = "transfer-tuning";
     public const string FileChangeEvent = "file-change";
     public const string OperationProgressEvent = "operation-progress";
@@ -132,9 +150,12 @@ public static partial class Protocol
         "create_directory",
         "create_file",
         "create_shortcut",
+        "create_link",
         "delete_entry",
         "move_to_trash",
         "restore_recycle_bin",
+        "move_to_trash_each",
+        "restore_recycle_bin_each",
         "empty_recycle_bin",
         "rename_entry",
         "batch_rename",
@@ -146,11 +167,15 @@ public static partial class Protocol
         "copy_with_progress",
         "move_with_progress",
         "cancel_operation",
+        "pause_operation",
+        "transfer_drives",
+        "resume_operation",
         "watch_directory",
         "unwatch_directory",
         "read_file_preview",
         "generate_thumbnail",
         "generate_thumbnails",
+        "render_image_preview",
         "calculate_folder_size",
         "count_folder_items",
         "get_folder_metrics",
@@ -163,6 +188,11 @@ public static partial class Protocol
         "open_external_url",
         "list_archive",
         "get_archive_capabilities",
+        "get_media_status",
+        "compare_with_progress",
+        "preflight_transfer",
+        "recover_interrupted_transfers",
+        "discard_kept_files",
         "extract_archive",
         "create_archive",
         "register_archive_engine",
@@ -183,6 +213,10 @@ public static partial class Protocol
         "cancel_disk_cleanup",
         "duplicate_check",
         "cancel_duplicate_check",
+        "duplicate_verify",
+        "duplicate_hard_link",
+        "file_identity",
+        "get_link_info",
         "compute_checksum",
         "get_image_metadata",
         "get_file_metadata",
@@ -229,6 +263,7 @@ public static partial class Protocol
         ("generate_thumbnail.result", BinaryThumbnailResult),
         ("generate_thumbnails.result", BinaryThumbnailsResult),
         ("open_listing_view.result", BinaryListingViewPage),
+        ("render_image_preview.result", BinaryImagePreviewResult),
     ];
 
     public static IReadOnlyList<(string Name, byte Tag)> BinaryFrameEventTags { get; } =

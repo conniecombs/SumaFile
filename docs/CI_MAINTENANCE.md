@@ -9,18 +9,86 @@ without a person. The release flow is in
 ## CI
 
 `.github/workflows/ci.yml` (**CI**) runs on a push or pull request to `main`
-or `C#`, and on manual dispatch.
+or `C#`, on every push to the development branch (`WorkingBranch`), and on
+manual dispatch. A push to `WorkingBranch` runs all of it, the installer
+verification included, as a manual dispatch does, so a regression shows on
+the commit that made it. A newer push to a branch cancels the run of the one
+before it.
 
 | Job | What it runs |
 | --- | --- |
-| Rust quality gate | `cargo fmt --all -- --check`, Clippy with warnings denied, `cargo test --locked --all-features`, and a packaging dry run of the `simplefile-ipc` and `sumafile-plugin` crates. A formatting failure uploads the repair as the `rustfmt-repair` artifact |
+| Rust quality gate | `cargo fmt --all -- --check`, Clippy with warnings denied, `cargo test --locked --all-features --no-fail-fast` (every test binary runs even after one has failed, so one run shows every failure), the transfer engine's recovery and crash tests once more on an exFAT disk and on a FAT32 disk, and a packaging dry run of the `simplefile-ipc` and `sumafile-plugin` crates. A formatting failure uploads the repair as the `rustfmt-repair` artifact |
 | Repo checks | `npm ci --ignore-scripts`, `npm run check`, `npm run test:maintenance` |
 | Security checks | The Rust dependency audit, `node scripts/cargo-audit-release.mjs` |
 | Build (Windows x64) | A locked release build of `simplefile-service` |
 | WinUI host | Builds the service, the Hello fixture plugin and the bundled plugins, tests plugin staging, then runs `npm run check:winui`, `npm run pack:sdk`, `npm run build:winui`, the release-hash check, the 10,000-entry UI smoke with the Hello fixture, the startup budget check, the same UI smoke with `-NoPlugins`, and the packaging check. It uploads the reports and screenshots as the `sumafile-winui-runtime` artifact |
-| Installer verification | Calls `installer-smoke.yml`. It runs only for a manual dispatch, a Dependabot pull request, or a branch whose name starts with `connie/maintenance/` |
-| CI required | Always runs. It fails unless every job above succeeded; a skipped Installer verification is accepted only on a run that does not require it |
+| Installer verification | Calls `installer-smoke.yml`. It runs only for a manual dispatch, a push to `WorkingBranch`, a Dependabot pull request, or a branch whose name starts with `connie/maintenance/` |
+| Transfer benchmark kit | Calls `transfer-benchmark.yml`. Only in a run started by hand with that option; see [Options of a run started by hand](#options-of-a-run-started-by-hand) |
+| Guide pictures as a pull request | Opens a pull request with the pictures this run's UI smoke took for the transfer guide. Only in a run started by hand with that option, after a passing WinUI host job. It is the one job of CI that can write to the repository |
+| CI required | Always runs. It fails unless each of the six jobs from Rust quality gate to Installer verification succeeded; a skipped Installer verification is accepted only on a run that does not require it. It does not wait for the two optional jobs, whose failure fails the run all the same |
 | Hand the run to the merge gate | Runs only for a dispatched run on a `connie/maintenance/` branch whose `CI required` succeeded; see [Merging](#merging) |
+
+### Options of a run started by hand
+
+A run started from Actions, **CI**, **Run workflow** has five options. Choose the branch under "Use workflow
+from" first: the form shows the options of that branch's `ci.yml`. A push has none of them, and neither has a
+run the maintenance automation starts. Such a run is taken for CI in full by the nightly build and by the merge
+gate, so every option adds to a run or changes when its jobs run, and none takes a check away;
+`scripts/tests/ci-options.test.mjs` and `npm run check:workflows` hold the workflow to that.
+
+| On the form | What it does | What it costs |
+| --- | --- | --- |
+| Open a pull request with new pictures for the transfer guide | After the WinUI host job passed, the job **Guide pictures as a pull request** downloads this run's `sumafile-winui-runtime` artifact, brings its pictures into `docs/assets/screenshots/transfer-guide/` with `scripts/update-transfer-guide-screenshots.ps1`, runs the guide's test, and opens a pull request into the branch the run is of with the pictures that changed and the guide's note of which run took them (`scripts/publish-guide-pictures.mjs`). No picture changed: no pull request | That job may write contents and pull requests. Nothing reaches the branch until the pull request is merged |
+| Build the transfer benchmark kit | The job **Transfer benchmark kit** builds the benchmark as a program and uploads it as the `sumafile-transfer-benchmark` artifact; see [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer) | One more job, which builds the file service's tests in release mode |
+| Run every job even after an earlier one failed | Build and WinUI host run although a job they wait for failed, and in WinUI host the steps after the tests run although a step before them failed. One run then shows every failure: without it, a failing Rust test hides what the app's tests and the UI smoke would have said. The Rust quality gate runs every step after a failure in every run | A failing run takes as long as a passing one. The run fails all the same: CI required is as it is |
+| Tests with made-up input | The tests that make their input from a case's number (saved scans, ownership records, frames, manifests) make 20 or 100 times their usual number of cases. Rust and C# read `SUMAFILE_FUZZ_CASES` | Longer test steps |
+| Crash tests | The crash tests make 10 sweeps over their crash points instead of 3 (`SUMAFILE_CRASH_SWEEPS`), which can show an order of the engine's threads that three sweeps missed | About a minute a sweep, going by the three minutes that three take |
+
+A pull request that a workflow opens starts no CI run of its own; merging it into the branch does. Look at every
+picture in it at full size first: under **Files changed** GitHub shows the old and the new side by side. The
+pictures job needs "Allow GitHub Actions to create and approve pull requests" in the repository's Actions
+settings, as the maintenance proposals do; without it the job fails after it has made the branch
+`guide-pictures/run-<run>`, and says so.
+
+A workflow file has a **Run workflow** button only once it is on the default branch. That is why these are
+options of CI, which is there, and why the benchmark kit is built through CI: `transfer-benchmark.yml` can be
+started by itself only after it has reached `main`.
+
+There is no option that turns a check off, and none that runs only the tests of the files that changed: a run
+that passed has to mean the same whoever started it.
+
+The Windows runners are Windows Server, where Media Foundation is an optional feature that is not installed. The
+video program (`sumafile-video`) cannot start without it, so the jobs that make video thumbnails (the Rust tests and
+the UI smoke, here and in `release.yml` and `installer-smoke.yml`) first run
+`.github/actions/setup-media-foundation`. It installs the feature, which takes about three minutes, and fails when
+`mfplat.dll` is still missing afterwards.
+
+The four workflows that build installers (`release.yml`, `release-build.yml`, `installer-smoke.yml` and
+`nightly.yml`) set their tools up with one shared action, `.github/actions/setup-installer-tools`: WiX 3.14.1 or later
+with WixUtilExtension, found by the build's own `scripts/lib/wix-msi.ps1`, and NSIS, each installed with Chocolatey
+only when the runner does not have it. `npm run check:workflows` fails when one of them sets the tools up another way.
+
+The transfer engine's crash tests (`crates/simplefile-service/src/progress/crash.rs`) stop a transfer before each
+change it makes to the disk, run recovery and check what is left. Where the engine uses a second thread, one sweep
+is a sample of the orders its steps can take, so the test step sets `SUMAFILE_CRASH_SWEEPS` to 3 and every sweep is
+made three times; they take about three minutes of the step. A run started by hand can ask for ten. Run locally, a
+sweep is made once.
+
+Recovery tells files by their IDs, and FAT and exFAT give a file a new ID when it is renamed. Two more steps
+therefore run the recovery and crash tests with their folders on another file system:
+`scripts/test-on-filesystem.ps1 -FileSystem exfat` and `-FileSystem fat32` make a 512 MB virtual disk with
+`diskpart`, format it, run `cargo test --locked --all-features --no-fail-fast -- journal crash interrupted::
+open_list:: drive_without_streams_or_eas on_the_test_drive::` with `SUMAFILE_TEST_ROOT` set to the disk, and detach
+it again: the record tests, the crash tests, those of recovery at start and of the lists it reads, the copies of a
+file with named streams and extended attributes to a drive that holds neither, which arrive without them, and the
+folders with streams and the encrypted files that go there from this PC's NTFS drive. `SUMAFILE_EFS=required` runs
+the EFS tests there and in the test step: an encrypted file goes encrypted or fails alone, and a host that cannot
+encrypt fails the tests rather than passing them untested. On a PC they run only when asked so, as the first
+encryption makes a certificate for the user. A detach is tried whenever the disk file is there, also after
+`diskpart` stopped half-way. That is the test step's own command with the test names added, so nothing is built a
+second time. A disk that cannot be made and a failing test both fail the step; the
+outcome is also in the run summary. The script needs an administrator, which the runners are, and can be run on a
+PC the same way.
 
 The branch protection baseline in `.github/branch-protection.json` requires
 the `CI required` check on an up-to-date branch.
@@ -59,7 +127,10 @@ table never change:
 | `SumaFile_nightly_x64-winui-portable.zip` | `releases/download/nightly/SumaFile_nightly_x64-winui-portable.zip` |
 
 It runs at 05:17 UTC each day, and from Actions -> Nightly -> Run workflow,
-where another branch can be named and a build can be forced. A schedule runs
+where another branch can be named and a build can be forced. Leave "Use
+workflow from" at `main`: the Nightly badge in the README shows the last run
+on `main` only, so a run started from `WorkingBranch` publishes without
+changing the badge, which then goes on showing an earlier night's failure. A schedule runs
 only from the default branch, so the workflow file lives on `main` and checks
 the development branch out. GitHub turns the schedules of a public repository
 off after 60 days without activity in it; Actions -> Nightly -> Enable
@@ -68,9 +139,9 @@ workflow turns this one on again.
 | Job | What it does |
 | --- | --- |
 | Plan the nightly | Reads the branch's commit and version. When the `nightly` tag is already at that commit, the branch has not changed and nothing else runs |
-| CI passed for this commit | The gate. Takes a CI run of exactly this commit that was started by hand or by a nightly (those include the installer verification) and passed. With none, it starts CI on the branch and waits for it. A failed run stops the nightly: that commit is not published |
+| CI passed for this commit | The gate. Takes a CI run of exactly this commit that was started by hand, by a nightly, or by a push to `WorkingBranch` (those include the installer verification) and passed. With none, it starts CI on the branch and waits for it. A failed run stops the nightly: that commit is not published |
 | Build the installers | Checks the commit out, writes the nightly version into it with the branch's own `scripts/release-version.mjs` (nothing is committed) and runs `scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller`, with the script's start-up, file-operation and MSI smokes |
-| Publish the Nightly prerelease | Renames the three files, uploads them over the old ones, moves the `nightly` tag to the commit and rewrites the release page. Then it reads the release back and fails unless it is a prerelease, is not the latest release, holds exactly the three files and is tagged at the commit |
+| Publish the Nightly prerelease | Renames the three files, uploads them over the old ones, rewrites the release page, publishes the release again so that it is dated that day, and moves the `nightly` tag to the commit. Then it reads the release back and fails unless it is a prerelease, is not the latest release, was published by this run, holds exactly the three files and is tagged at the commit |
 
 The rules are in `scripts/lib/nightly.mjs` and its tests; the commands the
 jobs run are in `scripts/nightly.mjs`.
@@ -80,6 +151,10 @@ jobs run are in `scripts/nightly.mjs`.
   is part of the gate at once. A commit whose CI failed is tried again only
   after a new commit, or after a CI run of that commit passes: start one from
   Actions -> CI -> Run workflow, then run the nightly.
+- **A push run is taken as the gate** once `main` has the nightly tools that
+  know it (`FULLY_TESTED_ON_PUSH` in `scripts/lib/nightly.mjs`): the
+  scheduled nightly runs `main`'s tools. Until then it starts a CI run of its
+  own for the commit, as it always did.
 - **Whose code runs where.** Plan, gate and publish run the tools of the commit
   the workflow itself is at. Only the build job runs the development branch's
   code, and its token can read the repository and nothing else. The gate may
@@ -107,7 +182,17 @@ its tag; the next nightly makes both again.
 
 Dependabot opens weekly update pull requests for Cargo, npm, GitHub Actions
 and NuGet (`.github/dependabot.yml`). Action updates are grouped so that every
-workflow moves to the same version together. Cargo and NuGet minor and patch
+workflow moves to the same version together.
+
+Every action of another repository, in the workflows and in the composite
+actions under `.github/actions`, is pinned to a commit, with the version that
+commit is in a comment:
+`uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1`.
+A tag can be moved to other code by whoever controls the action's
+repository; a commit cannot. Dependabot updates the commit and the comment
+together, for the workflows and for `/.github/actions/*`, and the merge gate
+takes such a change as a version update. `npm run check:workflows` fails on
+an action given by a tag or branch, and on a pin without its version. Cargo and NuGet minor and patch
 updates are grouped as well.
 
 Every project in `src-winui/SimpleFile.sln` has a committed

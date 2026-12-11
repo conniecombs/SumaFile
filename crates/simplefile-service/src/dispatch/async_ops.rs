@@ -1,8 +1,10 @@
+use super::folder_jobs::Metrics;
 use super::params::{
-    parse_params, parse_path_params, CancelEntryFactsParams, DiskCleanupParams,
-    DuplicateCheckParams, EntryFactsParams, ListDirectoryParams, ListingViewIdParams,
-    ListingViewRangeParams, OpenListingViewParams, OperationIdParams, OptionalOperationIdParams,
-    PathParams, ProgressCopyMoveParams, PutEntryFactsParams, SearchFilesParams, SearchIdParams,
+    parse_nullable_params, parse_params, CancelEntryFactsParams, CancelFolderParams,
+    CompareSelectionParams, DiskCleanupParams, DuplicateCheckParams, EntryFactsParams,
+    ImagePreviewParams, ListDirectoryParams, ListingViewIdParams, ListingViewRangeParams,
+    OpenListingViewParams, OperationIdParams, OptionalOperationIdParams, PathParams,
+    ProgressCopyMoveParams, PutEntryFactsParams, SearchFilesParams, SearchIdParams,
     ThumbnailBatchParams, ThumbnailParams,
 };
 use super::{Dispatch, SessionState};
@@ -79,6 +81,18 @@ pub(super) fn generate_thumbnail(request: &JsonRpcRequest) -> Dispatch {
             id: request.id.clone(),
             path: p.path,
             size: p.size,
+            position_percent: p.position_percent,
+        },
+        Err(r) => Dispatch::Reply(r),
+    }
+}
+
+pub(super) fn render_image_preview(request: &JsonRpcRequest) -> Dispatch {
+    match parse_params::<ImagePreviewParams>(request) {
+        Ok(p) => Dispatch::RenderImagePreview {
+            id: request.id.clone(),
+            path: p.path,
+            max_dimension: p.max_dimension,
         },
         Err(r) => Dispatch::Reply(r),
     }
@@ -102,8 +116,7 @@ pub(super) fn calculate_folder_size(
 ) -> Dispatch {
     match parse_params::<PathParams>(request) {
         Ok(p) => {
-            let cancel = Arc::new(AtomicBool::new(false));
-            state.folder_size_cancel = cancel.clone();
+            let cancel = state.folder_jobs.start(&p.path, Metrics::SIZE);
             Dispatch::CalculateFolderSize {
                 id: request.id.clone(),
                 path: p.path,
@@ -118,9 +131,7 @@ pub(super) fn calculate_folder_size(
 pub(super) fn count_folder_items(state: &mut SessionState, request: &JsonRpcRequest) -> Dispatch {
     match parse_params::<PathParams>(request) {
         Ok(p) => {
-            let cancel = Arc::new(AtomicBool::new(false));
-            state.folder_item_count_cancel = cancel.clone();
-            state.count_items_cancel = cancel.clone();
+            let cancel = state.folder_jobs.start(&p.path, Metrics::COUNT);
             Dispatch::CountFolderItems {
                 id: request.id.clone(),
                 path: p.path,
@@ -134,11 +145,8 @@ pub(super) fn count_folder_items(state: &mut SessionState, request: &JsonRpcRequ
 pub(super) fn get_folder_metrics(state: &mut SessionState, request: &JsonRpcRequest) -> Dispatch {
     match parse_params::<PathParams>(request) {
         Ok(p) => {
-            let cancel = Arc::new(AtomicBool::new(false));
-            // Share the cancel flag so any of the old cancel methods also work.
-            state.folder_size_cancel = cancel.clone();
-            state.folder_item_count_cancel = cancel.clone();
-            state.count_items_cancel = cancel.clone();
+            // One traversal works out both, so a cancel of either kind stops it.
+            let cancel = state.folder_jobs.start(&p.path, Metrics::BOTH);
             Dispatch::GetFolderMetrics {
                 id: request.id.clone(),
                 path: p.path,
@@ -149,49 +157,64 @@ pub(super) fn get_folder_metrics(state: &mut SessionState, request: &JsonRpcRequ
     }
 }
 
+/// Cancels the running requests for `metrics`: those of the folder named in
+/// the parameters, or all of them when no folder is named.
+fn cancel_folder_jobs(
+    state: &mut SessionState,
+    request: &JsonRpcRequest,
+    metrics: Metrics,
+) -> Dispatch {
+    match parse_nullable_params::<CancelFolderParams>(request) {
+        Ok(p) => {
+            state.folder_jobs.cancel(metrics, p.path.as_deref());
+            Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null))
+        }
+        Err(r) => Dispatch::Reply(r),
+    }
+}
+
 pub(super) fn cancel_folder_size(state: &mut SessionState, request: &JsonRpcRequest) -> Dispatch {
-    state.folder_size_cancel.store(true, Ordering::Relaxed);
-    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null))
+    cancel_folder_jobs(state, request, Metrics::SIZE)
 }
 
 pub(super) fn cancel_folder_item_count(
     state: &mut SessionState,
     request: &JsonRpcRequest,
 ) -> Dispatch {
-    state
-        .folder_item_count_cancel
-        .store(true, Ordering::Relaxed);
-    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null))
+    cancel_folder_jobs(state, request, Metrics::COUNT)
 }
 
 pub(super) fn cancel_count_items(state: &mut SessionState, request: &JsonRpcRequest) -> Dispatch {
-    state.count_items_cancel.store(true, Ordering::Relaxed);
-    state
-        .folder_item_count_cancel
-        .store(true, Ordering::Relaxed);
-    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null))
+    cancel_folder_jobs(state, request, Metrics::COUNT)
 }
 
 pub(super) fn cancel_folder_metrics(
     state: &mut SessionState,
     request: &JsonRpcRequest,
 ) -> Dispatch {
-    state.folder_size_cancel.store(true, Ordering::Relaxed);
-    state
-        .folder_item_count_cancel
-        .store(true, Ordering::Relaxed);
-    state.count_items_cancel.store(true, Ordering::Relaxed);
-    Dispatch::Reply(JsonRpcResponse::result(request.id.clone(), Value::Null))
+    cancel_folder_jobs(state, request, Metrics::BOTH)
 }
 
-/// At most this many request ids keep a cancel flag; the app reuses one id per pane, so the map stays small.
+/// At most this many request ids keep a cancel flag. The app asks under a
+/// new id each time (a view, then a sequence number).
 const MAX_ENTRY_FACT_REQUESTS: usize = 64;
 
 pub(super) fn get_entry_facts(state: &mut SessionState, request: &JsonRpcRequest) -> Dispatch {
     match parse_params::<EntryFactsParams>(request) {
         Ok(p) => {
             if state.entry_facts_cancel.len() >= MAX_ENTRY_FACT_REQUESTS {
-                state.entry_facts_cancel.clear();
+                // A request whose job has ended holds the only reference to
+                // its flag: it has nothing left to stop.
+                state
+                    .entry_facts_cancel
+                    .retain(|_, flag| Arc::strong_count(flag) > 1);
+            }
+            if state.entry_facts_cancel.len() >= MAX_ENTRY_FACT_REQUESTS {
+                // Still full of running walks: they stop, rather than run on
+                // with nothing left that could stop them.
+                for (_, flag) in state.entry_facts_cancel.drain() {
+                    flag.store(true, Ordering::Relaxed);
+                }
             }
             let cancel = Arc::new(AtomicBool::new(false));
             // The same id again means the app moved on: the earlier request stops.
@@ -245,6 +268,16 @@ pub(super) fn copy_with_progress(request: &JsonRpcRequest) -> Dispatch {
     }
 }
 
+pub(super) fn compare_with_progress(request: &JsonRpcRequest) -> Dispatch {
+    match parse_params::<CompareSelectionParams>(request) {
+        Ok(params) => Dispatch::CompareWithProgress {
+            id: request.id.clone(),
+            params,
+        },
+        Err(r) => Dispatch::Reply(r),
+    }
+}
+
 pub(super) fn move_with_progress(request: &JsonRpcRequest) -> Dispatch {
     match parse_params::<ProgressCopyMoveParams>(request) {
         Ok(params) => Dispatch::MoveWithProgress {
@@ -286,10 +319,10 @@ pub(super) fn cancel_search(request: &JsonRpcRequest) -> Dispatch {
 }
 
 pub(super) fn watch_directory(request: &JsonRpcRequest) -> Dispatch {
-    match parse_path_params(request) {
-        Ok(path) => Dispatch::WatchDirectory {
+    match super::params::parse_watch_directory_params(request) {
+        Ok(paths) => Dispatch::WatchDirectory {
             id: request.id.clone(),
-            path,
+            paths,
         },
         Err(response) => Dispatch::Reply(response),
     }
@@ -305,12 +338,27 @@ pub(super) fn duplicate_check(request: &JsonRpcRequest) -> Dispatch {
     match parse_params::<DuplicateCheckParams>(request) {
         Ok(params) => Dispatch::DuplicateCheck {
             id: request.id.clone(),
-            directory: params.directory,
-            min_size: params.min_size,
-            partial_hash_bytes: params.partial_hash_bytes,
-            max_depth: params.max_depth,
-            exclude_patterns: params.exclude_patterns.unwrap_or_default(),
-            network_mode: params.network_mode,
+            options: simplefile_core::duplicates::DuplicateScanOptions {
+                roots: params
+                    .directories
+                    .filter(|directories| !directories.is_empty())
+                    .unwrap_or_else(|| vec![params.directory]),
+                min_size: params.min_size,
+                max_size: params.max_size,
+                quick_check_bytes: params.partial_hash_bytes,
+                max_depth: params.max_depth,
+                exclude_patterns: params.exclude_patterns.unwrap_or_default(),
+                include_extensions: params.include_extensions.unwrap_or_default(),
+                exclude_extensions: params.exclude_extensions.unwrap_or_default(),
+                skip_hidden: params.skip_hidden.unwrap_or(false),
+                follow_links: params.follow_links.unwrap_or(false),
+                match_by: params.match_by.unwrap_or_default(),
+                across_roots_only: params.across_folders_only.unwrap_or(false),
+                network_mode: params.network_mode,
+                reads_at_once: None,
+                cache_file: None,
+            },
+            use_cache: params.use_cache.unwrap_or(true),
             operation_id: params.operation_id,
         },
         Err(response) => Dispatch::Reply(response),

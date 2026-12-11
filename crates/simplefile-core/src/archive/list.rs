@@ -278,11 +278,28 @@ pub fn list_archive_directory(path: &str) -> Result<Option<DirectoryListing>, St
     };
 
     let archive_path_string = parsed.archive_path.to_string_lossy().to_string();
-    let archive_info = list_archive_of_kind(&archive_path_string, &parsed.kind)?;
+    // A tar has no index: its members are found by reading all of it, and a
+    // .tar.gz by inflating all of it. Each folder opened inside one read the
+    // whole archive again, so the members of the tars browsed last are kept.
+    let archive_info = if matches!(
+        parsed.kind,
+        ArchiveKind::BuiltIn(ArchiveFormat::Tar | ArchiveFormat::TarGz)
+    ) {
+        TAR_MEMBERS.get_or_list(&archive_path_string, || {
+            list_archive_of_kind(&archive_path_string, &parsed.kind)
+        })?
+    } else {
+        std::sync::Arc::new(list_archive_of_kind(&archive_path_string, &parsed.kind)?)
+    };
     let current_parts = normal_components(&parsed.inner_path);
-    let mut entries: BTreeMap<String, FileEntry> = BTreeMap::new();
+    // By the name without its case first, so that the rows come in the order
+    // they always did, and then by the name as it is written: `A.txt` and
+    // `a.txt` are two members of an archive made where they are two files.
+    // Folded into one key they were one row, with the first one's name and
+    // the last one's size.
+    let mut entries: BTreeMap<(String, String), FileEntry> = BTreeMap::new();
 
-    for entry in archive_info.entries {
+    for entry in &archive_info.entries {
         let Ok(relative_path) = listing_entry_relative_path(&parsed.kind, &entry.path) else {
             continue;
         };
@@ -297,7 +314,8 @@ pub fn list_archive_directory(path: &str) -> Result<Option<DirectoryListing>, St
         }
 
         let child_name = entry_parts[current_parts.len()].clone();
-        let key = child_name.to_string_lossy().to_lowercase();
+        let written = child_name.to_string_lossy().into_owned();
+        let key = (written.to_lowercase(), written);
         let mut child_relative = PathBuf::new();
         for part in current_parts.iter().chain(std::iter::once(&child_name)) {
             child_relative.push(part);
@@ -382,6 +400,8 @@ fn file_entry_for_archive_child(
         created: String::new(),
         accessed: String::new(),
         attributes: String::new(),
+        link_kind: None,
+        link_state: None,
     }
 }
 
@@ -474,5 +494,195 @@ mod seek_tests {
             "listing read {} bytes of an 8 MiB archive",
             reader.read
         );
+    }
+}
+
+/// The members of the tar archives browsed last.
+pub(super) static TAR_MEMBERS: MemberCache = MemberCache::new(2);
+
+/// The member lists of a few archives, each for the archive file as it was
+/// when it was read: its size and its time of writing. An archive that was
+/// written since is read again, and one this program rewrote is forgotten
+/// by name as well, for a drive whose times are too coarse to show it.
+pub(super) struct MemberCache {
+    kept: std::sync::Mutex<Vec<(MembersOf, std::sync::Arc<ArchiveInfo>)>>,
+    capacity: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct MembersOf {
+    path: String,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl MembersOf {
+    fn of(path: &str) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            path: path.to_string(),
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+impl MemberCache {
+    /// A list longer than this is not kept: it is the archive's whole
+    /// directory in memory for as long as it is one of the last browsed.
+    const LONGEST_KEPT: usize = 500_000;
+
+    pub(super) const fn new(capacity: usize) -> Self {
+        Self {
+            kept: std::sync::Mutex::new(Vec::new()),
+            capacity,
+        }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Vec<(MembersOf, std::sync::Arc<ArchiveInfo>)>> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The members of the archive at `path`: those kept for the file as it
+    /// is now, or else what `list` reads, which is then kept.
+    pub(super) fn get_or_list(
+        &self,
+        path: &str,
+        list: impl FnOnce() -> Result<ArchiveInfo, String>,
+    ) -> Result<std::sync::Arc<ArchiveInfo>, String> {
+        // The stamp is taken before the read: an archive written while it
+        // is read is kept under the older stamp, and so is read again.
+        let Some(stamp) = MembersOf::of(path) else {
+            return list().map(std::sync::Arc::new);
+        };
+        {
+            let mut kept = self.kept();
+            if let Some(at) = kept.iter().position(|(of, _)| *of == stamp) {
+                let found = kept.remove(at);
+                let members = found.1.clone();
+                kept.push(found);
+                return Ok(members);
+            }
+        }
+        let members = std::sync::Arc::new(list()?);
+        if members.entries.len() <= Self::LONGEST_KEPT {
+            let mut kept = self.kept();
+            kept.retain(|(of, _)| of.path != stamp.path);
+            kept.push((stamp, members.clone()));
+            while kept.len() > self.capacity {
+                kept.remove(0);
+            }
+        }
+        Ok(members)
+    }
+
+    /// Forgets the archive at `path`: this program is about to write it.
+    pub(super) fn forget(&self, path: &Path) {
+        let path = path.to_string_lossy();
+        self.kept().retain(|(of, _)| of.path != path);
+    }
+}
+
+#[cfg(test)]
+mod member_cache_tests {
+    use super::MemberCache;
+    use crate::models::ArchiveInfo;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn info(path: &str) -> ArchiveInfo {
+        ArchiveInfo {
+            path: path.to_string(),
+            format: "tar".to_string(),
+            entries: Vec::new(),
+            unsafe_entries: Vec::new(),
+            total_size: 0,
+            compressed_size: 0,
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sumafile-member-cache-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Every folder opened inside a tar read the whole archive. It is read
+    /// once for as long as the file is as it was, and again once it was
+    /// written, or forgotten by the program that is about to write it.
+    #[test]
+    fn an_archive_is_read_once_until_it_is_written_or_forgotten() {
+        let dir = scratch("once");
+        let archive = dir.join("a.tar");
+        std::fs::write(&archive, b"first").unwrap();
+        let path = archive.to_string_lossy().to_string();
+        let cache = MemberCache::new(2);
+        let reads = AtomicUsize::new(0);
+        let list = || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(info(&path))
+        };
+
+        let first = cache.get_or_list(&path, list).unwrap();
+        let again = cache.get_or_list(&path, list).unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert!(std::sync::Arc::ptr_eq(&first, &again));
+
+        std::fs::write(&archive, b"written again, longer").unwrap();
+        cache.get_or_list(&path, list).unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+        cache.forget(&archive);
+        cache.get_or_list(&path, list).unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_archives_browsed_last_are_kept_and_a_failed_read_is_not() {
+        let dir = scratch("last");
+        let paths: Vec<String> = (0..3)
+            .map(|index| {
+                let archive = dir.join(format!("{index}.tar"));
+                std::fs::write(&archive, b"tar").unwrap();
+                archive.to_string_lossy().to_string()
+            })
+            .collect();
+        let cache = MemberCache::new(2);
+        let reads = AtomicUsize::new(0);
+        let read = |path: &str| {
+            cache
+                .get_or_list(path, || {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    Ok(info(path))
+                })
+                .unwrap();
+        };
+
+        read(&paths[0]);
+        read(&paths[1]);
+        read(&paths[2]);
+        read(&paths[1]);
+        read(&paths[2]);
+        assert_eq!(reads.load(Ordering::SeqCst), 3, "the last two are kept");
+        read(&paths[0]);
+        assert_eq!(reads.load(Ordering::SeqCst), 4, "the first was let go");
+
+        let failed = cache.get_or_list(&paths[1], || Err("unreadable".to_string()));
+        assert!(failed.is_err() || reads.load(Ordering::SeqCst) == 4);
+        // A file that is not there is read for its error, and nothing is kept.
+        let missing = dir.join("missing.tar").to_string_lossy().to_string();
+        assert!(cache
+            .get_or_list(&missing, || Err("not found".to_string()))
+            .is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -775,12 +775,15 @@ public class WinUiSourceShapeTests
         Assert.Contains("TryRenderVideoPosterPreview", presenter);
         Assert.Contains("PreviewCapabilities.ShouldRenderHtml", presenter);
         Assert.Contains("PreviewCapabilities.ShouldPreviewVideo", presenter);
-        Assert.Contains("VideoThumbnailExtractor", presenter);
+        Assert.Contains("MediaFolder.IsVideo(path)", presenter);
         Assert.Contains("SetVideoFramePreference", presenter);
         Assert.Contains("MetadataSections", presenter);
-        Assert.Contains("VideoThumbnailExtractor", thumbnailHost);
-        Assert.Contains("PhotoFolder.IsImage", thumbnailHost);
-        Assert.Contains("MediaFolder.IsVideo", thumbnailHost);
+        Assert.Contains("MediaFolder.IsVideo(extension)", thumbnailHost);
+        // Which files get Windows' thumbnail is ThumbnailRouting's rule; the host asks it.
+        var thumbnailRouting = File.ReadAllText(Path.Combine(coreRoot, "ThumbnailRouting.cs"));
+        Assert.Contains("ThumbnailRouting.CanUseWindowsThumbnail(extension)", thumbnailHost);
+        Assert.Contains("PhotoFolder.IsImage", thumbnailRouting);
+        Assert.Contains("MediaFolder.IsVideo", thumbnailRouting);
         Assert.Contains("MaxInFlightThumbnails", thumbnailHost);
         Assert.Contains("InFlight.Count >= MaxInFlightThumbnails", thumbnailHost);
         Assert.Contains("MediaFolder.IsMediaFolder", mainWindow);
@@ -858,7 +861,8 @@ public class WinUiSourceShapeTests
         Assert.Contains("CancelOperationAsync_CallsNamedIpcCancel", fileOperationTests);
         Assert.Contains("CalculateFolderSizeAsync_CancellationSendsBackendCancel", fileOperationTests);
         Assert.Contains("SearchViewModel_CancelActiveAsyncCancelsBackendSearch", viewModelTests);
-        Assert.Contains("TransferViewModel_CancelAsyncAwaitsBackendCancelCompletion", viewModelTests);
+        var transferManagerTests = File.ReadAllText(Path.Combine(testsRoot, "TransferManagerViewModelTests.cs"));
+        Assert.Contains("Cancel_ExternalOperationCancelsItsRunner", transferManagerTests);
     }
 
     [Fact]
@@ -900,7 +904,6 @@ public class WinUiSourceShapeTests
                      "FolderTreeController.cs",
                      "FolderViewController.cs",
                      "OperationLogController.cs",
-                     "PaneEnrichmentController.cs",
                      "PlacesController.cs",
                      "WorkspaceFileOpsController.cs",
                      "WorkspaceLayoutController.cs",
@@ -968,7 +971,8 @@ public class WinUiSourceShapeTests
         var root = FindRepoRoot();
         var transfer = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.Transfer.cs"));
 
-        Assert.Contains("var canRegisterUndo = !string.Equals(action, \"replace\", StringComparison.OrdinalIgnoreCase);", transfer);
+        // Replace, and the two rules that may replace: none of them is undone.
+        Assert.Contains("var canRegisterUndo = !TransferConflictActions.MayReplace(action);", transfer);
         Assert.Contains("if (!canRegisterUndo || committedAll.Count == 0", transfer);
     }
 
@@ -1866,9 +1870,14 @@ public class WinUiSourceShapeTests
 
         var dialogs = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileOperationDialogService.cs"));
         var show = MethodBody(dialogs, "public async Task ShowSettingsAsync(");
-        var applied = show.IndexOf("_applyCommandSurfaceLayout();", StringComparison.Ordinal);
-        Assert.True(applied > show.IndexOf("settingsWindow.ApplyTo(workspace.Settings);", StringComparison.Ordinal));
-        Assert.True(show.IndexOf("await workspace.SaveUiSettingsAsync(", StringComparison.Ordinal) > applied);
+        // What follows a change of the settings is one method, which Save, an import and an undone import all call:
+        // the toolbar is rebuilt in it.
+        Assert.Contains("_applyCommandSurfaceLayout();", MethodBody(dialogs, "private void ApplyChangedSettings("));
+        var applyTo = show.IndexOf("settingsWindow.ApplyTo(current.Settings);", StringComparison.Ordinal);
+        var applied = show.IndexOf("ApplyChangedSettings(current, listedWith);", applyTo, StringComparison.Ordinal);
+        // The workspace there is when Save is clicked (audit B20: a reconnect can replace it meanwhile).
+        Assert.True(applyTo >= 0 && applied > applyTo);
+        Assert.True(show.IndexOf("await current.SaveUiSettingsAsync(", StringComparison.Ordinal) > applied);
     }
 
     [Fact]

@@ -5,8 +5,8 @@
     "protocolVersion": 1,
     "appVersion": "BETA",
     "identifier": "com.simplefile.desktop",
-    "methodCount": 84,
+    "methodCount": 86,
     "binaryHotFrames": true,
-    "binaryFrameVersion": 1
+    "binaryFrameVersion": 4
   }
 }

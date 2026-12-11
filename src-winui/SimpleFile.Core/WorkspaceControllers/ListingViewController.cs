@@ -19,6 +19,7 @@ internal sealed class ListingViewController
 
     /// <summary>Row changes kept while a navigation is still publishing; more than this is read again instead.</summary>
     private const int MaxPendingDeltas = 64;
+    private const int MaxRenamedPaths = 512;
 
     /// <summary>Attempts to read a page whose revision the pane has not caught up with yet.</summary>
     private const int MaxFillRetries = 40;
@@ -41,6 +42,7 @@ internal sealed class ListingViewController
             IncludeHidden = workspace.ShowHiddenFiles,
             Filter = workspace.FilterQueryFor(paneId) ?? "",
             Locale = CultureInfo.CurrentCulture.Name,
+            NumericNames = workspace.Settings.NaturalSort,
             PageSize = FirstPageRows,
             Reload = reload,
         };
@@ -113,13 +115,15 @@ internal sealed class ListingViewController
 
     private async Task FillAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch)
     {
-        var pane = workspace.Pane(paneId);
+        var pane = paneId == PaneId.Secondary ? workspace.Secondary : workspace.Primary;
         if (workspace.Backend.ListingViews is not { } views)
         {
             return;
         }
 
         var retries = 0;
+        List<FileEntry>? staged = null;
+        ulong stagedRevision = 0;
         try
         {
             while (true)
@@ -138,18 +142,27 @@ internal sealed class ListingViewController
                         break;
                     }
 
-                    if (pane.Entries.Count >= listing.Total)
+                    if (staged is null || stagedRevision != listing.Revision)
                     {
+                        var initialCapacity = Math.Max(
+                            pane.Entries.Count + (int)FillPageRows,
+                            Math.Min(listing.Total, 262_144));
+                        staged = new List<FileEntry>(initialCapacity);
+                        staged.AddRange(pane.Entries);
+                        stagedRevision = listing.Revision;
+                    }
+
+                    if (staged.Count >= listing.Total)
+                    {
+                        pane.Entries = staged;
                         listing.Total = pane.Entries.Count;
                         pane.ListingInProgress = false;
                         pane.BumpContentVersion();
-                        workspace.SetPhotoFolderActiveCore(
-                            MediaFolder.IsMediaFolder(pane.Entries, workspace.Settings.PhotoFolderImageThreshold));
                         goto filled;
                     }
 
                     viewId = listing.ViewId;
-                    offset = (uint)pane.Entries.Count;
+                    offset = (uint)staged.Count;
                 }
 
                 var page = await views.GetListingViewRangeAsync(viewId, offset, FillPageRows).ConfigureAwait(false);
@@ -160,18 +173,21 @@ internal sealed class ListingViewController
                         return;
                     }
 
-                    if (page.Revision == listing.Revision && page.Offset == pane.Entries.Count)
+                    if (staged is not null
+                        && stagedRevision == listing.Revision
+                        && page.Revision == listing.Revision
+                        && page.Offset == staged.Count)
                     {
                         retries = 0;
                         if (page.Entries.Count == 0)
                         {
                             // The view ends here, whatever total was last reported.
-                            listing.Total = pane.Entries.Count;
+                            listing.Total = staged.Count;
                         }
                         else
                         {
-                            pane.Entries = [.. pane.Entries, .. page.Entries];
-                            listing.Total = Math.Max(ClampToInt(page.Total), pane.Entries.Count);
+                            staged.AddRange(page.Entries);
+                            listing.Total = Math.Max(ClampToInt(page.Total), staged.Count);
                         }
 
                         continue;
@@ -215,12 +231,23 @@ internal sealed class ListingViewController
         }
 
         ReconcilePane(workspace, PaneId.Primary);
-        ReconcilePane(workspace, PaneId.Secondary);
+        if (workspace.DualPaneEnabled)
+        {
+            ReconcilePane(workspace, PaneId.Secondary);
+        }
     }
+
+    /// <summary>
+    /// The pane <paramref name="paneId"/> names, whether or not it is shown. Work that was queued for the second
+    /// pane stays its own: <see cref="ExplorerWorkspace.Pane"/> gives the first pane for it while dual pane is off,
+    /// and a re-sort that ran after dual pane was closed put the second pane's rows into the first.
+    /// </summary>
+    private static ExplorerPane Bound(ExplorerWorkspace workspace, PaneId paneId) =>
+        paneId == PaneId.Secondary ? workspace.Secondary : workspace.Primary;
 
     private void ReconcilePane(ExplorerWorkspace workspace, PaneId paneId)
     {
-        var pane = workspace.Pane(paneId);
+        var pane = Bound(workspace, paneId);
         ListingViewRequest desired;
         int epoch;
         lock (workspace.Gate)
@@ -247,7 +274,7 @@ internal sealed class ListingViewController
     /// <summary>Reads the view's first page again and fills behind it (a row change could not be applied).</summary>
     private Task ReloadAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch)
     {
-        var pane = workspace.Pane(paneId);
+        var pane = Bound(workspace, paneId);
         ListingViewRequest request;
         lock (workspace.Gate)
         {
@@ -268,7 +295,7 @@ internal sealed class ListingViewController
     /// </summary>
     private async Task ReopenAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch, ListingViewRequest request)
     {
-        var pane = workspace.Pane(paneId);
+        var pane = Bound(workspace, paneId);
         if (workspace.Backend.ListingViews is not { } views)
         {
             return;
@@ -303,8 +330,6 @@ internal sealed class ListingViewController
                 pane.BumpContentVersion();
                 if (!partial)
                 {
-                    workspace.SetPhotoFolderActiveCore(
-                        MediaFolder.IsMediaFolder(pane.Entries, workspace.Settings.PhotoFolderImageThreshold));
                 }
             }
 
@@ -323,7 +348,10 @@ internal sealed class ListingViewController
     /// <summary>The view could not be read: drop it and list the folder whole, as a pane without views does.</summary>
     private static async Task FallBackAsync(ExplorerWorkspace workspace, PaneId paneId, int epoch)
     {
-        var pane = workspace.Pane(paneId);
+        // The pane the work was queued for, as everywhere here: its name stands for the first pane while the
+        // second is hidden, and the first pane would lose its view to the second pane's failure.
+        var pane = Bound(workspace, paneId);
+        bool hidden;
         lock (workspace.Gate)
         {
             if (pane.Listing is null || pane.ListingEpoch != epoch)
@@ -336,6 +364,14 @@ internal sealed class ListingViewController
             pane.ListingViewUnavailable = true;
             pane.PendingListingDeltas.Clear();
             pane.ListingInProgress = false;
+            // A refresh is by name too, so a hidden pane cannot be listed now. It is when it is shown again:
+            // showing the second pane always lists it anew.
+            hidden = !ReferenceEquals(workspace.Pane(paneId), pane);
+        }
+
+        if (hidden)
+        {
+            return;
         }
 
         try
@@ -351,20 +387,22 @@ internal sealed class ListingViewController
     /// <summary>A row change the service reported for one of its views (any thread).</summary>
     public void OnDelta(ExplorerWorkspace workspace, ListingViewDelta delta)
     {
-        var paneId = string.Equals(workspace.Pane(PaneId.Primary).ListingViewId, delta.ViewId, StringComparison.Ordinal)
+        var paneId = string.Equals(workspace.Primary.ListingViewId, delta.ViewId, StringComparison.Ordinal)
             ? PaneId.Primary
             : PaneId.Secondary;
-        var pane = workspace.Pane(paneId);
-        if (!string.Equals(pane.ListingViewId, delta.ViewId, StringComparison.Ordinal))
-        {
-            return;
-        }
-
+        var pane = Bound(workspace, paneId);
         bool changed;
         bool reload;
         int epoch;
         lock (workspace.Gate)
         {
+            // Under the lock: the panes can be swapped between the look above and here, and the change would go
+            // to the pane that no longer has this view.
+            if (!string.Equals(pane.ListingViewId, delta.ViewId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             if (pane.Listing is not { } listing)
             {
                 // A navigation has not published its rows yet: its publish applies what follows from its page.
@@ -382,8 +420,6 @@ internal sealed class ListingViewController
             epoch = pane.ListingEpoch;
             if (changed && !pane.ListingInProgress)
             {
-                workspace.SetPhotoFolderActiveCore(
-                    MediaFolder.IsMediaFolder(pane.Entries, workspace.Settings.PhotoFolderImageThreshold));
             }
         }
 
@@ -470,10 +506,27 @@ internal sealed class ListingViewController
 
         NamedPipeJsonClient.NormalizeListingViewDelta(listing.Path, delta);
         var complete = pane.Entries.Count >= listing.Total;
-        pane.Entries = PaneListing.Apply(pane.Entries, delta, pane.SelectedPath, out var selectionRemoved);
-        if (selectionRemoved)
+        var renames = new List<PathRename>();
+        pane.Entries = PaneListing.Apply(
+            pane.Entries, delta, pane.SelectedPath, out var selectionRemoved, out var selectionRenamedTo, renames);
+        if (selectionRenamedTo is not null)
+        {
+            pane.SelectedPath = selectionRenamedTo;
+        }
+        else if (selectionRemoved)
         {
             pane.SelectedPath = null;
+        }
+
+        if (renames.Count > 0)
+        {
+            // Kept for the window, which holds its selected rows by path. Bounded: a window that never asks (a
+            // test, a pane that is not shown) must not grow this for ever.
+            pane.RenamedPaths.AddRange(renames);
+            if (pane.RenamedPaths.Count > MaxRenamedPaths)
+            {
+                pane.RenamedPaths.RemoveRange(0, pane.RenamedPaths.Count - MaxRenamedPaths);
+            }
         }
 
         listing.Revision = delta.Revision;

@@ -1088,6 +1088,7 @@ impl Job {
             saturated: demand[lane] && !self.draining[lane],
             demand: demand[lane],
             retries: retries[lane],
+            retrying_files: retries[lane],
         };
         let reports = [report(0), report(1)];
         self.bytes = [reports[0].bytes, reports[1].bytes];
@@ -1558,39 +1559,154 @@ fn hard_disks_and_removable_drives_keep_their_caution_in_the_small_lane() {
     );
 }
 
-#[test]
-fn a_retry_storm_brings_the_small_lane_down_fast_and_each_bout_holds_longer() {
+/// A retry of a file whose first retry was already counted.
+const AGAIN: Retries = Retries { all: 1, files: 0 };
+/// The first retry of a file.
+const NEW_FILE: Retries = Retries { all: 1, files: 1 };
+
+/// A small lane that has settled at 32 files at once.
+fn settled_small_lane() -> Controller {
     let mut c = small_lane(Policy::default(), DriveKind::Unknown);
     observe(&mut c, 32);
     observe(&mut c, 48);
     observe(&mut c, 48);
     observe(&mut c, 64);
     assert_eq!(c.concurrency, 32);
-    // The provider throttles: retries in three windows running.
-    for expected in [16, 8, 4] {
-        c.sample(10, SECOND, true, 5);
-        assert_eq!(c.concurrency, expected);
+    c
+}
+
+/// A throttled provider fails one file after another: each file's first
+/// retry is new evidence, and the lane halves each time the number of files
+/// retrying in the bout doubles. The retries arrive in windows of their own,
+/// one or two files at a time; the old rule halved once for all of them.
+#[test]
+fn files_that_start_retrying_one_after_another_keep_halving_the_lane() {
+    let mut c = settled_small_lane();
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        c.sample_retrying(10, SECOND, true, NEW_FILE, None);
+        seen.push(c.concurrency);
         assert_eq!(c.explanation, "Reduced concurrency after an I/O retry");
     }
+    assert_eq!(seen, vec![16, 8, 8, 4, 4, 4, 4, 2]);
     assert_eq!(c.cooldown(), COOLDOWN_SAMPLES, "one storm is one bout");
     assert_eq!(c.learned_concurrency(), None);
+}
+
+/// One file that fails every try is retried after 1, 2, 4, 8, then 16
+/// seconds, with ordinary windows in between. Each quiet stretch ended the
+/// bout, so every later retry halved the lane again: 32 files at once
+/// became 1 for one file's sake.
+#[test]
+fn one_file_retried_at_the_waits_between_its_tries_halves_the_lane_once() {
+    let mut c = settled_small_lane();
+    c.sample_retrying(10, SECOND, true, NEW_FILE, None);
+    assert_eq!(c.concurrency, 16);
+    for wait in [1, 2, 4, 8, 16, 16, 16, 16] {
+        for _ in 0..wait {
+            c.sample(10, SECOND, true, 0);
+        }
+        c.sample_retrying(10, SECOND, true, AGAIN, None);
+        assert!(
+            c.concurrency >= 16,
+            "one file's retries took the lane to {}",
+            c.concurrency
+        );
+    }
+}
+
+/// Throttled again once its hold has run out, the lane halves again, and
+/// holds twice as long; a third bout four times as long.
+#[test]
+fn a_lane_throttled_again_after_its_hold_halves_again_and_holds_longer() {
+    let mut c = settled_small_lane();
+    c.sample_retrying(10, SECOND, true, NEW_FILE, None);
+    assert_eq!((c.concurrency, c.cooldown()), (16, COOLDOWN_SAMPLES));
     for _ in 0..COOLDOWN_SAMPLES {
-        observe(&mut c, 8);
-        assert_eq!(c.concurrency, 4, "held");
+        observe(&mut c, 16);
+        assert_eq!(c.concurrency, 16, "held");
     }
-    observe(&mut c, 8);
-    assert_eq!(c.concurrency, 6, "then it climbs again, never tests fewer");
-    // Throttled again: the second hold is twice as long, the third four times.
-    c.sample(10, SECOND, true, 1);
-    assert_eq!((c.concurrency, c.cooldown()), (3, 2 * COOLDOWN_SAMPLES));
+    observe(&mut c, 16);
+    assert!(
+        c.concurrency > 16,
+        "then it climbs again, never tests fewer"
+    );
+    let climbed = c.concurrency;
+    c.sample_retrying(10, SECOND, true, NEW_FILE, None);
+    assert_eq!(
+        (c.concurrency, c.cooldown()),
+        (climbed / 2, 2 * COOLDOWN_SAMPLES)
+    );
     for _ in 0..2 * COOLDOWN_SAMPLES {
-        observe(&mut c, 6);
-        assert_eq!(c.concurrency, 3);
+        observe(&mut c, 16);
     }
-    observe(&mut c, 6);
-    assert!(c.concurrency > 3);
-    c.sample(10, SECOND, true, 1);
+    observe(&mut c, 16);
+    c.sample_retrying(10, SECOND, true, NEW_FILE, None);
     assert_eq!(c.cooldown(), 4 * COOLDOWN_SAMPLES);
+}
+
+/// The setting kept as "before the retries" was the one the lane ran at
+/// when the first retry came, which can be a probe above the setting it had
+/// settled on. Nothing it then learned reached the probe, so nothing was
+/// saved, and remembered values could only ever rise.
+#[test]
+fn the_setting_before_the_retries_is_the_settled_one_not_a_probe() {
+    let mut c = Controller::new(Policy::default(), 4 << 20, None);
+    observe(&mut c, 1000); // a baseline, and an upward probe starts
+    assert!(
+        c.is_probing() && c.concurrency > c.best_concurrency(),
+        "the lane probes above its setting"
+    );
+    let settled = c.best_concurrency();
+    c.sample_retrying(10, SECOND, true, NEW_FILE, None);
+    assert_eq!(c.before_retries, Some(settled));
+}
+
+/// A change of settings during the task rebuilt the lane and forgot what
+/// retries had done to it, so the level they forced it down to was saved
+/// for the route after all.
+#[test]
+fn a_settings_change_during_a_task_keeps_what_retries_forced() {
+    let mut c = settled_small_lane();
+    c.sample_retrying(10, SECOND, true, NEW_FILE, None);
+    assert_eq!(c.concurrency, 16);
+    c.update_policy(
+        Policy {
+            max_concurrency: 48,
+            ..Policy::default()
+        },
+        512 << 10,
+    );
+    assert_eq!(c.before_retries, Some(32));
+    assert!(c.bout.is_some(), "the bout goes on");
+    for _ in 0..3 * COOLDOWN_SAMPLES {
+        observe(&mut c, 8);
+    }
+    assert_eq!(c.learned_concurrency(), None);
+}
+
+/// A lane that retries pulled down learned its next setting at that lower
+/// level, and the lower level was saved for the route: every later transfer
+/// on it started there.
+#[test]
+fn a_setting_retries_forced_down_is_not_remembered() {
+    let mut c = small_lane(Policy::default(), DriveKind::Unknown);
+    observe(&mut c, 32);
+    observe(&mut c, 48);
+    observe(&mut c, 48);
+    observe(&mut c, 64);
+    assert_eq!(c.concurrency, 32);
+    c.sample(10, SECOND, true, 5);
+    assert_eq!(c.concurrency, 16);
+    for _ in 0..3 * COOLDOWN_SAMPLES {
+        observe(&mut c, 8);
+    }
+    assert!(c.concurrency < 32, "the lane is still below where it was");
+    assert_eq!(
+        c.learned_concurrency(),
+        None,
+        "a setting below the one before the retries is not remembered"
+    );
 }
 
 #[test]
@@ -1678,4 +1794,316 @@ fn the_small_lane_grows_past_sixteen_beside_a_large_lane_on_a_cloud_to_nas_route
     job.second([LARGE_RATE, 12], [true, true]);
     let plan = job.plan();
     assert_eq!(plan[0] + plan[1], 6, "{plan:?}");
+}
+
+/// A paused task moves nothing. The time it was paused is taken out of the
+/// window that was open, so that the scheduler does not read the pause as a
+/// slow drive, nor as a lane that was full all the while.
+#[test]
+fn a_pause_is_not_part_of_a_measuring_window() {
+    let start = Instant::now();
+    // So much work is asked for that only the two-second cap closes a window.
+    let mut sampler = Sampler::new(start, 0, 1_000_000);
+    assert_eq!(sampler.observe(start, 0, false, false), None);
+    // The lane fills up 1.4 seconds in, and the task is paused right then.
+    assert_eq!(
+        sampler.observe(start + Duration::from_millis(1_400), 10, true, false),
+        None
+    );
+
+    sampler.skip(Duration::from_secs(60));
+
+    let window = sampler
+        .observe(
+            start + Duration::from_secs(60) + Duration::from_millis(2_000),
+            30,
+            true,
+            false,
+        )
+        .expect("the window closes at its cap");
+    assert_eq!(window.elapsed, Duration::from_millis(2_000));
+    assert_eq!(window.bytes, 30);
+    assert!(
+        !window.saturated,
+        "the lane was full for 0.6 of 2 seconds, not for the minute of the pause"
+    );
+}
+
+/// A task given its own limit and then put back on the defaults ("Use
+/// defaults" in its options) tunes as a new lane of its route does. The lane
+/// used to take the task's own limit for a setting it had learned, and a task
+/// held at one file went on copying one file at a time.
+#[test]
+fn a_lane_put_back_on_the_defaults_starts_as_a_new_one() {
+    let own = Policy {
+        mode: Mode::Manual,
+        manual_concurrency: 1,
+        ..Policy::default()
+    };
+    for route in [
+        DriveKind::SolidState,
+        DriveKind::Network,
+        DriveKind::Rotational,
+        DriveKind::Unknown,
+    ] {
+        for files in [4, 64] {
+            let bytes = files as u64 * 64 * 1024;
+            let mut lane =
+                Controller::new_for_route(own.clone(), 4 << 20, None, bytes, files, route);
+            assert_eq!(lane.concurrency, 1);
+            lane.update_policy(Policy::default(), 4 << 20);
+            let new =
+                Controller::new_for_route(Policy::default(), 4 << 20, None, bytes, files, route);
+            assert_eq!(
+                (lane.concurrency, lane.explanation),
+                (new.concurrency, new.explanation),
+                "{route:?}, {files} files"
+            );
+        }
+        let mut lane =
+            Controller::new_for_small_lane(own.clone(), 4 << 20, None, 1 << 20, 64, route);
+        lane.update_policy(Policy::default(), 4 << 20);
+        let new =
+            Controller::new_for_small_lane(Policy::default(), 4 << 20, None, 1 << 20, 64, route);
+        assert_eq!(
+            (lane.concurrency, lane.explanation),
+            (new.concurrency, new.explanation),
+            "small files, {route:?}"
+        );
+    }
+}
+
+// ----- the folders a side reads at once ------------------------------------
+
+const SIDES: [ScanSide; 2] = [ScanSide::Source, ScanSide::Destination];
+
+fn scan(policy: Policy, side: ScanSide) -> Controller {
+    Controller::new_for_scan(policy, side, None)
+}
+
+/// Entries a side lists in a second with `folders` read at once, when more
+/// than `knee` at once list no more.
+fn listed(folders: usize, knee: usize) -> u64 {
+    1000 * folders.min(knee) as u64
+}
+
+/// Where the engine began before a side was tuned: "Folder scanners". While
+/// that is still its default of 8, a side may rise to 32.
+#[test]
+fn a_scan_starts_at_folder_scanners_and_may_rise_to_32() {
+    for side in SIDES {
+        for mode in [Mode::Automatic, Mode::Maximum] {
+            let c = scan(
+                Policy {
+                    mode,
+                    ..Policy::default()
+                },
+                side,
+            );
+            assert_eq!((c.concurrency, c.limit()), (8, 32), "{mode:?} {side:?}");
+            assert!(c.counts_files(), "a scan counts entries, not bytes");
+        }
+    }
+}
+
+#[test]
+fn conservative_starts_a_scan_at_two_and_stays_within_four() {
+    let mut c = scan(
+        Policy {
+            mode: Mode::Conservative,
+            ..Policy::default()
+        },
+        ScanSide::Destination,
+    );
+    assert_eq!((c.concurrency, c.limit()), (2, 4));
+    for _ in 0..40 {
+        let rate = listed(c.concurrency, 32);
+        observe(&mut c, rate);
+        assert!(c.concurrency <= 4);
+    }
+    assert_eq!(c.best_concurrency(), 4);
+}
+
+/// A number the user chose for "Folder scanners" is the most either side
+/// reads at once, and where both begin.
+#[test]
+fn a_changed_folder_scanners_is_the_ceiling_of_both_sides() {
+    for (checkers, expected) in [(4, (4, 4)), (12, (12, 12)), (64, (32, 32))] {
+        for side in SIDES {
+            let c = scan(
+                Policy {
+                    checkers,
+                    ..Policy::default()
+                },
+                side,
+            );
+            assert_eq!((c.concurrency, c.limit()), expected, "{checkers} {side:?}");
+        }
+    }
+}
+
+/// 8, 12 and 18 folders at once each list more than the number before; 27
+/// list no more than 18 and are not kept.
+#[test]
+fn a_scan_rises_while_more_folders_at_once_list_more_and_stops_when_they_do_not() {
+    let mut c = scan(Policy::default(), ScanSide::Source);
+    let mut most = 0;
+    for _ in 0..60 {
+        let rate = listed(c.concurrency, 18);
+        observe(&mut c, rate);
+        most = most.max(c.concurrency);
+    }
+    assert_eq!(c.best_concurrency(), 18);
+    assert_eq!(most, 27, "the step past the knee was tried, and no more");
+    assert_eq!(c.learned_concurrency(), Some(18));
+}
+
+/// A listing that had to be tried again halves its side at once. What only
+/// errors forced is not a number to remember for the drive.
+#[test]
+fn a_listing_that_is_tried_again_halves_its_side() {
+    let mut c = scan(Policy::default(), ScanSide::Destination);
+    c.sample(100, SECOND, true, 1);
+    assert_eq!(c.concurrency, 4);
+    // Four folders at once then measure well, and are still not the
+    // drive's number: it was at eight before the error.
+    observe(&mut c, 4000);
+    assert_eq!(c.best_concurrency(), 4);
+    assert_eq!(c.learned_concurrency(), None);
+}
+
+/// In Custom each side reads the number set for it, whatever it measures.
+#[test]
+fn in_custom_a_side_reads_its_own_number_and_measures_nothing() {
+    let policy = Policy {
+        mode: Mode::Manual,
+        checkers: 6,
+        checkers_source: 2,
+        checkers_destination: 12,
+        ..Policy::default()
+    };
+    let mut source = scan(policy.clone(), ScanSide::Source);
+    let mut destination = scan(policy.clone(), ScanSide::Destination);
+    assert_eq!((source.concurrency, destination.concurrency), (2, 12));
+    for _ in 0..20 {
+        source.sample(1_000_000, SECOND, true, 0);
+        destination.sample(10, SECOND, true, 3);
+    }
+    assert_eq!((source.concurrency, destination.concurrency), (2, 12));
+    assert_eq!(source.learned_concurrency(), None);
+    // Neither field set: "Folder scanners" for both.
+    let both = Policy {
+        checkers_source: 0,
+        checkers_destination: 0,
+        ..policy
+    };
+    assert_eq!(scan(both.clone(), ScanSide::Source).concurrency, 6);
+    assert_eq!(scan(both, ScanSide::Destination).concurrency, 6);
+}
+
+#[test]
+fn a_remembered_number_of_folders_is_where_a_scan_starts() {
+    let c = Controller::new_for_scan(Policy::default(), ScanSide::Source, Some(20));
+    assert_eq!(c.concurrency, 20);
+    let chosen = Policy {
+        checkers: 4,
+        ..Policy::default()
+    };
+    let within = Controller::new_for_scan(chosen, ScanSide::Source, Some(20));
+    assert_eq!(within.concurrency, 4, "within the number the user chose");
+}
+
+/// The settings are read again while a task runs: a side follows them.
+#[test]
+fn a_scan_follows_a_change_of_its_settings_while_it_runs() {
+    let custom = |source: usize| Policy {
+        mode: Mode::Manual,
+        checkers_source: source,
+        ..Policy::default()
+    };
+    let mut c = scan(Policy::default(), ScanSide::Source);
+    c.update_policy(custom(3), 1);
+    assert_eq!(c.concurrency, 3);
+    c.update_policy(custom(5), 1);
+    assert_eq!(c.concurrency, 5);
+    // Back on automatic tuning it starts as a new task does.
+    c.update_policy(Policy::default(), 1);
+    assert_eq!((c.concurrency, c.limit()), (8, 32));
+    c.update_policy(
+        Policy {
+            checkers: 4,
+            ..Policy::default()
+        },
+        1,
+    );
+    assert_eq!((c.concurrency, c.limit()), (4, 4));
+}
+
+/// What a side reports every fifty milliseconds: its entries so far, whether
+/// all its folders are being read, and the listings tried again since.
+fn reports(
+    tuner: &mut ScanTuner,
+    from: Instant,
+    seconds: u64,
+    entries: &mut u64,
+    full: bool,
+    knee: usize,
+) -> Instant {
+    let mut now = from;
+    for _ in 0..seconds * 20 {
+        now += Duration::from_millis(50);
+        *entries += listed(tuner.folders(), knee) / 20;
+        tuner.observe(
+            now,
+            ScanReport {
+                entries: *entries,
+                full,
+                retries: 0,
+            },
+        );
+    }
+    now
+}
+
+#[test]
+fn a_side_is_tuned_from_the_entries_it_lists_while_all_its_folders_are_read() {
+    let start = Instant::now();
+    let mut entries = 0;
+    let mut tuner = ScanTuner::new(Policy::default(), ScanSide::Source, None, start);
+    assert_eq!((tuner.folders(), tuner.most()), (8, 32));
+
+    // A side that is not kept busy says nothing about a number.
+    let now = reports(&mut tuner, start, 30, &mut entries, false, 18);
+    assert_eq!(tuner.folders(), 8);
+    assert_eq!(tuner.learned(), None);
+
+    let now = reports(&mut tuner, now, 120, &mut entries, true, 18);
+    assert_eq!(tuner.learned(), Some(18));
+
+    // A listing tried again halves the side at the next report.
+    let before = tuner.folders();
+    tuner.observe(
+        now + Duration::from_millis(50),
+        ScanReport {
+            entries,
+            full: true,
+            retries: 1,
+        },
+    );
+    assert_eq!(tuner.folders(), (before / 2).max(1));
+}
+
+/// A pause is taken out of the window it fell into: it is no slow drive.
+#[test]
+fn a_pause_is_not_read_as_a_slow_side() {
+    let start = Instant::now();
+    let mut entries = 0;
+    let mut tuner = ScanTuner::new(Policy::default(), ScanSide::Destination, None, start);
+    let now = reports(&mut tuner, start, 120, &mut entries, true, 8);
+    let settled = tuner.learned();
+    assert_eq!(settled, Some(8));
+    tuner.skip(Duration::from_secs(600));
+    let later = now + Duration::from_secs(600);
+    reports(&mut tuner, later, 20, &mut entries, true, 8);
+    assert_eq!(tuner.learned(), settled);
 }

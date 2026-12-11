@@ -47,12 +47,15 @@
                 <NavigationViewItem Content="Appearance" Tag="Appearance" />
                 <NavigationViewItem Content="Navigation" Tag="Navigation" />
                 <NavigationViewItem Content="Behavior" Tag="Behavior" />
+                <NavigationViewItem Content="Transfers" Tag="Transfers" />
                 <NavigationViewItem Content="Storage &amp; cache" Tag="Storage &amp; Cache" />
                 <NavigationViewItem Content="Shortcuts" Tag="Shortcuts" />
                 <NavigationViewItem Content="Toolbar" Tag="Toolbar" />
                 <NavigationViewItem Content="Tools" Tag="Tools" />
                 <!-- One child item per plugin, added in SettingsWindow.Plugins.cs; the item itself shows the overview. -->
                 <NavigationViewItem x:Name="PluginsNavItem" Content="Plugins" Tag="Plugins" />
+                <NavigationViewItem Content="Backup &amp; reset" Tag="Backup" />
+                <NavigationViewItem Content="Diagnostics" Tag="Diagnostics" />
                 <NavigationViewItem Content="Updates" Tag="Updates" />
                 <NavigationViewItem Content="About" Tag="About" />
             </NavigationView.MenuItems>
@@ -123,6 +126,15 @@
                         <ComboBoxItem Content="Photo" Tag="photo" />
                     </ComboBox>
                     <ToggleSwitch x:Name="ShowHiddenSwitch" Header="Show hidden files" />
+                    <ComboBox x:Name="SizeFormatComboBox" Header="Write sizes" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="As Windows shows them (1 KB = 1,024 bytes)" Tag="binary" />
+                        <ComboBoxItem Content="Decimal, as drives are sold (1 kB = 1,000 bytes)" Tag="decimal" />
+                        <ComboBoxItem Content="Exact bytes" Tag="bytes" />
+                    </ComboBox>
+                    <ComboBox x:Name="DateFormatComboBox" Header="Write dates" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="As Windows is set" Tag="system" />
+                        <ComboBoxItem Content="Year first (2026-12-09 14:30)" Tag="iso" />
+                    </ComboBox>
                 </StackPanel>
                 
                 <StackPanel x:Name="NavigationPanel" Spacing="16" Visibility="Collapsed">
@@ -177,23 +189,107 @@
                     <ToggleSwitch x:Name="PreviewVideoPlaybackSwitch" Header="Play videos in the preview" />
                     <ToggleSwitch x:Name="PreviewAutoCollapseSwitch" Header="Collapse the preview when panes are cramped" />
 
-                    <StackPanel x:Name="TransfersSettingsGroup" Spacing="8">
-                        <TextBlock Text="Transfers" FontWeight="SemiBold" />
-                        <TextBlock Text="Transfer options" />
+                    <StackPanel x:Name="FileListSettingsGroup" Spacing="16">
+                        <TextBlock Text="File lists" FontWeight="SemiBold" />
+                        <StackPanel Spacing="2">
+                            <ToggleSwitch x:Name="SingleClickOpenSwitch" Header="Open files and folders with one click" />
+                            <TextBlock
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                Text="Off, a click selects and a double click opens. On, a click with Ctrl or Shift held still only selects."
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Spacing="2">
+                            <ToggleSwitch x:Name="NaturalSortSwitch" Header="Order numbers in names by their value" />
+                            <TextBlock
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                Text="On, file2 comes before file10, as in Windows Explorer. Off, names are ordered character by character."
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="TransfersPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Transfers" FontSize="18" FontWeight="SemiBold" />
+                    <TextBlock
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        Text="The defaults for copies and moves: speed, bandwidth limit, verification and retries. They are saved with Save, like the other pages. The same settings open from the Transfers window as Transfer defaults."
+                        TextWrapping="Wrap" />
+                    <!-- The transfer options form (TransferOptionsForm), built in SettingsWindow.Transfers.cs. -->
+                    <StackPanel x:Name="TransferOptionsHost" HorizontalAlignment="Left" />
+                    <TextBlock
+                        x:Name="TransferOptionsStatusText"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
+                </StackPanel>
+
+                <StackPanel x:Name="BackupPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Backup &amp; reset" FontSize="18" FontWeight="SemiBold" />
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="All settings as one file" FontWeight="SemiBold" />
                         <TextBlock
                             Foreground="{ThemeResource SfTextMutedBrush}"
-                            Text="Speed, bandwidth limit, verification and retries."
+                            Text="The file holds SumaFile's own settings: appearance, behavior, shortcuts, the toolbar, transfer defaults, bookmarks and saved layouts. It does not hold the settings of plugins, which can include account details, or your recent folders and open tabs."
                             TextWrapping="Wrap" />
-                        <Button
-                            x:Name="TransferOptionsButton"
-                            HorizontalAlignment="Left"
-                            Click="OnTransferOptionsClicked"
-                            Content="Open transfer options..." />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="ExportSettingsButton" Content="Export settings…" Click="OnExportSettingsClicked" />
+                            <Button x:Name="ImportSettingsButton" Content="Import settings…" Click="OnImportSettingsClicked" />
+                            <Button x:Name="UndoImportButton" Content="Undo last import" Click="OnUndoImportClicked" IsEnabled="False" />
+                        </StackPanel>
                         <TextBlock
-                            x:Name="TransferOptionsStatusText"
                             Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="An import takes effect at once. Changes on these pages that are not saved yet are replaced by it, and by undoing it: you are asked first. The settings from before an import are kept, and Undo last import puts them back."
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="SettingsFileStatusText"
                             TextWrapping="Wrap"
                             Visibility="Collapsed" />
+                    </StackPanel>
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="Defaults" FontWeight="SemiBold" />
+                        <TextBlock
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="Reset this page, at the bottom of the window, puts the settings of the page you are on back to their defaults. Restore defaults does it for every page. Neither is kept until you choose Save."
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="DiagnosticsPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Diagnostics" FontSize="18" FontWeight="SemiBold" />
+                    <StackPanel Spacing="2">
+                        <ComboBox x:Name="LogLevelComboBox" Header="What the file service writes to its log" HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="Problems only" Tag="warn" />
+                            <ComboBoxItem Content="Problems and what was done" Tag="info" />
+                            <ComboBoxItem Content="Everything, one line or more per file" Tag="debug" />
+                        </ComboBox>
+                        <TextBlock
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="Takes effect when you choose Save, without a restart. Everything makes large logs during a big copy: set it back when you have what you need."
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="Report" FontWeight="SemiBold" />
+                        <TextBlock
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="A text file to send along with a problem: the version, Windows, the plugins, the settings and the end of each log. Folders you set, bookmarks and plugin settings are left out, and your user name is taken out of the log lines. Read it before you send it."
+                            TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="SaveDiagnosticReportButton" Content="Save diagnostic report…" Click="OnSaveDiagnosticReportClicked" />
+                            <Button x:Name="OpenLogFolderButton" Content="Open log folder" Click="OnOpenLogFolderClicked" />
+                        </StackPanel>
+                        <TextBlock
+                            x:Name="DiagnosticsStatusText"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+                    </StackPanel>
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="Plugins" FontWeight="SemiBold" />
+                        <TextBlock
+                            x:Name="WithoutPluginsText"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="To find out whether a plugin is behind a problem, start SumaFile without any. No plugin is read or run, and nothing about your plugins is changed. The same start is the command line option --no-plugins."
+                            TextWrapping="Wrap" />
+                        <Button x:Name="RestartWithoutPluginsButton" Content="Restart without plugins" HorizontalAlignment="Left" Click="OnRestartWithoutPluginsClicked" />
                     </StackPanel>
                 </StackPanel>
 
@@ -275,6 +371,23 @@
                             Content="Reset to default location"
                             Click="OnResetCachePathClicked" />
                     </StackPanel>
+
+                    <TextBlock
+                        Margin="0,12,0,0"
+                        FontWeight="SemiBold"
+                        Text="Video thumbnails" />
+                    <ToggleSwitch
+                        x:Name="VideoThumbnailsGpuSwitch"
+                        Header="Use the graphics card for video thumbnails" />
+                    <TextBlock
+                        x:Name="VideoThumbnailsCountsText"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        TextWrapping="Wrap" />
+                    <TextBlock
+                        x:Name="VideoThumbnailsReasonText"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
                 </StackPanel>
 
                 <StackPanel x:Name="ShortcutsPanel" Spacing="12" Visibility="Collapsed">
@@ -597,12 +710,16 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button
-                x:Name="RestoreDefaultsButton"
-                Grid.Column="0"
-                HorizontalAlignment="Left"
-                Content="Restore defaults"
-                Click="OnRestoreDefaultsClicked" />
+            <StackPanel Grid.Column="0" HorizontalAlignment="Left" Orientation="Horizontal" Spacing="8">
+                <Button
+                    x:Name="RestoreDefaultsButton"
+                    Content="Restore defaults"
+                    Click="OnRestoreDefaultsClicked" />
+                <Button
+                    x:Name="ResetPageButton"
+                    Content="Reset this page"
+                    Click="OnResetPageClicked" />
+            </StackPanel>
             <Button
                 x:Name="SaveButton"
                 Grid.Column="1"

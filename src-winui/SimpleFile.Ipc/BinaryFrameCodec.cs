@@ -52,6 +52,9 @@ public static class BinaryFrameCodec
             Protocol.BinaryListingViewPage => BinaryFrameMessage.Response(
                 reader.ReadInt32(),
                 ReadListingViewPage(ref reader)),
+            Protocol.BinaryImagePreviewResult => BinaryFrameMessage.Response(
+                reader.ReadInt32(),
+                ReadImagePreview(ref reader)),
             _ => throw new InvalidOperationException($"Unknown SumaFile binary frame tag {tag}."),
         };
 
@@ -106,6 +109,7 @@ public static class BinaryFrameCodec
         writer.WriteString(update.CurrentItem);
         writer.WriteString(update.Status);
         writer.WriteOptionalString(update.Error);
+        writer.WriteUInt64(update.Transferred);
         return writer.ToArray();
     }
 
@@ -122,6 +126,18 @@ public static class BinaryFrameCodec
         var writer = new BinaryPayloadWriter(Protocol.BinaryThumbnailResult);
         writer.WriteInt32(requestId);
         writer.WriteBytesArray(data);
+        return writer.ToArray();
+    }
+
+    /// <summary><c>i32 request id | string format | u32 width | u32 height | bytes data</c></summary>
+    public static byte[] EncodeImagePreviewResult(int requestId, EncodedImage preview)
+    {
+        var writer = new BinaryPayloadWriter(Protocol.BinaryImagePreviewResult);
+        writer.WriteInt32(requestId);
+        writer.WriteString(preview.Format);
+        writer.WriteUInt32(preview.Width);
+        writer.WriteUInt32(preview.Height);
+        writer.WriteBytesArray(preview.Data);
         return writer.ToArray();
     }
 
@@ -164,7 +180,8 @@ public static class BinaryFrameCodec
                 (entry.IsDir ? EntryIsDir : 0)
                 | (entry.IsSymlink ? EntryIsSymlink : 0)
                 | (entry.IsHidden ? EntryIsHidden : 0)
-                | (entry.IsSystem ? EntryIsSystem : 0)));
+                | (entry.IsSystem ? EntryIsSystem : 0)
+                | (LinkByte(entry) << 4)));
             writer.WriteUInt64(entry.Size);
             writer.WriteString(entry.Modified);
             writer.WriteString(entry.Extension);
@@ -183,6 +200,46 @@ public static class BinaryFrameCodec
     private const byte EntryIsHidden = 4;
     private const byte EntryIsSystem = 8;
 
+    /// <summary>
+    /// An entry's link in four bits (frame version 4): bits 0-1 the kind (0 none, 1 symbolic, 2 junction,
+    /// 3 a drive mounted into the folder; a symbolic link's file or folder follows <see cref="FileEntry.IsDir"/>),
+    /// bits 2-3 the state (0 none, 1 ok, 2 broken, 3 not checked).
+    /// </summary>
+    private static int LinkByte(FileEntry entry)
+    {
+        var kind = entry.LinkKind switch
+        {
+            "symbolic-file" or "symbolic-folder" => 1,
+            "junction" => 2,
+            "mount-point" => 3,
+            _ => 0,
+        };
+        var state = entry.LinkState switch
+        {
+            "ok" => 1,
+            "broken" => 2,
+            "not-checked" => 3,
+            _ => 0,
+        };
+        return kind | (state << 2);
+    }
+
+    private static (string? Kind, string? State) LinkFields(int link, bool isDir) => (
+        (link & 3) switch
+        {
+            1 => isDir ? "symbolic-folder" : "symbolic-file",
+            2 => "junction",
+            3 => "mount-point",
+            _ => null,
+        },
+        ((link >> 2) & 3) switch
+        {
+            1 => "ok",
+            2 => "broken",
+            3 => "not-checked",
+            _ => null,
+        });
+
     private static ListingViewPage ReadListingViewPage(ref BinaryPayloadReader reader)
     {
         var page = new ListingViewPage
@@ -195,18 +252,20 @@ public static class BinaryFrameCodec
             Revision = reader.ReadUInt64(),
             Offset = reader.ReadUInt32(),
         };
-        var count = reader.ReadCount();
+        var count = reader.ReadItemCount();
         var entries = new List<FileEntry>(count);
         for (var i = 0; i < count; i++)
         {
             var name = reader.ReadString();
             var path = reader.ReadString();
             var flags = reader.ReadByte();
+            var isDir = (flags & EntryIsDir) != 0;
+            var (linkKind, linkState) = LinkFields(flags >> 4, isDir);
             entries.Add(new FileEntry
             {
                 Name = name,
                 Path = path,
-                IsDir = (flags & EntryIsDir) != 0,
+                IsDir = isDir,
                 IsSymlink = (flags & EntryIsSymlink) != 0,
                 IsHidden = (flags & EntryIsHidden) != 0,
                 IsSystem = (flags & EntryIsSystem) != 0,
@@ -218,6 +277,8 @@ public static class BinaryFrameCodec
                 Created = reader.ReadString(),
                 Accessed = reader.ReadString(),
                 Attributes = reader.ReadString(),
+                LinkKind = linkKind,
+                LinkState = linkState,
             });
         }
 
@@ -268,11 +329,11 @@ public static class BinaryFrameCodec
 
     private static List<FileEntry> ReadEntries(ref BinaryPayloadReader reader)
     {
-        var count = reader.ReadCount();
+        var count = reader.ReadItemCount();
         var entries = new List<FileEntry>(count);
         for (var i = 0; i < count; i++)
         {
-            entries.Add(new FileEntry
+            var entry = new FileEntry
             {
                 Name = reader.ReadString(),
                 Path = reader.ReadString(),
@@ -287,7 +348,9 @@ public static class BinaryFrameCodec
                 Created = reader.ReadString(),
                 Accessed = reader.ReadString(),
                 Attributes = reader.ReadString(),
-            });
+            };
+            (entry.LinkKind, entry.LinkState) = LinkFields(reader.ReadByte(), entry.IsDir);
+            entries.Add(entry);
         }
 
         return entries;
@@ -295,7 +358,7 @@ public static class BinaryFrameCodec
 
     private static SearchResult[] ReadSearchResults(ref BinaryPayloadReader reader)
     {
-        var count = reader.ReadCount();
+        var count = reader.ReadItemCount();
         var results = new SearchResult[count];
         for (var i = 0; i < count; i++)
         {
@@ -336,6 +399,7 @@ public static class BinaryFrameCodec
             CurrentItem = reader.ReadString(),
             Status = reader.ReadString(),
             Error = reader.ReadOptionalString(),
+            Transferred = reader.ReadUInt64(),
         };
     }
 
@@ -348,9 +412,17 @@ public static class BinaryFrameCodec
         };
     }
 
+    private static EncodedImage ReadImagePreview(ref BinaryPayloadReader reader) => new()
+    {
+        Format = reader.ReadString(),
+        Width = reader.ReadUInt32(),
+        Height = reader.ReadUInt32(),
+        Data = reader.ReadBytes(),
+    };
+
     private static ThumbnailResult[] ReadThumbnailResults(ref BinaryPayloadReader reader)
     {
-        var count = reader.ReadCount();
+        var count = reader.ReadItemCount();
         var results = new ThumbnailResult[count];
         for (var i = 0; i < count; i++)
         {
@@ -395,6 +467,7 @@ public static class BinaryFrameCodec
             writer.WriteString(entry.Created);
             writer.WriteString(entry.Accessed);
             writer.WriteString(entry.Attributes);
+            writer.WriteByte((byte)LinkByte(entry));
         }
     }
 
@@ -471,6 +544,22 @@ public static class BinaryFrameCodec
             }
 
             return (int)value;
+        }
+
+        /// <summary>
+        /// A count of things that follow, each of which takes at least one byte: a count the rest of the frame
+        /// cannot hold is refused here, before room is made for that many. A frame says how many entries it has
+        /// before it has them, and a few damaged bytes must not make the reader ask for gigabytes.
+        /// </summary>
+        public int ReadItemCount()
+        {
+            var count = ReadCount();
+            if (count > _remaining.Length)
+            {
+                throw new InvalidOperationException("Binary payload count exceeds its length.");
+            }
+
+            return count;
         }
 
         public string ReadString()

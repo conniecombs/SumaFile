@@ -12,23 +12,37 @@ param(
     [string]$PluginsDir,
     [switch]$NoPlugins,
     # Keep test-results\ui-smoke\<run> after a passing run too. A failed run always keeps it.
-    [switch]$KeepResults
+    [switch]$KeepResults,
+    # Also make the gestures that need a real mouse (double-click, right-click, drag and drop). This moves the
+    # pointer and presses its buttons for a few seconds, so leave the mouse alone while it runs.
+    [switch]$PointerInput
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot 'lib\plugin-staging.ps1')
 . (Join-Path $PSScriptRoot 'lib\credentials.ps1')
+# ConvertTo-NativeArgument and Invoke-GitProcess.
+. (Join-Path $PSScriptRoot 'lib\smoke-common.ps1')
 if ($PluginsDir -and $NoPlugins) { throw 'Use -PluginsDir or -NoPlugins, not both.' }
 
-# One command-line argument for a Windows program: quoted when it holds whitespace or a quote, with the backslashes
-# before a quote, and a trailing run of them, doubled (the CommandLineToArgvW rules git follows).
-function ConvertTo-SmokeCommandLineArgument {
-    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value)
-    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
-    $escaped = [regex]::Replace($Value, '(\\*)"', [System.Text.RegularExpressions.MatchEvaluator] { param($match) $match.Groups[1].Value + $match.Groups[1].Value + '\"' })
-    $escaped = [regex]::Replace($escaped, '(\\+)$', [System.Text.RegularExpressions.MatchEvaluator] { param($match) $match.Groups[1].Value + $match.Groups[1].Value })
-    return '"' + $escaped + '"'
+# git for the Git plugin's fixtures: the smoke's own configuration, no repository found above the test root, and
+# none taken from the environment this script was started in.
+function Invoke-SmokeGit {
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkingDirectory,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+    Invoke-GitProcess -GitExe $smokeGitExe -WorkingDirectory $WorkingDirectory -Arguments (@('-c', 'core.fsmonitor=false') + $Arguments) -Environment @{
+        GIT_DIR                 = $null
+        GIT_WORK_TREE           = $null
+        GIT_INDEX_FILE          = $null
+        GIT_OBJECT_DIRECTORY    = $null
+        GIT_CONFIG_GLOBAL       = $smokeGitConfig
+        GIT_CONFIG_NOSYSTEM     = '1'
+        GIT_CEILING_DIRECTORIES = $testRoot
+        GIT_TERMINAL_PROMPT     = '0'
+    }
 }
 
 # A run folder's name: test-results\ui-smoke\<UTC yyyyMMdd-HHmmss>-<8 hex>.
@@ -102,9 +116,9 @@ function Remove-UiSmokeRunFolder {
 }
 
 # The passed report and screenshots live beside the run folders: test-results\ui-smoke\last-passed-report.json and
-# test-results\ui-smoke\last-passed\*-polish.png. A run first deletes the previous run's, so a failed run never
-# leaves an older pass's report or screenshots looking like its own. Only those files: the folder and anything else in
-# it stay, and nothing is deleted through a link.
+# test-results\ui-smoke\last-passed\*-polish.png, with the pictures of the transfer guide, guide-*.png. A run first
+# deletes the previous run's, so a failed run never leaves an older pass's report or screenshots looking like its
+# own. Only those files: the folder and anything else in it stay, and nothing is deleted through a link.
 function Clear-UiSmokeLastPassed {
     param([Parameter(Mandatory = $true)][string]$ResultsRoot)
     if (-not (Test-Path -LiteralPath $ResultsRoot -PathType Container)) { return }
@@ -115,12 +129,16 @@ function Clear-UiSmokeLastPassed {
     if (([System.IO.File]::GetAttributes($shots) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "$shots is a link; remove it and rerun."
     }
-    foreach ($shot in @(Get-ChildItem -LiteralPath $shots -Filter '*-polish.png' -File)) {
-        if (($shot.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { [System.IO.File]::Delete($shot.FullName) }
+    foreach ($pattern in @('*-polish.png', 'guide-*.png')) {
+        foreach ($shot in @(Get-ChildItem -LiteralPath $shots -Filter $pattern -File)) {
+            if (($shot.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { [System.IO.File]::Delete($shot.FullName) }
+        }
     }
 }
 
-# Copies the polish screenshots the run produced (workspace-, conflict- and rename-polish.png; none for -Baseline)
+# Copies the polish screenshots the run produced (workspace-, conflict- and rename-polish.png, and with plugins
+# remote-manager-polish.png; none for -Baseline) and the pictures it took for docs\TRANSFER_GUIDE.md (guide-*.png;
+# scripts\update-transfer-guide-screenshots.ps1 brings them into the guide's folder)
 # from the top of the run folder into Destination, so they outlive the folder. $false, with a warning, when a copy
 # fails: the caller then keeps the run folder, which still holds them.
 function Copy-UiSmokePassedScreenshots {
@@ -130,8 +148,10 @@ function Copy-UiSmokePassedScreenshots {
     )
     try {
         New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-        foreach ($shot in @(Get-ChildItem -LiteralPath $RunRoot -Filter '*-polish.png' -File)) {
-            Copy-Item -LiteralPath $shot.FullName -Destination (Join-Path $Destination $shot.Name) -Force
+        foreach ($pattern in @('*-polish.png', 'guide-*.png')) {
+            foreach ($shot in @(Get-ChildItem -LiteralPath $RunRoot -Filter $pattern -File)) {
+                Copy-Item -LiteralPath $shot.FullName -Destination (Join-Path $Destination $shot.Name) -Force
+            }
         }
         return $true
     } catch {
@@ -162,8 +182,8 @@ function Get-UiSmokeProcessTable {
 }
 
 # The processes of this run still alive: the app's and the SFTP server's process trees (by parent id), anything
-# started from the app, service, plugin or 7-Zip executables, and anything whose command line names the run folder,
-# among the processes created since the launch.
+# started from the app, service, media and video process, plugin or 7-Zip executables, and anything whose command line names
+# the run folder, among the processes created since the launch.
 function Get-UiSmokeHelperProcesses {
     param(
         [int[]]$RootProcessIds = @(),
@@ -308,40 +328,6 @@ function New-SmokePhotoFixture {
     }
 }
 
-function Invoke-SmokeGit {
-    param(
-        [Parameter(Mandatory = $true)][string]$WorkingDirectory,
-        [Parameter(Mandatory = $true)][string[]]$Arguments
-    )
-    $gitStart = New-Object System.Diagnostics.ProcessStartInfo
-    $gitStart.FileName = $smokeGitExe
-    $gitStart.WorkingDirectory = $WorkingDirectory
-    $gitStart.Arguments = ((@('-c', 'core.fsmonitor=false') + $Arguments) | ForEach-Object { ConvertTo-SmokeCommandLineArgument -Value $_ }) -join ' '
-    $gitStart.UseShellExecute = $false
-    $gitStart.CreateNoWindow = $true
-    $gitStart.RedirectStandardOutput = $true
-    $gitStart.RedirectStandardError = $true
-    foreach ($name in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY')) {
-        if ($gitStart.EnvironmentVariables.ContainsKey($name)) { $gitStart.EnvironmentVariables.Remove($name) }
-    }
-    $gitStart.EnvironmentVariables['GIT_CONFIG_GLOBAL'] = $smokeGitConfig
-    $gitStart.EnvironmentVariables['GIT_CONFIG_NOSYSTEM'] = '1'
-    $gitStart.EnvironmentVariables['GIT_CEILING_DIRECTORIES'] = $testRoot
-    $gitStart.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
-    $line = 'git ' + ($Arguments -join ' ')
-    $gitProcess = [System.Diagnostics.Process]::Start($gitStart)
-    try {
-        $stdout = $gitProcess.StandardOutput.ReadToEndAsync()
-        $stderr = $gitProcess.StandardError.ReadToEndAsync()
-        if (-not $gitProcess.WaitForExit(30000)) {
-            try { $gitProcess.Kill() } catch { Write-Warning "Could not stop '$line': $($_.Exception.Message)" }
-            throw "'$line' did not finish within 30 s in $WorkingDirectory."
-        }
-        $gitProcess.WaitForExit()
-        if ($gitProcess.ExitCode -ne 0) { throw "'$line' failed in $WorkingDirectory (exit $($gitProcess.ExitCode)): $($stderr.Result.Trim())" }
-        return $stdout.Result
-    } finally { $gitProcess.Dispose() }
-}
 $pluginRoots = $null
 if ($PluginsDir) {
     $pluginsPath = if ([System.IO.Path]::IsPathRooted($PluginsDir)) { $PluginsDir } else { Join-Path $root $PluginsDir }
@@ -356,6 +342,17 @@ if (-not $SkipBuild) {
     try {
         & cargo build --locked -p simplefile-service -p sumafile-sevenzip-backend -p sumafile-remote-backend -p sumafile-git-backend -p sumafile-remote-test-server
         if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
+        # The service's media process, built on its own as the release build does. It lands beside the service,
+        # which looks for it next to its own executable.
+        & cargo build --locked -p sumafile-media --bin sumafile-media
+        if ($LASTEXITCODE -ne 0) { throw 'Media process build failed.' }
+        # The service's video process, built optimised, as it ships. The video thumbnail scenario times it, and
+        # an unoptimised build would give a time no user would ever meet. The service is pointed at it below.
+        & cargo build --locked --release -p sumafile-video --bin sumafile-video
+        if ($LASTEXITCODE -ne 0) { throw 'Video process build failed.' }
+        # The tool that writes the test videos for that scenario.
+        & cargo build --locked -p sumafile-video --example write-test-avi
+        if ($LASTEXITCODE -ne 0) { throw 'Test video writer build failed.' }
         # Restage target\plugins from the fresh target\debug output; the App's Debug build copies it into the exe folder.
         & (Join-Path $PSScriptRoot 'build-plugins.ps1') -SkipCargo | Out-Host
         & npm run build:winui
@@ -365,6 +362,16 @@ if (-not $SkipBuild) {
 $exe = Join-Path $root 'src-winui\SimpleFile.App\bin\x64\Debug\net10.0-windows10.0.19041.0\win-x64\SumaFile.exe'
 $service = Join-Path $root 'target\debug\simplefile-service.exe'
 if (-not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $service)) { throw 'Debug app/service missing. Run without -SkipBuild.' }
+# Checked because nothing else would say so: without the media process the service runs, and the picture formats it
+# decodes quietly fall back to Windows.
+$media = Join-Path (Split-Path -Parent $service) 'sumafile-media.exe'
+if (-not (Test-Path -LiteralPath $media)) { throw "sumafile-media.exe is missing beside $service. Run without -SkipBuild." }
+# The same for the video process: without it, video thumbnails quietly fall back to Windows' own. It is the
+# release build (see above), so it is not beside the debug service; SUMAFILE_VIDEO_HELPER tells the service where.
+$video = Join-Path $root 'target\release\sumafile-video.exe'
+if (-not (Test-Path -LiteralPath $video)) { throw "sumafile-video.exe is missing: $video. Run without -SkipBuild." }
+$aviWriter = Join-Path $root 'target\debug\examples\write-test-avi.exe'
+if (-not (Test-Path -LiteralPath $aviWriter)) { throw "write-test-avi.exe is missing: $aviWriter. Run without -SkipBuild." }
 # build:winui copies whatever target\plugins holds, so -SkipBuild could otherwise test an old bundled plugin.
 $bundledPluginsRoot = Join-Path (Split-Path -Parent $exe) 'plugins'
 if (Test-Path -LiteralPath (Join-Path $bundledPluginsRoot 'bundled.json')) {
@@ -399,6 +406,10 @@ foreach ($count in $Counts) {
     }
 }
 New-SmokePhotoFixture -Folder (Join-Path $testRoot 'photos')
+# Videos for the video thumbnail scenario: small and uncompressed, so they need no codec and the result does not
+# depend on what this machine has installed (see crates\sumafile-video\tests\support\avi.rs).
+& $aviWriter (Join-Path $testRoot 'videos') 24 | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'The test videos could not be written.' }
 $archivesRoot = $null
 if ($PluginsDir -or $NoPlugins) {
     # sample.7z for the 7-Zip checks, made with the bundled 7za from <archives>\fixture. The names are built from
@@ -516,7 +527,9 @@ $start.UseShellExecute = $false
 $start.EnvironmentVariables['SIMPLEFILE_UI_SMOKE_ROOT'] = $testRoot
 $start.EnvironmentVariables['SIMPLEFILE_UI_SMOKE_BASELINE'] = $(if ($Baseline) { '1' } else { '0' })
 $start.EnvironmentVariables['SIMPLEFILE_UI_SMOKE_MAX_WIDTH'] = [string]$MaxWindowWidth
+$start.EnvironmentVariables['SUMAFILE_SMOKE_POINTER'] = $(if ($PointerInput) { '1' } else { '0' })
 $start.EnvironmentVariables['SIMPLEFILE_SERVICE_PATH'] = $service
+$start.EnvironmentVariables['SUMAFILE_VIDEO_HELPER'] = $video
 $start.EnvironmentVariables['SIMPLEFILE_APP_DATA_DIR'] = Join-Path $testRoot 'state'
 $start.EnvironmentVariables['SIMPLEFILE_METADATA_DB'] = Join-Path $testRoot 'state\metadata.db'
 if ($archivesRoot) { $start.EnvironmentVariables['SUMAFILE_SMOKE_ARCHIVES'] = $archivesRoot }
@@ -616,7 +629,15 @@ try {
     Write-Host 'UI runtime smoke scenarios passed.'
     $report.results | Where-Object { $_.scenario -eq 'large-folder' } | Format-Table -AutoSize | Out-Host
     $report.results | Where-Object { $_.scenario -eq 'thumbnails' } | Format-Table -AutoSize | Out-Host
+    # Video thumbnails through the service's video process: cold, and again from the cache.
+    $report.results | Where-Object { $_.scenario -eq 'video-thumbnails' } | Format-List | Out-Host
     Write-Host ("Completed scenarios: " + (($report.results | ForEach-Object { $_.scenario } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '))
+    # Every dialog the scenarios opened was looked at for controls it cuts off; a finding fails the run above.
+    $dialogLooks = $report.results | Where-Object { $_.scenario -eq 'dialog-visibility' } | Select-Object -Last 1
+    if ($dialogLooks) {
+        Write-Host ("Dialogs held to showing their controls: $($dialogLooks.lookedAtTwice) of $($dialogLooks.dialogs), " +
+            "$($dialogLooks.controls) controls, $($dialogLooks.failedLooks) looks that could not be finished: " + (@($dialogLooks.titles) -join ' | '))
+    }
     $report.uiHeartbeat | Format-List | Out-Host
     $smokeCompleted = $true
 } finally {
@@ -671,13 +692,20 @@ $passedReportPath = Join-Path $uiSmokeRoot 'last-passed-report.json'
 Copy-Item -LiteralPath $reportPath -Destination $passedReportPath -Force
 $shotsCopied = Copy-UiSmokePassedScreenshots -RunRoot $testRoot -Destination $passedShotsRoot
 Write-Host "UI runtime smoke passed. Report: $passedReportPath"
-if ($shotsCopied) { Write-Host "Screenshots: $passedShotsRoot" }
+if ($shotsCopied) {
+    Write-Host "Screenshots: $passedShotsRoot"
+    # The pictures of the transfer guide, each with its size: a picture of nothing is a few hundred bytes.
+    $guideShots = @(Get-ChildItem -LiteralPath $passedShotsRoot -Filter 'guide-*.png' -File | Sort-Object Name)
+    if ($guideShots.Count -gt 0) {
+        Write-Host ("Pictures for docs\TRANSFER_GUIDE.md: " + (($guideShots | ForEach-Object { "$($_.BaseName)=$($_.Length)" }) -join ', '))
+    }
+}
 if ($KeepResults) {
     Write-Host "Kept the run folder (-KeepResults): $testRoot"
 } elseif (-not $shotsCopied) {
     Write-Warning "Kept the run folder, which holds the screenshots that could not be copied: $testRoot"
 } else {
-    $helperExecutables = @(@($installDir, $service, $sevenZa, $remoteServerExe, $pluginRoots) | Where-Object { $_ })
+    $helperExecutables = @(@($installDir, $service, $media, $video, $sevenZa, $remoteServerExe, $pluginRoots) | Where-Object { $_ })
     $helperRoots = @(@($appProcessId, $serverProcessId) | Where-Object { $null -ne $_ })
     if (-not (Wait-UiSmokeHelperProcessesGone -RootProcessIds $helperRoots -Since $launchedAt -Executables $helperExecutables -RunRoot $testRoot)) {
         Write-Warning "Kept the run folder while helper processes may still use it: $testRoot"

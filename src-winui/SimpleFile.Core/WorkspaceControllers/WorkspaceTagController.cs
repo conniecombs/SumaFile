@@ -14,8 +14,10 @@ internal sealed class WorkspaceTagController
         new() { Name = "Purple", Color = "#a855f7" },
     ];
 
+    private bool _seededDefaults;
+
     public List<Tag> AllTags { get; private set; } = [];
-    public Dictionary<string, Tag[]> FileTags { get; private set; } = new();
+    public Dictionary<string, Tag[]> FileTags { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     public long? ActiveTagFilter { get; private set; }
 
     public async Task LoadTagsAsync(
@@ -25,15 +27,16 @@ internal sealed class WorkspaceTagController
         if (fileOps is null)
         {
             AllTags = [];
-            FileTags = new();
+            FileTags = new(StringComparer.OrdinalIgnoreCase);
             return;
         }
 
         try
         {
             var tags = await fileOps.GetAllTagsAsync(cancellationToken).ConfigureAwait(false);
-            if (tags.Length == 0)
+            if (tags.Length == 0 && !_seededDefaults)
             {
+                _seededDefaults = true;
                 foreach (var dt in DefaultTags)
                 {
                     await fileOps.CreateTagAsync(dt.Name, dt.Color, cancellationToken).ConfigureAwait(false);
@@ -41,14 +44,42 @@ internal sealed class WorkspaceTagController
 
                 tags = await fileOps.GetAllTagsAsync(cancellationToken).ConfigureAwait(false);
             }
+            else
+            {
+                _seededDefaults = true;
+            }
 
             AllTags = [.. tags];
-            FileTags = await fileOps.GetAllFileTagsAsync(cancellationToken).ConfigureAwait(false);
+            FileTags = ToCaseInsensitiveMap(await fileOps.GetAllFileTagsAsync(cancellationToken).ConfigureAwait(false));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             AllTags = [];
-            FileTags = new();
+            FileTags = new(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// Reads the labels again after files were renamed, moved or deleted. The service carries a
+    /// label along with its file and drops it with a file deleted for good; the map held here is
+    /// by path and would go on showing the old places. Nothing is read when no path has a label.
+    /// </summary>
+    public async Task RefreshFileTagsAsync(
+        FileOperationService? fileOps,
+        CancellationToken cancellationToken = default)
+    {
+        if (fileOps is null || FileTags.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            FileTags = ToCaseInsensitiveMap(await fileOps.GetAllFileTagsAsync(cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // The labels shown stay as they were; the next load reads them again.
         }
     }
 
@@ -65,7 +96,7 @@ internal sealed class WorkspaceTagController
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        FileTags = await fileOps.GetAllFileTagsAsync(cancellationToken).ConfigureAwait(false);
+        FileTags = ToCaseInsensitiveMap(await fileOps.GetAllFileTagsAsync(cancellationToken).ConfigureAwait(false));
         cancellationToken.ThrowIfCancellationRequested();
     }
 
@@ -81,7 +112,7 @@ internal sealed class WorkspaceTagController
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        FileTags = await fileOps.GetAllFileTagsAsync(cancellationToken).ConfigureAwait(false);
+        FileTags = ToCaseInsensitiveMap(await fileOps.GetAllFileTagsAsync(cancellationToken).ConfigureAwait(false));
         cancellationToken.ThrowIfCancellationRequested();
     }
 
@@ -93,6 +124,7 @@ internal sealed class WorkspaceTagController
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fileOps);
+        _seededDefaults = true;
         await fileOps.UpdateTagAsync(id, name, color, cancellationToken).ConfigureAwait(false);
         await LoadTagsAsync(fileOps, cancellationToken).ConfigureAwait(false);
     }
@@ -103,8 +135,35 @@ internal sealed class WorkspaceTagController
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fileOps);
+        _seededDefaults = true;
         await fileOps.DeleteTagAsync(id, cancellationToken).ConfigureAwait(false);
+        if (ActiveTagFilter == id)
+        {
+            ActiveTagFilter = null;
+        }
+
         await LoadTagsAsync(fileOps, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The label map, found by a path in any case. Two spellings the store keeps apart stay two entries:
+    /// see <see cref="LabelPathComparer"/>.
+    /// </summary>
+    private static Dictionary<string, Tag[]> ToCaseInsensitiveMap(Dictionary<string, Tag[]>? source)
+    {
+        if (source is null)
+        {
+            return new Dictionary<string, Tag[]>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        var labelled = source.Where(pair => pair.Value is { Length: > 0 }).ToArray();
+        var result = new Dictionary<string, Tag[]>(LabelPathComparer.For(labelled.Select(pair => pair.Key)));
+        foreach (var (rawKey, tags) in labelled)
+        {
+            result[rawKey] = tags;
+        }
+
+        return result;
     }
 
     public void SetTagFilter(long? tagId)

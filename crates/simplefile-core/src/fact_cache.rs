@@ -13,13 +13,84 @@ fn key(path: &str) -> String {
 }
 
 pub fn get_cached_fact(path: &str, kind: FactKind, size: u64, modified: &str) -> Option<EntryFact> {
-    let db = crate::settings_store::open_metadata_db().ok()?;
+    let db = crate::settings_store::open_metadata_db_reader().ok()?;
     get_cached_fact_in(&db, path, kind, size, modified)
+}
+
+pub fn get_cached_facts_for_path(
+    path: &str,
+    kinds: &[FactKind],
+    size: u64,
+    modified: &str,
+) -> Vec<(FactKind, Option<EntryFact>)> {
+    let Ok(db) = crate::settings_store::open_metadata_db_reader() else {
+        return kinds.iter().map(|kind| (*kind, None)).collect();
+    };
+    kinds
+        .iter()
+        .map(|kind| (*kind, get_cached_fact_in(&db, path, *kind, size, modified)))
+        .collect()
 }
 
 pub fn put_cached_fact(fact: &EntryFact, size: u64, modified: &str) -> Result<(), String> {
     let db = crate::settings_store::open_metadata_db()?;
     put_cached_fact_in(&db, fact, size, modified)
+}
+
+pub fn put_cached_facts_batch(items: &[(EntryFact, u64, String)]) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let db = crate::settings_store::open_metadata_db()?;
+    let tx = db
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    for (fact, size, modified) in items {
+        put_cached_fact_in(&tx, fact, *size, modified)?;
+    }
+    tx.commit().map_err(|error| error.to_string())?;
+    if prune_is_due(&FACTS_WRITTEN, items.len() as u64) {
+        // The facts are stored either way; a failed prune is tried again later.
+        let _ = prune_entry_facts(&db, MAX_ENTRY_FACTS);
+    }
+    Ok(())
+}
+
+/// The most cached facts kept. A fact is a row of about a hundred bytes for
+/// one file and one column, and nothing else ever removed one: the table grew
+/// with every folder shown with a lazy column for as long as the profile
+/// existed, and with it every lookup.
+pub(crate) const MAX_ENTRY_FACTS: i64 = 200_000;
+
+/// Facts written between two checks of the table's size.
+const PRUNE_INTERVAL: u64 = 4096;
+
+static FACTS_WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// True on the first write of a process and each time another
+/// [`PRUNE_INTERVAL`] facts have been written.
+fn prune_is_due(counter: &std::sync::atomic::AtomicU64, written: u64) -> bool {
+    let before = counter.fetch_add(written, std::sync::atomic::Ordering::Relaxed);
+    before == 0 || before / PRUNE_INTERVAL != (before + written) / PRUNE_INTERVAL
+}
+
+/// When the table holds more than `limit` facts, removes the ones written
+/// longest ago until nine tenths of `limit` are left, and returns how many
+/// went. A fact that is stored again is written anew, so it counts as recent.
+pub(crate) fn prune_entry_facts(connection: &Connection, limit: i64) -> rusqlite::Result<usize> {
+    let count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM entry_facts", [], |row| row.get(0))?;
+    if count <= limit {
+        return Ok(0);
+    }
+    let keep = limit / 10 * 9;
+    // The row just older than the newest `keep` rows, and everything before it.
+    connection.execute(
+        "DELETE FROM entry_facts WHERE rowid <= (
+            SELECT rowid FROM entry_facts ORDER BY rowid DESC LIMIT 1 OFFSET ?1
+        )",
+        [keep],
+    )
 }
 
 /// The cached fact for `path`, when it was stored for a file of this `size` and `modified` time.
@@ -30,12 +101,27 @@ pub fn get_cached_fact_in(
     size: u64,
     modified: &str,
 ) -> Option<EntryFact> {
-    let (cached_size, cached_modified, state, text, sort): (i64, String, String, String, Option<f64>) = connection
-        .query_row(
+    let mut stmt = connection
+        .prepare_cached(
             "SELECT size, modified, state, text, sort FROM entry_facts WHERE path = ?1 AND kind = ?2",
-            params![key(path), kind.as_wire()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
+        .ok()?;
+    let (cached_size, cached_modified, state, text, sort): (
+        i64,
+        String,
+        String,
+        String,
+        Option<f64>,
+    ) = stmt
+        .query_row(params![key(path), kind.as_wire()], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
         .optional()
         .ok()
         .flatten()?;
@@ -57,22 +143,23 @@ pub fn put_cached_fact_in(
     size: u64,
     modified: &str,
 ) -> Result<(), String> {
-    connection
-        .execute(
+    let mut stmt = connection
+        .prepare_cached(
             "INSERT OR REPLACE INTO entry_facts (path, kind, size, modified, state, text, sort)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                key(&fact.path),
-                fact.kind,
-                i64::try_from(size).unwrap_or(i64::MAX),
-                modified,
-                fact.state,
-                fact.text,
-                fact.sort
-            ],
         )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    stmt.execute(params![
+        key(&fact.path),
+        fact.kind,
+        i64::try_from(size).unwrap_or(i64::MAX),
+        modified,
+        fact.state,
+        fact.text,
+        fact.sort
+    ])
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -194,6 +281,70 @@ mod tests {
         assert_eq!(
             None,
             get_cached_fact_in(&db, r"C:\x.png", FactKind::Dimensions, 10, "t1")
+        );
+    }
+
+    fn fact_count(db: &Connection) -> i64 {
+        db.query_row("SELECT COUNT(*) FROM entry_facts", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn pruning_keeps_the_facts_written_last() {
+        let db = crate::settings_store::open_metadata_db_at(&temp_db("prune")).unwrap();
+        let limit = 100;
+        for index in 0..limit + 50 {
+            let path = format!(r"C:\Photos\IMG_{index:04}.JPG");
+            put_cached_fact_in(&db, &fact(&path, STATE_READY, "1 × 1", Some(1.0)), 1, "t").unwrap();
+        }
+        // The oldest fact is stored again, which makes it the newest.
+        let first = fact(r"C:\Photos\IMG_0000.JPG", STATE_READY, "2 × 2", Some(4.0));
+        put_cached_fact_in(&db, &first, 2, "t2").unwrap();
+        assert_eq!(fact_count(&db), limit + 50);
+
+        let removed = prune_entry_facts(&db, limit).unwrap();
+
+        assert_eq!(removed as i64, 60);
+        assert_eq!(fact_count(&db), 90);
+        let cached = |index: i64| {
+            let path = format!(r"C:\Photos\IMG_{index:04}.JPG");
+            get_cached_fact_in(&db, &path, FactKind::Dimensions, 1, "t").is_some()
+        };
+        assert!(!cached(1), "the oldest facts went");
+        assert!(!cached(60));
+        assert!(cached(61), "the newest ninety stay");
+        assert!(cached(149));
+        assert!(
+            get_cached_fact_in(&db, &first.path, FactKind::Dimensions, 2, "t2").is_some(),
+            "a fact stored again is recent"
+        );
+    }
+
+    #[test]
+    fn pruning_leaves_a_table_within_its_limit_alone() {
+        let db = crate::settings_store::open_metadata_db_at(&temp_db("prune-small")).unwrap();
+        for index in 0..100 {
+            let path = format!(r"C:\Photos\IMG_{index:04}.JPG");
+            put_cached_fact_in(&db, &fact(&path, STATE_READY, "1 × 1", Some(1.0)), 1, "t").unwrap();
+        }
+        assert_eq!(prune_entry_facts(&db, 100).unwrap(), 0);
+        assert_eq!(fact_count(&db), 100);
+    }
+
+    #[test]
+    fn a_prune_is_due_on_the_first_write_and_once_per_interval() {
+        let written = std::sync::atomic::AtomicU64::new(0);
+        assert!(prune_is_due(&written, 10), "the first write of a process");
+        assert!(!prune_is_due(&written, 10));
+        assert!(!prune_is_due(&written, PRUNE_INTERVAL - 21));
+        assert!(
+            prune_is_due(&written, 1),
+            "the write that reaches the interval"
+        );
+        assert!(!prune_is_due(&written, PRUNE_INTERVAL - 1));
+        assert!(
+            prune_is_due(&written, 5 * PRUNE_INTERVAL),
+            "a large batch counts once"
         );
     }
 }

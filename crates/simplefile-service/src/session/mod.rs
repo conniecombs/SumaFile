@@ -17,10 +17,11 @@ use io::{read_frame_with_limit, spawn_writer, write_json};
 /// client cannot make the service allocate the full 80 MiB frame limit.
 const PRE_HANDSHAKE_FRAME_LIMIT: u32 = 64 * 1024;
 use jobs::{
-    spawn_copy_move_with_progress, spawn_disk_cleanup, spawn_duplicate_check,
-    spawn_folder_item_count, spawn_folder_metrics, spawn_folder_size, spawn_generate_thumbnail,
-    spawn_generate_thumbnails, spawn_install_update, spawn_list_directory, spawn_search_files,
-    CopyMoveJob, DiskCleanupJob, DuplicateCheckJob, EventSink, SearchJob,
+    spawn_compare_with_progress, spawn_copy_move_with_progress, spawn_disk_cleanup,
+    spawn_duplicate_check, spawn_folder_item_count, spawn_folder_metrics, spawn_folder_size,
+    spawn_generate_thumbnail, spawn_generate_thumbnails, spawn_install_update,
+    spawn_list_directory, spawn_render_image_preview, spawn_search_files, CompareJob, CopyMoveJob,
+    DiskCleanupJob, DuplicateCheckJob, EventSink, SearchJob, ThumbnailRequest,
 };
 use serde_json::{json, Value};
 use simplefile_ipc::frame::FrameError;
@@ -147,6 +148,25 @@ where
                         },
                     );
                 }
+                Dispatch::CompareWithProgress { id, params } => {
+                    let op_id = params
+                        .operation_id
+                        .clone()
+                        .unwrap_or_else(crate::progress::generate_transfer_operation_id);
+                    let cancel = operations.register(&op_id).await;
+                    spawn_compare_with_progress(
+                        writer.clone(),
+                        operations.clone(),
+                        scheduler.clone(),
+                        events.clone(),
+                        CompareJob {
+                            id,
+                            params,
+                            op_id,
+                            cancel,
+                        },
+                    );
+                }
                 Dispatch::MoveWithProgress { id, params } => {
                     let op_id = params
                         .operation_id
@@ -219,26 +239,38 @@ where
                     searches.cancel(&search_id).await;
                     write_json(&writer, &JsonRpcResponse::result(id, Value::Null)).await?;
                 }
-                Dispatch::WatchDirectory { id, path } => {
+                Dispatch::WatchDirectory { id, paths } => {
                     let events = events.clone();
                     let cache_for_watch = cache.clone();
                     let views_for_watch = views.clone();
-                    let result =
-                        crate::watcher::watch_directory(path, &mut watcher_state, move |change| {
-                            cache_for_watch.invalidate_path(&change.path);
-                            events.emit_file_change(&change);
-                            listing_jobs::apply_file_change(
+                    let runtime = tokio::runtime::Handle::current();
+                    let scheduler_for_watch = scheduler.clone();
+                    // The folders are opened on the watcher's own thread: the
+                    // answer is awaited, so no runtime worker waits on a disk.
+                    let watching =
+                        crate::watcher::start_watch(paths, &mut watcher_state, move |change| {
+                            cache_for_watch.invalidate_path(&change.event.path);
+                            events.emit_file_change(&change.event);
+                            listing_jobs::apply_watch_change(
                                 &views_for_watch,
                                 &cache_for_watch,
                                 &events,
-                                &change.path,
+                                &runtime,
+                                &scheduler_for_watch,
+                                &change,
                             );
                         });
-                    let response = match result {
-                        Ok(()) => JsonRpcResponse::result(id, Value::Null),
-                        Err(message) => JsonRpcResponse::application_error(id, message),
-                    };
-                    write_json(&writer, &response).await?;
+                    // Answered when the folders are open, by a task of its
+                    // own: awaited here, a share slow to answer held every
+                    // other request of the session.
+                    let writer = writer.clone();
+                    tokio::spawn(async move {
+                        let response = match watching.done().await {
+                            Ok(()) => JsonRpcResponse::result(id, Value::Null),
+                            Err(message) => JsonRpcResponse::application_error(id, message),
+                        };
+                        let _ = write_json(&writer, &response).await;
+                    });
                 }
                 Dispatch::UnwatchDirectory { id } => {
                     crate::watcher::unwatch_directory(&mut watcher_state);
@@ -246,12 +278,8 @@ where
                 }
                 Dispatch::DuplicateCheck {
                     id,
-                    directory,
-                    min_size,
-                    partial_hash_bytes,
-                    max_depth,
-                    exclude_patterns,
-                    network_mode,
+                    options,
+                    use_cache,
                     operation_id,
                 } => {
                     let operation_id =
@@ -264,12 +292,8 @@ where
                         events.clone(),
                         DuplicateCheckJob {
                             id,
-                            directory,
-                            min_size,
-                            partial_hash_bytes,
-                            max_depth,
-                            exclude_patterns,
-                            network_mode,
+                            options,
+                            use_cache,
                             operation_id,
                             cancel,
                         },
@@ -317,15 +341,23 @@ where
                 Dispatch::InstallUpdate { id } => {
                     spawn_install_update(writer.clone(), scheduler.clone(), events.clone(), id);
                 }
-                Dispatch::GenerateThumbnail { id, path, size } => {
+                Dispatch::GenerateThumbnail {
+                    id,
+                    path,
+                    size,
+                    position_percent,
+                } => {
                     spawn_generate_thumbnail(
                         writer.clone(),
                         scheduler.clone(),
                         binary_hot_frames.clone(),
                         cache.clone(),
                         id,
-                        path,
-                        size,
+                        ThumbnailRequest {
+                            path,
+                            size,
+                            position_percent,
+                        },
                     );
                 }
                 Dispatch::GenerateThumbnails { id, paths, size } => {
@@ -337,6 +369,20 @@ where
                         id,
                         paths,
                         size,
+                    );
+                }
+                Dispatch::RenderImagePreview {
+                    id,
+                    path,
+                    max_dimension,
+                } => {
+                    spawn_render_image_preview(
+                        writer.clone(),
+                        scheduler.clone(),
+                        binary_hot_frames.clone(),
+                        id,
+                        path,
+                        max_dimension,
                     );
                 }
                 Dispatch::CalculateFolderSize { id, path, cancel } => {
@@ -412,7 +458,14 @@ where
     .await;
     // Detached blocking jobs must not outlive the client that owns them.
     writer.close();
-    operations.cancel_all().await;
+    state.folder_jobs.cancel_all();
+    for flag in state.entry_facts_cancel.values() {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    state.entry_facts_cancel.clear();
+    // The client is gone, which is not the user's cancel: a transfer keeps
+    // the large files it was copying, to be continued at the next start.
+    operations.stop_all().await;
     searches.cancel_all().await;
     duplicate_scans.cancel_all().await;
     cleanup_scans.cancel_all().await;

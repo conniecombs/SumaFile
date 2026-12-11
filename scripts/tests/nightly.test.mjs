@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
-  NIGHTLY_TAG, gateState, nightlyDate, nightlyNotes, nightlyVersion, planNightly, publishSteps, publishedNames,
+  FULLY_TESTED_ON_PUSH, NIGHTLY_TAG, gateState, nightlyDate, nightlyNotes, nightlyVersion, planNightly, publishSteps, publishedNames,
   releaseTitle,
 } from '../lib/nightly.mjs';
 import { parseVersion } from '../lib/release-version.mjs';
@@ -75,9 +75,20 @@ test('the gate is the branch\'s own complete CI run for exactly this commit', ()
 
 test('a run for another commit, or one without the installer smokes, is not this commit\'s CI', () => {
   assert.equal(gateState([run(1, 'success', { head_sha: older })], sha).state, 'dispatch');
-  // Only a run started by hand or by the nightly runs the installer verification.
+  // A run started by hand or by the nightly runs the installer verification, and so does a push to a branch that is
+  // tested in full on every push. A push to another branch does not.
   assert.equal(gateState([run(1, 'success', { event: 'pull_request' })], sha).state, 'dispatch');
-  assert.equal(gateState([run(1, 'success', { event: 'push' })], sha).state, 'dispatch');
+  assert.equal(gateState([run(1, 'success', { event: 'push', head_branch: 'main' })], sha).state, 'dispatch');
+});
+
+test('a push to WorkingBranch is CI in full, and the nightly takes it instead of starting another', () => {
+  assert.deepEqual(FULLY_TESTED_ON_PUSH, ['WorkingBranch']);
+  const push = (id, conclusion) => run(id, conclusion, { event: 'push', head_branch: 'WorkingBranch' });
+  assert.equal(gateState([push(1, 'success')], sha).state, 'passed');
+  assert.equal(gateState([push(1, null)], sha).state, 'wait');
+  assert.equal(gateState([push(1, 'failure')], sha).state, 'failed');
+  // A push run that a newer push cancelled decides nothing.
+  assert.equal(gateState([push(1, 'cancelled')], sha).state, 'dispatch');
 });
 
 test('one passing run is enough, and a cancelled run decides nothing', () => {
@@ -160,14 +171,31 @@ test('the first nightly creates the prerelease and its tag at the built commit',
   for (const file of files) assert.ok(create.includes(file), file);
 });
 
-test('a later nightly replaces the files, then moves the tag and the notes', () => {
+// F27 of the audit of 2026-12-09. The tag is what the next night goes by: a tag on the branch's head means
+// "published, nothing to do". It moved before the title and the notes were written, so a publication that failed
+// at that last step was taken for done, and the page kept the old notes for as long as the branch stood still.
+test('a later nightly replaces the files and the notes, publishes the release anew, and moves the tag last', () => {
   const list = steps({ releaseExists: true, tagExists: true });
-  const [upload, edit] = ghArgs(list);
+  const [upload, edit, publish] = ghArgs(list);
   assert.match(upload, /^release upload nightly .* --clobber/u);
   for (const file of files) assert.ok(upload.includes(file), file);
-  assert.deepEqual(list[1].api, { endpoint: 'repos/conniecombs/SumaFile/git/refs/tags/nightly', method: 'PATCH', body: { sha, force: true } });
+  assert.equal(list.length, 4);
+  assert.ok(list[0].gh && list[1].gh && list[2].gh, 'the files, the title and the notes, then the publication');
+  assert.deepEqual(list[3].api, { endpoint: 'repos/conniecombs/SumaFile/git/refs/tags/nightly', method: 'PATCH', body: { sha, force: true } });
   assert.match(edit, /^release edit nightly --repo conniecombs\/SumaFile /u);
-  assert.equal(list.indexOf(list.find(step => step.api)), 1, 'the tag moves only after the new files are up');
+  assert.match(publish, /^release edit nightly --repo conniecombs\/SumaFile .*--draft=false/u);
+  assert.equal(list.indexOf(list.find(step => step.api)), 3, 'the tag moves only after the release is published again');
+});
+
+// Editing a release leaves its date where it was: the Nightly page went on saying 29 November while its files and
+// title were of the day's build, and the releases page showed it as a release of that day. GitHub dates a release
+// when it is published, so every nightly takes it back to a draft with its new notes and then publishes it again.
+// The tag still moves last: a run that fails before it leaves a draft that the next run publishes.
+test('a later nightly is dated the day it was published', () => {
+  const [, edit, publish] = ghArgs(steps({ releaseExists: true, tagExists: true }));
+  assert.match(edit, / --draft$/u);
+  assert.match(publish, / --draft=false$/u);
+  assert.doesNotMatch(publish, /--notes-file|--title/u, 'what the page says was written before');
 });
 
 // Marked as a prerelease, a release is never "the latest release": the stable channel and the app's updater do not
@@ -252,9 +280,10 @@ test('the nightly passes the repository\'s workflow policy with the other workfl
   assert.equal(NIGHTLY_TAG, 'nightly');
   const directory = resolve(root, '.github/workflows');
   const workflows = Object.fromEntries(['ci.yml', 'dependabot-automerge.yml', 'installer-smoke.yml', 'maintenance.yml',
-    'nightly.yml', 'release-build.yml', 'release.yml'].map(name => [name, parseWorkflow(readFileSync(resolve(directory, name), 'utf8'))]));
+    'nightly.yml', 'release-build.yml', 'release.yml', 'transfer-benchmark.yml']
+    .map(name => [name, parseWorkflow(readFileSync(resolve(directory, name), 'utf8'))]));
   const dependabot = parseWorkflow(readFileSync(resolve(root, '.github/dependabot.yml'), 'utf8'));
-  assert.deepEqual(validateWorkflows(workflows, dependabot), []);
+  assert.deepEqual(validateWorkflows(workflows, dependabot, path => readFileSync(resolve(root, path), 'utf8')), []);
 });
 
 test('the README offers the nightly beside the stable release, by links that never change', () => {
@@ -392,7 +421,8 @@ test('gate: a CI run of this commit that passed lets the nightly through, and on
 
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /CI passed/u);
-  assert.match(passed.asked[0], new RegExp(`head_sha=${box.head}&event=workflow_dispatch`, 'u'));
+  // Every run of the commit is asked for: gateState decides which of them is CI in full.
+  assert.match(passed.asked[0], new RegExp(`head_sha=${box.head}&per_page=100`, 'u'));
   assert.ok(!passed.asked.some(line => line.startsWith('workflow run')), 'no second run is started');
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /CI failed .* this commit is not published/u);
@@ -414,7 +444,7 @@ function built(box) {
     'SumaFile_1.2.0-nightly.1.gabc_x64-winui-portable.zip']) writeFileSync(join(assets, name), name);
   return assets;
 }
-const published = { prerelease: true, draft: false, html_url: 'https://github.com/conniecombs/SumaFile/releases/tag/nightly',
+const published = { prerelease: true, draft: false, published_at: new Date().toISOString(), html_url: 'https://github.com/conniecombs/SumaFile/releases/tag/nightly',
   assets: ['SumaFile_nightly_x64-winui-setup.exe', 'SumaFile_nightly_x64-winui.msi', 'SumaFile_nightly_x64-winui-portable.zip'].map(name => ({ name })) };
 const publishEnv = box => ({ NIGHTLY_SHA: box.head, NIGHTLY_VERSION: '1.2.0-nightly.20261128.gabc1234', NIGHTLY_PREVIOUS: box.first });
 
@@ -455,6 +485,18 @@ test('publish: a release that came out unmarked, or as the latest, fails the run
   assert.match(unmarked.stderr, /not a published prerelease/u);
   assert.equal(latest.status, 1);
   assert.match(latest.stderr, /shown as the latest release/u);
+});
+
+test('publish: a release still dated by an earlier night fails the run', offWindows, t => {
+  const box = sandbox(t);
+  box.sh(box.origin, 'tag', 'nightly', box.head);
+  const result = box.nightly(['publish', built(box)], publishEnv(box), [
+    { match: '^api repos/conniecombs/SumaFile/releases/tags/nightly ', replies: [{ stdout: { ...published, published_at: '2026-11-29T05:02:07Z' } }] },
+    latestIs('v1.1.4'),
+  ]);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /still dated 2026-11-29/u);
 });
 
 test('publish: a build without all three installers publishes nothing', offWindows, t => {

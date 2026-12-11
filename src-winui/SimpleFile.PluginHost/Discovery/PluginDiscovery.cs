@@ -37,6 +37,21 @@ public static class PluginDiscovery
     }
 
     /// <summary>
+    /// The command-line argument that starts SumaFile without any plugin: nothing is scanned, so nothing a plugin
+    /// ships is read or run. It is how a user finds out whether a plugin is behind a problem, and how to get into
+    /// Settings when a plugin keeps the app from starting.
+    /// </summary>
+    public const string NoPluginsArgument = "--no-plugins";
+
+    /// <summary>True when the command line asks for a start without plugins.</summary>
+    public static bool StartsWithoutPlugins(IEnumerable<string>? arguments) =>
+        arguments?.Any(argument => string.Equals(argument?.Trim(), NoPluginsArgument, StringComparison.OrdinalIgnoreCase)) == true;
+
+    /// <summary>The plugin roots for this start: none when the command line asks for a start without plugins.</summary>
+    public static IReadOnlyList<string> RootsFor(IEnumerable<string>? arguments) =>
+        StartsWithoutPlugins(arguments) ? [] : DefaultRoots();
+
+    /// <summary>
     /// The <c>plugins</c> folder next to the app: the release ships first-party plugins and <c>bundled.json</c>
     /// there, and Install from file unzips into it. Not affected by <see cref="RootsVariable"/>.
     /// </summary>

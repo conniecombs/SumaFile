@@ -347,7 +347,8 @@ pub fn repo_status_with_cancel(
 }
 
 /// One status run of the repository at `root`. A git failure gives a status
-/// without changes; only [`GIT_NOT_FOUND`] and [`GIT_CANCELLED`] fail it.
+/// without changes that carries the failure, so that it is not taken for a
+/// clean tree; only [`GIT_NOT_FOUND`] and [`GIT_CANCELLED`] fail the call.
 fn take_status(
     git: &Git,
     root: &Path,
@@ -374,11 +375,13 @@ fn take_status(
             cancel,
         )
     });
+    let mut failure = None;
     let (header, changes) = match status {
         Ok(output) => parse_porcelain_status_with_branch(root, &output),
         Err(error) if stopped(&error) => return Err(error),
         Err(error) => {
-            log::debug!("Git status of {} failed: {error}", root.display());
+            log::warn!("Git status of {} failed: {error}", root.display());
+            failure = Some(error);
             Default::default()
         }
     };
@@ -396,6 +399,7 @@ fn take_status(
         untracked: changes.iter().filter(|change| change.untracked).count() as u32,
         conflicted: changes.iter().filter(|change| change.conflicted).count() as u32,
         changes,
+        error: failure,
     })
 }
 

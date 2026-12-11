@@ -141,6 +141,28 @@ fn decorations_outside_any_repository_spawn_no_git() {
     assert_eq!(git.spawn_count(), 0);
 }
 
+/// A repository git cannot read the status of (here its index is damaged)
+/// is not a clean one. The status used to come back without changes and
+/// without a word, and the workbench said "Working tree clean."
+#[test]
+fn a_status_git_could_not_read_says_so_and_is_not_a_clean_tree() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one");
+    repo.commit_all("first");
+    repo.write("a.txt", "two");
+    let clean = repo_status(&repo.git_under_test(), &cache(), &repo.root).unwrap();
+    assert_eq!(clean.error, None);
+    assert_eq!(clean.unstaged, 1);
+
+    std::fs::write(repo.root.join(".git").join("index"), b"not an index").unwrap();
+    let status = repo_status(&repo.git_under_test(), &cache(), &repo.root).unwrap();
+
+    assert!(status.is_repo);
+    assert!(status.changes.is_empty());
+    let error = status.error.expect("the failure is carried");
+    assert!(!error.trim().is_empty());
+}
+
 #[test]
 fn file_commands_treat_names_literally() {
     let repo = TestRepo::new();
@@ -219,6 +241,132 @@ fn discard_removes_only_the_selected_untracked_paths() {
     let status = repo_status(&git, &cache, &repo.root).unwrap();
     assert_eq!(status.untracked, 1);
     assert_eq!(status.changes[0].path, "keep.txt");
+}
+
+/// F46 of the audit of 2026-12-09. A staged rename is two index entries: the
+/// new name added and the old name deleted. Unstage was given the new name
+/// alone, so the old name stayed staged for deletion, and a commit made next
+/// deleted the file from the repository.
+#[test]
+fn unstaging_a_rename_takes_back_both_of_its_names() {
+    let repo = TestRepo::new();
+    repo.write(
+        "old-name.txt",
+        "the same text, long enough to be found again\n",
+    );
+    repo.commit_all("first");
+    repo.git(&["mv", "old-name.txt", "new-name.txt"]);
+    assert!(repo
+        .git(&["status", "--porcelain"])
+        .contains("R  old-name.txt -> new-name.txt"));
+    let git = repo.git_under_test();
+    let cache = cache();
+    let root = text(&repo.root);
+
+    unstage(&git, &cache, &root, &[text(&repo.path("new-name.txt"))]).expect("unstaged");
+
+    let staged = repo.git(&["diff", "--cached", "--name-status"]);
+    assert_eq!(staged.trim(), "", "nothing is left staged: {staged}");
+    assert!(
+        repo.path("new-name.txt").exists(),
+        "the renamed file stays where it is"
+    );
+    let status = repo.git(&["status", "--porcelain"]);
+    assert!(status.contains(" D old-name.txt"), "{status}");
+    assert!(status.contains("?? new-name.txt"), "{status}");
+}
+
+/// F60 of the audit of 2026-12-09. Before the first commit, a new file that
+/// was added and then edited again could not be unstaged: git refuses to
+/// take an index entry away when it differs from the file, unless told to.
+/// With `--cached` the file itself is never touched.
+#[test]
+fn unstage_before_the_first_commit_takes_an_added_file_that_was_edited_since() {
+    let repo = TestRepo::new();
+    repo.write("draft.txt", "first\n");
+    repo.git(&["add", "draft.txt"]);
+    repo.write("draft.txt", "first\nand more\n");
+    let git = repo.git_under_test();
+    let cache = cache();
+    let root = text(&repo.root);
+
+    unstage(&git, &cache, &root, &[text(&repo.path("draft.txt"))]).expect("unstaged");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path("draft.txt")).unwrap(),
+        "first\nand more\n",
+        "the file keeps what was written to it"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]).trim(), "?? draft.txt");
+}
+
+/// A repository with no commit yet has no HEAD to restore from, and
+/// `git restore --staged` ends with "could not resolve HEAD": Unstage always
+/// failed there, and so did Discard of anything staged. The index entry is
+/// removed instead, which is what unstaging means before the first commit.
+#[test]
+fn unstage_and_discard_work_before_the_first_commit() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.write("b.txt", "b\n");
+    repo.git(&["add", "a.txt", "b.txt"]);
+    let git = repo.git_under_test();
+    let cache = cache();
+    let root = text(&repo.root);
+
+    unstage(&git, &cache, &root, &[text(&repo.path("a.txt"))]).expect("unstaged");
+
+    assert!(repo.path("a.txt").exists(), "unstaging keeps the file");
+    assert_eq!(
+        repo.git(&["status", "--porcelain", "--", "a.txt"]).trim(),
+        "?? a.txt"
+    );
+
+    discard(&git, &cache, &root, &[text(&repo.path("b.txt"))]).expect("discarded");
+
+    assert!(
+        !repo.path("b.txt").exists(),
+        "discarding a new file removes it"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]).trim(), "?? a.txt");
+}
+
+/// A file both branches added is in conflict, and Discard gives the working
+/// tree back what the current branch has. Taken for a newly added file, it
+/// was unstaged and then left on disk with the conflict markers in it.
+#[test]
+fn discard_restores_a_file_both_branches_added() {
+    let repo = TestRepo::new();
+    repo.write("base.txt", "base\n");
+    repo.commit_all("initial");
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    repo.write("both.txt", "theirs\n");
+    repo.commit_all("theirs");
+    repo.git(&["checkout", "-q", "-"]);
+    repo.write("both.txt", "ours\n");
+    repo.commit_all("ours");
+    let _ = repo
+        .command_in(&repo.root, &["merge", "other"])
+        .output()
+        .unwrap();
+    assert!(repo
+        .git(&["status", "--porcelain"])
+        .starts_with("AA both.txt"));
+    let git = repo.git_under_test();
+    let cache = cache();
+
+    discard(
+        &git,
+        &cache,
+        &text(&repo.root),
+        &[text(&repo.path("both.txt"))],
+    )
+    .expect("discarded");
+
+    assert_eq!(
+        std::fs::read_to_string(repo.path("both.txt")).unwrap(),
+        "ours\n"
+    );
 }
 
 #[test]

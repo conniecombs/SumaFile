@@ -41,6 +41,10 @@ internal sealed class DualPaneTabController
             {
                 workspace.Secondary.EnsureActiveTab(workspace.Primary.Path);
             }
+
+            // A hidden pane's folder is not watched, and work queued for it may have failed with nothing to
+            // list it again: its rows are those it had when it was hidden. It is listed anew, as F5 would.
+            await workspace.RefreshAsync(PaneId.Secondary, cancellationToken).ConfigureAwait(false);
         }
 
         workspace.SetActivePaneCore(PaneId.Primary);
@@ -69,6 +73,11 @@ internal sealed class DualPaneTabController
         workspace.NotifyChanged();
         if (swapped)
         {
+            if (workspace.Primary.ListingInProgress && workspace.Primary.Listing is not null)
+            {
+                workspace.ListingViewsController.StartFill(workspace, PaneId.Primary);
+            }
+
             // Only the primary pane is shown now; see SwapFilePanes.
             workspace.StartDecorationRefresh(PaneId.Primary);
         }
@@ -85,9 +94,20 @@ internal sealed class DualPaneTabController
     {
         ArgumentNullException.ThrowIfNull(workspace);
         SwapPaneContents(workspace);
+        workspace.NotifyChanged();
+        if (workspace.Primary.ListingInProgress && workspace.Primary.Listing is not null)
+        {
+            workspace.ListingViewsController.StartFill(workspace, PaneId.Primary);
+        }
+
         workspace.StartDecorationRefresh(PaneId.Primary);
         if (workspace.DualPaneEnabled)
         {
+            if (workspace.Secondary.ListingInProgress && workspace.Secondary.Listing is not null)
+            {
+                workspace.ListingViewsController.StartFill(workspace, PaneId.Secondary);
+            }
+
             workspace.StartDecorationRefresh(PaneId.Secondary);
         }
     }
@@ -205,6 +225,33 @@ internal sealed class DualPaneTabController
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Moves a tab to <paramref name="index"/> in its pane's strip; an index past either end is the end. The active
+    /// tab stays the active one. False when the tab is not in the pane or is already there.
+    /// </summary>
+    public bool MoveTab(ExplorerWorkspace workspace, string tabId, PaneId pane, int index)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        var target = workspace.Normalize(pane);
+        lock (workspace.Gate)
+        {
+            var tabs = workspace.Pane(target).Tabs;
+            var from = tabs.FindIndex(tab => tab.Id == tabId);
+            var to = Math.Clamp(index, 0, Math.Max(0, tabs.Count - 1));
+            if (from < 0 || from == to)
+            {
+                return false;
+            }
+
+            var tab = tabs[from];
+            tabs.RemoveAt(from);
+            tabs.Insert(to, tab);
+        }
+
+        workspace.NotifyChanged();
+        return true;
+    }
+
     public async Task CloseTabAsync(
         ExplorerWorkspace workspace,
         string tabId,
@@ -290,6 +337,9 @@ internal sealed class DualPaneTabController
             }
         }
 
+        // Closing the last tab of the second pane hides the pane with no tab left. Showing it again gives it a
+        // tab to stand in; the closed tab takes that one's place instead of joining it.
+        var standIn = closed.Pane == PaneId.Secondary && !workspace.DualPaneEnabled && workspace.Secondary.Tabs.Count == 0;
         if (closed.Pane == PaneId.Secondary && !workspace.DualPaneEnabled)
         {
             await ToggleDualPaneAsync(workspace, cancellationToken).ConfigureAwait(false);
@@ -300,6 +350,11 @@ internal sealed class DualPaneTabController
         lock (workspace.Gate)
         {
             var state = workspace.Pane(target);
+            if (standIn && state.Tabs.Count == 1)
+            {
+                state.Tabs.Clear();
+            }
+
             var tab = ClosedTabController.RestoreIntoPane(state, closed);
             targetPath = tab.Path;
         }

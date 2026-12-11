@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using System.Text.Json;
 using SimpleFile.Core;
+using SimpleFile.Ipc;
 using SimpleFile.PluginHost;
 using Windows.Storage.Pickers;
 
@@ -61,6 +62,10 @@ public sealed partial class SettingsWindow
         settings.ShowSmartFolders = ShowSmartFoldersSwitch.IsOn;
         settings.ShowTags = ShowTagsSwitch.IsOn;
         settings.ShowFolderSizes = ShowFolderSizesSwitch.IsOn;
+        settings.SingleClickOpen = SingleClickOpenSwitch.IsOn;
+        settings.NaturalSort = NaturalSortSwitch.IsOn;
+        settings.SizeFormat = UiSettings.NormalizeSizeFormat(((ComboBoxItem?)SizeFormatComboBox.SelectedItem)?.Tag?.ToString());
+        settings.DateFormat = UiSettings.NormalizeDateFormat(((ComboBoxItem?)DateFormatComboBox.SelectedItem)?.Tag?.ToString());
         settings.ShortcutOverrides = CurrentShortcutOverrides();
         var surface = CurrentCommandSurfaceLayout();
         if (!_toolbarOffersReset && settings.CommandSurface is { } current)
@@ -74,6 +79,33 @@ public sealed partial class SettingsWindow
         settings.CommandSurface = surface;
         settings.ThumbnailCacheMaxMb = EnableThumbnailCacheSwitch.IsOn ? (uint)Math.Round(CacheSizeSlider.Value) : 0;
         settings.ThumbnailCachePath = ThumbnailCachePathBox.Text.Trim();
+        settings.VideoThumbnailsUseGpu = VideoThumbnailsGpuSwitch.IsOn;
+    }
+
+    /// <summary>
+    /// Fills the two lines under the video switch from the file service's counts: how many video thumbnails
+    /// the graphics card and the processor decoded since SumaFile started, and why the processor was last
+    /// used. They are how the user sees whether the graphics card is really in use.
+    /// </summary>
+    private async Task RefreshVideoThumbnailStatusAsync()
+    {
+        MediaStatus? status = null;
+        try
+        {
+            if (_fileOps is { } fileOps)
+            {
+                status = await fileOps.GetMediaStatusAsync(CancellationToken.None);
+            }
+        }
+        catch
+        {
+            // The file service could not be asked: the line below then claims nothing.
+        }
+
+        VideoThumbnailsCountsText.Text = MediaStatusText.Counts(status);
+        var reason = MediaStatusText.LastProcessorDecode(status);
+        VideoThumbnailsReasonText.Text = reason ?? "";
+        VideoThumbnailsReasonText.Visibility = reason is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     public async Task LoadSettingsAsync(
@@ -87,6 +119,7 @@ public sealed partial class SettingsWindow
         ApplySettingsSnapshot(settings);
         _loadedSettingsJson = JsonSerializer.Serialize(settings);
         _loadedStateJson = CurrentStateJson();
+        await LoadOwnSettingsAsync(fileOps, cancellationToken).ConfigureAwait(true);
         await LoadVersionAsync(fileOps, cancellationToken).ConfigureAwait(true);
         await LoadArchiveSupportAsync(fileOps, cancellationToken).ConfigureAwait(true);
     }
@@ -96,8 +129,9 @@ public sealed partial class SettingsWindow
 
     /// <summary>True when the controls no longer match the settings that were loaded.</summary>
     public bool HasUnsavedChanges =>
-        _loadedStateJson is not null
-        && !string.Equals(CurrentStateJson(), _loadedStateJson, StringComparison.Ordinal);
+        (_loadedStateJson is not null
+            && !string.Equals(CurrentStateJson(), _loadedStateJson, StringComparison.Ordinal))
+        || HasUnsavedOwnSettings;
 
     private string? CurrentStateJson()
     {
@@ -120,42 +154,82 @@ public sealed partial class SettingsWindow
 
     private void ApplySettingsSnapshot(UiSettings settings)
     {
-        SelectTheme(settings.Theme);
-        SelectDefaultView(settings.DefaultView);
-        SelectDefaultIconSize(settings.DefaultIconSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        SelectColumnPreset(settings.ColumnPreset);
+        foreach (var page in UiSettings.PagesWithDefaults)
+        {
+            ApplyPage(page, settings);
+        }
+    }
 
-        ShowHiddenSwitch.IsOn = settings.ShowHidden;
-        ConfirmDeleteSwitch.IsOn = settings.ConfirmDelete;
-        KeepFoldersOnTopSwitch.IsOn = settings.KeepFoldersOnTop;
+    /// <summary>
+    /// Fills the controls of one page from <paramref name="settings"/>: one of <see cref="UiSettings.PagesWithDefaults"/>,
+    /// with the same settings on each page as <see cref="UiSettings.ResetPage"/> has.
+    /// </summary>
+    private void ApplyPage(string page, UiSettings settings)
+    {
+        switch (page)
+        {
+            case "Appearance":
+                SelectTheme(settings.Theme);
+                SelectDefaultView(settings.DefaultView);
+                SelectDefaultIconSize(settings.DefaultIconSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                SelectColumnPreset(settings.ColumnPreset);
+                ShowHiddenSwitch.IsOn = settings.ShowHidden;
+                SelectByTag(SizeFormatComboBox, UiSettings.NormalizeSizeFormat(settings.SizeFormat));
+                SelectByTag(DateFormatComboBox, UiSettings.NormalizeDateFormat(settings.DateFormat));
+                break;
+            case "Navigation":
+            {
+                var startLoc = UiSettings.NormalizeStartLocation(settings.StartLocation);
+                StartLocationComboBox.SelectedIndex = startLoc == "custom" ? 2 : (startLoc == "last" ? 1 : 0);
+                CustomPathBox.Text = settings.CustomPath ?? "";
+                OpenInNewTabSwitch.IsOn = settings.OpenInNewTab;
+                ShowSideMenuSwitch.IsOn = settings.SidebarVisible;
+                ShowQuickAccessSwitch.IsOn = settings.ShowQuickAccess;
+                ShowFolderTreeSwitch.IsOn = settings.ShowFolderTree;
+                ShowBookmarksSwitch.IsOn = settings.ShowBookmarks;
+                ShowRecentSwitch.IsOn = settings.ShowRecentLocations;
+                ShowSmartFoldersSwitch.IsOn = settings.ShowSmartFolders;
+                ShowTagsSwitch.IsOn = settings.ShowTags;
+                break;
+            }
+            case "Behavior":
+                ConfirmDeleteSwitch.IsOn = settings.ConfirmDelete;
+                KeepFoldersOnTopSwitch.IsOn = settings.KeepFoldersOnTop;
+                ShowFolderSizesSwitch.IsOn = settings.ShowFolderSizes;
+                PreviewRenderHtmlSwitch.IsOn = settings.PreviewRenderHtml;
+                PreviewVideoPlaybackSwitch.IsOn = settings.PreviewVideoPlaybackEnabled;
+                PreviewAutoCollapseSwitch.IsOn = settings.PreviewAutoCollapse;
+                SingleClickOpenSwitch.IsOn = settings.SingleClickOpen;
+                NaturalSortSwitch.IsOn = settings.NaturalSort;
+                break;
+            case "Storage & Cache":
+            {
+                var cacheMaxMb = settings.ThumbnailCacheMaxMb;
+                EnableThumbnailCacheSwitch.IsOn = cacheMaxMb > 0;
+                CacheSizeSlider.Value = cacheMaxMb > 0 ? cacheMaxMb : 500;
+                UpdateCacheSizeValueText((int)CacheSizeSlider.Value);
+                CacheOptionsPanel.Visibility = EnableThumbnailCacheSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+                ThumbnailCachePathBox.Text = settings.ThumbnailCachePath ?? "";
+                VideoThumbnailsGpuSwitch.IsOn = settings.VideoThumbnailsUseGpu;
+                VideoThumbnailsCountsText.Text = MediaStatusText.Counts(null);
+                break;
+            }
+            case "Shortcuts":
+                ApplyShortcutOverrides(settings.ShortcutOverrides);
+                break;
+            case "Toolbar":
+                _toolbarOffersReset = false;
+                ApplyCommandSurfaceLayout(CloneCommandSurfaceLayout(settings.CommandSurface));
+                break;
+        }
+    }
 
-        var startLoc = UiSettings.NormalizeStartLocation(settings.StartLocation);
-        StartLocationComboBox.SelectedIndex = startLoc == "custom" ? 2 : (startLoc == "last" ? 1 : 0);
-        CustomPathBox.Text = settings.CustomPath ?? "";
-        OpenInNewTabSwitch.IsOn = settings.OpenInNewTab;
-        PreviewRenderHtmlSwitch.IsOn = settings.PreviewRenderHtml;
-        PreviewVideoPlaybackSwitch.IsOn = settings.PreviewVideoPlaybackEnabled;
-        PreviewAutoCollapseSwitch.IsOn = settings.PreviewAutoCollapse;
-
-        ShowSideMenuSwitch.IsOn = settings.SidebarVisible;
-        ShowQuickAccessSwitch.IsOn = settings.ShowQuickAccess;
-        ShowFolderTreeSwitch.IsOn = settings.ShowFolderTree;
-        ShowBookmarksSwitch.IsOn = settings.ShowBookmarks;
-        ShowRecentSwitch.IsOn = settings.ShowRecentLocations;
-        ShowSmartFoldersSwitch.IsOn = settings.ShowSmartFolders;
-        ShowTagsSwitch.IsOn = settings.ShowTags;
-
-        ShowFolderSizesSwitch.IsOn = settings.ShowFolderSizes;
-        ApplyShortcutOverrides(settings.ShortcutOverrides);
-        _toolbarOffersReset = false;
-        ApplyCommandSurfaceLayout(CloneCommandSurfaceLayout(settings.CommandSurface));
-
-        var cacheMaxMb = settings.ThumbnailCacheMaxMb;
-        EnableThumbnailCacheSwitch.IsOn = cacheMaxMb > 0;
-        CacheSizeSlider.Value = cacheMaxMb > 0 ? cacheMaxMb : 500;
-        UpdateCacheSizeValueText((int)CacheSizeSlider.Value);
-        CacheOptionsPanel.Visibility = EnableThumbnailCacheSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
-        ThumbnailCachePathBox.Text = settings.ThumbnailCachePath ?? "";
+    private static void SelectByTag(ComboBox box, string tag)
+    {
+        box.SelectedItem = box.Items
+            .OfType<ComboBoxItem>()
+            .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), tag, StringComparison.Ordinal))
+            ?? box.Items.OfType<ComboBoxItem>().FirstOrDefault();
     }
 
     private static CommandSurfaceLayout CloneCommandSurfaceLayout(CommandSurfaceLayout layout)

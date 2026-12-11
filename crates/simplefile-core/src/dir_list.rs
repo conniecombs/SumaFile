@@ -131,7 +131,7 @@ pub fn list_directory(
         Ok(())
     };
 
-    enumerate_directory(&path_buf, &mut on_entry)?;
+    enumerate_directory(&path_buf, is_network, &mut on_entry)?;
     flush(
         &mut pending,
         &mut all_entries,
@@ -223,7 +223,7 @@ pub fn list_directory_with_options(
     }
 
     let mut entries = Vec::new();
-    enumerate_directory(&path_buf, &mut |entry| {
+    enumerate_directory(&path_buf, is_network, &mut |entry| {
         entries.push(entry);
         Ok(())
     })?;
@@ -317,7 +317,7 @@ pub fn list_directory_capturing_raw(
     }
 
     let mut raw_entries = Vec::new();
-    enumerate_directory(&path_buf, &mut |entry| {
+    enumerate_directory(&path_buf, is_network, &mut |entry| {
         raw_entries.push(entry);
         Ok(())
     })?;
@@ -399,13 +399,18 @@ pub fn emit_cached_directory_listing(
     })
 }
 
+/// Calls `on_entry` for each entry of `path`. `in_network_folder` keeps the
+/// listing from looking at the targets of the links it finds.
 fn enumerate_directory(
     path: &Path,
+    in_network_folder: bool,
     on_entry: &mut dyn FnMut(FileEntry) -> Result<(), String>,
 ) -> Result<(), String> {
+    #[cfg(not(windows))]
+    let _ = in_network_folder;
     #[cfg(windows)]
     {
-        match enumerate_directory_windows(path, on_entry) {
+        match enumerate_directory_windows(path, in_network_folder, on_entry) {
             Ok(()) => return Ok(()),
             Err(WindowsEnumError::Open(err)) => {
                 // Only fall back to portable read_dir when the find API could
@@ -461,7 +466,7 @@ fn list_directory_streaming_options_internal(
     let mut pending: Vec<FileEntry> = Vec::with_capacity(FIRST_CHUNK_SIZE);
     let mut chunk_index: u32 = 0;
 
-    enumerate_directory(path_buf, &mut |entry| {
+    enumerate_directory(path_buf, is_network, &mut |entry| {
         if let Some(raw) = raw_sink.as_deref_mut() {
             raw.push(entry.clone());
         }
@@ -734,14 +739,15 @@ fn enumerate_directory_std(
 #[cfg(windows)]
 fn enumerate_directory_windows(
     path: &Path,
+    in_network_folder: bool,
     on_entry: &mut dyn FnMut(FileEntry) -> Result<(), String>,
 ) -> Result<(), WindowsEnumError> {
     use std::mem::MaybeUninit;
     use std::os::windows::ffi::OsStrExt;
-    use winapi::um::errhandlingapi::GetLastError;
-    use winapi::um::fileapi::{FindClose, FindFirstFileExW, FindNextFileW};
-    use winapi::um::handleapi::INVALID_HANDLE_VALUE;
-    use winapi::um::minwinbase::{
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileExW, FindNextFileW};
+    use windows_sys::Win32::Storage::FileSystem::{
         FindExInfoBasic, FindExSearchNameMatch, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
     };
 
@@ -772,10 +778,13 @@ fn enumerate_directory_windows(
         )));
     }
 
+    let mut drives = crate::links::DriveLooks::new();
     let result = (|| -> Result<(), String> {
         loop {
             let find_data = unsafe { data.assume_init_ref() };
-            if let Some(entry) = file_entry_from_find_data(path, find_data) {
+            if let Some(entry) =
+                file_entry_from_find_data(path, find_data, in_network_folder, &mut drives)
+            {
                 on_entry(entry)?;
             }
 
@@ -805,11 +814,15 @@ fn enumerate_directory_windows(
 #[cfg(windows)]
 fn file_entry_from_find_data(
     parent: &Path,
-    data: &winapi::um::minwinbase::WIN32_FIND_DATAW,
+    data: &windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW,
+    in_network_folder: bool,
+    drives: &mut crate::links::DriveLooks,
 ) -> Option<FileEntry> {
     use crate::utils::hidden_system_from_attrs;
     use std::os::windows::ffi::OsStringExt;
-    use winapi::um::winnt::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
 
     let name_len = data
         .cFileName
@@ -850,20 +863,27 @@ fn file_entry_from_find_data(
     // A reparse point is a symlink only for the symlink and mount-point
     // (junction) tags. Cloud placeholders (OneDrive, Dropbox) and dedup stubs
     // are reparse points too, and read_link on each of them failed anyway.
-    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
-    const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+    use crate::links::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
     let is_symlink = is_reparse
         && matches!(
             data.dwReserved0,
             IO_REPARSE_TAG_MOUNT_POINT | IO_REPARSE_TAG_SYMLINK
         );
-    let symlink_target = if is_symlink {
-        fs::read_link(&path_buf)
-            .ok()
-            .map(|t| t.to_string_lossy().to_string())
+    let target = if is_symlink {
+        fs::read_link(&path_buf).ok()
     } else {
         None
     };
+    let (link_kind, link_state) = if is_symlink {
+        let kind = crate::links::link_kind_from(data.dwReserved0, is_dir, target.as_deref());
+        let state = target.as_deref().map(|target| {
+            crate::links::link_state_of(&path_buf, target, in_network_folder, drives)
+        });
+        crate::links::wire_fields(kind, state)
+    } else {
+        (None, None)
+    };
+    let symlink_target = target.map(|t| t.to_string_lossy().to_string());
 
     Some(FileEntry {
         name: name_str.into_owned(),
@@ -881,11 +901,13 @@ fn file_entry_from_find_data(
         created,
         accessed,
         attributes,
+        link_kind,
+        link_state,
     })
 }
 
 #[cfg(windows)]
-fn filetime_to_string(ft: winapi::shared::minwindef::FILETIME) -> String {
+fn filetime_to_string(ft: windows_sys::Win32::Foundation::FILETIME) -> String {
     use std::time::{Duration, UNIX_EPOCH};
 
     let ticks = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
@@ -1018,8 +1040,8 @@ mod tests {
     #[test]
     fn listing_hides_windows_hidden_attribute() {
         use std::os::windows::ffi::OsStrExt;
-        use winapi::um::fileapi::SetFileAttributesW;
-        use winapi::um::winnt::FILE_ATTRIBUTE_HIDDEN;
+        use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 
         let dir = unique_temp("win-hidden");
         let hidden_path = dir.join("secret.txt");
@@ -1143,7 +1165,7 @@ mod enumeration_tests {
             std::fs::write(dir.join(format!("f{index}.txt")), b"x").unwrap();
         }
         let mut delivered = 0usize;
-        let result = enumerate_directory(&dir, &mut |_entry| {
+        let result = enumerate_directory(&dir, false, &mut |_entry| {
             delivered += 1;
             Err("client closed".to_string())
         });
@@ -1153,6 +1175,57 @@ mod enumeration_tests {
             delivered, 1,
             "entries were streamed again by a fallback pass"
         );
+    }
+
+    #[cfg(windows)]
+    fn listed_junction(label: &str, remove_target: bool) -> crate::models::FileEntry {
+        let dir = scratch(label);
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = dir.join("link");
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .expect("run mklink");
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        if remove_target {
+            std::fs::remove_dir(&target).unwrap();
+        }
+        let mut entries = Vec::new();
+        enumerate_directory(Path::new(&dir), false, &mut |entry| {
+            entries.push(entry);
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        entries
+            .into_iter()
+            .find(|e| e.name == "link")
+            .expect("junction listed")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_listed_with_its_kind_and_state() {
+        let link = listed_junction("junction-kind", false);
+        assert!(link.is_symlink);
+        assert_eq!(link.link_kind.as_deref(), Some("junction"));
+        assert_eq!(link.link_state.as_deref(), Some("ok"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_listed_junction_whose_folder_is_gone_is_broken() {
+        let link = listed_junction("junction-broken", true);
+        assert_eq!(link.link_kind.as_deref(), Some("junction"));
+        assert_eq!(link.link_state.as_deref(), Some("broken"));
     }
 
     /// Reparse points that are not links (cloud placeholders, dedup stubs)
@@ -1178,7 +1251,7 @@ mod enumeration_tests {
         );
 
         let mut entries = Vec::new();
-        enumerate_directory(Path::new(&dir), &mut |entry| {
+        enumerate_directory(Path::new(&dir), false, &mut |entry| {
             entries.push(entry);
             Ok(())
         })
@@ -1221,6 +1294,8 @@ mod sort_tests {
             created: String::new(),
             accessed: String::new(),
             attributes: String::new(),
+            link_kind: None,
+            link_state: None,
         }
     }
 

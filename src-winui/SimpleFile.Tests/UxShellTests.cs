@@ -32,22 +32,29 @@ public class UxShellTests
         Assert.Contains("SecondaryFileList", focus);
     }
 
+    /// <summary>
+    /// UI audit S5: the key names of the shortcut map were turned into keys by a table of the
+    /// app's own, which sent Plus, Minus, Comma, Period, Slash and Backslash to keypad keys and
+    /// PrintScreen to nothing. The app and the Settings recorder now share Core's table; its
+    /// codes are checked in <see cref="KeyboardShortcutMapTests"/>.
+    /// </summary>
     [Fact]
-    public void ShortcutKeyTable_MapsTheOemKeysUsedByNewDefaults()
+    public void ShortcutKeyTable_ComesFromTheSharedKeyCodeTable()
     {
         var map = Slice(Read("MainWindow.Shortcuts.cs"), "private static bool TryMapVirtualKey(", "return virtualKey != default;");
+        Assert.Contains("KeyboardShortcutMap.VirtualKeyCodesFor(key)", map);
+        Assert.Contains("Enum.TryParse<VirtualKey>(key", map);
 
-        Assert.Matches(new Regex(@"""Oem3""[^\n]*=> \(VirtualKey\)192"), map);
-        Assert.Matches(new Regex(@"""OemComma""[^\n]*=> \(VirtualKey\)188"), map);
-        Assert.Matches(new Regex(@"""Oem2""[^\n]*=> \(VirtualKey\)191"), map);
-        Assert.Contains("\"Backspace\" => VirtualKey.Back", map);
-        Assert.Contains("\"Slash\" => VirtualKey.Divide", map);
-
-        // Ctrl+/ keeps working on the numpad: an Oem2 chord also registers VirtualKey.Divide.
+        // Ctrl+/ keeps working on the numpad: every further code of a key registers too.
         var apply = Slice(Read("MainWindow.Shortcuts.cs"), "private void ApplyKeyboardShortcuts()", "private void ApplyShortcutHints()");
-        Assert.Matches(new Regex(@"string\.Equals\(gesture\.Key, ""Oem2"", StringComparison\.Ordinal\)"), apply);
-        Assert.Contains("CreateCommandAccelerator(assignment.Id, VirtualKey.Divide, modifiers)", apply);
+        Assert.Contains("KeyboardShortcutMap.VirtualKeyCodesFor(gesture.Key).Skip(1)", apply);
+        Assert.Contains("CreateCommandAccelerator(assignment.Id, (VirtualKey)code, modifiers)", apply);
         Assert.Contains("registered.Add(", apply);
+
+        // The recorder writes the name the table maps back to the pressed key.
+        var recorder = Slice(Read("SettingsWindow.xaml.cs"), "private static string KeyText(VirtualKey key)", "private async void OnClearRecentHistoryClicked(");
+        Assert.Contains("KeyboardShortcutMap.KeyNameForVirtualKeyCode((int)key)", recorder);
+        Assert.DoesNotContain("VirtualKey.Add", recorder);
     }
 
     // Change 2: the omnibar returns to Path mode when a search or filter ends.
@@ -228,7 +235,7 @@ public class UxShellTests
         }
 
         var options = Read("TransferOptionsDialog.cs");
-        foreach (var header in new[] { "\"Files at once\"", "\"Bandwidth limit (MB/s, 0 = unlimited)\"" })
+        foreach (var header in new[] { "\"Files at once\"", "\"Bandwidth limit (MiB/s)\"" })
         {
             Assert.Contains(header, options);
             Assert.Contains(header, smoke);
@@ -250,7 +257,7 @@ public class UxShellTests
         var wait = Slice(Read("MainWindow.UiSmoke.Transfers.cs"),
             "var optionsTask = TransferOptionsDialog.ShowAsync(", "\"transfer options dialog controls\");");
         Assert.Contains("dialog is { IsLoaded: true }", wait);
-        Assert.Contains("SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, \"Mode\"))", wait);
+        Assert.Contains("SmokeDescendants<ComboBox>(dialog).Any(c => Equals(c.Header, \"Transfer speed\"))", wait);
         Assert.Contains("SmokeDescendants<Button>(dialog).Any(b => b.Name == \"PrimaryButton\")", wait);
     }
 
@@ -285,6 +292,27 @@ public class UxShellTests
         Assert.Contains("public event EventHandler? SaveSmartFolder;", Read("PaneContextBar.xaml.cs"));
     }
 
+    [Fact]
+    public void PreviewShortcut_OpensThePaneLikeTheButtonDoes()
+    {
+        var shortcut = Slice(Read("MainWindow.Shortcuts.cs"), "private async Task TogglePreviewPaneAsync()", "private static VirtualKeyModifiers ToVirtualKeyModifiers(");
+
+        Assert.Contains("workspace.Settings.PreviewVisible = !workspace.Settings.PreviewVisible;", shortcut);
+        // Without this, Alt+P on a narrow two-pane window turned the setting on and showed only the rail.
+        Assert.Contains("_previewManuallyExpanded = workspace.Settings.PreviewVisible;", shortcut);
+    }
+
+    [Fact]
+    public void TabJumpShortcuts_YieldToAnOpenDialog()
+    {
+        var jumps = Slice(Read("MainWindow.Shortcuts.cs"), "private void AddFixedTabJumpAccelerators()", "private async Task RunKeyboardShortcutAsync(");
+
+        // An open dialog, and the command palette, which lies over the window in the same way.
+        var guard = jumps.IndexOf("if (DialogHost.IsDialogOpen || _commandPaletteOpen)", StringComparison.Ordinal);
+        var claim = jumps.IndexOf("args.Handled = true;", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < claim, "the dialog check must come before the key is claimed");
+    }
+
     // Change 12: the status-bar preview button is a strict toggle of PreviewVisible.
     [Fact]
     public void PreviewToggle_IsAStrictToggle()
@@ -301,13 +329,19 @@ public class UxShellTests
         Assert.DoesNotContain("if (", toggle.Replace("if (workspace is null)", ""));
     }
 
-    // Add: inline rename in the Details view.
+    // Add: inline rename, at first in the Details view only; audit U6 took the view condition out.
     [Fact]
-    public void InlineRename_EditsTheDetailsRowInPlace()
+    public void InlineRename_EditsTheRowInPlaceInEveryView()
     {
         var events = Read("MainWindow.FileListEvents.cs");
         var begin = Slice(events, "private bool TryBeginInlineRename()", "private void CancelInlineRename()");
-        Assert.Contains("\"details\"", begin);
+        Assert.DoesNotContain("\"details\"", begin);
+        Assert.Contains("var selected = SelectedRowsForPane(pane);", begin);
+        Assert.Contains("PathRules.IsRecycleBinPath(workspace.Pane(pane).Path)", begin);
+        Assert.Contains("RowViewForRename(pane, target)", begin);
+        // The plain list of the List, Tiles and Content views realizes the row before its view is asked for.
+        Assert.Contains("list.ScrollIntoView(row);", begin);
+        Assert.Contains("FindDescendant<FileRowView>(item)", begin);
         Assert.Contains("selected.Count != 1", begin);
         Assert.Contains("BeginRename(CommitInlineRenameAsync)", begin);
         var commit = events[events.IndexOf("private async Task CommitInlineRenameAsync(", StringComparison.Ordinal)..];
@@ -316,6 +350,11 @@ public class UxShellTests
 
         Assert.Contains("x:Name=\"RenameBox\"", Read("FileRowView.xaml"));
         var row = Read("FileRowView.xaml.cs");
+        // The box goes where the name is, which in a tile is not the middle of the row.
+        Assert.Contains("var top = RenameBoxLayout.Top(origin.Y);", row);
+        Assert.Contains("RenameBoxLayout.NameIsBelowIcon(origin.Y, _nameText.ActualHeight, RowRoot.ActualHeight)", row);
+        Assert.Contains("RenameBox.VerticalAlignment = VerticalAlignment.Top;", row);
+        Assert.Contains("RenameBox.Width = RenameBoxLayout.RowWidth(_nameText.ActualWidth, available);", row);
         Assert.Contains("NewItemTemplate.RenameSelectionLength(row.Name, row.IsDir)", row);
         Assert.Contains("VirtualKey.Escape", row);
         Assert.Contains("OnRenameBoxLostFocus", row);

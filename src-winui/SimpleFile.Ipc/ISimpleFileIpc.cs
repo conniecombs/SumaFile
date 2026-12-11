@@ -77,6 +77,10 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task DeleteEntryAsync(string path, CancellationToken ct = default);
     Task<string[]> MoveToTrashAsync(string[] paths, CancellationToken ct = default);
     Task<string[]> RestoreRecycleBinAsync(string[] paths, CancellationToken ct = default);
+    /// <summary>Trashes each path, going on past one that fails; one outcome per path, in order.</summary>
+    Task<PathOutcome[]> MoveToTrashEachAsync(string[] paths, CancellationToken ct = default);
+    /// <summary>Restores each Recycle Bin item, going on past one that fails; one outcome per item, in order.</summary>
+    Task<PathOutcome[]> RestoreRecycleBinEachAsync(string[] paths, CancellationToken ct = default);
     Task EmptyRecycleBinAsync(CancellationToken ct = default);
     Task<string> RenameEntryAsync(string path, string newName, CancellationToken ct = default);
     Task<string[]> BatchRenameAsync(RenameRequest[] entries, CancellationToken ct = default);
@@ -94,9 +98,61 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task CreateArchiveAsync(string[] paths, string archivePath, string format, string? operationId = null, CancellationToken ct = default);
     Task<FilePreview> ReadFilePreviewAsync(string path, ulong? maxSize = null, CancellationToken ct = default);
     Task<byte[]> GenerateThumbnailAsync(string path, uint size, CancellationToken ct = default);
+
+    /// <summary>
+    /// A JPEG of one frame of the video at <paramref name="path"/>: the frame
+    /// <paramref name="positionPercent"/> of the way through (1 to 99). It is <c>generate_thumbnail</c> with the
+    /// position; the file service's video process decodes the frame.
+    /// </summary>
+    Task<byte[]> GenerateVideoThumbnailAsync(string path, uint size, int positionPercent, CancellationToken ct = default);
+
+    /// <summary>
+    /// The video thumbnails decoded since the file service started, by the graphics card and by the processor.
+    /// Thumbnails that came from the disk cache were not decoded and are not counted.
+    /// </summary>
+    Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Asks what is in the way of a transfer before it starts: too little room, files the destination's file
+    /// system cannot hold, a destination that takes no file. <paramref name="operation"/> is "copy" or "move".
+    /// </summary>
+    Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default);
+
+    /// <summary>
+    /// Cleans up what transfers that were cut short left in their destination folders, and answers what was
+    /// done. The service does the work once in its life; every later request answers that nothing was done.
+    /// </summary>
+    Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes the large files that were kept to be continued for these destination paths, and answers how
+    /// many were deleted. A destination nothing is kept for is passed over, and so is a file a running
+    /// transfer holds.
+    /// </summary>
+    Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default);
     Task<ThumbnailResult[]> GenerateThumbnailsAsync(string[] paths, uint size, CancellationToken ct = default);
+
+    /// <summary>
+    /// A picture of <paramref name="path"/> for the preview pane, at most <paramref name="maxDimension"/> on its
+    /// long side, in a format the file service's media process decodes. Throws for any other format.
+    /// </summary>
+    Task<EncodedImage> RenderImagePreviewAsync(string path, uint maxDimension, CancellationToken ct = default);
     Task OpenFileWithAsync(string path, string application, CancellationToken ct = default);
     Task<FileComparison> CompareFilesAsync(string pathA, string pathB, CancellationToken ct = default);
+    /// <summary>
+    /// A token that stays the same while <paramref name="path"/> names the same file or folder; null where the
+    /// drive cannot tell files apart.
+    /// </summary>
+    Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default);
+
+    /// <summary>
+    /// For Properties: a link's kind, its target as written and resolved, and whether the target is there; a file's
+    /// number of names and its other names. Read each time.
+    /// </summary>
+    Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default);
+
+    /// <summary>Makes a hard link, a symbolic link or a junction; returns its path and its own identity.</summary>
+    Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default);
     Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default);
     Task<ImageMetadata> GetImageMetadataAsync(string path, CancellationToken ct = default);
     Task<FileMetadata> GetFileMetadataAsync(string path, CancellationToken ct = default);
@@ -107,23 +163,55 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task PutEntryFactsAsync(EntryFact[] facts, CancellationToken ct = default);
     Task<ulong> CalculateFolderSizeAsync(string path, CancellationToken ct = default);
     Task<ulong> CountFolderItemsAsync(string path, CancellationToken ct = default);
+    /// <summary>
+    /// A copy that goes by the scans earlier copies saved: folders they finished are not read again.
+    /// </summary>
+    Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default);
+    Task<TransferResult[]> CopyItemsWithSavedScanAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default);
+    Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default);
     Task<TransferResult[]> CopyWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default);
     Task<TransferResult[]> MoveWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default);
     Task<TransferResult[]> CopyItemsWithProgressAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default);
     Task<TransferResult[]> MoveItemsWithProgressAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default);
     Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Pauses the running copy or move with this ID: it starts no further file, and its files in flight stop
+    /// before their next buffer. False when the service runs no transfer with this ID.
+    /// </summary>
+    Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default);
+
+    /// <summary>Lets a paused transfer go on. False when the service runs no transfer with this ID.</summary>
+    Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default);
+
+    /// <summary>
+    /// The drives a transfer of <paramref name="sources"/> into <paramref name="destination"/> touches, each
+    /// once, with its kind: what the queue of the Transfers window starts tasks by.
+    /// </summary>
+    Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default);
     Task<SearchResult[]> SearchFilesAsync(SearchOptions options, Action<SearchResult[]>? onBatch = null, Action<int>? onComplete = null, CancellationToken ct = default);
     Task CancelSearchAsync(string searchId, CancellationToken ct = default);
     Task WatchDirectoryAsync(string path, CancellationToken ct = default);
     Task UnwatchDirectoryAsync(CancellationToken ct = default);
-    Task CancelFolderSizeAsync(CancellationToken ct = default);
-    Task CancelFolderItemCountAsync(CancellationToken ct = default);
+    /// <summary>
+    /// Cancels the running size request for <paramref name="path"/>; without a path, every running
+    /// size request. The item count and metrics cancels below work the same way.
+    /// </summary>
+    Task CancelFolderSizeAsync(string? path = null, CancellationToken ct = default);
+    Task CancelFolderItemCountAsync(string? path = null, CancellationToken ct = default);
     Task CancelCountItemsAsync(CancellationToken ct = default);
-    Task CancelFolderMetricsAsync(CancellationToken ct = default);
+    Task CancelFolderMetricsAsync(string? path = null, CancellationToken ct = default);
     Task<CleanupResult> DiskCleanupAsync(string directory, ulong? sizeThreshold, string? operationId, CancellationToken ct = default);
     Task CancelDiskCleanupAsync(string? operationId = null, CancellationToken ct = default);
     Task<DuplicateCheckResult> DuplicateCheckAsync(string directory, DuplicateScanOptions? options, string? operationId, CancellationToken ct = default);
     Task CancelDuplicateCheckAsync(string? operationId = null, CancellationToken ct = default);
+    /// <summary>Before an action on a scan's groups: whether each is still as the scan found it.</summary>
+    Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default);
+    /// <summary>
+    /// Replaces each file the group's action is for with a hard link to a copy the group keeps. The file service
+    /// checks the group's files itself as it links.
+    /// </summary>
+    Task<HardLinkOutcome[]> DuplicateHardLinkAsync(DuplicateGroupToCheck group, CancellationToken ct = default);
     Task<Tag[]> GetAllTagsAsync(CancellationToken ct = default);
     Task<Tag> CreateTagAsync(string name, string color, CancellationToken ct = default);
     Task<Tag> UpdateTagAsync(long id, string name, string color, CancellationToken ct = default);

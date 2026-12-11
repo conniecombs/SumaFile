@@ -16,8 +16,12 @@ updates:
       - "rust"
 
   # GitHub Actions
+  # The workflows, and the composite actions in .github/actions, which pin actions too. Every action is pinned to a
+  # commit with its version in a comment; Dependabot updates both.
   - package-ecosystem: "github-actions"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3

@@ -56,6 +56,11 @@ public sealed partial class MainWindow
             lastTick = now;
         };
         heartbeat.Start();
+        // Every dialog that is open while the scenarios run is looked at: none may cut a control off.
+        var dialogLooks = DispatcherQueue.CreateTimer();
+        dialogLooks.Interval = TimeSpan.FromMilliseconds(250);
+        dialogLooks.Tick += (_, _) => SmokeLookAtOpenDialogs();
+        dialogLooks.Start();
         try
         {
             var workspace = _workspace!;
@@ -131,10 +136,56 @@ public sealed partial class MainWindow
 
             if (baseline) return true;
 
+            // What a copy that was cut short left is cleaned up when the app asks, as it does after a start,
+            // and the message bar says so. First of all: the file service does this once in its life, and no
+            // scenario has transferred anything yet.
+            await CheckpointAsync("interrupted-transfer");
+            await SmokeInterruptedTransferAsync(workspace, root, results);
+
+            // Several folders unpacked as one step, through the window's question and the file service.
+            await CheckpointAsync("unpack-folders");
+            await SmokeUnpackFoldersAsync(workspace, root, results);
+
+            // What is in the way of a transfer is said before it starts.
+            await CheckpointAsync("transfer-preflight");
+            await SmokeTransferPreflightAsync(workspace, root, results);
+
+            // A comparison copies nothing, and its result can start the copy of what is missing.
+            await CheckpointAsync("compare-to-pane");
+            await SmokeCompareToPaneAsync(workspace, root, results);
+
+            // Links: Paste as, the Link column, Go to link target, the Create link dialog, and Undo.
+            await CheckpointAsync("links");
+            await SmokeLinksAsync(workspace, root, results);
+
+            await CheckpointAsync("typing-and-columns");
+            await SmokeTypingAndColumnsAsync(results, root);
+
+            await CheckpointAsync("quick-look");
+            await SmokeQuickLookAsync(results, root);
+
+            await CheckpointAsync("live-folder-changes");
+            await SmokeLiveFolderChangesAsync(results, root);
+
+            // With -PointerInput, the panes' gestures that only a real mouse makes.
+            if (SmokePointerInput)
+            {
+                await CheckpointAsync("marquee-scroll");
+                await SmokeMarqueeScrollAsync(results, root);
+                await CheckpointAsync("pane-pointer-gestures");
+                await SmokePanePointerAsync(results, root);
+            }
+
             // Thumbnails of a camera-like photo folder: viewport, cold and warm timings; portraits upright.
             await CheckpointAsync("thumbnails");
             var photos = Path.Combine(root, "photos");
             if (Directory.Exists(photos)) await SmokeThumbnailsAsync(workspace, root, photos, results);
+
+            // Video thumbnails of generated videos: through the file service's video process, and again from
+            // the cache.
+            await CheckpointAsync("video-thumbnails");
+            var videos = Path.Combine(root, "videos");
+            if (Directory.Exists(videos)) await SmokeVideoThumbnailsAsync(workspace, root, videos, results);
 
             // Exercise narrow panes and repeated changes between virtualizing panel types.
             await CheckpointAsync("layout");
@@ -233,19 +284,36 @@ public sealed partial class MainWindow
             SmokeAssert(Directory.GetFiles(source).Length == int.Parse(Path.GetFileName(source)), "Cancellation changed the source files");
             results.Add(new { scenario = "transfer-cancellation", status = operation.Status.ToString(), passed = true });
             await SmokeAdaptiveTransfersAsync(root, source, results, CheckpointAsync);
+
+            // The pictures of docs\TRANSFER_GUIDE.md that no scenario above has the screen for.
+            await CheckpointAsync("transfer-guide");
+            await SmokeTransferGuideAsync(root, results);
             CloseTransferProgressWindow();
+            // The duplicate checker: options, a scan, the results, the check before an action and hard links.
+            await CheckpointAsync("duplicate-checker");
+            await SmokeDuplicateCheckerAsync(root, results);
+            // Settings: the Transfers, Backup & reset and Diagnostics pages, the file-list choices and a settings file.
+            await CheckpointAsync("settings-pages");
+            await SmokeSettingsPagesAsync(root, results);
             if (Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_PLUGINS") == "with")
             {
                 // Last, just before the report: the reconnect resets the Transfers rows and swaps the IPC client.
                 await CheckpointAsync("service-reconnect");
                 await SmokeServiceReconnectAsync(results);
             }
+
+            // Last: what the looks at the dialogs of every scenario above found.
+            await CheckpointAsync("dialog-visibility");
+            dialogLooks.Stop();
+            SmokeAssertDialogsShowTheirControls();
         }
         catch (Exception exception) { failure = exception.ToString(); }
         finally
         {
             CloseTransferProgressWindow();
             heartbeat.Stop();
+            dialogLooks.Stop();
+            results.Add(SmokeDialogVisibilityResult());
             gaps.Sort();
             var report = new { passed = failure is null, failure, stage = currentStage, results,
                 uiHeartbeat = new { samples = gaps.Count, maxGapMs = gaps.Count == 0 ? 0 : gaps[^1],
@@ -1142,6 +1210,8 @@ public sealed partial class MainWindow
             await Task.Delay(25);
         }
 
+        // Held to the rules for what a dialog shows before the scenario goes on, which may close it at once.
+        await SmokeHoldDialogAsync(dialog);
         return dialog;
     }
 
@@ -1663,6 +1733,21 @@ public sealed partial class MainWindow
     private static void SmokeAssert(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="element"/> is shown inside <paramref name="root"/>: it has a size, and it and every
+    /// element above it up to <paramref name="root"/> are visible. <see cref="SmokeDescendants{T}"/> also finds the
+    /// controls of a collapsed panel.
+    /// </summary>
+    private static bool SmokeShown(FrameworkElement element, DependencyObject root)
+    {
+        if (element.ActualWidth <= 0 || element.ActualHeight <= 0) return false;
+        for (DependencyObject? at = element; at is not null && !ReferenceEquals(at, root); at = VisualTreeHelper.GetParent(at))
+        {
+            if (at is UIElement { Visibility: not Visibility.Visible }) return false;
+        }
+        return true;
     }
 
     private static IEnumerable<T> SmokeDescendants<T>(DependencyObject root) where T : DependencyObject

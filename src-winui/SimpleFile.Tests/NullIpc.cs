@@ -79,6 +79,10 @@ internal abstract class NullIpc : ISimpleFileIpc
 
     public virtual Task<string[]> RestoreRecycleBinAsync(string[] paths, CancellationToken ct = default) => throw NotConfigured();
 
+    public virtual Task<PathOutcome[]> MoveToTrashEachAsync(string[] paths, CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<PathOutcome[]> RestoreRecycleBinEachAsync(string[] paths, CancellationToken ct = default) => throw NotConfigured();
+
     public virtual Task EmptyRecycleBinAsync(CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<string> RenameEntryAsync(string path, string newName, CancellationToken ct = default) => throw NotConfigured();
@@ -132,9 +136,31 @@ internal abstract class NullIpc : ISimpleFileIpc
 
     public virtual Task<ThumbnailResult[]> GenerateThumbnailsAsync(string[] paths, uint size, CancellationToken ct = default) => throw NotConfigured();
 
+    public virtual Task<byte[]> GenerateVideoThumbnailAsync(string path, uint size, int positionPercent, CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<MediaStatus> GetMediaStatusAsync(CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<InterruptedTransfers> RecoverInterruptedTransfersAsync(CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<KeptFilesDiscarded> DiscardKeptFilesAsync(IReadOnlyList<string> destinations, CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<TransferPreflight> PreflightTransferAsync(string[] sources, string destination, string operation, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<TransferResult[]> CopyItemsWithSavedScanAsync(TransferItemRequest[] items, string destination, string? operationId, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<EncodedImage> RenderImagePreviewAsync(string path, uint maxDimension, CancellationToken ct = default) => throw NotConfigured();
+
     public virtual Task OpenFileWithAsync(string path, string application, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<FileComparison> CompareFilesAsync(string pathA, string pathB, CancellationToken ct = default) => throw NotConfigured();
+
+    // A double that says nothing about identity is a drive that cannot tell files apart.
+    public virtual Task<string?> GetFileIdentityAsync(string path, CancellationToken ct = default) => Task.FromResult<string?>(null);
+
+    public virtual Task<LinkInfo> GetLinkInfoAsync(string path, CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<CreatedLink> CreateLinkAsync(string kind, string target, string linkPath, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<Checksums> ComputeChecksumAsync(string path, CancellationToken ct = default) => throw NotConfigured();
 
@@ -177,6 +203,9 @@ internal abstract class NullIpc : ISimpleFileIpc
         CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<bool> CancelOperationAsync(string operationId, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<bool> PauseOperationAsync(string operationId, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<bool> ResumeOperationAsync(string operationId, CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task<TransferDrive[]> TransferDrivesAsync(string[] sources, string destination, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<SearchResult[]> SearchFilesAsync(
         SearchOptions options,
@@ -190,13 +219,13 @@ internal abstract class NullIpc : ISimpleFileIpc
 
     public virtual Task UnwatchDirectoryAsync(CancellationToken ct = default) => throw NotConfigured();
 
-    public virtual Task CancelFolderSizeAsync(CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task CancelFolderSizeAsync(string? path = null, CancellationToken ct = default) => throw NotConfigured();
 
-    public virtual Task CancelFolderItemCountAsync(CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task CancelFolderItemCountAsync(string? path = null, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task CancelCountItemsAsync(CancellationToken ct = default) => throw NotConfigured();
 
-    public virtual Task CancelFolderMetricsAsync(CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task CancelFolderMetricsAsync(string? path = null, CancellationToken ct = default) => throw NotConfigured();
     public virtual Task<EntryFactsResult> GetEntryFactsAsync(string requestId, string[] paths, string[] kinds, CancellationToken ct = default) => throw NotConfigured();
     public virtual Task CancelEntryFactsAsync(string requestId, CancellationToken ct = default) => throw NotConfigured();
     public virtual Task PutEntryFactsAsync(EntryFact[] facts, CancellationToken ct = default) => throw NotConfigured();
@@ -216,6 +245,10 @@ internal abstract class NullIpc : ISimpleFileIpc
         CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task CancelDuplicateCheckAsync(string? operationId = null, CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<DuplicateGroupCheck[]> DuplicateVerifyAsync(DuplicateGroupToCheck[] groups, CancellationToken ct = default) => throw NotConfigured();
+
+    public virtual Task<HardLinkOutcome[]> DuplicateHardLinkAsync(DuplicateGroupToCheck group, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task<Tag[]> GetAllTagsAsync(CancellationToken ct = default) => throw NotConfigured();
 

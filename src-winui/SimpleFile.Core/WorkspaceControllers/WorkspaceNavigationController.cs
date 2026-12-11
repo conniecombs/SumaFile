@@ -128,6 +128,79 @@ internal sealed class WorkspaceNavigationController
         }
     }
 
+    /// <summary>See <see cref="ExplorerWorkspace.LeaveGoneFolderAsync"/>.</summary>
+    public async Task<IReadOnlyList<PaneId>> LeaveGoneFolderAsync(
+        ExplorerWorkspace workspace,
+        string gonePath,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        var panes = new List<PaneId>(2);
+        foreach (var pane in workspace.DualPaneEnabled ? new[] { PaneId.Primary, PaneId.Secondary } : [PaneId.Primary])
+        {
+            if (PathRules.PathsEqual(workspace.Pane(pane).Path, gonePath))
+            {
+                panes.Add(pane);
+            }
+        }
+
+        foreach (var pane in panes)
+        {
+            var state = workspace.Pane(pane);
+            // The folder itself first: one that was removed and made again (a build's output folder) is still the
+            // place to be. Then each folder above it, and the home folder when none is left (the volume went).
+            var candidate = gonePath;
+            var landed = false;
+            var showing = gonePath;
+            while (!string.IsNullOrWhiteSpace(candidate))
+            {
+                if (!PathRules.PathsEqual(state.Path, showing))
+                {
+                    // The user went somewhere else meanwhile: that is where the pane stays.
+                    landed = true;
+                    break;
+                }
+
+                var mode = ReferenceEquals(candidate, gonePath) ? HistoryMode.None : HistoryMode.ReplaceCurrent;
+                await NavigatePaneAsync(workspace, pane, candidate, mode, activate: false, cancellationToken)
+                    .ConfigureAwait(false);
+                showing = candidate;
+                if (workspace.ErrorMessage is null && PathRules.PathsEqual(state.Path, candidate))
+                {
+                    landed = true;
+                    break;
+                }
+
+                candidate = PathRules.GetParentPath(candidate);
+            }
+
+            if (!landed && !string.IsNullOrWhiteSpace(workspace.HomePath))
+            {
+                await NavigatePaneAsync(
+                        workspace, pane, workspace.HomePath, HistoryMode.ReplaceCurrent, activate: false, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            if (!PathRules.PathsEqual(state.Path, gonePath))
+            {
+                lock (workspace.Gate)
+                {
+                    workspace.SetStatusMessageCore($"\"{GoneFolderName(gonePath)}\" is no longer there.");
+                }
+
+                workspace.NotifyChanged();
+            }
+        }
+
+        return panes;
+    }
+
+    private static string GoneFolderName(string path)
+    {
+        var name = System.IO.Path.GetFileName(path.TrimEnd('\\', '/'));
+        return string.IsNullOrEmpty(name) ? path : name;
+    }
+
     public async Task NavigatePaneAsync(
         ExplorerWorkspace workspace,
         PaneId pane,
@@ -229,23 +302,23 @@ internal sealed class WorkspaceNavigationController
                 state.SyncActiveTab();
                 workspace.SetStatusMessageCore(null);
                 workspace.PlacesController.RecordRecent(listing.Path);
-                workspace.SetPhotoFolderActiveCore(
-                    MediaFolder.IsMediaFolder(listing.Entries, workspace.Settings.PhotoFolderImageThreshold));
                 PublishDecorationsLocked(state, decorations);
                 published = true;
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            if (token != state.NavigationToken)
-            {
-                return;
-            }
-
             cancellationToken.ThrowIfCancellationRequested();
             string? refreshDrivePath = null;
             lock (workspace.Gate)
             {
+                // Under the lock, with the message it guards: a newer navigation's pane is not told of this one's
+                // failure.
+                if (token != state.NavigationToken)
+                {
+                    return;
+                }
+
                 var drive = workspace.DrivesController.FindDriveForPath(path);
                 workspace.SetErrorMessageCore(
                     drive is not null && DrivePresentation.IsNetwork(drive)
@@ -261,14 +334,21 @@ internal sealed class WorkspaceNavigationController
         }
         finally
         {
-            if (token == state.NavigationToken)
+            // Under the lock, with what it guards: checked outside, an older navigation could end the "loading" of
+            // a newer one that took the pane in between.
+            bool newest;
+            lock (workspace.Gate)
             {
-                lock (workspace.Gate)
+                newest = token == state.NavigationToken;
+                if (newest)
                 {
                     state.IsNavigating = false;
                     state.ListingInProgress = published && partial;
                 }
+            }
 
+            if (newest)
+            {
                 workspace.NotifyChanged();
                 RedecorateIfGenerationChanged(workspace, target, published, generation);
                 if (published && partial)
@@ -351,6 +431,8 @@ internal sealed class WorkspaceNavigationController
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workspace);
+        // Before the panes are listed again, so the rows are drawn with the labels where they are now.
+        await workspace.TagsController.RefreshFileTagsAsync(workspace.FileOps, cancellationToken).ConfigureAwait(false);
         foreach (var pane in AffectedVisiblePanes(workspace, affectedPaths))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -641,8 +723,13 @@ internal sealed class WorkspaceNavigationController
 
                 state.PathIsNetwork = listing.IsNetwork || workspace.DrivesController.IsNetworkFsPath(state.Path);
                 state.SyncActiveTab();
-                workspace.SetPhotoFolderActiveCore(
-                    MediaFolder.IsMediaFolder(listing.Entries, workspace.Settings.PhotoFolderImageThreshold));
+                // A row the user selected while the folder was read is the selection now, not the one found when
+                // the refresh started.
+                if (state.SelectedPath is { } chosen && (selected is null || !PathRules.PathsEqual(chosen, selected)))
+                {
+                    selected = chosen;
+                }
+
                 // With only a view's first rows in hand, the selected row may be among the rows still to be read.
                 state.SelectedPath = selected is not null
                     && (partial || state.Entries.Any(entry => PathRules.PathsEqual(entry.Path, selected)))
@@ -681,13 +768,19 @@ internal sealed class WorkspaceNavigationController
         }
         finally
         {
-            if (token == state.NavigationToken)
+            // Under the lock, as in a navigation.
+            bool newest;
+            lock (workspace.Gate)
             {
-                lock (workspace.Gate)
+                newest = token == state.NavigationToken;
+                if (newest)
                 {
                     state.ListingInProgress = published && partial;
                 }
+            }
 
+            if (newest)
+            {
                 workspace.NotifyChanged();
                 RedecorateIfGenerationChanged(workspace, target, published, generation);
                 if (published && partial)

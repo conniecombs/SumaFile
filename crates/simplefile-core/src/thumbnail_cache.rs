@@ -13,9 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Written at the cache root the first time a thumbnail is stored. Eviction
-/// and clearing refuse to touch a folder without it, so a cache path pointed
-/// at the user's own files never deletes them.
+/// A file earlier versions wrote at the cache root, and went by to tell the
+/// cache's folder from the user's. It told nothing: the first thumbnail
+/// stored wrote it, into whatever folder the cache path named. Eviction and
+/// clearing now go by [`is_cache_file`]; the name is kept so that a clear
+/// takes the file away with the thumbnails.
 const CACHE_MARKER: &str = ".sumafile-thumbnail-cache";
 
 /// Eviction walks the whole cache; run it at most this often.
@@ -73,11 +75,44 @@ fn cache_root() -> PathBuf {
 const THUMBNAIL_FORMAT: u32 = 2;
 
 /// Computes the cache key for a given file path, modification time, file size,
-/// and requested thumbnail size.
-fn cache_key(path: &str, modified: SystemTime, size: u64, thumb_size: u32) -> String {
+/// and requested thumbnail size. A video thumbnail also has the position of
+/// its frame, in percent; a picture has none, and its key is the one it had
+/// before videos were cached.
+fn cache_key(
+    path: &str,
+    modified: SystemTime,
+    size: u64,
+    thumb_size: u32,
+    position_percent: Option<u8>,
+) -> String {
+    cache_key_for(
+        path,
+        modified,
+        size,
+        thumb_size,
+        position_percent,
+        VIDEO_THUMBNAIL_FORMAT,
+    )
+}
+
+/// How video thumbnails are rendered. Raise it when the way a frame is
+/// chosen, turned or shaped changes, so that the video thumbnails already
+/// cached are left behind. Pictures have [`THUMBNAIL_FORMAT`].
+const VIDEO_THUMBNAIL_FORMAT: u32 = 1;
+
+fn cache_key_for(
+    path: &str,
+    modified: SystemTime,
+    size: u64,
+    thumb_size: u32,
+    position_percent: Option<u8>,
+    video_format: u32,
+) -> String {
+    // The whole time, not its seconds: two saves within one second, to the
+    // same size, are two versions of the file.
     let modified_epoch = modified
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
 
     let mut hasher = Sha256::new();
@@ -91,6 +126,12 @@ fn cache_key(path: &str, modified: SystemTime, size: u64, thumb_size: u32) -> St
     hasher.update(size.to_le_bytes());
     hasher.update(b":");
     hasher.update(thumb_size.to_le_bytes());
+    if let Some(position_percent) = position_percent {
+        hasher.update(b":position:");
+        hasher.update([position_percent]);
+        hasher.update(b":video-format:");
+        hasher.update(video_format.to_le_bytes());
+    }
     let hash = hasher.finalize();
     hex::encode(hash)
 }
@@ -109,7 +150,19 @@ fn cache_path_in(root: &Path, key: &str) -> PathBuf {
 
 /// Attempts to read a cached thumbnail. Returns `Some(jpeg_bytes)` on hit.
 pub fn get(path: &str, modified: SystemTime, size: u64, thumb_size: u32) -> Option<Vec<u8>> {
-    let key = cache_key(path, modified, size, thumb_size);
+    get_at(path, modified, size, thumb_size, None)
+}
+
+/// As [`get`], for the thumbnail of a video's frame at `position_percent`.
+/// `None` is a picture.
+pub fn get_at(
+    path: &str,
+    modified: SystemTime,
+    size: u64,
+    thumb_size: u32,
+    position_percent: Option<u8>,
+) -> Option<Vec<u8>> {
+    let key = cache_key(path, modified, size, thumb_size, position_percent);
     let cached = cache_path(&key);
     fs::read(&cached).ok()
 }
@@ -117,13 +170,28 @@ pub fn get(path: &str, modified: SystemTime, size: u64, thumb_size: u32) -> Opti
 /// Stores a thumbnail in the cache. Creates parent directories as needed.
 /// If the cache write fails (e.g. disk full), the error is silently ignored.
 pub fn put(path: &str, modified: SystemTime, size: u64, thumb_size: u32, jpeg_bytes: &[u8]) {
-    let key = cache_key(path, modified, size, thumb_size);
-    let root = cache_root();
-    let cached = cache_path_in(&root, &key);
+    put_at(path, modified, size, thumb_size, None, jpeg_bytes);
+}
+
+/// As [`put`], for the thumbnail of a video's frame at `position_percent`.
+/// `None` is a picture.
+pub fn put_at(
+    path: &str,
+    modified: SystemTime,
+    size: u64,
+    thumb_size: u32,
+    position_percent: Option<u8>,
+    jpeg_bytes: &[u8],
+) {
+    let key = cache_key(path, modified, size, thumb_size, position_percent);
+    put_in(&cache_root(), &key, jpeg_bytes);
+}
+
+fn put_in(root: &Path, key: &str, jpeg_bytes: &[u8]) {
+    let cached = cache_path_in(root, key);
     if let Some(parent) = cached.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    ensure_marker(&root);
     // Write atomically: a per-call temp name, then rename. A shared `<key>.tmp`
     // let two generators of the same thumbnail truncate each other's file and
     // publish a half-written JPEG.
@@ -146,27 +214,91 @@ fn temp_path_for(cached: &Path) -> PathBuf {
     cached.with_extension(format!("{}.{sequence}.tmp", std::process::id()))
 }
 
-fn ensure_marker(root: &Path) {
-    let marker = root.join(CACHE_MARKER);
-    if !marker.exists() {
-        let _ = fs::create_dir_all(root);
-        let _ = fs::write(
-            marker,
-            b"SumaFile thumbnail cache. Files here are disposable.\n",
-        );
-    }
+/// True for a file the cache itself wrote under `root`: a thumbnail, which
+/// lies two folders down under the name its key gives it
+/// (`<root>/ab/cd/abcd….jpg`), or the temporary file of one being written.
+/// Nothing else under the root is the cache's to count, evict or clear,
+/// whatever folder the cache path was pointed at.
+fn is_cache_file(root: &Path, file: &Path) -> bool {
+    let Ok(relative) = file.strip_prefix(root) else {
+        return false;
+    };
+    let parts: Vec<_> = relative.components().collect();
+    let [first, second, name] = parts.as_slice() else {
+        return false;
+    };
+    let (Some(first), Some(second), Some(name)) = (
+        first.as_os_str().to_str(),
+        second.as_os_str().to_str(),
+        name.as_os_str().to_str(),
+    ) else {
+        return false;
+    };
+    let Some((key, extension)) = name.split_once('.') else {
+        return false;
+    };
+    let is_key = key.len() == 64
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    // `<pid>.<sequence>.tmp`, as `temp_path_for` names a write under way.
+    let is_temporary = || {
+        let mut pieces = extension.split('.');
+        let numbers = |piece: Option<&str>| {
+            piece
+                .is_some_and(|piece| !piece.is_empty() && piece.bytes().all(|b| b.is_ascii_digit()))
+        };
+        numbers(pieces.next())
+            && numbers(pieces.next())
+            && pieces.next() == Some("tmp")
+            && pieces.next().is_none()
+    };
+    is_key && key[..2] == *first && key[2..4] == *second && (extension == "jpg" || is_temporary())
 }
 
-/// A folder is ours to evict from when it carries the marker, or when it is
-/// still empty or missing (nothing to lose yet).
-fn is_managed_cache_root(root: &Path) -> bool {
-    if root.join(CACHE_MARKER).exists() {
-        return true;
+/// The folders thumbnails lie in: every `<root>/xx/yy` whose two names are
+/// two hexadecimal digits each. A folder of the user's can have such a name;
+/// what is taken from it is still only what [`is_cache_file`] says.
+fn cache_folders(root: &Path) -> Vec<PathBuf> {
+    let two_hex = |entry: &fs::DirEntry| {
+        entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry.file_name().to_str().is_some_and(|name| {
+                name.len() == 2
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+    };
+    let mut folders = Vec::new();
+    for first in fs::read_dir(root).into_iter().flatten().flatten() {
+        if !two_hex(&first) {
+            continue;
+        }
+        for second in fs::read_dir(first.path()).into_iter().flatten().flatten() {
+            if two_hex(&second) {
+                folders.push(second.path());
+            }
+        }
     }
-    match fs::read_dir(root) {
-        Ok(mut entries) => entries.next().is_none(),
-        Err(_) => true,
+    folders
+}
+
+/// Every file of the cache under `root`, with its time and size.
+fn cache_files(root: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
+    let mut files = Vec::new();
+    for folder in cache_folders(root) {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_file() && is_cache_file(root, &path) {
+                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                files.push((path, modified, meta.len()));
+            }
+        }
     }
+    files
 }
 
 /// Returns the total size of the thumbnail cache in bytes.
@@ -175,21 +307,7 @@ pub fn total_size() -> u64 {
 }
 
 fn total_size_in(root: &Path) -> u64 {
-    let mut total: u64 = 0;
-    if let Ok(walker) = fs::read_dir(root) {
-        for entry in walker.flatten() {
-            let meta = match entry.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            if meta.is_dir() {
-                total += total_size_in(&entry.path());
-            } else if meta.is_file() {
-                total += meta.len();
-            }
-        }
-    }
-    total
+    cache_files(root).iter().map(|(_, _, size)| size).sum()
 }
 
 /// Evicts oldest cache entries until total size is under `max_bytes`.
@@ -200,22 +318,12 @@ pub fn evict_if_needed(max_bytes: u64) {
 }
 
 fn evict_if_needed_in(root: &Path, max_bytes: u64) {
-    if !is_managed_cache_root(root) {
-        log::warn!(
-            "Thumbnail cache path {} is not a SumaFile cache folder; refusing to evict from it",
-            root.display()
-        );
-        return;
-    }
-    let current = total_size_in(root);
+    // Only the cache's own files are counted and only they are removed.
+    let mut files = cache_files(root);
+    let current: u64 = files.iter().map(|(_, _, size)| size).sum();
     if current <= max_bytes {
         return;
     }
-
-    // Collect all cache files with their modification time and size.
-    let mut files: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
-    collect_files(root, &mut files);
-    files.retain(|(path, _, _)| path.file_name().is_none_or(|name| name != CACHE_MARKER));
 
     // Sort oldest first.
     files.sort_by_key(|(_, mtime, _)| *mtime);
@@ -286,37 +394,26 @@ pub fn schedule_eviction() {
     }
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<(PathBuf, SystemTime, u64)>) {
-    if let Ok(walker) = fs::read_dir(dir) {
-        for entry in walker.flatten() {
-            let meta = match entry.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            if meta.is_dir() {
-                collect_files(&entry.path(), out);
-            } else if meta.is_file() {
-                let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                out.push((entry.path(), mtime, meta.len()));
-            }
-        }
-    }
-}
-
-/// Clears the entire thumbnail cache. Refuses a folder that is not ours.
+/// Clears the thumbnail cache: its own files, and the folders that are
+/// empty once they are gone. A file of the user's under the cache path stays.
 pub fn clear() {
     clear_in(&cache_root());
 }
 
 fn clear_in(root: &Path) {
-    if !is_managed_cache_root(root) {
-        log::warn!(
-            "Thumbnail cache path {} is not a SumaFile cache folder; refusing to clear it",
-            root.display()
-        );
-        return;
+    for (path, _, _) in cache_files(root) {
+        let _ = fs::remove_file(path);
     }
-    let _ = fs::remove_dir_all(root);
+    // `remove_dir` takes an empty folder only, so a folder that still holds
+    // something of the user's is left, and so is the root with it.
+    for folder in cache_folders(root) {
+        let _ = fs::remove_dir(&folder);
+        if let Some(parent) = folder.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+    let _ = fs::remove_file(root.join(CACHE_MARKER));
+    let _ = fs::remove_dir(root);
 }
 
 // A simple inline hex encoder to avoid adding the `hex` crate.
@@ -340,17 +437,94 @@ mod tests {
     #[test]
     fn cache_key_is_deterministic() {
         let t = SystemTime::UNIX_EPOCH;
-        let k1 = cache_key(r"C:\test.jpg", t, 1234, 128);
-        let k2 = cache_key(r"C:\test.jpg", t, 1234, 128);
+        let k1 = cache_key(r"C:\test.jpg", t, 1234, 128, None);
+        let k2 = cache_key(r"C:\test.jpg", t, 1234, 128, None);
         assert_eq!(k1, k2);
         assert_eq!(k1.len(), 64); // SHA-256 hex = 64 chars
+    }
+
+    /// Video thumbnails brought the frame's position into the key. A
+    /// picture has none, and its key must stay what it was: otherwise every
+    /// cached picture thumbnail would be made again.
+    #[test]
+    fn a_picture_key_is_what_it_was() {
+        let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        // The key of 2026-12-10, when the modified time went into it whole
+        // and not as seconds: every thumbnail was made again once, then.
+        let before = "4e1e1757a66c744357f217d70a6b62894cfd4c59303f6c6401b3ae300d46f5e8";
+
+        assert_eq!(
+            cache_key(r"C:\p\a.jpg", modified, 12_345, 256, None),
+            before
+        );
+    }
+
+    #[test]
+    fn each_position_of_a_video_has_a_key_of_its_own() {
+        let t = SystemTime::UNIX_EPOCH;
+        let key = |position| cache_key(r"C:\v\a.mp4", t, 1234, 128, position);
+
+        assert_ne!(key(Some(25)), key(Some(60)));
+        assert_ne!(key(Some(25)), key(None));
+        assert_eq!(key(Some(25)), key(Some(25)));
+    }
+
+    /// When the way a video's frame is turned or shaped changes, the
+    /// thumbnails already cached are wrong. The video key carries a version
+    /// so they can be left behind. A picture's key does not carry it.
+    #[test]
+    fn a_video_key_carries_its_rendering_version() {
+        let t = SystemTime::UNIX_EPOCH;
+        let key = |position, version| cache_key_for(r"C:\v\a.mp4", t, 1234, 128, position, version);
+
+        assert_ne!(key(Some(25), 1), key(Some(25), 2));
+        assert_eq!(key(None, 1), key(None, 2));
+        assert_eq!(
+            key(Some(25), VIDEO_THUMBNAIL_FORMAT),
+            cache_key(r"C:\v\a.mp4", t, 1234, 128, Some(25))
+        );
+    }
+
+    #[test]
+    fn two_positions_of_one_video_are_kept_apart() {
+        let modified = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_001);
+        let path = format!(r"C:\v\kept-apart-{}.mp4", std::process::id());
+
+        put_at(&path, modified, 77, 96, Some(25), b"at a quarter");
+        put_at(&path, modified, 77, 96, Some(60), b"past the middle");
+
+        assert_eq!(
+            get_at(&path, modified, 77, 96, Some(25)).as_deref(),
+            Some(b"at a quarter".as_slice())
+        );
+        assert_eq!(
+            get_at(&path, modified, 77, 96, Some(60)).as_deref(),
+            Some(b"past the middle".as_slice())
+        );
+        assert_eq!(
+            get(&path, modified, 77, 96),
+            None,
+            "a picture's key finds neither"
+        );
+    }
+
+    /// Two saves of a file within one second, to the same size: the second
+    /// has its own thumbnail. The time used to be cut to whole seconds.
+    #[test]
+    fn cache_key_differs_on_a_change_within_one_second() {
+        let saved = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let again = saved + Duration::from_millis(40);
+        assert_ne!(
+            cache_key(r"C:\p\a.jpg", saved, 12_345, 256, None),
+            cache_key(r"C:\p\a.jpg", again, 12_345, 256, None)
+        );
     }
 
     #[test]
     fn cache_key_differs_on_size() {
         let t = SystemTime::UNIX_EPOCH;
-        let k1 = cache_key(r"C:\test.jpg", t, 1234, 128);
-        let k2 = cache_key(r"C:\test.jpg", t, 5678, 128);
+        let k1 = cache_key(r"C:\test.jpg", t, 1234, 128, None);
+        let k2 = cache_key(r"C:\test.jpg", t, 5678, 128, None);
         assert_ne!(k1, k2);
     }
 
@@ -368,15 +542,15 @@ mod tests {
         old.update(128u32.to_le_bytes());
         assert_ne!(
             hex::encode(old.finalize()),
-            cache_key(r"C:\test.jpg", t, 1234, 128)
+            cache_key(r"C:\test.jpg", t, 1234, 128, None)
         );
     }
 
     #[test]
     fn cache_key_differs_on_thumb_size() {
         let t = SystemTime::UNIX_EPOCH;
-        let k1 = cache_key(r"C:\test.jpg", t, 1234, 128);
-        let k2 = cache_key(r"C:\test.jpg", t, 1234, 256);
+        let k1 = cache_key(r"C:\test.jpg", t, 1234, 128, None);
+        let k2 = cache_key(r"C:\test.jpg", t, 1234, 256, None);
         assert_ne!(k1, k2);
     }
 
@@ -415,7 +589,7 @@ mod tests {
         assert_eq!(cached.as_deref(), Some(jpeg_data.as_slice()));
 
         // Clean up.
-        let key = cache_key(path, t, 999, 128);
+        let key = cache_key(path, t, 999, 128, None);
         let _ = fs::remove_file(cache_path(&key));
     }
 
@@ -431,8 +605,8 @@ mod tests {
 #[cfg(test)]
 mod safety_tests {
     use super::{
-        clear_in, evict_if_needed_in, is_managed_cache_root, should_run_eviction, temp_path_for,
-        CACHE_MARKER,
+        cache_path_in, clear_in, evict_if_needed_in, is_cache_file, put_in, should_run_eviction,
+        temp_path_for, total_size_in, CACHE_MARKER,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -461,37 +635,146 @@ mod safety_tests {
         assert!(first.to_string_lossy().ends_with(".tmp"));
     }
 
-    /// A cache path pointed at the user's own folder must never have its
-    /// oldest files deleted or be wiped.
+    const KEY: &str = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890";
+
+    /// A cache path pointed at a folder that holds the user's own files:
+    /// thumbnails are written there, and eviction and clearing take the
+    /// thumbnails alone. A marker file used to make the whole folder the
+    /// cache's, and the first thumbnail written put the marker there.
     #[test]
-    fn eviction_and_clear_refuse_folders_without_the_marker() {
-        let root = scratch("unmarked");
+    fn eviction_and_clearing_take_only_what_the_cache_wrote() {
+        let root = scratch("users-folder");
         fs::write(root.join("holiday.jpg"), vec![1u8; 4096]).unwrap();
-        assert!(!is_managed_cache_root(&root));
+        // The user's own files, in folders and under names that look like the cache's.
+        fs::create_dir_all(root.join("ab").join("cd")).unwrap();
+        fs::write(root.join("ab").join("cd").join("notes.txt"), b"mine").unwrap();
+        fs::write(root.join("ab").join("cd").join("abcd.jpg"), b"mine").unwrap();
+        fs::write(root.join("ab").join(format!("{KEY}.jpg")), b"mine").unwrap();
+        fs::create_dir_all(root.join("ab").join("cd").join("deeper")).unwrap();
+        fs::write(
+            root.join("ab")
+                .join("cd")
+                .join("deeper")
+                .join(format!("{KEY}.jpg")),
+            b"mine",
+        )
+        .unwrap();
 
-        evict_if_needed_in(&root, 0);
-        assert!(root.join("holiday.jpg").exists());
-        clear_in(&root);
-        assert!(root.join("holiday.jpg").exists());
-
-        fs::write(root.join(CACHE_MARKER), b"marker").unwrap();
-        assert!(is_managed_cache_root(&root));
-        evict_if_needed_in(&root, 0);
-        assert!(!root.join("holiday.jpg").exists());
-        assert!(
-            root.join(CACHE_MARKER).exists(),
-            "the marker itself survives eviction"
+        put_in(&root, KEY, &[7u8; 2048]);
+        let thumbnail = cache_path_in(&root, KEY);
+        assert_eq!(fs::read(&thumbnail).unwrap(), vec![7u8; 2048]);
+        assert_eq!(
+            total_size_in(&root),
+            2048,
+            "only thumbnails count toward the limit"
         );
+
+        evict_if_needed_in(&root, 0);
+        assert!(!thumbnail.exists(), "the thumbnail is evicted");
+        let mine = [
+            root.join("holiday.jpg"),
+            root.join("ab").join("cd").join("notes.txt"),
+            root.join("ab").join("cd").join("abcd.jpg"),
+            root.join("ab").join(format!("{KEY}.jpg")),
+            root.join("ab")
+                .join("cd")
+                .join("deeper")
+                .join(format!("{KEY}.jpg")),
+        ];
+        for file in &mine {
+            assert!(file.exists(), "{} was evicted", file.display());
+        }
+
+        put_in(&root, KEY, &[7u8; 2048]);
+        clear_in(&root);
+        assert!(!thumbnail.exists(), "the thumbnail is cleared");
+        for file in &mine {
+            assert!(file.exists(), "{} was cleared", file.display());
+        }
+    }
+
+    /// A folder that holds thumbnails only is emptied and removed by a clear,
+    /// the marker of an earlier version included.
+    #[test]
+    fn a_folder_of_thumbnails_alone_is_cleared_away() {
+        let root = scratch("cache-only");
+        fs::write(root.join(CACHE_MARKER), b"marker").unwrap();
+        put_in(&root, KEY, b"jpeg");
+        let other = KEY.replace("ab", "12");
+        put_in(&root, &other, b"jpeg");
+        // A write that was cut short leaves its temporary file.
+        let stale = temp_path_for(&cache_path_in(&root, KEY));
+        fs::write(&stale, b"half").unwrap();
+        assert!(is_cache_file(&root, &stale));
+
         clear_in(&root);
         assert!(!root.exists());
     }
 
+    /// The oldest thumbnails go first, and only as many as the limit asks.
+    #[test]
+    fn eviction_takes_the_oldest_thumbnails_until_the_limit_is_met() {
+        let root = scratch("oldest-first");
+        let old = KEY.replace("ab", "01");
+        let new = KEY.replace("ab", "02");
+        put_in(&root, &old, &[1u8; 1000]);
+        put_in(&root, &new, &[2u8; 1000]);
+        let earlier = SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(cache_path_in(&root, &old))
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+
+        evict_if_needed_in(&root, 1500);
+        assert!(!cache_path_in(&root, &old).exists());
+        assert!(cache_path_in(&root, &new).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_file_at_the_place_and_under_the_name_of_a_thumbnail_is_the_caches() {
+        let root = Path::new("C:/cache");
+        assert!(is_cache_file(root, &cache_path_in(root, KEY)));
+        assert!(is_cache_file(
+            root,
+            &temp_path_for(&cache_path_in(root, KEY))
+        ));
+        for not_ours in [
+            root.join("holiday.jpg"),
+            root.join("ab").join(format!("{KEY}.jpg")),
+            root.join("ab").join("cd").join("abcd.jpg"),
+            root.join("ab").join("cd").join(format!("{KEY}.png")),
+            root.join("ab")
+                .join("cd")
+                .join(format!("{}.jpg", KEY.to_uppercase())),
+            root.join("AB").join("cd").join(format!("{KEY}.jpg")),
+            root.join("ab")
+                .join("cd")
+                .join("e")
+                .join(format!("{KEY}.jpg")),
+            // Not under the two folders its own name gives.
+            root.join("12").join("34").join(format!("{KEY}.jpg")),
+            root.join("ab").join("cd").join(format!("{KEY}.jpg.bak")),
+            Path::new("C:/elsewhere/ab/cd").join(format!("{KEY}.jpg")),
+        ] {
+            assert!(!is_cache_file(root, &not_ours), "{}", not_ours.display());
+        }
+    }
+
     #[test]
     fn eviction_runs_at_most_once_per_interval() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        // Reset shared state from other tests by moving far ahead in time.
-        let later = now + Duration::from_secs(10_000);
-        assert!(should_run_eviction(later));
+        // The state is shared with every test that makes a thumbnail, and
+        // those run on the real clock. A time years ahead of it is past
+        // anything they recorded, and makes their own passes not due.
+        let later = SystemTime::now() + Duration::from_secs(10 * 365 * 24 * 3600);
+        // One of their passes may be running at this moment.
+        let waiting_since = std::time::Instant::now();
+        while !should_run_eviction(later) {
+            assert!(waiting_since.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         super::finish_eviction();
         assert!(!should_run_eviction(later + Duration::from_secs(5)));
         assert!(should_run_eviction(later + Duration::from_secs(120)));

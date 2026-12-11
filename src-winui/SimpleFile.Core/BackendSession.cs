@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using SimpleFile.Ipc;
@@ -55,12 +56,33 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
         }
     }
 
+    /// <summary>
+    /// Whether a caller that asked for a restart when it saw <paramref name="observed"/> still gets one, now that
+    /// its turn has come and <paramref name="current"/> is the client there is. Not when another caller has put a
+    /// working client in the place of the one this caller saw: restarting again would stop a service that has
+    /// just been started, under the requests already sent to it.
+    /// </summary>
+    internal static bool StillNeedsRestart(object? observed, object? current, bool currentConnected) =>
+        !currentConnected || ReferenceEquals(observed, current);
+
+    /// <summary>
+    /// Stops the file service and starts it again. Several callers can find the service gone at once (a request
+    /// under way, the window's own handler of the disconnect): the first restarts it, and the others, which
+    /// waited for their turn, find it replaced and leave it.
+    /// </summary>
     public async Task ReconnectAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        // What this caller saw, before it waits its turn.
+        var observed = _client;
         await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (!StillNeedsRestart(observed, _client, _client is { IsConnected: true }))
+            {
+                return;
+            }
+
             await StopUnlockedAsync(sendShutdown: false).ConfigureAwait(false);
             _generation++;
             ReconnectCount++;
@@ -238,6 +260,44 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
         return _client ?? throw IpcException.Transport("Reconnecting to SumaFile's file service did not produce a client.");
     }
 
+    /// <summary>
+    /// Refuses a pipe served by any process but the file service this session launched. Its name can be guessed
+    /// by another user on the PC, who could create it first and receive the auth token and every request.
+    /// <paramref name="serverProcessId"/> is null where Windows cannot say (not Windows): CurrentUserOnly alone
+    /// guards the pipe there.
+    /// </summary>
+    internal static void RequireServer(int? serverProcessId, int launchedProcessId)
+    {
+        if (serverProcessId is { } server && server != launchedProcessId)
+        {
+            throw new UnauthorizedAccessException(
+                $"The file service's pipe is served by process {server}, not by the file service SumaFile started "
+                + $"({launchedProcessId}).");
+        }
+    }
+
+    /// <summary>The process serving <paramref name="pipe"/>; null where Windows cannot be asked.</summary>
+    private static int? ServerProcessId(NamedPipeClientStream pipe)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var processId))
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        return checked((int)processId);
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
+        out uint serverProcessId);
+
     private async Task StartUnlockedAsync(CancellationToken cancellationToken)
     {
         var timer = new StartupTimer("BackendSession.Start");
@@ -306,9 +366,12 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
 
         try
         {
+            var launched = _service.Id;
             _client = await NamedPipeJsonClient.ConnectAsync(
                     PipeName,
                     Protocol.ConnectTimeout,
+                    PipeOptions.CurrentUserOnly,
+                    pipe => RequireServer(ServerProcessId(pipe), launched),
                     cancellationToken)
                 .ConfigureAwait(false);
             timer.Mark("pipe-connected", PipeName);
@@ -319,6 +382,14 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
             _ = _client.On<EntryFactsBatch>(Protocol.EntryFactsEvent, batch => EntryFactsReceived?.Invoke(batch));
             Handshake = await _client.HandshakeAsync(_authToken, cancellationToken).ConfigureAwait(false);
             timer.Mark("handshake", $"methods={Handshake.MethodCount}");
+            // A service that writes another binary frame version than this app reads would end the connection on
+            // its first binary frame, usually a folder listing, with nothing but "IPC pipe closed" to say why.
+            if (Handshake.BinaryHotFrames && Handshake.BinaryFrameVersion != Protocol.BinaryFrameVersion)
+            {
+                throw new InvalidOperationException(
+                    $"The file service writes binary frame version {Handshake.BinaryFrameVersion}, and this app reads "
+                    + $"version {Protocol.BinaryFrameVersion}. The service is from another build of SumaFile.");
+            }
             Health = await _client.HealthAsync(cancellationToken).ConfigureAwait(false);
             timer.Mark("health");
             AppVersion = await _client.GetAppVersionAsync(cancellationToken).ConfigureAwait(false);

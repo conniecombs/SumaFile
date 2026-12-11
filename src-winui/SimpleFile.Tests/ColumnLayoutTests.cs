@@ -32,6 +32,58 @@ public class ColumnLayoutTests
     }
 
     [Fact]
+    public void Move_ReordersTheShownColumnsAndKeepsNameFirst()
+    {
+        var columns = new ColumnLayout();
+        var changes = 0;
+        columns.Changed += (_, _) => changes++;
+
+        Assert.True(columns.Move("type", 1));
+        Assert.Equal(["name", "type", "size", "date"], columns.VisibleIds);
+        Assert.True(columns.Move("type", 99));
+        Assert.Equal(["name", "size", "date", "type"], columns.VisibleIds);
+        Assert.Equal(2, changes);
+
+        // Nothing goes in front of the name column, and the name column does not move.
+        Assert.True(columns.Move("date", 0));
+        Assert.Equal(["name", "date", "size", "type"], columns.VisibleIds);
+        Assert.False(columns.Move("date", 0));
+        Assert.False(columns.Move("name", 2));
+        // A column that is not shown has no place to move from.
+        Assert.False(columns.Move("dimensions", 1));
+        Assert.False(columns.Move("no-such-column", 1));
+        Assert.Equal(["name", "date", "size", "type"], columns.VisibleIds);
+        Assert.Equal(3, changes);
+    }
+
+    [Fact]
+    public void CanMove_SaysWhichWayAShownColumnCanGo()
+    {
+        var columns = new ColumnLayout();
+
+        Assert.False(columns.CanMove("size", -1));
+        Assert.True(columns.CanMove("size", 1));
+        Assert.True(columns.CanMove("date", -1));
+        Assert.True(columns.CanMove("type", -1));
+        Assert.False(columns.CanMove("type", 1));
+        Assert.False(columns.CanMove("name", 1));
+        Assert.False(columns.CanMove("dimensions", 1));
+        Assert.False(columns.CanMove("size", 0));
+    }
+
+    [Fact]
+    public void Move_TheNewOrderIsWhatIsSavedAndRestored()
+    {
+        var columns = new ColumnLayout();
+        columns.Move("type", 1);
+
+        var restored = new ColumnLayout();
+        restored.RestoreVisibleIds(columns.SnapshotVisibleIds());
+
+        Assert.Equal(["name", "type", "size", "date"], restored.VisibleIds);
+    }
+
+    [Fact]
     public void LazyColumns_NameTheirFactKindAndWhichEntriesCanHaveAValue()
     {
         var columns = new ColumnLayout();
@@ -64,6 +116,44 @@ public class ColumnLayoutTests
         Assert.True(LazyColumns.CanHaveValue(LazyColumns.Pages, paper));
         Assert.False(LazyColumns.CanHaveValue(LazyColumns.Pages, text));
         Assert.False(LazyColumns.CanHaveValue(LazyColumns.Dimensions, folder));
+    }
+
+    [Fact]
+    public void Names_IsForFilesThatAreNotLinks()
+    {
+        Assert.True(LazyColumns.CanHaveValue(LazyColumns.Names, new FileEntry { Name = "a.txt", Extension = "txt" }));
+        Assert.True(LazyColumns.CanHaveValue(LazyColumns.Names, new FileEntry { Name = "noextension" }));
+        Assert.False(LazyColumns.CanHaveValue(LazyColumns.Names, new FileEntry { Name = "src", IsDir = true }));
+        Assert.False(LazyColumns.CanHaveValue(LazyColumns.Names, new FileEntry { Name = "a.lnk.txt", IsSymlink = true, LinkKind = "symbolic-file" }));
+        Assert.Contains(LazyColumns.Names, LazyColumns.Kinds);
+        Assert.Equal(LazyColumns.Automatic, LazyColumns.DefaultMode(LazyColumns.Names));
+    }
+
+    [Fact]
+    public void ColumnLayout_HasANamesColumnOffByDefault()
+    {
+        var columns = new ColumnLayout();
+        var names = columns.Find("names");
+        Assert.NotNull(names);
+        Assert.Equal(("Names", LazyColumns.Names), (names!.Label, names.FactKind));
+        Assert.DoesNotContain("names", ColumnLayout.DefaultVisible);
+    }
+
+    [Fact]
+    public void Names_ShowsTheCountAndSortsByIt()
+    {
+        static FileEntry With(string name, string count) => new()
+        {
+            Name = name,
+            Facts = new Dictionary<string, EntryFact>(StringComparer.Ordinal)
+            {
+                [LazyColumns.Names] = new EntryFact { Path = name, Kind = LazyColumns.Names, State = EntryFact.Ready, Text = count, Sort = double.Parse(count, System.Globalization.CultureInfo.InvariantCulture) },
+            },
+        };
+        var two = With("b.txt", "2");
+        var ten = With("a.txt", "10");
+        Assert.Equal("2", EntryPresentation.ColumnText(two, LazyColumns.Names));
+        Assert.Equal(["b.txt", "a.txt"], EntryPresentation.SortEntries([ten, two], LazyColumns.Names).Select(entry => entry.Name));
     }
 
     [Fact]

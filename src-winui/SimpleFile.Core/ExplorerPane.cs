@@ -38,7 +38,7 @@ public sealed class ExplorerPane
     public PaneDecorations Decorations { get; set; } = PaneDecorations.Empty;
 
     /// <summary>The name of this pane's view in the service: one view per pane, replaced on each navigation.</summary>
-    internal string ListingViewId { get; } = "pane-" + Guid.NewGuid().ToString("N");
+    internal string ListingViewId { get; private set; } = "pane-" + Guid.NewGuid().ToString("N");
 
     /// <summary>
     /// The service-held view <see cref="Entries"/> are the first rows of, or null when the folder was listed whole
@@ -63,6 +63,12 @@ public sealed class ExplorerPane
     /// applies the ones that follow from its page. Under the workspace gate.
     /// </summary>
     internal List<ListingViewDelta> PendingListingDeltas { get; } = [];
+
+    /// <summary>
+    /// The entries of this pane's folder that were renamed from outside since the window last asked: what the
+    /// window holds by path (its selected rows) follows them. Under the workspace gate.
+    /// </summary>
+    internal List<PathRename> RenamedPaths { get; } = [];
 
     /// <summary>The rows the folder shows: every row of the service's view, including those not read yet.</summary>
     public int TotalEntryCount => Listing is { } listing ? Math.Max(listing.Total, Entries.Count) : Entries.Count;
@@ -90,6 +96,7 @@ public sealed class ExplorerPane
     private bool _cachedShowHidden;
     private string _cachedFilterQuery = "";
     private bool _cachedKeepFoldersOnTop;
+    private bool _cachedNaturalSort = true;
 
     public int NextNavigationToken() => Interlocked.Increment(ref _navigationToken);
 
@@ -135,7 +142,8 @@ public sealed class ExplorerPane
         bool sortAscending,
         bool showHidden,
         string filterQuery,
-        bool keepFoldersOnTop = true)
+        bool keepFoldersOnTop = true,
+        bool naturalSort = true)
     {
         var entries = Entries;
         var count = entries.Count;
@@ -156,6 +164,7 @@ public sealed class ExplorerPane
                 IncludeHidden = showHidden,
                 Filter = normalizedFilter,
                 Locale = listing.Request.Locale,
+                NumericNames = naturalSort,
             }))
         {
             return entries;
@@ -169,7 +178,8 @@ public sealed class ExplorerPane
             && _cachedSortAscending == sortAscending
             && _cachedShowHidden == showHidden
             && string.Equals(_cachedFilterQuery, normalizedFilter, StringComparison.Ordinal)
-            && _cachedKeepFoldersOnTop == keepFoldersOnTop)
+            && _cachedKeepFoldersOnTop == keepFoldersOnTop
+            && _cachedNaturalSort == naturalSort)
         {
             return _cachedVisibleEntries;
         }
@@ -181,7 +191,8 @@ public sealed class ExplorerPane
             normalizedSortBy,
             sortAscending,
             keepFoldersOnTop,
-            DecorationTextFor);
+            DecorationTextFor,
+            naturalSort);
 
         _cachedEntriesRef = entries;
         _cachedEntriesCount = count;
@@ -191,13 +202,18 @@ public sealed class ExplorerPane
         _cachedShowHidden = showHidden;
         _cachedFilterQuery = normalizedFilter;
         _cachedKeepFoldersOnTop = keepFoldersOnTop;
+        _cachedNaturalSort = naturalSort;
         _cachedVisibleEntries = computed;
         return computed;
     }
 
-    public IReadOnlyList<FileEntry> VisibleEntries(bool showHidden, string filterQuery, bool keepFoldersOnTop = true)
+    public IReadOnlyList<FileEntry> VisibleEntries(
+        bool showHidden,
+        string filterQuery,
+        bool keepFoldersOnTop = true,
+        bool naturalSort = true)
     {
-        return VisibleEntries(SortBy, SortAscending, showHidden, filterQuery, keepFoldersOnTop);
+        return VisibleEntries(SortBy, SortAscending, showHidden, filterQuery, keepFoldersOnTop, naturalSort);
     }
 
     public IReadOnlyList<FileEntry> VisibleViewportEntries(
@@ -206,11 +222,12 @@ public sealed class ExplorerPane
         bool showHidden,
         string filterQuery,
         bool keepFoldersOnTop = true,
-        int progressiveViewportLimit = EntryPresentation.DefaultProgressiveViewportCount)
+        int progressiveViewportLimit = EntryPresentation.DefaultProgressiveViewportCount,
+        bool naturalSort = true)
     {
         if (!ListingInProgress)
         {
-            return VisibleEntries(sortBy, sortAscending, showHidden, filterQuery, keepFoldersOnTop);
+            return VisibleEntries(sortBy, sortAscending, showHidden, filterQuery, keepFoldersOnTop, naturalSort);
         }
 
         return EntryPresentation.VisibleViewportEntries(
@@ -222,14 +239,16 @@ public sealed class ExplorerPane
             keepFoldersOnTop,
             listingInProgress: true,
             progressiveViewportLimit: progressiveViewportLimit,
-            decorationText: DecorationTextFor);
+            decorationText: DecorationTextFor,
+            naturalSort: naturalSort);
     }
 
     public IReadOnlyList<FileEntry> VisibleViewportEntries(
         bool showHidden,
         string filterQuery,
         bool keepFoldersOnTop = true,
-        int progressiveViewportLimit = EntryPresentation.DefaultProgressiveViewportCount)
+        int progressiveViewportLimit = EntryPresentation.DefaultProgressiveViewportCount,
+        bool naturalSort = true)
     {
         return VisibleViewportEntries(
             SortBy,
@@ -237,7 +256,8 @@ public sealed class ExplorerPane
             showHidden,
             filterQuery,
             keepFoldersOnTop,
-            progressiveViewportLimit);
+            progressiveViewportLimit,
+            naturalSort);
     }
 
     public void ApplyViewDefaults(UiSettings settings)
@@ -292,7 +312,9 @@ public sealed class ExplorerPane
             return;
         }
 
-        if (HistoryIndex >= 0 && HistoryIndex < History.Count && History[HistoryIndex] == path)
+        // Windows paths are compared without regard to case, so a path that differs from the
+        // current entry only in case or in a trailing separator adds no entry.
+        if (HistoryIndex >= 0 && HistoryIndex < History.Count && PathRules.PathsEqual(History[HistoryIndex], path))
         {
             return;
         }
@@ -420,9 +442,29 @@ public sealed class ExplorerPane
 
         (SelectedPath, other.SelectedPath) = (other.SelectedPath, SelectedPath);
         (PathIsNetwork, other.PathIsNetwork) = (other.PathIsNetwork, PathIsNetwork);
+        (ListingViewId, other.ListingViewId) = (other.ListingViewId, ListingViewId);
+        (Listing, other.Listing) = (other.Listing, Listing);
+        (ListingViewUnavailable, other.ListingViewUnavailable) = (other.ListingViewUnavailable, ListingViewUnavailable);
+        (ListingSortsFolderSizes, other.ListingSortsFolderSizes) = (other.ListingSortsFolderSizes, ListingSortsFolderSizes);
+        (ListingInProgress, other.ListingInProgress) = (other.ListingInProgress, ListingInProgress);
+
+        var pending = PendingListingDeltas.ToArray();
+        PendingListingDeltas.Clear();
+        PendingListingDeltas.AddRange(other.PendingListingDeltas);
+        other.PendingListingDeltas.Clear();
+        other.PendingListingDeltas.AddRange(pending);
+
+        var renamed = RenamedPaths.ToArray();
+        RenamedPaths.Clear();
+        RenamedPaths.AddRange(other.RenamedPaths);
+        other.RenamedPaths.Clear();
+        other.RenamedPaths.AddRange(renamed);
+
+        ListingEpoch++;
+        other.ListingEpoch++;
+        BumpContentVersion();
+        other.BumpContentVersion();
         IsNavigating = false;
         other.IsNavigating = false;
-        ListingInProgress = false;
-        other.ListingInProgress = false;
     }
 }

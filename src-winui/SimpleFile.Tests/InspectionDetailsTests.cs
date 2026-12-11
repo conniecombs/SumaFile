@@ -213,7 +213,7 @@ public class InspectionDetailsTests
         // The dialog heading carries the name, so General does not repeat it.
         Assert.Equal(["Type", "Location", "Path", "Size", "Modified"], sections[0].Rows.Select(detail => detail.Label));
         Assert.Equal(
-            [new InspectionDetailRow("Attributes", "Hidden, Shortcut"), new InspectionDetailRow("Permissions", "rw-r--r--")],
+            [new InspectionDetailRow("Attributes", "Hidden, Link"), new InspectionDetailRow("Permissions", "rw-r--r--")],
             sections[1].Rows);
     }
 
@@ -355,6 +355,54 @@ public class InspectionDetailsTests
             ],
         };
         Assert.False(InspectionDetails.IsSummaryRedundantWithFields(distinctAudio));
+    }
+
+    [Fact]
+    public void PropertiesSections_ShowsAJunctionsKindTargetAndMissing()
+    {
+        var row = new InspectionRow { Name = "link", Path = @"C:\Work\link", TypeText = "Folder", IsDir = true, SymlinkText = @"C:\Data" };
+        var info = new FileEntry { IsDir = true, IsSymlink = true, LinkKind = "junction", LinkState = "broken" };
+        var link = new LinkInfo { Kind = "junction", Target = @"\\?\C:\Data", ResolvedTarget = @"C:\Data", State = "broken" };
+
+        var sections = InspectionDetails.PropertiesSections(row, @"C:\Work", info, metadata: null, link);
+
+        Assert.Equal(["General", "Link", "Attributes"], sections.Select(section => section.Title));
+        Assert.Equal(
+            [
+                new InspectionDetailRow("Kind", "Junction"),
+                new InspectionDetailRow("Target as written", @"\\?\C:\Data"),
+                new InspectionDetailRow("Target", @"C:\Data"),
+                new InspectionDetailRow("Target is missing", "Yes"),
+            ],
+            sections[1].Rows);
+    }
+
+    [Fact]
+    public void PropertiesSections_ListsOtherNames()
+    {
+        var row = new InspectionRow { Name = "a.txt", Path = @"C:\Work\a.txt", TypeText = "TXT File" };
+        var link = new LinkInfo { NameCount = 3, OtherNames = [@"C:\Work\b.txt", @"C:\Old\a.txt"] };
+
+        var sections = InspectionDetails.PropertiesSections(row, @"C:\Work", info: null, metadata: null, link);
+
+        var names = Assert.Single(sections, section => section.Title == "Names");
+        Assert.Equal(
+            [new InspectionDetailRow("Names", "3"), new InspectionDetailRow("Other names", "C:\\Work\\b.txt\nC:\\Old\\a.txt")],
+            names.Rows);
+    }
+
+    [Fact]
+    public void PropertiesSections_SaysNamesAreNotKnownOnThisDrive()
+    {
+        var row = new InspectionRow { Name = "a.txt", Path = @"\\nas\share\a.txt", TypeText = "TXT File" };
+
+        var sections = InspectionDetails.PropertiesSections(row, @"\\nas\share", info: null, metadata: null, new LinkInfo());
+
+        var names = Assert.Single(sections, section => section.Title == "Names");
+        Assert.Equal([new InspectionDetailRow("Names", "Not known on this drive")], names.Rows);
+        Assert.DoesNotContain(
+            InspectionDetails.PropertiesSections(new InspectionRow { Name = "Docs", Path = @"C:\Docs", IsDir = true }, @"C:\", null, null, new LinkInfo()),
+            section => section.Title == "Names");
     }
 
     private sealed class InspectionRow : IInspectionEntryPresentation

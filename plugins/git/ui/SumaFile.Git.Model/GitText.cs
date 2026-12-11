@@ -20,6 +20,12 @@ public static class GitText
             return NotARepositoryMessage;
         }
 
+        if (status.Error is { Length: > 0 } error)
+        {
+            var firstLine = error.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? error;
+            return "Git could not read the status: " + firstLine.Trim();
+        }
+
         var parts = new List<string>();
         if (status.Staged > 0)
         {

@@ -91,6 +91,35 @@ public class PluginHostMethodsTests : IAsyncLifetime
 
     private static int ErrorCode(JsonElement response) => response.GetProperty("error").GetProperty("code").GetInt32();
 
+    /// <summary>
+    /// A progress_begin that is on its way when the backend stops must not leave a row behind: once the backend has
+    /// closed, no operation is taken on, and the caller fails the row it had just made.
+    /// </summary>
+    [Fact]
+    public void AfterTheBackendClosed_NoOperationIsTakenOn()
+    {
+        var operations = new SimpleFile.PluginHost.Backend.PluginOperations();
+        Assert.True(operations.TryAdd("op-1"));
+        Assert.True(operations.Contains("op-1"));
+
+        Assert.Equal(["op-1"], operations.Close());
+
+        Assert.False(operations.TryAdd("op-2"));
+        Assert.False(operations.Contains("op-2"));
+        Assert.Empty(operations.Close());
+    }
+
+    [Fact]
+    public void ProgressBegin_FailsTheRowItMadeWhenTheBackendHasClosed()
+    {
+        var methods = File.ReadAllText(Path.Combine(
+            UiAuditSprint3Tests.FindRepoRoot(), "SimpleFile.PluginHost", "Backend", "PluginHostMethods.cs")).ReplaceLineEndings("\n");
+        var begin = UiAuditSprint3Tests.Slice(methods, "connection.OnHostRequest(ProgressBegin,", "connection.OnHostRequest(ProgressReport,");
+
+        Assert.Contains("if (!operations.TryAdd(id))", begin);
+        Assert.Contains("progress.Fail(id,", begin);
+    }
+
     [Fact]
     public async Task GetSettings_PrefixesKeysWithPluginId()
     {

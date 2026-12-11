@@ -111,4 +111,48 @@ public class PathRulesTests
         Assert.Equal("Fixed", drive.DriveType);
         Assert.Equal("Local Disk (D:)", drive.Name);
     }
+
+    [Fact]
+    public void AllLieDirectlyIn_IsTrueOnlyWhenEverySourceIsAChildOfTheFolder()
+    {
+        Assert.True(PathRules.AllLieDirectlyIn([@"C:\Work\a.txt", @"c:\work\B"], @"C:\Work"));
+        Assert.True(PathRules.AllLieDirectlyIn([@"C:\Work\a.txt"], @"C:\Work\"));
+        Assert.True(PathRules.AllLieDirectlyIn([@"C:\a.txt"], @"C:\"));
+        // One item from elsewhere makes the transfer a real one.
+        Assert.False(PathRules.AllLieDirectlyIn([@"C:\Work\a.txt", @"C:\Other\b.txt"], @"C:\Work"));
+        // A folder dropped on its own parent is not "into itself", and a deeper item is not a direct child.
+        Assert.False(PathRules.AllLieDirectlyIn([@"C:\Work\Sub\a.txt"], @"C:\Work"));
+        Assert.False(PathRules.AllLieDirectlyIn([@"C:\Work"], @"C:\Work"));
+        Assert.False(PathRules.AllLieDirectlyIn([], @"C:\Work"));
+        Assert.False(PathRules.AllLieDirectlyIn([@"C:\Work\a.txt"], ""));
+    }
+
+    [Theory]
+    [InlineData(@"C:/Work/a.txt", @"C:\Work\a.txt")]
+    [InlineData(@"C:\Work\Folder\", @"C:\Work\Folder")]
+    [InlineData(@"C:\Work\Folder//", @"C:\Work\Folder")]
+    [InlineData(@"C:", @"C:\")]
+    [InlineData(@"C:/", @"C:\")]
+    [InlineData(@"c:\", @"c:\")]
+    [InlineData(@"\server\share\", @"\server\share")]
+    [InlineData(@"/", @"\")]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    public void NormalizeSeparators_UsesBackslashesAndKeepsOnlyARootsTrailingSeparator(string? path, string expected)
+    {
+        Assert.Equal(expected, PathRules.NormalizeSeparators(path));
+    }
+
+    [Fact]
+    public void DecorationAndThumbnailKeys_ShareTheSeparatorRule()
+    {
+        foreach (var path in new[] { @"R:/repo/Dir/A.TXT", @"R:\repo\untracked\", @"C:", @"C:\Photos\Vacation\" })
+        {
+            Assert.Equal(PathRules.NormalizeSeparators(path), RowDecorationKeys.Normalize(path));
+            Assert.Equal(PathRules.NormalizeSeparators(path), ThumbnailCacheKey.NormalizePath(path));
+        }
+
+        Assert.Equal(@"C:\Work\a.txt", ThumbnailCacheKey.NormalizePath("  C:/Work/a.txt  "));
+        Assert.Equal("", ThumbnailCacheKey.NormalizePath("   "));
+    }
 }

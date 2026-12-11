@@ -14,6 +14,22 @@ public static class EntryPresentation
     public static double RowOpacity(bool isCut, bool isHidden) =>
         isCut ? 0.45 : isHidden ? 0.55 : 1.0;
 
+    /// <summary>How sizes are written everywhere: one of <see cref="UiSettings.SizeFormatOptions"/>.</summary>
+    public static string SizeFormat { get; private set; } = "binary";
+
+    /// <summary>How dates are written everywhere: one of <see cref="UiSettings.DateFormatOptions"/>.</summary>
+    public static string DateFormat { get; private set; } = "system";
+
+    /// <summary>
+    /// Sets how sizes and dates are written from now on, for the whole app. The app calls it when its settings are
+    /// loaded or change; the workspace does not, so that nothing but the app's own settings decides it.
+    /// </summary>
+    public static void Configure(string? sizeFormat, string? dateFormat)
+    {
+        SizeFormat = UiSettings.NormalizeSizeFormat(sizeFormat);
+        DateFormat = UiSettings.NormalizeDateFormat(dateFormat);
+    }
+
     public static string FormatFileSize(ulong bytes, bool isDirectory = false)
     {
         if (isDirectory)
@@ -21,23 +37,43 @@ public static class EntryPresentation
             return "";
         }
 
-        return FormatByteSize(bytes, "0.0");
+        return FormatByteSize(bytes, "0.0", SizeFormat);
     }
+
+    /// <summary>A size written in <paramref name="format"/>, whatever the app is set to.</summary>
+    public static string FormatFileSize(ulong bytes, string format) =>
+        FormatByteSize(bytes, "0.0", UiSettings.NormalizeSizeFormat(format));
 
     public static string FormatCompactFileSize(long bytes) =>
         FormatCompactFileSize((ulong)Math.Max(0, bytes));
 
     public static string FormatCompactFileSize(ulong bytes) =>
-        FormatByteSize(bytes, "0.##");
+        FormatByteSize(bytes, "0.##", SizeFormat);
 
-    private static string FormatByteSize(ulong bytes, string fractionalFormat)
+    /// <summary>A size written the short way in <paramref name="format"/>, whatever the app is set to.</summary>
+    public static string FormatCompactFileSize(ulong bytes, string format) =>
+        FormatByteSize(bytes, "0.##", UiSettings.NormalizeSizeFormat(format));
+
+    private static readonly string[] BinaryUnits = ["B", "KB", "MB", "GB", "TB", "PB"];
+
+    // The decimal units as the SI writes them: a small k for a thousand.
+    private static readonly string[] DecimalUnits = ["B", "kB", "MB", "GB", "TB", "PB"];
+
+    private static string FormatByteSize(ulong bytes, string fractionalFormat, string format)
     {
-        string[] units = ["B", "KB", "MB", "GB", "TB", "PB"];
+        if (format == "bytes")
+        {
+            return $"{bytes.ToString("N0", CultureInfo.CurrentCulture)} B";
+        }
+
+        var decimalUnits = format == "decimal";
+        var units = decimalUnits ? DecimalUnits : BinaryUnits;
+        double step = decimalUnits ? 1000 : 1024;
         double size = bytes;
         var unitIndex = 0;
-        while (size >= 1024 && unitIndex < units.Length - 1)
+        while (size >= step && unitIndex < units.Length - 1)
         {
-            size /= 1024;
+            size /= step;
             unitIndex += 1;
         }
 
@@ -46,11 +82,42 @@ public static class EntryPresentation
             : $"{size.ToString(fractionalFormat, CultureInfo.CurrentCulture)} {units[unitIndex]}";
     }
 
-    public static string FormatModified(string value)
+    public static string FormatModified(string value) => FormatModified(value, DateFormat);
+
+    /// <summary>A date written in <paramref name="format"/>, whatever the app is set to.</summary>
+    public static string FormatModified(string value, string? format)
     {
         if (string.IsNullOrEmpty(value))
         {
             return "";
+        }
+
+        var yearFirst = UiSettings.NormalizeDateFormat(format) == "iso";
+
+        // Fast path for the Rust backend's standard "yyyy-MM-dd HH:mm" local timestamp format,
+        // avoiding two full DateTimeOffset.TryParse state-machine runs per row.
+        if (value.Length == 16
+            && value[4] == '-'
+            && value[7] == '-'
+            && value[10] == ' '
+            && value[13] == ':'
+            && int.TryParse(value.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var year)
+            && int.TryParse(value.AsSpan(5, 2), NumberStyles.None, CultureInfo.InvariantCulture, out var month)
+            && int.TryParse(value.AsSpan(8, 2), NumberStyles.None, CultureInfo.InvariantCulture, out var day)
+            && int.TryParse(value.AsSpan(11, 2), NumberStyles.None, CultureInfo.InvariantCulture, out var hour)
+            && int.TryParse(value.AsSpan(14, 2), NumberStyles.None, CultureInfo.InvariantCulture, out var minute)
+            && year is >= 1 and <= 9999
+            && month is >= 1 and <= 12
+            && hour <= 23
+            && minute <= 59
+            && day >= 1
+            && day <= DateTime.DaysInMonth(year, month))
+        {
+            // The file service already writes its dates year first.
+            return yearFirst
+                ? value
+                : new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Local)
+                    .ToString("g", CultureInfo.CurrentCulture);
         }
 
         if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var date)
@@ -59,7 +126,9 @@ public static class EntryPresentation
             return value;
         }
 
-        return date.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
+        return yearFirst
+            ? date.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : date.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
     }
 
     public static string FileType(FileEntry entry)
@@ -87,11 +156,11 @@ public static class EntryPresentation
             "attributes" => entry.Attributes ?? "",
             "type" => FileType(entry),
             "extension" => FormatExtension(entry),
-            "symlink" => entry.SymlinkTarget ?? "",
+            "symlink" => LinkPresentation.ColumnText(entry),
             "path" => entry.Path,
             "parent" => PathRules.GetParentPath(entry.Path) ?? "",
             LazyColumns.DateTaken => entry.FactFor(LazyColumns.DateTaken) is { State: EntryFact.Ready } taken ? FormatModified(taken.Text) : "",
-            LazyColumns.Dimensions or LazyColumns.Duration or LazyColumns.Camera or LazyColumns.Pages =>
+            LazyColumns.Dimensions or LazyColumns.Duration or LazyColumns.Camera or LazyColumns.Pages or LazyColumns.Names =>
                 entry.FactFor(columnId) is { State: EntryFact.Ready } fact ? fact.Text : "",
             _ => "",
         };
@@ -234,10 +303,11 @@ public static class EntryPresentation
         string sortBy = "name",
         bool sortAsc = true,
         bool keepFoldersOnTop = true,
-        Func<string, string?>? decorationText = null)
+        Func<string, string?>? decorationText = null,
+        bool naturalSort = true)
     {
         var list = entries is List<FileEntry> ownedList ? [.. ownedList] : entries.ToList();
-        SortEntriesInPlace(list, sortBy, sortAsc, keepFoldersOnTop, decorationText);
+        SortEntriesInPlace(list, sortBy, sortAsc, keepFoldersOnTop, decorationText, naturalSort);
         return list;
     }
 
@@ -246,7 +316,8 @@ public static class EntryPresentation
         string sortBy = "name",
         bool sortAsc = true,
         bool keepFoldersOnTop = true,
-        Func<string, string?>? decorationText = null)
+        Func<string, string?>? decorationText = null,
+        bool naturalSort = true)
     {
         if (list.Count <= 1)
         {
@@ -255,7 +326,24 @@ public static class EntryPresentation
 
         var direction = sortAsc ? 1 : -1;
         var normalizedSortBy = (sortBy ?? "name").Trim().ToLowerInvariant();
-        list.Sort((left, right) => CompareEntries(left, right, normalizedSortBy, direction, keepFoldersOnTop, decorationText));
+        var text = TextOrder(naturalSort);
+        list.Sort((left, right) => CompareEntries(left, right, normalizedSortBy, direction, keepFoldersOnTop, decorationText, text));
+    }
+
+    /// <summary>
+    /// The order of names and of the other text columns: the user's culture, ignoring case, and with
+    /// <paramref name="naturalSort"/> a run of digits by its value, so that <c>file2</c> comes before
+    /// <c>file10</c>. The file service orders the rows it sorts the same way (its collator's numeric option).
+    /// </summary>
+    internal static Comparison<string> TextOrder(bool naturalSort)
+    {
+        if (!naturalSort)
+        {
+            return StringComparer.CurrentCultureIgnoreCase.Compare;
+        }
+
+        var culture = CultureInfo.CurrentCulture.CompareInfo;
+        return (left, right) => culture.Compare(left, right, CompareOptions.IgnoreCase | CompareOptions.NumericOrdering);
     }
 
     public static IReadOnlyList<FileEntry> VisibleEntries(
@@ -265,16 +353,17 @@ public static class EntryPresentation
         string sortBy = "name",
         bool sortAsc = true,
         bool keepFoldersOnTop = true,
-        Func<string, string?>? decorationText = null)
+        Func<string, string?>? decorationText = null,
+        bool naturalSort = true)
     {
         var filtered = FilterEntries(entries, filterQuery, showHidden);
         if (filtered is List<FileEntry> list)
         {
-            SortEntriesInPlace(list, sortBy, sortAsc, keepFoldersOnTop, decorationText);
+            SortEntriesInPlace(list, sortBy, sortAsc, keepFoldersOnTop, decorationText, naturalSort);
             return list;
         }
 
-        return SortEntries(filtered, sortBy, sortAsc, keepFoldersOnTop, decorationText);
+        return SortEntries(filtered, sortBy, sortAsc, keepFoldersOnTop, decorationText, naturalSort);
     }
 
     /// <summary>
@@ -290,11 +379,12 @@ public static class EntryPresentation
         bool keepFoldersOnTop = true,
         bool listingInProgress = false,
         int progressiveViewportLimit = DefaultProgressiveViewportCount,
-        Func<string, string?>? decorationText = null)
+        Func<string, string?>? decorationText = null,
+        bool naturalSort = true)
     {
         if (!listingInProgress || progressiveViewportLimit <= 0)
         {
-            return VisibleEntries(entries, filterQuery, showHidden, sortBy, sortAsc, keepFoldersOnTop, decorationText);
+            return VisibleEntries(entries, filterQuery, showHidden, sortBy, sortAsc, keepFoldersOnTop, decorationText, naturalSort);
         }
 
         var normalizedQuery = filterQuery.Trim();
@@ -319,21 +409,8 @@ public static class EntryPresentation
             }
         }
 
-        SortEntriesInPlace(viewportEntries, sortBy, sortAsc, keepFoldersOnTop, decorationText);
+        SortEntriesInPlace(viewportEntries, sortBy, sortAsc, keepFoldersOnTop, decorationText, naturalSort);
         return viewportEntries;
-    }
-
-    /// <summary>
-    /// Returns visible entries, skipping the sort step when the caller knows
-    /// the entries are already in the desired order (e.g. during progressive
-    /// chunk accumulation from the backend which sorts dirs-first by name).
-    /// </summary>
-    public static IReadOnlyList<FileEntry> VisibleEntriesPreSorted(
-        IEnumerable<FileEntry> entries,
-        string filterQuery = "",
-        bool showHidden = false)
-    {
-        return FilterEntries(entries, filterQuery, showHidden);
     }
 
     private static int CompareEntries(
@@ -342,27 +419,29 @@ public static class EntryPresentation
         string normalizedSortBy,
         int direction,
         bool keepFoldersOnTop,
-        Func<string, string?>? decorationText)
+        Func<string, string?>? decorationText,
+        Comparison<string> text)
     {
         if (keepFoldersOnTop && left.IsDir != right.IsDir)
         {
             return left.IsDir ? -1 : 1;
         }
 
-        var primary = CompareColumn(left, right, normalizedSortBy, decorationText) * direction;
+        var primary = CompareColumn(left, right, normalizedSortBy, decorationText, text) * direction;
         if (primary != 0)
         {
             return primary;
         }
 
-        return StringComparer.CurrentCultureIgnoreCase.Compare(left.Name, right.Name);
+        return text(left.Name, right.Name);
     }
 
     private static int CompareColumn(
         FileEntry left,
         FileEntry right,
         string normalizedSortBy,
-        Func<string, string?>? decorationText)
+        Func<string, string?>? decorationText,
+        Comparison<string> text)
     {
         switch (normalizedSortBy)
         {
@@ -378,41 +457,42 @@ public static class EntryPresentation
             case "attributes":
                 return StringComparer.OrdinalIgnoreCase.Compare(left.Attributes ?? "", right.Attributes ?? "");
             case "extension":
-                return StringComparer.CurrentCultureIgnoreCase.Compare(left.Extension ?? "", right.Extension ?? "");
+                return text(left.Extension ?? "", right.Extension ?? "");
             case "type":
             {
                 var leftType = left.IsDir ? "folder" : (left.Extension ?? "");
                 var rightType = right.IsDir ? "folder" : (right.Extension ?? "");
-                return StringComparer.CurrentCultureIgnoreCase.Compare(leftType, rightType);
+                return text(leftType, rightType);
             }
             case "items":
                 return (left.ItemCount ?? 0UL).CompareTo(right.ItemCount ?? 0UL);
             case LazyColumns.Camera:
-                return StringComparer.CurrentCultureIgnoreCase.Compare(
+                return text(
                     ColumnText(left, LazyColumns.Camera),
                     ColumnText(right, LazyColumns.Camera));
             case LazyColumns.Dimensions:
             case LazyColumns.Duration:
             case LazyColumns.DateTaken:
             case LazyColumns.Pages:
+            case LazyColumns.Names:
                 // Unknown and valueless rows sort before every value; equal values fall back to the name.
                 return FactSort(left, normalizedSortBy).CompareTo(FactSort(right, normalizedSortBy));
             case ColumnLayout.DecorationColumnId:
-                return StringComparer.CurrentCultureIgnoreCase.Compare(
+                return text(
                     decorationText?.Invoke(left.Path) ?? "",
                     decorationText?.Invoke(right.Path) ?? "");
             case "path":
-                return StringComparer.CurrentCultureIgnoreCase.Compare(left.Path ?? "", right.Path ?? "");
+                return text(left.Path ?? "", right.Path ?? "");
             case "parent":
-                return StringComparer.CurrentCultureIgnoreCase.Compare(
+                return text(
                     PathRules.GetParentPath(left.Path) ?? "",
                     PathRules.GetParentPath(right.Path) ?? "");
             case "symlink":
-                return StringComparer.CurrentCultureIgnoreCase.Compare(
-                    left.SymlinkTarget ?? "",
-                    right.SymlinkTarget ?? "");
+                return text(
+                    LinkPresentation.ColumnText(left),
+                    LinkPresentation.ColumnText(right));
             default:
-                return StringComparer.CurrentCultureIgnoreCase.Compare(left.Name, right.Name);
+                return text(left.Name, right.Name);
         }
     }
 

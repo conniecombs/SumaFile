@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 
 namespace SimpleFile.Core;
@@ -12,6 +13,7 @@ internal sealed class WorkspaceSettingsState
 
 internal static class WorkspaceSettingsStore
 {
+    private static readonly ConditionalWeakTable<ISettingsBackend, Dictionary<string, string>> LastPersistedByBackend = new();
     private const string BookmarksSettingsKey = "places.bookmarks";
     private const string RecentPathsSettingsKey = "places.recents";
     private const string PluginSectionsCollapsedSettingsKey = "sidebar.pluginSectionsCollapsed";
@@ -39,6 +41,7 @@ internal static class WorkspaceSettingsStore
         "preview.width",
         "preview.renderHtml",
         "preview.videoPlayback",
+        "videoThumbnailsUseGpu",
         "dualPane.primaryPercent",
         "dualPane.primaryWidth",
         "columnPreset",
@@ -63,9 +66,16 @@ internal static class WorkspaceSettingsStore
         PluginPanelRightWidthSettingsKey,
         "thumbnailCacheMaxMb",
         "thumbnailCachePath",
+        UiSettings.SingleClickOpenKey,
+        UiSettings.NaturalSortKey,
+        UiSettings.SizeFormatKey,
+        UiSettings.DateFormatKey,
         BookmarksSettingsKey,
         RecentPathsSettingsKey,
     ];
+
+    /// <summary>Every key <see cref="LoadAsync"/> reads, in the one batch it reads them in.</summary>
+    public static IReadOnlyList<string> LoadedKeys => LoadSettingKeys;
 
     public static async Task<WorkspaceSettingsState> LoadAsync(
         ISettingsBackend fileOps,
@@ -74,6 +84,7 @@ internal static class WorkspaceSettingsStore
         var timer = new StartupTimer("WorkspaceSettingsStore.Load");
         timer.Mark("begin");
         var values = await fileOps.GetSettingsAsync(LoadSettingKeys, cancellationToken).ConfigureAwait(false);
+        RecordSnapshot(fileOps, values);
         timer.Mark("settings-batch", $"keys={LoadSettingKeys.Length} returned={values.Count}");
 
         var settings = UiSettings.CreateDefault();
@@ -97,6 +108,7 @@ internal static class WorkspaceSettingsStore
             ReadDoubleSetting(values, "preview.width", UiSettings.PreviewDefaultWidth));
         settings.PreviewRenderHtml = ReadBoolSetting(values, "preview.renderHtml", false);
         settings.PreviewVideoPlaybackEnabled = ReadBoolSetting(values, "preview.videoPlayback", false);
+        settings.VideoThumbnailsUseGpu = ReadBoolSetting(values, "videoThumbnailsUseGpu", true);
         settings.DualPanePrimaryPercent = UiSettings.NormalizeDualPanePrimaryPercent(
             ReadDoubleSetting(values, "dualPane.primaryPercent", UiSettings.DualPaneDefaultPercent));
         settings.DualPanePrimaryWidth = UiSettings.NormalizeDualPanePrimaryWidth(
@@ -135,6 +147,10 @@ internal static class WorkspaceSettingsStore
             ReadDoubleSetting(values, PluginPanelRightWidthSettingsKey, PluginPanelLayout.RightDefaultWidth));
         settings.ThumbnailCacheMaxMb = ReadUIntSetting(values, "thumbnailCacheMaxMb", 500);
         settings.ThumbnailCachePath = ReadSetting(values, "thumbnailCachePath") ?? "";
+        settings.SingleClickOpen = ReadBoolSetting(values, UiSettings.SingleClickOpenKey, false);
+        settings.NaturalSort = ReadBoolSetting(values, UiSettings.NaturalSortKey, true);
+        settings.SizeFormat = UiSettings.NormalizeSizeFormat(ReadSetting(values, UiSettings.SizeFormatKey));
+        settings.DateFormat = UiSettings.NormalizeDateFormat(ReadSetting(values, UiSettings.DateFormatKey));
         var bookmarks = ReadBookmarks(values);
         var recentPaths = ReadRecentPaths(values);
         timer.Mark("parsed");
@@ -187,6 +203,8 @@ internal static class WorkspaceSettingsStore
         settings.CollapsedPluginSidebarSections = UiSettings.NormalizePluginSectionKeys(settings.CollapsedPluginSidebarSections);
         settings.PluginPanelBottomHeight = UiSettings.NormalizePluginPanelBottomHeight(settings.PluginPanelBottomHeight);
         settings.PluginPanelRightWidth = UiSettings.NormalizePluginPanelRightWidth(settings.PluginPanelRightWidth);
+        settings.SizeFormat = UiSettings.NormalizeSizeFormat(settings.SizeFormat);
+        settings.DateFormat = UiSettings.NormalizeDateFormat(settings.DateFormat);
 
         (string Key, string Value)[] values =
         [
@@ -207,6 +225,7 @@ internal static class WorkspaceSettingsStore
             ("preview.width", settings.PreviewWidth.ToString(CultureInfo.InvariantCulture)),
             ("preview.renderHtml", settings.PreviewRenderHtml ? "true" : "false"),
             ("preview.videoPlayback", settings.PreviewVideoPlaybackEnabled ? "true" : "false"),
+            ("videoThumbnailsUseGpu", settings.VideoThumbnailsUseGpu ? "true" : "false"),
             ("dualPane.primaryPercent", settings.DualPanePrimaryPercent.ToString(CultureInfo.InvariantCulture)),
             ("dualPane.primaryWidth", settings.DualPanePrimaryWidth.ToString(CultureInfo.InvariantCulture)),
             ("columnPreset", settings.ColumnPreset),
@@ -241,15 +260,57 @@ internal static class WorkspaceSettingsStore
             (PluginPanelRightWidthSettingsKey, settings.PluginPanelRightWidth.ToString(CultureInfo.InvariantCulture)),
             ("thumbnailCacheMaxMb", settings.ThumbnailCacheMaxMb.ToString(CultureInfo.InvariantCulture)),
             ("thumbnailCachePath", settings.ThumbnailCachePath),
+            (UiSettings.SingleClickOpenKey, settings.SingleClickOpen ? "true" : "false"),
+            (UiSettings.NaturalSortKey, settings.NaturalSort ? "true" : "false"),
+            (UiSettings.SizeFormatKey, settings.SizeFormat),
+            (UiSettings.DateFormatKey, settings.DateFormat),
             ("lastPath", settings.LastPath),
             (BookmarksSettingsKey, JsonSerializer.Serialize(bookmarks)),
             (RecentPathsSettingsKey, JsonSerializer.Serialize(recentPaths)),
         ];
 
-        // Only now the writes: nothing below reads settings again.
-        foreach (var (key, value) in values)
+        // Only now the writes: nothing below reads settings again, and unchanged keys are skipped.
+        var snapshot = LastPersistedByBackend.GetOrCreateValue(fileOps);
+        List<(string Key, string Value)> dirty;
+        lock (snapshot)
+        {
+            dirty = new List<(string Key, string Value)>(values.Length);
+            foreach (var (key, value) in values)
+            {
+                if (!snapshot.TryGetValue(key, out var previous)
+                    || !string.Equals(previous, value, StringComparison.Ordinal))
+                {
+                    dirty.Add((key, value));
+                }
+            }
+        }
+
+        foreach (var (key, value) in dirty)
         {
             await fileOps.SetSettingAsync(key, value, cancellationToken).ConfigureAwait(false);
+            lock (snapshot)
+            {
+                snapshot[key] = value;
+            }
+        }
+    }
+
+    private static void RecordSnapshot(ISettingsBackend fileOps, IReadOnlyDictionary<string, string?> loaded)
+    {
+        var snapshot = LastPersistedByBackend.GetOrCreateValue(fileOps);
+        lock (snapshot)
+        {
+            foreach (var key in LoadSettingKeys)
+            {
+                if (loaded.TryGetValue(key, out var value) && value is not null)
+                {
+                    snapshot[key] = value;
+                }
+                else
+                {
+                    snapshot.Remove(key);
+                }
+            }
         }
     }
 

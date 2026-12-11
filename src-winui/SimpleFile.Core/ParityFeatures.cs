@@ -15,6 +15,9 @@ public sealed class FolderTreeItem
     public bool HasChildren { get; set; }
     public bool Expanded { get; set; }
     public int Depth { get; set; }
+    public double IndentWidth => Depth * 14.0;
+    public string ChevronGlyph => !HasChildren ? "" : (Expanded ? "\uE70D" : "\uE76C");
+    public double ChevronOpacity => HasChildren ? 1.0 : 0.0;
 }
 
 public sealed class ClipboardHistoryEntry
@@ -139,15 +142,28 @@ public static class TypeAhead
         return false;
     }
 
-    public static int MatchIndex(IReadOnlyList<FileEntry> entries, string buffer)
+    public static int MatchIndex(IReadOnlyList<FileEntry> entries, string buffer) =>
+        MatchIndex(entries, entry => entry.Name, buffer);
+
+    /// <summary>Index of the first item whose name starts with what was typed, or -1.</summary>
+    public static int MatchIndex<T>(IReadOnlyList<T> items, Func<T, string> name, string buffer)
     {
-        if (string.IsNullOrEmpty(buffer) || entries.Count == 0)
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(name);
+        if (string.IsNullOrEmpty(buffer))
         {
             return -1;
         }
 
-        return entries.ToList().FindIndex(entry =>
-            entry.Name.StartsWith(buffer, StringComparison.OrdinalIgnoreCase));
+        for (var index = 0; index < items.Count; index++)
+        {
+            if (name(items[index]).StartsWith(buffer, StringComparison.OrdinalIgnoreCase))
+            {
+                return index;
+            }
+        }
+
+        return -1;
     }
 }
 
@@ -183,18 +199,6 @@ public static class PhotoFolder
         "dng", "arw", "cr2", "cr3", "nef", "orf", "rw2", "raf", "srw", "pef", "x3f",
     };
 
-    public static bool IsPhotoFolder(IEnumerable<FileEntry> entries, int thresholdPercent = 70)
-    {
-        var files = entries.Where(entry => !entry.IsDir).ToList();
-        if (files.Count == 0)
-        {
-            return false;
-        }
-
-        var images = files.Count(entry => IsImage(entry.Extension) || IsImage(entry.Name));
-        return images * 100 / files.Count >= thresholdPercent;
-    }
-
     public static bool IsImage(string? nameOrExtension)
     {
         return ExtensionCatalog.Contains(ImageExtensions, nameOrExtension);
@@ -203,13 +207,6 @@ public static class PhotoFolder
 
 public static class MediaFolder
 {
-    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "mp4", "m4v", "mov", "qt", "webm", "mkv", "mk3d", "avi", "wmv", "asf",
-        "mpg", "mpeg", "mpe", "m2v", "m2ts", "mts", "vob", "flv", "f4v",
-        "3gp", "3g2", "ogv", "divx", "mxf", "rm", "rmvb", "h264", "h265", "hevc", "y4m",
-    };
-
     public static bool IsMediaFolder(IEnumerable<FileEntry> entries, int thresholdPercent = 70)
     {
         var files = entries.Where(entry => !entry.IsDir).ToList();
@@ -226,9 +223,10 @@ public static class MediaFolder
     public static bool IsVisualMedia(string? nameOrExtension) =>
         PhotoFolder.IsImage(nameOrExtension) || IsVideo(nameOrExtension);
 
+    /// <summary>True for a video. The list is <see cref="MediaFormats.VideoExtensions"/>, which the file service shares.</summary>
     public static bool IsVideo(string? nameOrExtension)
     {
-        return ExtensionCatalog.Contains(VideoExtensions, nameOrExtension);
+        return MediaFormats.IsVideoFormat(nameOrExtension);
     }
 }
 
@@ -252,6 +250,10 @@ internal static class ExtensionCatalog
     }
 }
 
+/// <summary>
+/// The rules of a rubber-band selection in a file list, for every view: the rectangle between where the drag began
+/// and where the pointer is, the rows it touches, and the selection that makes.
+/// </summary>
 public static class MarqueeSelection
 {
     public static bool Intersects(double x, double y, double width, double height, double itemTop, double itemBottom)
@@ -259,6 +261,64 @@ public static class MarqueeSelection
         var top = Math.Min(y, y + height);
         var bottom = Math.Max(y, y + height);
         return itemBottom >= top && itemTop <= bottom && width != 0;
+    }
+
+    /// <summary>The rectangle spanned by the point the marquee started at and the pointer, whichever way it was dragged.</summary>
+    public static (double X, double Y, double Width, double Height) Bounds(double startX, double startY, double x, double y) =>
+        (Math.Min(startX, x), Math.Min(startY, y), Math.Abs(x - startX), Math.Abs(y - startY));
+
+    /// <summary>Whether two rectangles meet. Rectangles that only share an edge do.</summary>
+    public static bool Intersects(
+        double x, double y, double width, double height,
+        double otherX, double otherY, double otherWidth, double otherHeight) =>
+        !(x + width < otherX || x > otherX + otherWidth || y + height < otherY || y > otherY + otherHeight);
+
+    /// <summary>
+    /// The selection a marquee makes: the items it touches. With Ctrl held (<paramref name="toggle"/>) it is the
+    /// selection the marquee started from, with each touched item's state reversed, as in Explorer.
+    /// </summary>
+    public static HashSet<T> Resolve<T>(IEnumerable<T> initial, IEnumerable<T> touched, bool toggle)
+        where T : notnull
+    {
+        if (!toggle)
+        {
+            return [.. touched];
+        }
+
+        var selection = new HashSet<T>(initial);
+        selection.SymmetricExceptWith(new HashSet<T>(touched));
+        return selection;
+    }
+
+    /// <summary>The same rule for rows named by index: the rows touched, or with Ctrl the starting selection with them reversed.</summary>
+    public static IndexRanges Resolve(IndexRanges initial, IndexRanges touched, bool toggle) =>
+        toggle ? initial.SymmetricExcept(touched) : touched;
+
+    /// <summary>
+    /// What to select and what to deselect to get from the selection the marquee has made so far to the one it
+    /// should make now. A marquee changes its selection a little on every move, however many rows it covers.
+    /// </summary>
+    public static (IndexRanges Select, IndexRanges Deselect) Change(IndexRanges applied, IndexRanges desired) =>
+        (desired.Except(applied), applied.Except(desired));
+
+    /// <summary>
+    /// The row to select first when the list has no selection yet. A list scrolls to the first row it is given to
+    /// select; a marquee that has been scrolled starts far from the pointer, and the list must not jump back there.
+    /// So the first row is one of <paramref name="select"/> that is on screen, the one nearest to
+    /// <paramref name="nearest"/> (the row under the pointer). Null when none of them is on screen.
+    /// </summary>
+    public static int? FirstToSelect(IndexRanges select, IEnumerable<int> onScreen, int nearest)
+    {
+        int? best = null;
+        foreach (var index in onScreen)
+        {
+            if (select.Contains(index) && (best is not { } known || Math.Abs(index - nearest) < Math.Abs(known - nearest)))
+            {
+                best = index;
+            }
+        }
+
+        return best;
     }
 }
 

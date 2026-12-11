@@ -32,6 +32,11 @@ pub struct RemoteTransferRequest {
     pub destination: String,
     pub conflict_action: String,
     pub operation_id: String,
+    /// On a retry: the files an earlier try of the same request already
+    /// brought. One of them found at its destination is left as it is,
+    /// whatever `conflict_action` says, since it is not a conflict.
+    #[serde(default)]
+    pub finished_sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,7 +139,7 @@ struct Progress<'a> {
     current: String,
     last: Instant,
     policy: Policy,
-    limiter: RateLimit,
+    limiter: std::sync::Arc<RateLimit>,
     policy_checked: Instant,
     read_policy: &'a dyn Fn() -> Policy,
     file_start: u64,
@@ -506,12 +511,12 @@ fn finalize_remote_upload(
             if !backed_up {
                 if let Some(backup_path) = backup {
                     let backup_name = backup_path.rsplit('/').next().unwrap_or("");
-                    provider.rename_entry(target, backup_name)?;
+                    provider.rename_path(target, backup_name)?;
                 }
                 backed_up = true;
             }
             if !promoted {
-                provider.rename_entry(staging, target_name)?;
+                provider.rename_path(staging, target_name)?;
                 promoted = true;
             }
             Ok(())
@@ -688,11 +693,7 @@ pub fn validate_request(request: &RemoteTransferRequest) -> Result<(), String> {
 // Remote names become Windows path components on download. Reject names that
 // could escape the chosen directory, alias another file, or address a device/ADS.
 fn validate_name(name: &str) -> Result<(), String> {
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    let reserved = sumafile_transfer::paths::is_windows_reserved_device_name(name);
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -804,6 +805,17 @@ fn transfer_file(
             Err(e) => return Err(e.to_string()),
         }
     };
+    if exists
+        && progress
+            .request
+            .finished_sources
+            .iter()
+            .any(|done| done == source)
+    {
+        // A retry: an earlier try of this request brought this file, so what
+        // is there is its own work and not something in the way.
+        return Ok((target, 0, true));
+    }
     if exists {
         match policy {
             "skip" => return Ok((target, 0, true)),
@@ -843,11 +855,9 @@ fn transfer_file(
             sumafile_transfer::ids::generate_transfer_operation_id()
         );
         let parent = parent_remote_path(&target).ok_or("Remote destination has no parent")?;
-        let staging = unique_remote_sibling(
-            provider,
-            &join_remote_path(&parent, ".sumafile-partial"),
-            &nonce,
-        )?;
+        // `nonce` carries pid + nanosecond clock + 128-bit CSPRNG operation ID, so
+        // the staging path is already globally unique without a pre-upload stat RTT.
+        let staging = join_remote_path(&parent, &format!(".sumafile-partial.{nonce}"));
         // Allocate before uploading so a failed listing cannot strand a completed temporary file.
         let backup = if replace {
             Some(unique_remote_sibling(
@@ -935,14 +945,18 @@ fn transfer_file(
         Ok((target, count, false))
     } else {
         let expected_entry = match source_entry {
-            Some(entry) => entry.clone(),
-            None => remote_entry(provider, source)?
+            Some(entry) if provider.list_matches_stat_precision() => entry.clone(),
+            _ => remote_entry(provider, source)?
                 .ok_or_else(|| format!("Remote source does not exist: {source}"))?,
         };
         let expected_size = expected_entry.size;
         let expected_modified = expected_entry.modified.clone();
 
-        let use_inplace = progress.policy.inplace;
+        // Writing directly is for new files: an existing local file would be
+        // emptied before the first byte arrived, and a failed download would
+        // leave neither the old file nor the new one.
+        let use_inplace = progress.policy.inplace
+            && !sumafile_transfer::path_conflict::path_exists_no_follow(Path::new(&target));
         let staging = if use_inplace {
             Path::new(&target).to_path_buf()
         } else {
@@ -955,17 +969,28 @@ fn transfer_file(
             source,
             Path::new(&target),
             &staging,
-            use_inplace && replace,
+            false,
         )?;
         let result = retry_stream(provider, progress, source, &target, |provider, progress| {
             if !lease.owns_staged() {
                 return Err(Failure::new("Transfer staging identity changed", false));
             }
-            let file = OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(&staging)
-                .map_err(|e| Failure::io("Open local temporary destination", &staging, e))?;
+            // The first try writes through the handle the partial file was
+            // created with. A later try opens it again and empties it itself
+            // rather than through an open that truncates, which Windows file
+            // systems treat differently for a file with the Hidden attribute.
+            let file = match lease.take_staged_file() {
+                Some(file) => file,
+                None => {
+                    let file = OpenOptions::new().write(true).open(&staging).map_err(|e| {
+                        Failure::io("Open local temporary destination", &staging, e)
+                    })?;
+                    file.set_len(0).map_err(|e| {
+                        Failure::io("Empty local temporary destination", &staging, e)
+                    })?;
+                    file
+                }
+            };
             if progress.policy.preallocate {
                 sumafile_transfer::staging::preallocate_file(&file, expected_size);
             }
@@ -988,7 +1013,9 @@ fn transfer_file(
                 })?;
             }
             let expected_hash = writer.hasher.take().map(ContentHasher::finish);
-            drop(writer);
+            // The handle is kept for the Hidden attribute, cleared once the
+            // file has passed its checks.
+            let ObservedWriter { destination, .. } = writer;
             if let Some(expected_hash) = expected_hash {
                 // Compare the bytes persisted locally and a fresh remote read.
                 let mut local_file = File::open(&staging)
@@ -1022,6 +1049,17 @@ fn transfer_file(
                     false,
                 ));
             }
+            // Every byte is in and checked: the file loses the Hidden
+            // attribute of a partial file before it gets its name. A drive
+            // that refuses is no reason to fail the download, as for a local
+            // copy; the file is then published hidden, and the log says so.
+            if let Err(error) = sumafile_transfer::staging::clear_hidden(&destination) {
+                log::warn!(
+                    "{} keeps the Hidden attribute of its temporary file: {error}",
+                    target
+                );
+            }
+            drop(destination);
             Ok(count)
         });
         let result = result.and_then(|count| {
@@ -1035,6 +1073,10 @@ fn transfer_file(
                     progress.cancel,
                     &policy_snapshot,
                     &mut lease,
+                    // A download that replaces a local file deletes it, as
+                    // before: the plugin has no Recycle Bin of its own.
+                    None,
+                    None,
                     |delay, reason| {
                         progress.limiter.retrying(delay, reason);
                         progress.send("running");
@@ -1095,17 +1137,23 @@ fn transfer_entry(
         return Err("Symbolic links are not followed during folder transfers".into());
     }
     if !is_dir {
+        let size = if upload {
+            fs::symlink_metadata(source).map(|m| m.len()).unwrap_or(0)
+        } else {
+            resolved_entry.map(|entry| entry.size).unwrap_or(0)
+        };
         if depth == 0 {
-            let size = if upload {
-                fs::symlink_metadata(source).map(|m| m.len()).unwrap_or(0)
-            } else {
-                resolved_entry.map(|entry| entry.size).unwrap_or(0)
-            };
             progress.discovered(size, 1);
         }
         let (destination, bytes, skipped) =
             transfer_file(provider, source, destination, resolved_entry, progress)?;
-        progress.files += u64::from(!skipped);
+        if skipped {
+            progress.bytes = progress.bytes.saturating_add(size);
+        }
+        progress.files += 1;
+        if skipped && progress.last.elapsed() >= Duration::from_millis(100) {
+            progress.send("running");
+        }
         outcome.items.push(RemoteTransferItem {
             source: source.into(),
             destination,
@@ -1139,17 +1187,23 @@ fn transfer_entry(
     if !upload {
         sumafile_transfer::journal::recover_directory(Path::new(destination))?;
     }
-    let children: Vec<(String, String, u64, Option<FileEntry>)> = if upload {
+    // Name, path, size, the remote entry of a download, and whether it is a
+    // folder. A folder is not a file to send and has no bytes of its own:
+    // counted as one, a tree that went up whole ended short of its total.
+    let children: Vec<(String, String, u64, Option<FileEntry>, bool)> = if upload {
         fs::read_dir(source)
             .map_err(|e| e.to_string())?
             .map(|entry| {
                 let entry = entry.map_err(|e| e.to_string())?;
-                let size = entry.metadata().ok().map(|m| m.len()).unwrap_or(0);
+                let metadata = entry.metadata().ok();
+                let is_dir = metadata.as_ref().is_some_and(fs::Metadata::is_dir);
+                let size = metadata.filter(|_| !is_dir).map_or(0, |m| m.len());
                 Ok((
                     entry.file_name().to_string_lossy().into_owned(),
                     entry.path().to_string_lossy().into_owned(),
                     size,
                     None,
+                    is_dir,
                 ))
             })
             .collect::<Result<_, String>>()?
@@ -1161,11 +1215,13 @@ fn transfer_entry(
             .filter(|entry| entry.name != "." && entry.name != "..")
             .map(|entry| {
                 let size = entry.size;
+                let is_dir = entry.is_dir;
                 (
                     entry.name.clone(),
                     join_remote_path(source, &entry.name),
                     size,
                     Some(entry),
+                    is_dir,
                 )
             })
             .collect()
@@ -1174,13 +1230,10 @@ fn transfer_entry(
     progress.discovered(
         children
             .iter()
-            .filter(|(_, _, _, entry)| entry.as_ref().is_none_or(|e| !e.is_dir))
-            .map(|(_, _, size, _)| *size)
+            .filter(|child| !child.4)
+            .map(|child| child.2)
             .sum(),
-        children
-            .iter()
-            .filter(|(_, _, _, entry)| entry.as_ref().is_none_or(|e| !e.is_dir))
-            .count() as u64,
+        children.iter().filter(|child| !child.4).count() as u64,
     );
     match progress.policy.order_by {
         OrderBy::Default => {}
@@ -1189,7 +1242,7 @@ fn transfer_entry(
         OrderBy::Name => children.sort_by(|a, b| a.0.cmp(&b.0)),
     }
     let mut failed = false;
-    for (name, child, _size, entry) in children {
+    for (name, child, _size, entry, _is_dir) in children {
         check_cancel(progress.cancel)?;
         let result = validate_name(&name).and_then(|()| {
             let target = if upload {
@@ -1273,7 +1326,11 @@ pub fn transfer_entries(
         files: 0,
         current: "Preparing transfer".into(),
         last: Instant::now(),
-        limiter: RateLimit::new(policy.bandwidth_mib),
+        // Transfers running at once share the plugin's limit.
+        limiter: RateLimit::in_group(
+            policy.bandwidth_mib,
+            sumafile_transfer::resources::RateGroup::process(),
+        ),
         policy,
         policy_checked: Instant::now(),
         read_policy,
@@ -1417,6 +1474,7 @@ mod tests {
                 },
                 conflict_action: "replace".into(),
                 operation_id: sumafile_transfer::ids::generate_transfer_operation_id(),
+                finished_sources: Vec::new(),
             }
         }
     }
@@ -1639,6 +1697,86 @@ mod tests {
         }
     }
 
+    /// Retry sends the whole folder again after one of its files failed.
+    /// The files the earlier try brought are at the destination, and they
+    /// are that try's own work, not a conflict: under "error" they kept the
+    /// folder failing for ever, and under "keep-both" each got a second copy.
+    #[test]
+    fn a_retried_folder_leaves_alone_the_files_the_earlier_try_brought() {
+        for action in ["error", "keep-both", "replace"] {
+            let fixture = Fixture::new();
+            let mut provider = fixture.provider();
+            fs::create_dir(provider.path("/album")).unwrap();
+            fs::write(provider.path("/album/a.txt"), b"a from the server").unwrap();
+            fs::write(provider.path("/album/b.txt"), b"b from the server").unwrap();
+            let local = Path::new(&fixture.local()).join("album");
+            fs::create_dir(&local).unwrap();
+            fs::write(local.join("a.txt"), b"a as the earlier try left it").unwrap();
+
+            let mut request = fixture.request("download", vec!["/album".into()]);
+            request.conflict_action = action.into();
+            request.finished_sources = vec!["/album/a.txt".into()];
+            let outcome = transfer_entries(
+                &mut provider,
+                &request,
+                &AtomicBool::new(false),
+                &Quiet,
+                &Policy::default,
+            )
+            .unwrap();
+
+            assert!(
+                outcome.retry_sources.is_empty(),
+                "{action}: {:?}",
+                outcome.items
+            );
+            assert_eq!(
+                fs::read(local.join("a.txt")).unwrap(),
+                b"a as the earlier try left it",
+                "{action}"
+            );
+            assert_eq!(fs::read(local.join("b.txt")).unwrap(), b"b from the server");
+            assert_eq!(fs::read_dir(&local).unwrap().count(), 2, "{action}");
+            let earlier = outcome
+                .items
+                .iter()
+                .find(|item| item.source == "/album/a.txt")
+                .unwrap();
+            assert_eq!(earlier.status, "skipped", "{action}");
+        }
+    }
+
+    /// Only a file that is still there counts as brought: one removed since
+    /// is fetched again. And a file the earlier try did not bring is a
+    /// conflict as before.
+    #[test]
+    fn a_retry_still_brings_a_file_removed_since_and_still_refuses_a_real_conflict() {
+        let fixture = Fixture::new();
+        let mut provider = fixture.provider();
+        fs::create_dir(provider.path("/album")).unwrap();
+        fs::write(provider.path("/album/a.txt"), b"a from the server").unwrap();
+        fs::write(provider.path("/album/b.txt"), b"b from the server").unwrap();
+        let local = Path::new(&fixture.local()).join("album");
+        fs::create_dir(&local).unwrap();
+        fs::write(local.join("b.txt"), b"someone else's b").unwrap();
+
+        let mut request = fixture.request("download", vec!["/album".into()]);
+        request.conflict_action = "error".into();
+        request.finished_sources = vec!["/album/a.txt".into()];
+        let outcome = transfer_entries(
+            &mut provider,
+            &request,
+            &AtomicBool::new(false),
+            &Quiet,
+            &Policy::default,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(local.join("a.txt")).unwrap(), b"a from the server");
+        assert_eq!(fs::read(local.join("b.txt")).unwrap(), b"someone else's b");
+        assert_eq!(outcome.retry_sources, vec!["/album"]);
+    }
+
     #[test]
     fn download_revalidation_failure_or_disappearance_preserves_original() {
         for missing in [false, true] {
@@ -1664,13 +1802,48 @@ mod tests {
         }
     }
 
+    /// A download is written under a hidden partial name, which has to lose
+    /// the Hidden attribute before it gets its final name. Nothing cleared
+    /// it: whether a downloaded file ended up hidden depended on what the
+    /// drive did when the partial file was opened again to empty it.
+    #[cfg(windows)]
     #[test]
-    fn inplace_download_replaces_existing_file_without_staging() {
-        let fixture = Fixture::new();
+    fn a_downloaded_file_is_not_hidden_on_the_first_try_or_after_a_retry() {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        for transient_failures in [0, 1] {
+            let fixture = Fixture::new();
+            let mut provider = fixture.provider();
+            provider.transient_failures = transient_failures;
+            fs::write(provider.path("/source"), b"downloaded").unwrap();
+            let request = fixture.request("download", vec!["/source".into()]);
+            let outcome = transfer_entries(
+                &mut provider,
+                &request,
+                &AtomicBool::new(false),
+                &Quiet,
+                &|| Policy {
+                    retry_sleep_ms: 10,
+                    ..Policy::default()
+                },
+            )
+            .unwrap();
+            assert!(outcome.retry_sources.is_empty(), "{:?}", outcome.items);
+            let local = Path::new(&fixture.local()).join("source");
+            assert_eq!(fs::read(&local).unwrap(), b"downloaded");
+            assert_eq!(
+                fs::metadata(&local).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+                0,
+                "the download is hidden after {transient_failures} failed tries"
+            );
+        }
+    }
+
+    /// Downloads `/source` (holding "new") with "write directly" on and returns
+    /// the names seen in the local folder while it ran.
+    fn inplace_download_names(fixture: &Fixture) -> Vec<String> {
         let mut provider = fixture.provider();
         fs::write(provider.path("/source"), b"new").unwrap();
-        let local = Path::new(&fixture.local()).join("source");
-        fs::write(&local, b"original").unwrap();
         let names = Arc::new(std::sync::Mutex::new(Vec::new()));
         provider.snapshot_local_during_download =
             Some((PathBuf::from(fixture.local()), names.clone()));
@@ -1687,12 +1860,45 @@ mod tests {
         )
         .unwrap();
         assert!(outcome.retry_sources.is_empty());
-        let names = names.lock().unwrap();
+        let names = names.lock().unwrap().clone();
         assert!(!names.is_empty(), "download never started");
+        names
+    }
+
+    #[test]
+    fn inplace_download_of_a_new_file_uses_no_temporary_name() {
+        let fixture = Fixture::new();
+        let local = Path::new(&fixture.local()).join("source");
+
+        let names = inplace_download_names(&fixture);
+
         assert!(
             names.iter().all(|name| !name.ends_with(".sumafile-partial")
                 && !name.ends_with(".sumafile-replace-backup")),
             "download used staging artifacts: {names:?}"
+        );
+        assert_eq!(fs::read(&local).unwrap(), b"new");
+        assert_eq!(fs::read_dir(fixture.local()).unwrap().count(), 1);
+    }
+
+    /// Writing directly over an existing file empties it before the first
+    /// byte arrives, so a failed download left neither file. A download that
+    /// replaces a file goes through a temporary name whatever the setting.
+    #[test]
+    fn inplace_download_replaces_an_existing_file_through_a_temporary_name() {
+        let fixture = Fixture::new();
+        let local = Path::new(&fixture.local()).join("source");
+        fs::write(&local, b"original").unwrap();
+
+        let names = inplace_download_names(&fixture);
+
+        assert!(
+            names.iter().any(|name| name.ends_with(".sumafile-partial")),
+            "the existing file was written over in place: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "source"),
+            "the existing file was not there during the download: {names:?}"
         );
         assert_eq!(fs::read(&local).unwrap(), b"new");
         assert_eq!(fs::read_dir(fixture.local()).unwrap().count(), 1);
@@ -2336,5 +2542,110 @@ mod tests {
         .expect("download over an existing file");
         assert!(outcome.retry_sources.is_empty(), "{:?}", outcome.items);
         assert_eq!(fs::read(&destination).unwrap(), b"remote");
+    }
+
+    #[test]
+    fn skipped_files_count_as_completed_in_transfer_progress() {
+        struct Capture(std::sync::Mutex<Vec<TransferProgress>>);
+        impl TransferObserver for Capture {
+            fn progress(&self, update: &TransferProgress) {
+                self.0.lock().unwrap().push(update.clone());
+            }
+            fn tuning(&self, _: &TransferTuning) {}
+        }
+
+        let fixture = Fixture::new();
+        let mut provider = fixture.provider();
+        let existing_payload = vec![b'a'; 1000];
+        let fresh_payload = vec![b'b'; 500];
+        fs::write(provider.path("/existing.bin"), &existing_payload).unwrap();
+        fs::write(provider.path("/fresh.bin"), &fresh_payload).unwrap();
+        fs::write(fixture.root.join("local/existing.bin"), b"keep").unwrap();
+
+        let mut request = fixture.request(
+            "download",
+            vec!["/existing.bin".into(), "/fresh.bin".into()],
+        );
+        request.conflict_action = "skip".into();
+
+        let capture = Capture(std::sync::Mutex::new(Vec::new()));
+        let outcome = transfer_entries(
+            &mut provider,
+            &request,
+            &AtomicBool::new(false),
+            &capture,
+            &Policy::default,
+        )
+        .expect("download with skip should succeed");
+
+        assert_eq!(outcome.items.len(), 2);
+        assert_eq!(outcome.items[0].status, "skipped");
+        assert_eq!(outcome.items[0].bytes, 0);
+        assert_eq!(outcome.items[1].status, "completed");
+        assert_eq!(outcome.items[1].bytes, 500);
+
+        let updates = capture.0.into_inner().unwrap();
+        let starting_fresh = updates
+            .iter()
+            .find(|u| u.status == "running" && u.current_item == "/fresh.bin")
+            .expect("expected running update when starting second file");
+        assert_eq!(starting_fresh.current, 1000);
+        assert_eq!(starting_fresh.total, 1500);
+        assert_eq!(starting_fresh.current_files, 1);
+        assert_eq!(starting_fresh.total_files, 2);
+
+        let completed = updates
+            .iter()
+            .find(|u| u.status == "completed")
+            .expect("expected completed update");
+        assert_eq!(completed.current, 1500);
+        assert_eq!(completed.total, 1500);
+        assert_eq!(completed.current_files, 2);
+        assert_eq!(completed.total_files, 2);
+    }
+
+    /// An upload of a folder with folders in it counted each subfolder as a
+    /// file and its directory entry's size as bytes to send, so a tree that
+    /// went up whole ended at fewer files than its total.
+    #[test]
+    fn an_uploaded_tree_ends_with_every_file_counted_and_no_folder() {
+        struct Capture(std::sync::Mutex<Vec<TransferProgress>>);
+        impl TransferObserver for Capture {
+            fn progress(&self, update: &TransferProgress) {
+                self.0.lock().unwrap().push(update.clone());
+            }
+            fn tuning(&self, _: &TransferTuning) {}
+        }
+
+        let fixture = Fixture::new();
+        let mut provider = fixture.provider();
+        let local = Path::new(&fixture.local()).join("site");
+        fs::create_dir_all(local.join("css").join("deep")).unwrap();
+        fs::create_dir(local.join("empty")).unwrap();
+        fs::write(local.join("index.html"), vec![1u8; 100]).unwrap();
+        fs::write(local.join("css").join("a.css"), vec![2u8; 200]).unwrap();
+        fs::write(local.join("css").join("deep").join("b.css"), vec![3u8; 300]).unwrap();
+        let request = fixture.request("upload", vec![local.to_string_lossy().into_owned()]);
+
+        let capture = Capture(std::sync::Mutex::new(Vec::new()));
+        let outcome = transfer_entries(
+            &mut provider,
+            &request,
+            &AtomicBool::new(false),
+            &capture,
+            &Policy::default,
+        )
+        .expect("the upload succeeds");
+
+        assert!(outcome.retry_sources.is_empty(), "{:?}", outcome.items);
+        let updates = capture.0.into_inner().unwrap();
+        let completed = updates
+            .iter()
+            .find(|update| update.status == "completed")
+            .expect("a completed update");
+        assert_eq!(completed.current_files, 3);
+        assert_eq!(completed.total_files, 3);
+        assert_eq!(completed.current, 600);
+        assert_eq!(completed.total, 600);
     }
 }

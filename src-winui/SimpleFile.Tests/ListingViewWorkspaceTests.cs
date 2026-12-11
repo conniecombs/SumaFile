@@ -324,6 +324,69 @@ public class ListingViewWorkspaceTests
         Assert.Equal(["b.txt", "a.txt"], Names(workspace));
     }
 
+    /// <summary>
+    /// A re-sort of the second pane fails after the pane was hidden. The fallback is the second pane's: taken
+    /// by the pane's name, which stands for the first pane while only one is shown, it dropped the first pane's
+    /// view and listed the first pane's folder instead. The hidden pane is listed when it is shown again.
+    /// </summary>
+    [Fact]
+    public async Task AFailedReSortOfTheHiddenSecondPane_LeavesTheFirstPaneAlone()
+    {
+        var (workspace, backend) = await OpenAsync(File("b.txt", 1), File("a.txt", 2));
+        await workspace.ToggleDualPaneAsync();
+        await UntilAsync(
+            () => workspace.Secondary is { Listing: not null, ListingInProgress: false, IsNavigating: false },
+            "the second pane's view");
+        // The service lost the second pane's view; its re-sort is held until the pane is hidden.
+        await backend.CloseListingViewAsync(workspace.Secondary.ListingViewId);
+        backend.OpenGate = new TaskCompletionSource();
+        workspace.SetSort(PaneId.Secondary, "size");
+        await workspace.ToggleDualPaneAsync();
+        await SettledAsync(workspace);
+        var shown = workspace.Primary.Listing;
+        Assert.NotNull(shown);
+        var listedWhole = backend.ListDirectoryCalls;
+
+        backend.OpenGate.SetResult();
+        backend.OpenGate = null;
+        await UntilAsync(() => workspace.Secondary.Listing is null, "the second pane's view to be dropped");
+        await Task.Delay(50);
+
+        Assert.False(workspace.Primary.ListingViewUnavailable);
+        Assert.NotNull(workspace.Primary.Listing);
+        Assert.Equal(listedWhole, backend.ListDirectoryCalls);
+
+        // Shown again, the second pane is listed anew and does not show the rows it was left with.
+        await workspace.ToggleDualPaneAsync();
+        await UntilAsync(
+            () => backend.ListDirectoryCalls > listedWhole && !workspace.Secondary.IsNavigating,
+            "the second pane to be listed when shown");
+        Assert.Equal(["b.txt", "a.txt"], workspace.Secondary.Entries.Select(entry => entry.Name));
+    }
+
+    [Fact]
+    public async Task AfterTheServiceIsBack_ARefreshOpensTheViewAgain()
+    {
+        var (workspace, backend) = await OpenAsync(File("b.txt", 1), File("a.txt", 2));
+        await backend.CloseListingViewAsync(workspace.Primary.ListingViewId);
+        workspace.SetSort("size");
+        await UntilAsync(() => workspace.Primary.Listing is null && backend.ListDirectoryCalls > 0, "the fallback listing");
+        await SettledAsync(workspace);
+
+        // A refresh alone keeps listing the folder whole: the view just failed.
+        await workspace.RefreshAsync(PaneId.Primary);
+        await SettledAsync(workspace);
+        Assert.Null(workspace.Primary.Listing);
+
+        // The reconnect says the service is back; the refresh that follows it uses the view again.
+        workspace.RestoreListingViews();
+        await workspace.RefreshAsync(PaneId.Primary);
+        await SettledAsync(workspace);
+        Assert.NotNull(workspace.Primary.Listing);
+        Assert.False(workspace.Primary.ListingViewUnavailable);
+        Assert.Equal(["b.txt", "a.txt"], Names(workspace));
+    }
+
     [Fact]
     public async Task NavigatingAway_StopsFollowingTheOldFoldersView()
     {

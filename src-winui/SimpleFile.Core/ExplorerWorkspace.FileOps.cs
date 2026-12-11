@@ -24,6 +24,16 @@ public sealed partial class ExplorerWorkspace
     public Task<string> CreateFileInCurrentPaneAsync(string name, CancellationToken cancellationToken = default) =>
         _fileOpsController.CreateEntryInCurrentPaneAsync(this, name, isDirectory: false, cancellationToken);
 
+    /// <summary>
+    /// Makes each link on its own, so one that is refused does not stop the rest; the links made are one Undo entry,
+    /// and the pane shows them selected.
+    /// </summary>
+    public Task<LinksOutcome> CreateLinksAsync(
+        PaneId pane,
+        IReadOnlyList<LinkRequest> requests,
+        CancellationToken cancellationToken = default) =>
+        _fileOpsController.CreateLinksAsync(this, pane, requests, cancellationToken);
+
     public Task<string> CreateShortcutInCurrentPaneAsync(
         string name,
         string targetPath,
@@ -46,11 +56,19 @@ public sealed partial class ExplorerWorkspace
     public Task<string[]> RestoreRecycleBinAsync(string[] paths, CancellationToken cancellationToken = default) =>
         _fileOpsController.RestoreRecycleBinAsync(this, paths, cancellationToken);
 
+    /// <summary>Restores each item, and answers with what came back and what did not; see the controller.</summary>
+    public Task<RecycleBinRestoreOutcome> RestoreRecycleBinEachAsync(string[] paths, CancellationToken cancellationToken = default) =>
+        _fileOpsController.RestoreRecycleBinEachAsync(this, paths, cancellationToken);
+
     public Task EmptyRecycleBinAsync(CancellationToken cancellationToken = default) =>
         _fileOpsController.EmptyRecycleBinAsync(this, cancellationToken);
 
     public Task DeleteSelectedAsync(string path, CancellationToken cancellationToken = default) =>
         _fileOpsController.DeleteSelectedAsync(this, path, cancellationToken);
+
+    /// <summary>Deletes several items for good with one refresh of the panes; see the controller.</summary>
+    public Task<int> DeleteEachAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken = default) =>
+        _fileOpsController.DeleteEachAsync(this, paths, cancellationToken);
 
     public Task<string> RenameSelectedAsync(string path, string newName, CancellationToken cancellationToken = default) =>
         _fileOpsController.RenameSelectedAsync(this, path, newName, cancellationToken);
@@ -64,15 +82,15 @@ public sealed partial class ExplorerWorkspace
     public Task PackIntoFolderAsync(string[] sources, string folderName, CancellationToken cancellationToken = default) =>
         _fileOpsController.PackIntoFolderAsync(this, sources, folderName, cancellationToken);
 
-    public Task UnpackFolderAsync(string folderPath, CancellationToken cancellationToken = default) =>
-        _fileOpsController.UnpackFolderAsync(this, folderPath, cancellationToken);
-
-    public Task CopyOrMoveToOtherPaneAsync(
-        string[] sources,
-        bool move,
-        string conflictAction = "keep-both",
+    /// <summary>
+    /// Unpacks the folders, which lie beside each other, as one action with one Undo step. A null answer of
+    /// <paramref name="askAboutCollisions"/> stops it with nothing changed.
+    /// </summary>
+    public Task<UnpackOutcome> UnpackFoldersAsync(
+        IReadOnlyList<string> folders,
+        Func<UnpackCollisions, Task<UnpackCollisionAnswer?>> askAboutCollisions,
         CancellationToken cancellationToken = default) =>
-        _fileOpsController.CopyOrMoveToOtherPaneAsync(this, sources, move, conflictAction, cancellationToken);
+        _fileOpsController.UnpackFoldersAsync(this, folders, askAboutCollisions, cancellationToken);
 
     public void RememberClipboard() =>
         _operationLog.RememberClipboard(Clipboard);
@@ -131,13 +149,7 @@ public sealed partial class ExplorerWorkspace
     public void ToggleTreeExpanded(string path) =>
         _folderTree.ToggleExpanded(this, path);
 
-    public Task FillFolderSizesAsync(CancellationToken cancellationToken = default) =>
-        FillFolderMetricsAsync(ActivePane, includeSizes: Settings.ShowFolderSizes, includeItemCounts: false, cancellationToken);
+    public bool IsTreeExpanded(string path) =>
+        _folderTree.IsExpanded(path);
 
-    public Task FillFolderMetricsAsync(
-        PaneId pane,
-        bool includeSizes,
-        bool includeItemCounts,
-        CancellationToken cancellationToken = default) =>
-        _enrichment.FillFolderMetricsAsync(this, pane, includeSizes, includeItemCounts, cancellationToken);
 }

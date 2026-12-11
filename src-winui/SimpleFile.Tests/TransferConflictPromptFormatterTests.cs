@@ -5,6 +5,30 @@ namespace SimpleFile.Tests;
 
 public class TransferConflictPromptFormatterTests
 {
+    // A Replace onto a share removes the existing file for good: its server has no Recycle Bin for it. The share is
+    // found for a server-named destination too, which DriveInfo could not read.
+    [Theory]
+    [InlineData(@"\\nas\backup\report.txt", false, true)]
+    [InlineData(@"\\?\UNC\nas\backup\report.txt", false, true)]
+    [InlineData(@"Z:\backup\report.txt", true, true)]
+    [InlineData(@"C:\Docs\report.txt", false, false)]
+    public void AReplaceOntoAShareSaysTheShareHasNoBin(string destination, bool letterIsNetwork, bool share)
+    {
+        var network = new NetworkPaths(_ => letterIsNetwork ? System.IO.DriveType.Network : System.IO.DriveType.Fixed);
+        Assert.Equal(
+            share ? TransferConflictPromptFormatter.ShareReplaceConsequence : TransferConflictPromptFormatter.LocalReplaceConsequence,
+            TransferConflictPromptFormatter.ReplaceConsequence(destination, network));
+    }
+
+    [Fact]
+    public void ADriveThatCannotBeAskedGetsTheUsualReplaceText()
+    {
+        var network = new NetworkPaths(_ => throw new System.IO.IOException("gone"));
+        Assert.Equal(
+            TransferConflictPromptFormatter.LocalReplaceConsequence,
+            TransferConflictPromptFormatter.ReplaceConsequence(@"Q:\report.txt", network));
+    }
+
     [Fact]
     public void Format_NamesOperationDestinationPaneAndConflicts()
     {
@@ -62,5 +86,22 @@ public class TransferConflictPromptFormatterTests
         var unknown = new ConflictFileSnapshot(@"D:\y.txt", "Metadata unavailable", null, null);
         Assert.Empty(TransferConflictPromptFormatter.Badges(incoming, unknown));
         Assert.Empty(TransferConflictPromptFormatter.Badges(incoming, incoming));
+    }
+
+    [Fact]
+    public void Format_UsesTheLinksWording()
+    {
+        var text = TransferConflictPromptFormatter.Format(new TransferConflictPromptContext(
+            Move: false,
+            SourceCount: 2,
+            Destination: @"C:\Work",
+            TargetPane: null,
+            Conflicts: ["a.txt"],
+            Links: true));
+
+        Assert.Equal("Name already taken", text.Title);
+        Assert.Equal("Make 2 links", text.OperationSummary);
+        Assert.Equal("Choose what to do with this name.", text.ChoiceHint);
+        Assert.Equal("Make 1 link", TransferConflictPromptFormatter.Format(new TransferConflictPromptContext(false, 1, @"C:\Work", null, ["a.txt"], Links: true)).OperationSummary);
     }
 }

@@ -121,6 +121,9 @@ public sealed class OpenListingViewParams
     [JsonPropertyName("locale")]
     public string? Locale { get; init; }
 
+    [JsonPropertyName("numericNames")]
+    public bool? NumericNames { get; init; }
+
     [JsonPropertyName("pageSize")]
     public uint? PageSize { get; init; }
 

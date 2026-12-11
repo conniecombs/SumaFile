@@ -1,14 +1,18 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System.Globalization;
+using SimpleFile.Core;
 
 namespace SimpleFile.App;
 
 internal sealed partial class PreviewPresenter
 {
+    // The picture beside the frame choices: one request at a time, and of those waiting only the newest.
+    private readonly LatestRequest _videoFramePicture = new();
+
     private bool TryRenderVideoPosterPreview(string path, int token, CancellationToken cancellationToken)
     {
-        if (!VideoThumbnailExtractor.CanUseVideoThumbnail(path) || !IsCurrent(path, token, cancellationToken))
+        if (!MediaFolder.IsVideo(path) || !IsCurrent(path, token, cancellationToken))
         {
             return false;
         }
@@ -21,7 +25,7 @@ internal sealed partial class PreviewPresenter
 
     private void ShowVideoFrameControls(string path, int token, CancellationToken cancellationToken)
     {
-        if (!VideoThumbnailExtractor.CanUseVideoThumbnail(path) || !IsCurrent(path, token, cancellationToken))
+        if (!MediaFolder.IsVideo(path) || !IsCurrent(path, token, cancellationToken))
         {
             HideVideoFrameControls();
             return;
@@ -43,7 +47,21 @@ internal sealed partial class PreviewPresenter
         var frameToken = Interlocked.Increment(ref _videoFrameToken);
         try
         {
-            var source = await VideoThumbnailExtractor.LoadAsync(path, 144, frame);
+            if (_workspace()?.FileOps is not { } fileOps)
+            {
+                return;
+            }
+
+            // The same request the file list makes, so the picture here is the thumbnail the list will show. It
+            // does not wait in the list's queues: the file service keeps a slot free for it. One slot, so this
+            // pane never has more than one request with the service, and asks only once the selection has
+            // rested: the service finishes every request it is sent.
+            var bytes = await _videoFramePicture.RunAsync(
+                () => fileOps.GenerateVideoFramePictureAsync(path, 144, frame.Percent, cancellationToken),
+                cancellationToken);
+            var source = bytes is { Length: > 0 }
+                ? await PreviewImageSourceFactory.FromBytesAsync(bytes, path, 144)
+                : null;
             if (source is null || !IsCurrentVideoFrame(path, previewToken, frame, frameToken, cancellationToken))
             {
                 return;
@@ -51,8 +69,9 @@ internal sealed partial class PreviewPresenter
 
             _videoFrameImage.Source = source;
         }
-        catch (OperationCanceledException)
+        catch
         {
+            // The file service has no frame for this video, or the selection moved on: the icon stays.
         }
     }
 
@@ -76,7 +95,7 @@ internal sealed partial class PreviewPresenter
             return;
         }
 
-        if (!TrySelectedVideoFrame(out var frame) || !VideoThumbnailExtractor.CanUseVideoThumbnail(path))
+        if (!TrySelectedVideoFrame(out var frame) || !MediaFolder.IsVideo(path))
         {
             return;
         }

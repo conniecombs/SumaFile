@@ -33,6 +33,8 @@ public sealed partial class SearchViewModel : ObservableObject
 
     private string? _activeSearchId;
     private string? _searchRoot;
+    // The folder the pane showed when the search started: the search goes when the pane moves away.
+    private string? _paneAtStart;
     private CancellationTokenSource? _searchCts;
     private int _searchCounter;
     private bool _useIndex;
@@ -84,24 +86,30 @@ public sealed partial class SearchViewModel : ObservableObject
     internal Func<string, bool> IsPathIndexedCheck { get; set; } = FileOperationService.IsPathIndexed;
 
     /// <summary>
+    /// Asks the Windows Search index. Null asks it through the workspace's file operations; tests replace it.
+    /// </summary>
+    internal Func<SearchOptions, Action<SearchResult[]>?, Action<int>?, CancellationToken, Task<SearchResult[]>>? IndexSearch { get; set; }
+
+    /// <summary>
     /// Returns true if the search is active on the given pane.
     /// Used by the sync loop to decide whether to show search results or directory entries.
     /// </summary>
     public bool IsActiveForPane(PaneId pane) => IsActive && Pane == pane;
 
     /// <summary>
-    /// Checks whether the search root has drifted from the current pane path,
-    /// and clears search state if so. Called during workspace sync.
+    /// Checks whether the pane has moved away from the folder it showed when the search started, and clears search
+    /// state if so. Called during workspace sync. Not the search's own folder: a smart folder searches its saved
+    /// folder from wherever the pane is, and compared with that, its results went at the next sync.
     /// </summary>
     public bool CheckSearchRootDrift()
     {
-        if (!IsActive || _searchRoot is null)
+        if (!IsActive || _paneAtStart is null)
         {
             return false;
         }
 
         var currentPath = _workspace.Pane(Pane).Path;
-        if (!string.Equals(currentPath, _searchRoot, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(currentPath, _paneAtStart, StringComparison.OrdinalIgnoreCase))
         {
             ClearState();
             return true;
@@ -249,18 +257,33 @@ public sealed partial class SearchViewModel : ObservableObject
         }
         finally
         {
-            _activeSearchId = null;
-            CanCancel = false;
+            // A search started while the backend answered is not this one's to clear: its results would be dropped.
+            if (_activeSearchId == searchId)
+            {
+                _activeSearchId = null;
+                CanCancel = false;
+            }
         }
     }
 
     /// <summary>
-    /// Resets all search state without notifying the backend.
+    /// Resets all search state. A search that is still running is also stopped in the file service, without
+    /// waiting for its answer: cancelling the wait here does not stop the walk there.
     /// </summary>
     public void ClearState(bool notifyHost = true)
     {
+        var running = _activeSearchId;
+        if (!string.IsNullOrEmpty(running) && _workspace.FileOps is { } fileOps)
+        {
+            _ = StopInServiceAsync(fileOps, running);
+        }
+
         IsActive = false;
         _searchRoot = null;
+        _paneAtStart = null;
+        // No search is shown any more, so none was run: "Save as smart folder" must not save this one's query
+        // for whatever folder is shown next.
+        ExecutedQuery = "";
         _searchCts?.Cancel();
         _searchCts = null;
         _activeSearchId = null;
@@ -270,6 +293,19 @@ public sealed partial class SearchViewModel : ObservableObject
         if (notifyHost)
         {
             Cleared?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>Tells the service to stop a search nobody waits for any more. A failure has no one to report to.</summary>
+    private static async Task StopInServiceAsync(FileOperationService fileOps, string searchId)
+    {
+        try
+        {
+            await fileOps.CancelSearchAsync(searchId).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The search ends by itself at its result limit, or with the session.
         }
     }
 
@@ -296,6 +332,7 @@ public sealed partial class SearchViewModel : ObservableObject
         IsActive = true;
         Pane = pane;
         _searchRoot = root;
+        _paneAtStart = workspace.Pane(pane).Path;
         ExecutedQuery = options.Query ?? "";
         _results.Clear();
         CanCancel = true;
@@ -311,10 +348,39 @@ public sealed partial class SearchViewModel : ObservableObject
 
             if (useIndex)
             {
+                try
+                {
+                    results = await SearchIndexAsync().ConfigureAwait(true);
+                }
+                catch (IndexSearchUnavailableException)
+                {
+                    // Nothing is known about what the index holds: walk the folder, as for one not indexed.
+                    useIndex = false;
+                    _useIndex = false;
+                    searchingLabel = "Searching...";
+                    completeLabel = "Search complete";
+                    if (string.Equals(_activeSearchId, searchId, StringComparison.Ordinal))
+                    {
+                        _results.Clear();
+                        StatusText = searchingLabel;
+                        RaiseResultsChanged();
+                    }
+
+                    results = await SearchByWalkingAsync().ConfigureAwait(true);
+                }
+            }
+            else
+            {
+                results = await SearchByWalkingAsync().ConfigureAwait(true);
+            }
+
+            Task<SearchResult[]> SearchIndexAsync()
+            {
+                var ask = IndexSearch ?? workspace.FileOps.SearchIndexAsync;
                 // Fast path: query the Windows Search Indexer via OLE DB.
                 // This bypasses the Rust backend IPC and returns near-instant
                 // results for indexed locations.
-                results = await workspace.FileOps.SearchIndexAsync(
+                return ask(
                     options,
                     batch => dispatchToUi(() =>
                     {
@@ -336,10 +402,11 @@ public sealed partial class SearchViewModel : ObservableObject
                     }),
                     cts.Token);
             }
-            else
+
+            // Standard path: Rust backend BFS traversal via IPC.
+            Task<SearchResult[]> SearchByWalkingAsync()
             {
-                // Standard path: Rust backend BFS traversal via IPC.
-                results = await workspace.FileOps.SearchAsync(
+                return workspace.FileOps.SearchAsync(
                     options,
                     batch => dispatchToUi(() =>
                     {
