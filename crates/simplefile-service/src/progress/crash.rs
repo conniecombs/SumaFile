@@ -1494,11 +1494,15 @@ fn a_swap_moves_the_original_aside_only_after_its_folder_is_in_the_list_on_disk(
 /// The last flush of a moved file is what lets its source go. A file that
 /// was renamed by path is opened again for it, and a file that cannot be
 /// opened used to lose its source all the same, with a line in the log: a
-/// file that is gone, read-only or held by another program.
+/// file that is gone, or held by another program, now keeps it. A read-only
+/// file, which Windows lets nobody open to write, is opened past its
+/// attribute, which is put back at once, and flushed.
 #[test]
 fn a_moved_file_that_cannot_be_opened_for_its_last_flush_keeps_its_source() {
     let root = test_root("flush_refused");
     fs::create_dir_all(&root).unwrap();
+    // A test run as root on Linux would open a read-only file to write.
+    sumafile_transfer::staging::read_only_rule::applies_under(&root);
     let gone = root.join("gone.bin");
     let refused = super::execute::flush_under_final_name(None, &gone);
     assert!(refused.is_err(), "a file that is not there was not flushed");
@@ -1516,8 +1520,17 @@ fn a_moved_file_that_cannot_be_opened_for_its_last_flush_keeps_its_source() {
     let mut permissions = fs::metadata(&read_only).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&read_only, permissions.clone()).unwrap();
-    #[cfg(windows)]
-    assert!(super::execute::flush_under_final_name(None, &read_only).is_err());
+    let flushed = super::execute::flush_under_final_name(None, &read_only);
+    sumafile_transfer::staging::read_only_rule::lifted(&root);
+    assert!(
+        flushed.is_ok(),
+        "a read-only moved file is flushed under its name: {flushed:?}"
+    );
+    assert!(
+        fs::metadata(&read_only).unwrap().permissions().readonly(),
+        "and is read-only again"
+    );
+    assert_eq!(fs::read(&read_only).unwrap(), b"moved");
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     fs::set_permissions(&read_only, permissions).unwrap();

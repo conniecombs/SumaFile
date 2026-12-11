@@ -1027,6 +1027,99 @@ fn a_continued_move_still_knows_its_source_by_its_hash() {
     assert_eq!(written(&updates), 3 * MIB / 2);
 }
 
+fn set_read_only(path: &Path, read_only: bool) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(read_only);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+/// A read-only file moved to another drive, whose write failed once: the
+/// retry publishes it by its path, and its last flush opens it past its
+/// attribute. The move used to fail once the copy was published, and kept
+/// its source beside it.
+#[test]
+fn a_read_only_file_moved_to_another_volume_after_a_failed_write_finishes() {
+    let copying = Copying::new("read-only-retried");
+    super::crash::declare_other_volume(&copying.out());
+    sumafile_transfer::staging::read_only_rule::applies_under(&copying.root);
+    let source = copying.source("kept-read-only-retried.bin", 4 * MIB);
+    set_read_only(&source, true);
+    test_faults::at_offset(
+        "kept-read-only-retried.bin",
+        5 * MIB / 2,
+        1,
+        At::write_fails_for_now(),
+    );
+    let selection = Request::Selection {
+        sources: vec![source.to_string_lossy().into_owned()],
+        conflict_action: "error".into(),
+    };
+    let policy = Policy {
+        low_level_retries: 3,
+        ..Copying::policy()
+    };
+
+    let (outcome, _) = copying.pass("move", selection, policy);
+
+    sumafile_transfer::staging::read_only_rule::lifted(&copying.root);
+    let there = copying.there("kept-read-only-retried.bin");
+    let finished = outcome.map(|_| ()).map_err(|e| e.message);
+    let read_only = fs::metadata(&there).map(|m| m.permissions().readonly());
+    if there.exists() {
+        set_read_only(&there, false);
+    }
+    finished.expect("the move finishes");
+    assert!(!source.exists());
+    assert_same(&there, &bytes_of(4 * MIB));
+    assert!(read_only.unwrap(), "the copy is read-only like its source");
+    assert!(copying.left().is_empty(), "{:?}", copying.left());
+}
+
+/// A read-only file whose move stopped is continued from its checkpoint by
+/// the next pass, which publishes it by its path: its last flush opens it
+/// past its attribute, and the move finishes.
+#[test]
+fn a_continued_move_of_a_read_only_file_finishes_and_stays_read_only() {
+    let copying = Copying::new("read-only-continued");
+    super::crash::declare_other_volume(&copying.out());
+    sumafile_transfer::staging::read_only_rule::applies_under(&copying.root);
+    let source = copying.source("kept-read-only-continued.bin", 4 * MIB);
+    set_read_only(&source, true);
+    test_faults::at_offset(
+        "kept-read-only-continued.bin",
+        5 * MIB / 2,
+        1,
+        At::fail_for_good(),
+    );
+    let selection = || Request::Selection {
+        sources: vec![source.to_string_lossy().into_owned()],
+        conflict_action: "error".into(),
+    };
+    let (outcome, _) = copying.pass("move", selection(), Copying::verified());
+    assert_eq!(failed_sources(&outcome).len(), 1);
+    assert!(source.exists());
+    assert_eq!(
+        copying.kept("kept-read-only-continued.bin"),
+        Some(5 * MIB / 2)
+    );
+
+    let (outcome, _) = copying.pass("move", selection(), Copying::verified());
+
+    sumafile_transfer::staging::read_only_rule::lifted(&copying.root);
+    let there = copying.there("kept-read-only-continued.bin");
+    let finished = outcome.map(|_| ()).map_err(|e| e.message);
+    let read_only = fs::metadata(&there).map(|m| m.permissions().readonly());
+    if there.exists() {
+        set_read_only(&there, false);
+    }
+    finished.expect("the continued move finishes");
+    assert!(!source.exists());
+    assert_same(&there, &bytes_of(4 * MIB));
+    assert!(read_only.unwrap(), "the copy is read-only like its source");
+    assert!(copying.left().is_empty(), "{:?}", copying.left());
+}
+
 /// F21 of the audit of 2026-12-09. A move on one drive replaces a file: the
 /// file that is there is moved aside, the source takes its name, and what
 /// was moved aside is deleted. When only that last delete is refused, the

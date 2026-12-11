@@ -1492,6 +1492,143 @@ pub fn remove_file_or_link(path: &Path, label: &str) -> Result<(), String> {
     remove_path(path, label)
 }
 
+/// Opens `path` with `options`, which ask for write access, for a moved file
+/// that still owes its destination a flush or, on a retry, its streams.
+/// Windows lets nobody open a read-only file to write. A refused open of a
+/// regular file that is read-only has the attribute taken off, the open is
+/// made again, and the attribute is put back at once through the new handle,
+/// which keeps its write access and can still flush the file.
+pub fn open_past_read_only(path: &Path, options: &fs::OpenOptions) -> std::io::Result<fs::File> {
+    open_past_read_only_with(path, || {
+        #[cfg(any(test, feature = "test-support"))]
+        if read_only_rule::refuses(path) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        options.open(path)
+    })
+}
+
+fn open_past_read_only_with(
+    path: &Path,
+    mut open: impl FnMut() -> std::io::Result<fs::File>,
+) -> std::io::Result<fs::File> {
+    let refused = match open() {
+        Ok(file) => return Ok(file),
+        Err(error) => error,
+    };
+    if refused.kind() != std::io::ErrorKind::PermissionDenied {
+        return Err(refused);
+    }
+    let read_only = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.permissions().readonly() => meta.permissions(),
+        _ => return Err(refused),
+    };
+    crate::ops::record(crate::ops::Op::Set, path);
+    crate::ops::crash_point(crate::ops::Op::Set, path);
+    if fs::set_permissions(path, writable(&read_only)).is_err() {
+        return Err(refused);
+    }
+    let opened = open();
+    crate::ops::record(crate::ops::Op::Set, path);
+    crate::ops::crash_point(crate::ops::Op::Set, path);
+    let put_back = match &opened {
+        Ok(file) => file
+            .set_permissions(read_only.clone())
+            .or_else(|_| fs::set_permissions(path, read_only)),
+        Err(_) => fs::set_permissions(path, read_only),
+    };
+    if let Err(error) = put_back {
+        log::warn!(
+            "A moved file was left without its read-only attribute [{}]: {error}",
+            path.display()
+        );
+    }
+    opened
+}
+
+/// Runs `write`, which writes to the file open as `file` at `path` by its
+/// path (its named streams, which Windows refuses on a read-only file). A
+/// read-only file has its attribute off only while `write` runs; it is put
+/// back through `file`.
+pub fn with_read_only_lifted<T>(file: &fs::File, path: &Path, write: impl FnOnce() -> T) -> T {
+    let read_only = match file.metadata() {
+        Ok(meta) if meta.permissions().readonly() => meta.permissions(),
+        _ => return write(),
+    };
+    crate::ops::record(crate::ops::Op::Set, path);
+    crate::ops::crash_point(crate::ops::Op::Set, path);
+    if let Err(error) = file.set_permissions(writable(&read_only)) {
+        log::debug!(
+            "The read-only attribute of [{}] could not be taken off: {error}",
+            path.display()
+        );
+        return write();
+    }
+    let answer = write();
+    crate::ops::record(crate::ops::Op::Set, path);
+    crate::ops::crash_point(crate::ops::Op::Set, path);
+    if let Err(error) = file.set_permissions(read_only) {
+        log::warn!(
+            "A moved file was left without its read-only attribute [{}]: {error}",
+            path.display()
+        );
+    }
+    answer
+}
+
+/// `read_only` without the attribute: the owner may write.
+fn writable(read_only: &fs::Permissions) -> fs::Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::Permissions::from_mode(read_only.mode() | 0o200)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut writable = read_only.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        writable
+    }
+}
+
+/// The rule Windows keeps and a test run as root on Linux does not: a
+/// read-only file is opened to write by nobody. Under the folders given, a
+/// write open through [`open_past_read_only`] is refused as Windows refuses it.
+#[cfg(any(test, feature = "test-support"))]
+pub mod read_only_rule {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static UNDER: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// From now on, a read-only file under `root` cannot be opened to write.
+    pub fn applies_under(root: &Path) {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(root.to_path_buf());
+    }
+
+    pub fn lifted(root: &Path) {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|under| under != root);
+    }
+
+    pub(super) fn refuses(path: &Path) -> bool {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|root| path.starts_with(root))
+            && fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().readonly())
+    }
+}
+
 /// For the tests of what a delete that is refused leaves behind: files that
 /// another program has open, which no test can have on every system.
 #[cfg(any(test, feature = "test-support"))]
@@ -1802,10 +1939,31 @@ enum ThroughTheBin {
     Failed(Failure),
 }
 
+/// A Replace that could not first record, on disk, that the file it replaces
+/// goes to the Recycle Bin. Nothing has changed yet. The record can be held
+/// for a moment by another pass replacing the same name, so the failure is
+/// tried again.
+pub fn unrecorded_replacement(destination: &Path, error: &str) -> Failure {
+    Failure::new(
+        format!(
+            "Could not record the recoverable replacement [{}]: {error}; the existing file was left as it was",
+            destination.display()
+        ),
+        true,
+    )
+}
+
 /// The Shell reports a failed recycle as text and can collapse a sharing
 /// violation into a generic refusal. Probe the right the operation needs so
-/// the ordinary busy-file retry can wait without altering either file.
-pub fn recycle_replacement(bin: &dyn crate::task::Recycler, path: &Path) -> Result<(), Failure> {
+/// the ordinary busy-file retry can wait without altering either file. Both
+/// files the swap renames are probed, `path` (the existing file) and
+/// `incoming` (the file that takes its name), so that a file another program
+/// holds is waited for without sending the existing file to the bin and back.
+pub fn recycle_replacement(
+    bin: &dyn crate::task::Recycler,
+    path: &Path,
+    incoming: &Path,
+) -> Result<(), Failure> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -1813,21 +1971,32 @@ pub fn recycle_replacement(bin: &dyn crate::task::Recycler, path: &Path) -> Resu
             DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
             FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
-        if let Err(error) = fs::OpenOptions::new()
-            .access_mode(DELETE)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-        {
-            if matches!(error.raw_os_error(), Some(32 | 33)) {
-                return Err(Failure::io(
-                    "Send existing file to the Recycle Bin",
-                    path,
-                    error,
-                ));
-            }
+        let busy = |probed: &Path| {
+            fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(probed)
+                .err()
+                .filter(|error| matches!(error.raw_os_error(), Some(32 | 33)))
+        };
+        if let Some(error) = busy(path) {
+            return Err(Failure::io(
+                "Send existing file to the Recycle Bin",
+                path,
+                error,
+            ));
+        }
+        if let Some(error) = busy(incoming) {
+            return Err(Failure::io(
+                "Give the file its name (the existing file was left where it is)",
+                incoming,
+                error,
+            ));
         }
     }
+    #[cfg(not(windows))]
+    let _ = incoming;
     bin.recycle(path).map_err(|error| {
         Failure::from(format!(
             "Could not send the existing file to the Recycle Bin [{}]: {error}",
@@ -1858,15 +2027,12 @@ fn replace_through_the_bin(
     }
     if let Some(owner) = lease {
         if let Err(error) = owner.recycle_intent() {
-            return ThroughTheBin::Failed(Failure::from(format!(
-                "Could not record the recoverable replacement [{}]: {error}",
-                final_path.display()
-            )));
+            return ThroughTheBin::Failed(unrecorded_replacement(final_path, &error));
         }
     }
     crate::ops::record(crate::ops::Op::Delete, final_path);
     crate::ops::crash_point(crate::ops::Op::Delete, final_path);
-    if let Err(error) = recycle_replacement(bin, final_path) {
+    if let Err(error) = recycle_replacement(bin, final_path, staged_path) {
         return ThroughTheBin::Failed(error);
     }
     let error = match rename_exclusive(staged_path, final_path) {
@@ -2224,7 +2390,12 @@ fn compare_move_destination(
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let mut destination = options.open(dst).map_err(|error| {
+    let destination_opened = if finalize {
+        open_past_read_only(dst, &options)
+    } else {
+        options.open(dst)
+    };
+    let mut destination = destination_opened.map_err(|error| {
         format!(
             "Could not secure the destination for a move; source retained [{}]: {error}",
             dst.display()
@@ -2333,6 +2504,135 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn read_only_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile-staging-read-only-{label}-{}",
+            crate::ids::generate_transfer_operation_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        super::read_only_rule::applies_under(&root);
+        root
+    }
+
+    fn make_read_only(path: &Path, read_only: bool) {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(read_only);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    fn done_with(root: &Path) {
+        super::read_only_rule::lifted(root);
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                make_read_only(&path, false);
+            }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A Replace that could not first write down that the file it replaces
+    /// goes to the Recycle Bin has changed nothing, and the record may only
+    /// be held for a moment by another pass: it is tried again.
+    #[test]
+    fn a_replacement_that_could_not_be_recorded_is_tried_again() {
+        let failure = super::unrecorded_replacement(Path::new("/x/report.txt"), "in use");
+        assert_eq!(failure.kind, crate::reliability::FailureKind::Retryable);
+        assert!(
+            failure
+                .message
+                .starts_with("Could not record the recoverable replacement ["),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("report.txt"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure
+                .message
+                .ends_with("the existing file was left as it was"),
+            "{}",
+            failure.message
+        );
+    }
+
+    /// A moved file that is read-only still owes its destination a flush:
+    /// it is opened to write past its attribute, which is put back at once
+    /// through the handle, and the handle can still flush it.
+    #[test]
+    fn a_read_only_file_is_opened_to_write_and_left_read_only() {
+        let root = read_only_root("open");
+        let file = root.join("moved.txt");
+        fs::write(&file, b"moved").unwrap();
+        make_read_only(&file, true);
+
+        let opened = super::open_past_read_only(&file, fs::OpenOptions::new().write(true))
+            .expect("opened past its attribute");
+        opened.sync_all().unwrap();
+        drop(opened);
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        assert_eq!(fs::read(&file).unwrap(), b"moved");
+
+        // A folder is not a file to open past its attribute.
+        let folder = root.join("folder");
+        fs::create_dir(&folder).unwrap();
+        let before = fs::metadata(&folder).unwrap().permissions();
+        assert!(super::open_past_read_only(&folder, fs::OpenOptions::new().write(true)).is_err());
+        assert_eq!(fs::metadata(&folder).unwrap().permissions(), before);
+
+        // An open refused again once the attribute is off fails as it was
+        // refused, and the attribute is back.
+        let mut calls = 0;
+        let mut writable_on_second = false;
+        let refused = super::open_past_read_only_with(&file, || {
+            calls += 1;
+            if calls == 1 {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                writable_on_second = !fs::metadata(&file).unwrap().permissions().readonly();
+                Err(std::io::Error::other("refused again"))
+            }
+        })
+        .unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::Other);
+        assert_eq!(calls, 2);
+        assert!(writable_on_second, "the second open saw the file writable");
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        done_with(&root);
+    }
+
+    /// A destination that a retried move found complete is written by path
+    /// for its streams: its attribute is off only while that happens.
+    #[test]
+    fn streams_are_written_with_the_read_only_attribute_lifted_and_put_back() {
+        let root = read_only_root("lifted");
+        let file = root.join("moved.txt");
+        fs::write(&file, b"moved").unwrap();
+        make_read_only(&file, true);
+        let handle = super::open_past_read_only(&file, fs::OpenOptions::new().write(true)).unwrap();
+
+        let answer = super::with_read_only_lifted(&handle, &file, || {
+            assert!(!fs::metadata(&file).unwrap().permissions().readonly());
+            Err::<(), &str>("refused")
+        });
+        assert_eq!(answer, Err("refused"));
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+
+        let plain = root.join("plain.txt");
+        fs::write(&plain, b"plain").unwrap();
+        let handle_plain = fs::OpenOptions::new().write(true).open(&plain).unwrap();
+        let before = fs::metadata(&plain).unwrap().permissions();
+        let ran = super::with_read_only_lifted(&handle_plain, &plain, || true);
+        assert!(ran);
+        assert_eq!(fs::metadata(&plain).unwrap().permissions(), before);
+        drop((handle, handle_plain));
+        done_with(&root);
+    }
 
     /// A staged or replaced folder link (a junction, a folder symbolic link)
     /// is removed as a link: on Windows its type says file, and remove_file

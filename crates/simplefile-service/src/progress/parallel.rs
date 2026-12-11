@@ -4393,8 +4393,99 @@ mod tests {
     /// source of a file it had never copied.
     #[test]
     fn a_retried_move_keeps_its_source_when_a_different_file_is_at_the_destination() {
+        retried_move("sumafile_retried_move", |root, ctx, task| {
+            // Same size, different bytes: not the copy.
+            let different = task("different.txt");
+            fs::write(&different.source, b"NEW").unwrap();
+            fs::write(&different.destination, b"OLD").unwrap();
+            let mut bytes = 0u64;
+            let error = copy_task(&different, ctx, &mut bytes)
+                .expect_err("a different file at the destination is a conflict");
+            assert!(error.is_conflict(), "{error}");
+            assert_eq!(fs::read(&different.source).unwrap(), b"NEW");
+            assert_eq!(fs::read(&different.destination).unwrap(), b"OLD");
+
+            // The same bytes: the earlier pass copied it, and only the source is left to delete.
+            let same = task("same.txt");
+            fs::write(&same.source, b"NEW").unwrap();
+            fs::write(&same.destination, b"NEW").unwrap();
+            // The copy may then be the only one: it is forced to disk under its
+            // name before the source goes, as a first pass forces it. The retry
+            // used to delete the source of a copy the first pass had refused to
+            // delete it for, because that copy could not be forced to disk.
+            let counter = sumafile_transfer::ops::Counter::under(&root.join("dst"));
+            let outcome = copy_task(&same, ctx, &mut bytes).expect("the copy is already there");
+            assert!(matches!(outcome, FileOutcome::Copied { reused: true, .. }));
+            assert_eq!(
+                counter.counts().get(sumafile_transfer::ops::Op::Flush),
+                1,
+                "the copy is forced to disk before its source is deleted"
+            );
+            assert!(!same.source.exists());
+            assert_eq!(fs::read(&same.destination).unwrap(), b"NEW");
+        });
+    }
+
+    /// A move retried with a destination that the earlier pass completed and
+    /// that is read-only, like its source: the retry opens it past its
+    /// attribute, which is put back at once, writes its streams with the
+    /// attribute off for that time only, flushes it and deletes the source.
+    /// It used to fail on every retry, and keep the source.
+    #[test]
+    fn a_retried_move_finishes_a_read_only_destination_with_its_streams() {
+        retried_move("sumafile_retried_read_only", |root, ctx, task| {
+            sumafile_transfer::staging::read_only_rule::applies_under(root);
+            let readonly = task("readonly.txt");
+            fs::write(&readonly.source, b"NEW").unwrap();
+            #[cfg(windows)]
+            fs::write(
+                readonly.source.with_file_name("readonly.txt:notes"),
+                b"only copy",
+            )
+            .unwrap();
+            fs::write(&readonly.destination, b"NEW").unwrap();
+            let set_read_only = |read_only: bool| {
+                let mut permissions = fs::metadata(&readonly.destination).unwrap().permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(read_only);
+                fs::set_permissions(&readonly.destination, permissions).unwrap();
+            };
+            set_read_only(true);
+            let counter = sumafile_transfer::ops::Counter::under(&root.join("dst"));
+            let mut bytes = 0u64;
+
+            let outcome = copy_task(&readonly, ctx, &mut bytes);
+
+            sumafile_transfer::staging::read_only_rule::lifted(root);
+            let read_only = fs::metadata(&readonly.destination)
+                .unwrap()
+                .permissions()
+                .readonly();
+            set_read_only(false);
+            let outcome = outcome.expect("the retry finishes the move");
+            assert!(matches!(outcome, FileOutcome::Copied { reused: true, .. }));
+            assert!(!readonly.source.exists());
+            assert_eq!(fs::read(&readonly.destination).unwrap(), b"NEW");
+            assert!(read_only, "the destination is read-only again");
+            // The file is forced to disk, and on Windows its one stream too.
+            let flushes = if cfg!(windows) { 2 } else { 1 };
+            assert_eq!(
+                counter.counts().get(sumafile_transfer::ops::Op::Flush),
+                flushes
+            );
+            #[cfg(windows)]
+            assert_eq!(
+                fs::read(readonly.destination.with_file_name("readonly.txt:notes")).unwrap(),
+                b"only copy"
+            );
+        });
+    }
+
+    /// A move retried onto `root/dst`, with what [`copy_task`] needs: its
+    /// context, and a task for a file of three bytes named in `root/src`.
+    fn retried_move(name: &str, body: impl FnOnce(&Path, &CopyContext, &dyn Fn(&str) -> FileTask)) {
         let root = std::env::temp_dir().join(format!(
-            "sumafile_retried_move_{}",
+            "{name}_{}",
             crate::progress::generate_transfer_operation_id()
         ));
         fs::create_dir_all(root.join("src")).unwrap();
@@ -4444,59 +4535,8 @@ mod tests {
             scan: None,
         };
 
-        // Same size, different bytes: not the copy.
-        let different = task("different.txt");
-        fs::write(&different.source, b"NEW").unwrap();
-        fs::write(&different.destination, b"OLD").unwrap();
-        let mut bytes = 0u64;
-        let error = copy_task(&different, &ctx, &mut bytes)
-            .expect_err("a different file at the destination is a conflict");
-        assert!(error.is_conflict(), "{error}");
-        assert_eq!(fs::read(&different.source).unwrap(), b"NEW");
-        assert_eq!(fs::read(&different.destination).unwrap(), b"OLD");
-
-        #[cfg(windows)]
-        {
-            let readonly = task("readonly.txt");
-            fs::write(&readonly.source, b"NEW").unwrap();
-            fs::write(
-                readonly.source.with_file_name("readonly.txt:notes"),
-                b"only copy",
-            )
-            .unwrap();
-            fs::write(&readonly.destination, b"NEW").unwrap();
-            let original = fs::metadata(&readonly.destination).unwrap().permissions();
-            let mut protected = original.clone();
-            protected.set_readonly(true);
-            fs::set_permissions(&readonly.destination, protected).unwrap();
-            assert!(copy_task(&readonly, &ctx, &mut bytes).is_err());
-            assert_eq!(
-                fs::read(readonly.source.with_file_name("readonly.txt:notes")).unwrap(),
-                b"only copy"
-            );
-            fs::set_permissions(&readonly.destination, original).unwrap();
-        }
-
-        // The same bytes: the earlier pass copied it, and only the source is left to delete.
-        let same = task("same.txt");
-        fs::write(&same.source, b"NEW").unwrap();
-        fs::write(&same.destination, b"NEW").unwrap();
-        // The copy may then be the only one: it is forced to disk under its
-        // name before the source goes, as a first pass forces it. The retry
-        // used to delete the source of a copy the first pass had refused to
-        // delete it for, because that copy could not be forced to disk.
-        let counter = sumafile_transfer::ops::Counter::under(&root.join("dst"));
-        let outcome = copy_task(&same, &ctx, &mut bytes).expect("the copy is already there");
-        assert!(matches!(outcome, FileOutcome::Copied { reused: true, .. }));
-        assert_eq!(
-            counter.counts().get(sumafile_transfer::ops::Op::Flush),
-            1,
-            "the copy is forced to disk before its source is deleted"
-        );
-        assert!(!same.source.exists());
-        assert_eq!(fs::read(&same.destination).unwrap(), b"NEW");
-
-        fs::remove_dir_all(&root).unwrap();
+        body(&root, &ctx, &task);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// F05 of the audit of 2026-12-09. Each stream of a large file opens the

@@ -367,9 +367,12 @@ is on, every file is copied in these steps:
    gone. A file that was renamed by path (every Replace, and wherever the
    destination refuses the rename through the handle) is opened again for
    this flush, with five tries in about 0.4 seconds while another program
-   holds it. If a read-only destination cannot be reopened for the required flush, or a
-   provider refuses the flush, the source stays in place. The file is reported with "Copied, but the copy could
-   not be forced to disk; the source was kept".
+   holds it. A read-only file, which Windows lets nobody open to write, has
+   that attribute taken off for the open and put back at once through the
+   handle, which can still flush it. If the file cannot be opened, or a
+   provider refuses the flush, the source stays in place. The file is reported
+   with "Copied, but the copy could not be forced to disk; the source was
+   kept".
    A file that is moved by one rename on the same drive is not copied and has
    none of these steps.
 

@@ -51,7 +51,9 @@ Held by:
 
 - `crates/simplefile-service/src/progress/crash.rs` — `files_moved_to_another_volume`, `a_folder_moved_on_the_same_volume`, `a_move_to_another_volume_with_replace`, `a_move_on_the_same_volume_with_replace`, `a_moved_file_that_cannot_be_opened_for_its_last_flush_keeps_its_source`
 - `crates/sumafile-transfer/src/journal.rs` — `recovery_keeps_an_incomplete_moved_file_whose_source_is_gone`, `recovery_keeps_a_moved_file_when_another_file_has_taken_its_source_name`, `recovery_keeps_a_complete_moved_file_when_its_name_is_taken`
-- `crates/simplefile-service/src/progress/parallel.rs` — `a_retried_move_keeps_its_source_when_a_different_file_is_at_the_destination`
+- `crates/simplefile-service/src/progress/parallel.rs` — `a_retried_move_keeps_its_source_when_a_different_file_is_at_the_destination`, `a_retried_move_finishes_a_read_only_destination_with_its_streams`
+- `crates/simplefile-service/src/progress/kept.rs` — `a_continued_move_of_a_read_only_file_finishes_and_stays_read_only`
+- `crates/simplefile-service/src/progress/safety.rs` — `a_read_only_file_moved_to_another_volume_replaces_its_old_copy_once`
 - `crates/simplefile-service/src/progress/rules.rs` — `a_move_keeps_the_source_of_a_file_its_rule_did_not_take`
 
 ## 4. A replacement keeps the old file recoverable until the new file is ready

@@ -4,7 +4,7 @@
 
 use super::tuning::{CheckMode, Mode, Policy};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn unique_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -266,6 +266,8 @@ pub(super) struct FolderBin {
     folder: PathBuf,
     serves: PathBuf,
     refuses: std::sync::atomic::AtomicBool,
+    /// How many files it took.
+    taken: std::sync::atomic::AtomicUsize,
     /// Run after a file was taken, with the path it had: what another
     /// program does in the moment before the new file gets the name.
     then: std::sync::Mutex<Option<AfterTaking>>,
@@ -281,6 +283,7 @@ impl FolderBin {
             folder: folder.to_path_buf(),
             serves: serves.to_path_buf(),
             refuses: std::sync::atomic::AtomicBool::new(false),
+            taken: std::sync::atomic::AtomicUsize::new(0),
             then: std::sync::Mutex::new(None),
         })
     }
@@ -303,6 +306,12 @@ impl FolderBin {
                 Some((origin, note.with_extension("data")))
             })
             .collect()
+    }
+
+    /// How many files it took, the ones it gave back included.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) fn taken(&self) -> usize {
+        self.taken.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// What the bin holds of the files sent from `original`, oldest first.
@@ -329,6 +338,8 @@ impl sumafile_transfer::task::Recycler for FolderBin {
         let note = self.folder.join(format!("{number:04}.origin"));
         fs::write(&note, path.to_string_lossy().as_bytes()).map_err(|error| error.to_string())?;
         fs::rename(path, note.with_extension("data")).map_err(|error| error.to_string())?;
+        self.taken
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(then) = self.then.lock().unwrap().as_ref() {
             then(path);
         }
@@ -411,6 +422,148 @@ impl Drop for Replacing {
     }
 }
 
+fn set_read_only(path: &Path, read_only: bool) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(read_only);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+/// A read-only file moved to another drive with Replace: the old copy goes
+/// to the bin and the new one is published by its path, whose last flush
+/// opens it past its attribute. The move used to fail after the old copy had
+/// gone to the bin, and each retry sent the copy before it there too.
+#[test]
+fn a_read_only_file_moved_to_another_volume_replaces_its_old_copy_once() {
+    let case = Replacing::new("read-only-move-replace");
+    super::crash::declare_other_volume(case.destination.parent().unwrap());
+    sumafile_transfer::staging::read_only_rule::applies_under(&case.root);
+    set_read_only(&case.source, true);
+
+    let result = case.transfer("move", one_at_a_time());
+
+    sumafile_transfer::staging::read_only_rule::lifted(&case.root);
+    let read_only = fs::metadata(&case.destination).map(|m| m.permissions().readonly());
+    if case.destination.exists() {
+        set_read_only(&case.destination, false);
+    }
+    result.map_err(|e| e.message).expect("the move finishes");
+    assert_eq!(case.at_destination().unwrap(), b"the new report");
+    assert!(read_only.unwrap(), "the copy is read-only like its source");
+    assert!(!case.source.exists());
+    assert_eq!(case.in_the_bin(), vec![b"the old report".to_vec()]);
+    case.nothing_else_is_left();
+}
+
+/// A Replace through the bin first writes down where the old file goes.
+/// While another pass holds that record, the Replace waits for it: it used
+/// to fail at once, although nothing had been changed.
+#[test]
+fn a_replace_whose_record_another_pass_holds_waits_for_it() {
+    let case = Replacing::new("record-held");
+    let held = std::sync::Mutex::new(Some(
+        crate::transfer_journal::SwapRecord::begin_recycling(&case.source, &case.destination)
+            .unwrap(),
+    ));
+    let result = super::transfer_with_policy_blocking(
+        "move",
+        super::Request::Selection {
+            sources: vec![case.source.to_string_lossy().into_owned()],
+            conflict_action: "replace".into(),
+        },
+        case.destination
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        super::generate_transfer_operation_id(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &|_| {},
+        &|update| {
+            if update.explanation.contains("Retrying failed I/O") {
+                if let Some(record) = held.lock().unwrap().take() {
+                    record.finish();
+                }
+            }
+        },
+        &|| Policy {
+            low_level_retries: 3,
+            high_level_retries: 1,
+            retry_sleep_ms: 200,
+            ..one_at_a_time()
+        },
+    );
+    let released = held.lock().unwrap().is_none();
+    if let Some(record) = held.into_inner().unwrap() {
+        record.finish();
+    }
+    result
+        .map_err(|e| e.message)
+        .expect("the Replace waits for the record");
+    assert!(released, "the record was released by the retry");
+    assert_eq!(case.at_destination().unwrap(), b"the new report");
+    assert_eq!(case.in_the_bin(), vec![b"the old report".to_vec()]);
+    assert!(!case.source.exists());
+    case.nothing_else_is_left();
+}
+
+/// A move on one drive with Replace whose source another program holds: the
+/// check before the bin looks at both files the swap renames, and waits for
+/// the source without sending the existing file to the bin. It used to be
+/// sent there and back on every try.
+#[cfg(windows)]
+#[test]
+fn a_held_source_does_not_send_the_replaced_file_through_the_bin_and_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let case = Replacing::new("held-source");
+    let held = std::sync::Mutex::new(Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&case.source)
+            .unwrap(),
+    ));
+    let result = super::transfer_with_policy_blocking(
+        "move",
+        super::Request::Selection {
+            sources: vec![case.source.to_string_lossy().into_owned()],
+            conflict_action: "replace".into(),
+        },
+        case.destination
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        super::generate_transfer_operation_id(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &|_| {},
+        &|update| {
+            if update.explanation.contains("Retrying failed I/O") {
+                held.lock().unwrap().take();
+            }
+        },
+        &|| Policy {
+            low_level_retries: 3,
+            high_level_retries: 1,
+            retry_sleep_ms: 200,
+            ..one_at_a_time()
+        },
+    );
+    held.lock().unwrap().take();
+    result
+        .map_err(|e| e.message)
+        .expect("the move waits for its source");
+    assert_eq!(
+        case.bin.taken(),
+        1,
+        "the existing file went to the bin once"
+    );
+    assert_eq!(case.in_the_bin(), vec![b"the old report".to_vec()]);
+    assert_eq!(case.at_destination().unwrap(), b"the new report");
+    assert!(!case.source.exists());
+}
+
 /// Replace used to delete the file it replaced. It goes to the Recycle Bin
 /// under its own name, where the user can get it back.
 #[cfg(windows)]
@@ -424,7 +577,11 @@ fn a_locked_recycle_is_retryable_and_keeps_the_original() {
         .share_mode(FILE_SHARE_READ)
         .open(&case.destination)
         .unwrap();
-    let result = crate::transfer_staging::recycle_replacement(case.bin.as_ref(), &case.destination);
+    let result = crate::transfer_staging::recycle_replacement(
+        case.bin.as_ref(),
+        &case.destination,
+        &case.source,
+    );
     assert_eq!(
         result.unwrap_err().kind,
         crate::transfer_reliability::FailureKind::Busy

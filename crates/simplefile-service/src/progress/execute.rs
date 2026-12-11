@@ -3801,8 +3801,10 @@ fn keep_or_clean_up(
 ///
 /// `renamed` is the handle the file was renamed through, when it was. A file
 /// renamed by path (every Replace, and wherever the rename through the
-/// handle is refused) is opened again. A file that cannot be opened, or a
-/// flush that is refused, keeps the source.
+/// handle is refused) is opened again. A read-only file, which Windows lets
+/// nobody open to write, has the attribute taken off for that open and put
+/// back through the handle before the flush. A file that cannot be opened, or
+/// a flush that is refused, keeps the source.
 pub(super) fn flush_under_final_name(renamed: Option<fs::File>, dst: &Path) -> Result<(), Failure> {
     let file = match renamed {
         Some(file) => file,
@@ -3818,6 +3820,11 @@ fn flush_moved_file(file: &fs::File, dst: &Path) -> Result<(), Failure> {
         .map_err(|error| Failure::io("Force the moved file to disk", dst, error))
 }
 
+/// What a move still owes a destination that a retry found complete, before
+/// the source is deleted: the source's alternate data streams, which the
+/// comparison does not see, and the flush under the final name. A read-only
+/// destination has its attribute off only while its streams are written. A
+/// failure here keeps the source.
 pub(super) fn finish_reused_move(
     src: &Path,
     dst: &Path,
@@ -3847,7 +3854,9 @@ pub(super) fn finish_reused_move(
                 false,
             ));
         }
-        copy_alternate_streams(&source, src, destination, dst, true, true, true)?;
+        crate::transfer_staging::with_read_only_lifted(destination, dst, || {
+            copy_alternate_streams(&source, src, destination, dst, true, true, true)
+        })?;
     }
     #[cfg(not(windows))]
     let _ = src;
@@ -3858,7 +3867,8 @@ fn open_to_flush(dst: &Path) -> Result<fs::File, Failure> {
     const TRIES: u32 = 5;
     for attempt in 1..=TRIES {
         count(Op::Open, dst);
-        match fs::OpenOptions::new().write(true).open(dst) {
+        match crate::transfer_staging::open_past_read_only(dst, fs::OpenOptions::new().write(true))
+        {
             Ok(file) => return Ok(file),
             Err(error) => {
                 let failure = Failure::io(
@@ -4122,10 +4132,9 @@ fn swap_through_the_bin(
     let record = match SwapRecord::begin_recycling(source, dst) {
         Ok(record) => record,
         Err(error) => {
-            return Some(Err(Failure::from(format!(
-                "Could not record the recoverable replacement [{}]: {error}",
-                dst.display()
-            ))));
+            return Some(Err(crate::transfer_staging::unrecorded_replacement(
+                dst, &error,
+            )));
         }
     };
     // The folder is in the task's list on disk before the name is freed, or
@@ -4135,7 +4144,7 @@ fn swap_through_the_bin(
     }
     count(Op::Delete, dst);
     crash_point(Op::Delete, dst);
-    if let Err(error) = crate::transfer_staging::recycle_replacement(bin, dst) {
+    if let Err(error) = crate::transfer_staging::recycle_replacement(bin, dst, source) {
         record.finish();
         return Some(Err(error));
     }
