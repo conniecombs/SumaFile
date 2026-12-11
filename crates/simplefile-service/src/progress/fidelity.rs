@@ -1167,8 +1167,13 @@ mod on_the_test_drive {
             assert!(encrypted(&moved.join("secret.txt")));
             assert!(encrypted(&moved.join("vault").join("inner.txt")));
         } else {
-            let error = result.expect_err("the encrypted files fail");
-            let mut failed: Vec<String> = error
+            // A drive that cannot encrypt a file once it is made never gets
+            // one in plaintext. The loose encrypted file fails and keeps its
+            // source. A file made in a folder that Windows encrypted there (it
+            // does on FAT32 and exFAT) is encrypted from its first byte: it
+            // arrives encrypted, or fails like the other.
+            let error = result.expect_err("the loose encrypted file fails");
+            let failed: Vec<String> = error
                 .outcome
                 .failed
                 .iter()
@@ -1192,12 +1197,25 @@ mod on_the_test_drive {
                         .into_owned()
                 })
                 .collect();
-            failed.sort();
-            assert_eq!(failed, ["inner.txt", "secret.txt"]);
+            assert!(
+                failed
+                    .iter()
+                    .all(|name| name == "secret.txt" || name == "inner.txt"),
+                "{failed:?}"
+            );
+            assert!(failed.iter().any(|name| name == "secret.txt"), "{failed:?}");
+            assert_eq!(fs::read(mixed.join("secret.txt")).unwrap(), b"secret");
+            assert!(!moved.join("secret.txt").exists());
+            let inner = moved.join("vault").join("inner.txt");
+            if failed.iter().any(|name| name == "inner.txt") {
+                assert_eq!(fs::read(vault.join("inner.txt")).unwrap(), b"inner");
+                assert!(!inner.exists());
+            } else {
+                assert!(encrypted(&inner), "it arrived, so encrypted");
+                assert_eq!(fs::read(&inner).unwrap(), b"inner");
+            }
             assert_eq!(fs::read(moved.join("plain.txt")).unwrap(), b"plain");
             assert!(moved.join("vault").is_dir());
-            assert_eq!(fs::read(mixed.join("secret.txt")).unwrap(), b"secret");
-            assert_eq!(fs::read(vault.join("inner.txt")).unwrap(), b"inner");
         }
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&drive);

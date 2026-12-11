@@ -1393,7 +1393,10 @@ mod neutral_tests {
         use std::path::Path;
         let root = Path::new("/out");
         let album = root.join("album").join("");
-        assert!(album.as_os_str().to_string_lossy().ends_with('/'));
+        assert!(album
+            .as_os_str()
+            .to_string_lossy()
+            .ends_with(std::path::MAIN_SEPARATOR));
         assert_eq!(super::stream_base(&album), Path::new("/out/album"));
         assert_eq!(
             super::stream_base(Path::new("/out/album")),

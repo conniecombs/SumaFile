@@ -91,7 +91,8 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   encrypted file, also into an unencrypted NTFS folder. Where the destination
   cannot encrypt (FAT32, exFAT, a share), that file fails with a message
   saying so rather than being written decrypted, and the rest of the folder
-  is copied. A copy that another program holds while it is encrypted is
+  is copied; on FAT32 and exFAT, the files of an encrypted folder arrive
+  encrypted. A copy that another program holds while it is encrypted is
   tried again. Before, a copy took the destination folder's encryption.
 - **Compatibility junctions are copied.** A junction whose ACL denies its
   listing, as Windows' own Application Data and My Documents do, is copied
