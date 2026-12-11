@@ -7,11 +7,12 @@
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum FolderMetadata {
     /// Nothing was written: the source folder has none, or the folder was
-    /// already at the destination (a merge, or a folder an earlier pass of
-    /// the task made) and keeps its own.
+    /// already at the destination in a copy and keeps its own. (In a move,
+    /// `existing_folder` decides for a folder that was there.)
     #[default]
     Untouched,
-    /// The folder this pass made holds all of it.
+    /// The folder at the destination holds all of it: this pass wrote it, or
+    /// found it there.
     Carried,
     /// What the destination cannot hold was left out; any rest was carried.
     Dropped,
@@ -58,10 +59,12 @@ pub enum FolderRetirement {
 }
 
 /// What a move needs before it deletes a source folder whose metadata had
-/// `outcome` (`None`: the march did not reach it in this pass). A folder that
-/// was there, or whose metadata the destination cannot hold, needs no
-/// metadata at the destination; one whose metadata failed to be written keeps
-/// its source, with that metadata.
+/// `outcome` (`None`: nothing of its own to carry, or the march did not reach
+/// it in this pass). A folder with nothing to carry, or whose metadata the
+/// destination cannot hold, needs no metadata at the destination; one whose
+/// metadata is at the destination needs it to still match; one whose
+/// metadata failed to be written, or that was moved into a folder with other
+/// metadata of its own, keeps its source, with that metadata.
 pub fn folder_retirement(outcome: Option<&FolderMetadata>) -> FolderRetirement {
     match outcome {
         Some(FolderMetadata::Carried) => FolderRetirement::OnceTheCopyStillMatches,
@@ -82,6 +85,9 @@ pub fn folder_retirement(outcome: Option<&FolderMetadata>) -> FolderRetirement {
 pub struct OwnMetadata {
     attributes: Vec<(Vec<u8>, u8, Vec<u8>)>,
     streams: Vec<(String, [u8; 32])>,
+    /// Streams that hold only a beginning of the moved folder's stream of
+    /// the same name: what a pass stopped or failed while writing it leaves.
+    unfinished: Vec<String>,
 }
 
 impl OwnMetadata {
@@ -99,22 +105,78 @@ impl OwnMetadata {
         Self {
             attributes,
             streams,
+            unfinished: Vec::new(),
         }
+    }
+
+    /// The same, with the streams named (`unfinished_against`, checked with
+    /// `begins`) holding only a beginning of the moved folder's.
+    pub fn with_unfinished(mut self, names: Vec<String>) -> Self {
+        self.unfinished = names.into_iter().map(|name| name.to_uppercase()).collect();
+        self
+    }
+
+    /// The names of its streams that `source` has with another value: the
+    /// ones that may be an unfinished copy of the source's.
+    pub fn unfinished_against(&self, source: &Self) -> Vec<String> {
+        self.streams
+            .iter()
+            .filter(|(name, hash)| {
+                source
+                    .streams
+                    .iter()
+                    .any(|(other, value)| other == name && value != hash)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
         self.attributes.is_empty() && self.streams.is_empty()
     }
 
-    /// Whether everything in it is also in `other`, with the same value.
+    /// Whether both hold the same extended attributes and streams.
+    fn same_as(&self, other: &Self) -> bool {
+        self.attributes == other.attributes && self.streams == other.streams
+    }
+
+    /// Whether everything in it is also in `other`, with the same value, or,
+    /// for an unfinished stream, at least under the same name.
     fn within(&self, other: &Self) -> bool {
         self.attributes
             .iter()
             .all(|entry| other.attributes.contains(entry))
-            && self
-                .streams
-                .iter()
-                .all(|entry| other.streams.contains(entry))
+            && self.streams.iter().all(|entry| {
+                other.streams.contains(entry)
+                    || (self.unfinished.contains(&entry.0)
+                        && other.streams.iter().any(|(name, _)| *name == entry.0))
+            })
+    }
+}
+
+/// Whether what `beginning` reads is the beginning of what `whole` reads
+/// (all of it, or nothing, counts).
+pub fn begins(
+    beginning: &mut impl std::io::Read,
+    whole: &mut impl std::io::Read,
+) -> std::io::Result<bool> {
+    let mut start = vec![0u8; 64 * 1024];
+    let mut same = vec![0u8; 64 * 1024];
+    loop {
+        let read = beginning.read(&mut start)?;
+        if read == 0 {
+            return Ok(true);
+        }
+        if let Err(error) = whole.read_exact(&mut same[..read]) {
+            return if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                Ok(false)
+            } else {
+                Err(error)
+            };
+        }
+        if start[..read] != same[..read] {
+            return Ok(false);
+        }
     }
 }
 
@@ -145,7 +207,7 @@ impl ExistingFolder {
             ExistingFolder::Give => None,
             ExistingFolder::AlreadyThere => Some(FolderMetadata::Carried),
             ExistingFolder::KeepBoth => Some(FolderMetadata::Failed(
-                "the folder already there has extended attributes or named streams of its own, which it keeps".into(),
+                "the folder already there has extended attributes or named streams that differ from the moved folder's, which it keeps".into(),
             )),
         }
     }
@@ -163,7 +225,7 @@ pub fn existing_folder(
 ) -> ExistingFolder {
     if !moving || source.is_empty() {
         ExistingFolder::Leave
-    } else if source == destination {
+    } else if source.same_as(destination) {
         ExistingFolder::AlreadyThere
     } else if destination.within(source) {
         ExistingFolder::Give
@@ -175,7 +237,7 @@ pub fn existing_folder(
 #[cfg(test)]
 mod tests {
     use super::{
-        existing_folder, folder_part, folder_retirement, ExistingFolder, FolderMetadata,
+        begins, existing_folder, folder_part, folder_retirement, ExistingFolder, FolderMetadata,
         FolderRetirement, OwnMetadata,
     };
 
@@ -224,6 +286,60 @@ mod tests {
             existing_folder(true, &source, &own(&[("b", "2")], &[])),
             ExistingFolder::Give
         );
+    }
+
+    /// A pass stopped or failed while it wrote a folder stream leaves an
+    /// empty or shortened copy of it: the moved folder's, unfinished, not the
+    /// folder's own. The next pass gives it the rest.
+    #[test]
+    fn a_folder_there_with_an_unfinished_copy_of_a_stream_is_given_it() {
+        let source = own(&[("A", "1")], &[("tag", 1), ("note", 3)]);
+        let there = own(&[("A", "1")], &[("TAG", 2)]);
+        assert_eq!(
+            there.unfinished_against(&source),
+            vec!["TAG".to_string()],
+            "a stream there with another value is the one to look at"
+        );
+        assert_eq!(
+            existing_folder(
+                true,
+                &source,
+                &there.clone().with_unfinished(vec!["TAG".into()])
+            ),
+            ExistingFolder::Give
+        );
+        assert_eq!(
+            existing_folder(true, &source, &there),
+            ExistingFolder::KeepBoth
+        );
+        // A stream the moved folder does not have is the folder's own.
+        let other = own(&[], &[("note2", 2)]).with_unfinished(vec!["NOTE2".into()]);
+        assert_eq!(
+            existing_folder(true, &source, &other),
+            ExistingFolder::KeepBoth
+        );
+        // Unfinished or not, the same streams are the same.
+        let same = own(&[("A", "1")], &[("tag", 1), ("note", 3)]).with_unfinished(vec![]);
+        assert_eq!(
+            existing_folder(true, &source, &same),
+            ExistingFolder::AlreadyThere
+        );
+    }
+
+    #[test]
+    fn a_stream_is_unfinished_only_when_it_is_the_beginning_of_the_moved_one() {
+        let whole: &[u8] = b"folder stream";
+        assert!(begins(&mut &b""[..], &mut &whole[..]).unwrap());
+        assert!(begins(&mut &b"folder"[..], &mut &whole[..]).unwrap());
+        assert!(begins(&mut &whole[..], &mut &whole[..]).unwrap());
+        assert!(!begins(&mut &b"folder streams"[..], &mut &whole[..]).unwrap());
+        assert!(!begins(&mut &b"Folder"[..], &mut &whole[..]).unwrap());
+        // Longer than one read on each side.
+        let long: Vec<u8> = (0..200_000u32).map(|at| (at % 253) as u8).collect();
+        assert!(begins(&mut &long[..150_001], &mut &long[..]).unwrap());
+        let mut changed = long[..150_001].to_vec();
+        changed[150_000] ^= 1;
+        assert!(!begins(&mut &changed[..], &mut &long[..]).unwrap());
     }
 
     #[test]

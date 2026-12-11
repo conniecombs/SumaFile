@@ -881,8 +881,10 @@ struct MarchState {
     created_dirs: Vec<(usize, usize, PathBuf, PathBuf)>,
     source_dirs: Vec<(usize, usize, PathBuf, SourceVersion)>,
     dir_failures: Vec<TaskFailure>,
-    /// What became of the own metadata of the folders a move made, by root
-    /// and source folder: what retiring each source folder needs.
+    /// What became of the own metadata of the folders a move made, or found
+    /// there and gave its metadata, counted as carried, or left with its own
+    /// (`existing_folder`), by root and source folder: what retiring each
+    /// source folder needs.
     #[cfg_attr(not(windows), allow(dead_code))]
     folder_metadata: Vec<(usize, PathBuf, simplefile_core::file_ops::FolderMetadata)>,
 }
@@ -893,9 +895,10 @@ pub(crate) struct RootOutcome {
     pub changes: Option<super::TransferChanges>,
     /// The root itself could not be created, promoted or recovered.
     pub error: Option<Failure>,
-    /// For a move: what became of the own metadata of each source folder
-    /// whose folder this pass made, by source folder. A folder not named here
-    /// was there already, or this pass did not reach it.
+    /// For a move: what became of the own metadata of each source folder, by
+    /// source folder, whether this pass made its folder or found it there
+    /// (`existing_folder`). A folder not named here had nothing of its own to
+    /// carry, or this pass did not reach it.
     pub folder_metadata:
         std::collections::HashMap<PathBuf, simplefile_core::file_ops::FolderMetadata>,
 }

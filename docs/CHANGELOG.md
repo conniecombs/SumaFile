@@ -82,10 +82,11 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   to write them fails a move, which keeps its source, and a copy only logs
   it. A folder's own metadata never stops what is in it: a folder that was
   already there keeps its own, and is given a moved folder's only when it has
-  none of its own. A moved folder's source is removed once its destination
+  none of its own or only part of the moved folder's (what an earlier pass
+  left unfinished). A moved folder's source is removed once its destination
   is still a folder, unless its own streams or extended attributes could not
-  go with it, to a drive that holds them or to a folder there that has its
-  own: then it is kept, with them, and the move says so.
+  go with it, to a drive that holds them or to a folder there whose own
+  differ: then it is kept, with them, and the move says so.
 - **Encrypted files stay encrypted.** An EFS-encrypted file is copied as an
   encrypted file, also into an unencrypted NTFS folder. Where the destination
   cannot encrypt (FAT32, exFAT, a share), that file fails with a message

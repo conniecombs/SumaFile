@@ -441,7 +441,9 @@ Where the destination cannot encrypt it (FAT32, exFAT, a share), that file
 fails, with "The destination would store an encrypted file as plaintext", and
 a move keeps its source; the rest of the transfer goes on. When another
 program (an antivirus) holds the new, empty copy while it is to be
-encrypted, the file is busy and is tried again, like any busy file. When the destination refuses the times (FAT holds no
+encrypted, the file is busy and is tried again, like any busy file: the next
+try finds that copy still empty and encrypts it. A partial copy that already
+holds bytes is never encrypted after them. When the destination refuses the times (FAT holds no
 date before 1980), the attributes are set without them. When it refuses one of
 the attributes (System or not-indexed, say), the copy is still made visible,
 and read-only when its source is; `service.log` says what it lacks. A file
@@ -478,15 +480,17 @@ far as the destination holds them; what it cannot hold is left out and
 files, a folder an earlier pass made) keeps its own, and nothing about them
 stops the folder or what is in it. When a folder is moved into one that was
 there, the folder there is given the moved folder's streams and extended
-attributes if it has none of its own, or only some of them (a folder an
-earlier pass made, whose write failed); if it already has the same, they
-count as copied. A move deletes a source folder once its
+attributes if it has none of its own, or only some of them, or an empty or
+shortened copy of one of its streams (what an earlier pass that made it and
+was stopped or failed while writing leaves); if it already has the same, they
+count as copied, and if the moved folder has none, the folder there is not
+read. A move deletes a source folder once its
 destination is still a real folder, held meanwhile, and, for a folder that
 took its source's streams or extended attributes, once they still match. A
 source folder whose streams or extended attributes could not be written to a
 destination that holds them is kept, with them, and so is one moved into a
-folder that has streams or extended attributes of its own, which that folder
-keeps.
+folder whose streams or extended attributes differ from its own, which that
+folder keeps.
 
 A link is made again as the kind of link it is, through the same partial
 name and rename: a symbolic link as a symbolic link, a junction as a junction

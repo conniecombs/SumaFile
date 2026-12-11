@@ -1674,7 +1674,7 @@ fn restage_for_client(
 /// with the access it had. Where that cannot be, the file fails, and only it:
 /// the rest of the transfer goes on.
 #[cfg(windows)]
-fn keep_encrypted(
+pub(super) fn keep_encrypted(
     src: &Path,
     dst: &Path,
     source: &fs::Metadata,
@@ -1699,11 +1699,45 @@ fn keep_encrypted(
             Err(refused) => refused,
         },
         Ok(_) => EncryptRefused::Cannot("the file there is not empty".to_string()),
+        // An earlier try's partial file, still empty: another program held it
+        // while it was to be encrypted. It holds nothing in plaintext, so it
+        // is encrypted now and this try writes it from its first byte.
+        Err(_) if attributes.is_file() && attributes.len() == 0 && is_partial_name(dst) => {
+            match open_empty_partial(dst) {
+                Ok(file) => match encrypt_staged(file, dst) {
+                    Ok(file) => return Ok(Ok(file)),
+                    Err(refused) => refused,
+                },
+                Err(error) => EncryptRefused::Cannot(format!(
+                    "the empty partial copy from an earlier try could not be opened ({error})"
+                )),
+            }
+        }
         Err(_) => EncryptRefused::Cannot(
             "an unencrypted partial copy from an earlier try is there".to_string(),
         ),
     };
     Err(encryption_failure(src, dst, refused))
+}
+
+/// Whether `dst` is a partial file's name, which only this task writes.
+#[cfg(windows)]
+fn is_partial_name(dst: &Path) -> bool {
+    dst.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".sumafile-partial"))
+}
+
+/// Opens an earlier try's empty partial file for its file ID, with attribute
+/// access only: `encrypt_staged` closes it before it encrypts the file.
+#[cfg(windows)]
+fn open_empty_partial(dst: &Path) -> std::io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    count(Op::Open, dst);
+    fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .open(dst)
 }
 
 /// Why the new copy of an encrypted file could not be encrypted.
@@ -1750,10 +1784,7 @@ fn encrypt_staged(file: fs::File, dst: &Path) -> Result<fs::File, EncryptRefused
     let cannot = |reason: String| EncryptRefused::Cannot(reason);
     let id = sumafile_transfer::staging::file_id_from_handle(&file)
         .ok_or_else(|| cannot("its file ID could not be read".into()))?;
-    let partial = dst
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with(".sumafile-partial"));
+    let partial = is_partial_name(dst);
     drop(file);
     let wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
     const TRIES: u32 = 5;

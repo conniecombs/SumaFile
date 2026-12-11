@@ -667,13 +667,22 @@ pub fn preserve_directory_streams(
             return Ok(FolderMetadata::Untouched);
         }
         let plan = own_metadata(&source, src, eas_readable, false).and_then(|source_own| {
+            // Nothing of its own to carry: the folder there is not read.
+            if source_own.is_empty() {
+                return Ok(super::folder_metadata::ExistingFolder::Leave);
+            }
             let destination_own = directory(dst, FILE_READ_ATTRIBUTES | FILE_READ_EA)
                 .map_err(|e| format!("Open the folder that was there for its own metadata: {e}"))
                 .and_then(|there| own_metadata(&there, dst, true, true))?;
+            let unfinished = destination_own
+                .unfinished_against(&source_own)
+                .into_iter()
+                .filter(|name| unfinished_stream(src, dst, name))
+                .collect();
             Ok(super::folder_metadata::existing_folder(
                 true,
                 &source_own,
-                &destination_own,
+                &destination_own.with_unfinished(unfinished),
             ))
         });
         match plan.map(|plan| plan.outcome()) {
@@ -836,6 +845,30 @@ fn own_metadata(
             .collect(),
         streams,
     ))
+}
+
+/// Whether the stream `name` of the folder at `dst` holds only a beginning of
+/// the same stream of `src` (or nothing): what a pass stopped or failed while
+/// writing it leaves. One that cannot be read counts as not.
+#[cfg(windows)]
+fn unfinished_stream(src: &Path, dst: &Path, name: &str) -> bool {
+    let name = std::ffi::OsStr::new(name);
+    let opened = fs::File::open(stream_path(dst, name))
+        .and_then(|there| Ok((there, fs::File::open(stream_path(src, name))?)));
+    match opened
+        .and_then(|(mut there, mut moved)| super::folder_metadata::begins(&mut there, &mut moved))
+    {
+        Ok(unfinished) => unfinished,
+        Err(error) => {
+            log::debug!(
+                "The stream {} of {} could not be compared with that of {}: {error}",
+                name.to_string_lossy(),
+                dst.display(),
+                src.display()
+            );
+            false
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1709,6 +1742,48 @@ mod tests {
             super::preserve_directory_streams(&src, &dst, false, true),
             Ok(super::FolderMetadata::Carried)
         );
+        remove(&root);
+    }
+
+    /// A pass stopped or failed while it wrote the folder stream left an
+    /// empty or shortened copy of it: the next pass finishes it, and the
+    /// source folder can go.
+    #[test]
+    fn a_folder_stream_an_earlier_pass_left_unfinished_is_finished() {
+        for (label, left) in [("empty", &b""[..]), ("short", &b"mov"[..])] {
+            let root = folder(&format!("folder-there-unfinished-{label}"));
+            let (src, dst) = (root.join("src"), root.join("dst"));
+            folder_with_metadata(&src, b"moved");
+            fs::create_dir_all(&dst).unwrap();
+            fs::write(super::stream_path(&dst, std::ffi::OsStr::new("tag")), left).unwrap();
+            assert_eq!(
+                super::preserve_directory_streams(&src, &dst, false, true),
+                Ok(super::FolderMetadata::Carried),
+                "{label}"
+            );
+            assert_eq!(folder_stream(&dst).unwrap(), b"moved", "{label}");
+            remove(&root);
+        }
+    }
+
+    /// A moved folder with nothing of its own leaves the folder there, and
+    /// what it holds, unread and as it is.
+    #[test]
+    fn a_moved_folder_with_nothing_of_its_own_leaves_the_folder_there() {
+        let root = folder("folder-there-nothing-moved");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(
+            super::stream_path(&dst, std::ffi::OsStr::new("tag")),
+            b"its own",
+        )
+        .unwrap();
+        assert_eq!(
+            super::preserve_directory_streams(&src, &dst, false, true),
+            Ok(super::FolderMetadata::Untouched)
+        );
+        assert_eq!(folder_stream(&dst).unwrap(), b"its own");
         remove(&root);
     }
 
