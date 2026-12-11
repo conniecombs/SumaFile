@@ -462,7 +462,7 @@ other settings are taken by each file when it starts.
 | --- | --- | --- | --- |
 | **Transfer speed** | Automatic | | Choose **Automatic** for unlimited speed or **Limit bandwidth** to enter a limit. |
 | **Bandwidth limit (MiB/s)** | Unlimited | 1–1,048,576 | Running tasks share the available bandwidth. |
-| **Send files that are replaced to the Recycle Bin** | On | | A file that Replace replaces can be restored. A drive without a Recycle Bin (a network share, a memory stick) has no recovery through the bin. If an available bin refuses the file, the replacement stops. |
+| **Send files that are replaced to the Recycle Bin** | On | | A file that Replace replaces can be restored. A drive without a Recycle Bin (a network share, a memory stick) has no recovery through the bin. If an available bin refuses a file, that file is not replaced and the old one is kept; turn this off to replace it. |
 
 ![Advanced options with Mode set to Custom and the Files at once field visible](assets/screenshots/transfer-guide/defaults-custom.png)
 

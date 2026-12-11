@@ -609,7 +609,11 @@ reuses the answer for subsequent conflicts in the same transfer.
     file is reported as failed. If
     another program put a file under the name in between, that file is left
     alone, and the error says that the earlier file is in the Recycle Bin. A
-    file the available bin refuses causes replacement to stop. Recycling takes a few
+    file the bin refuses (one larger than the bin may hold, for example) is
+    not replaced: the existing file stays, the new one is not given its name,
+    and the failure says how to go on: turn off **Send files that are replaced
+    to the Recycle Bin** for the task (its **Options** in the Transfers
+    window) or in **Settings > Transfers**, and retry. Recycling takes a few
     milliseconds for each replaced file, so replacing tens of thousands of
     files takes minutes longer than with the setting off.
   * *Off, or a drive without a Recycle Bin that keeps files* (a network

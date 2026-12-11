@@ -556,6 +556,75 @@ mod links {
         assert!(data_copied);
     }
 
+    /// Windows' compatibility junctions deny everyone their listing. A
+    /// profile or AppData folder copied or moved keeps such a junction as a
+    /// junction: its record and version are read with attributes access.
+    #[test]
+    fn a_copied_folder_keeps_a_junction_that_denies_listing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let icacls = |link: &Path, args: &[&str]| {
+            std::process::Command::new("icacls")
+                .arg(link)
+                .args(args)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        for operation in ["copy", "move"] {
+            let root = unique_root(&format!("junction_denied_{operation}"));
+            let source = root.join("source");
+            fs::create_dir_all(source.join("data")).unwrap();
+            fs::write(source.join("data").join("a.txt"), b"a").unwrap();
+            let link = source.join("link");
+            junction(&link, &source.join("data"));
+            let refused = icacls(&link, &["/L", "/deny", "*S-1-1-0:(RD)"])
+                && fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(&link)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+            if !refused {
+                icacls(&link, &["/L", "/remove:d", "*S-1-1-0"]);
+                let _ = fs::remove_dir(&link);
+                let _ = fs::remove_dir_all(&root);
+                eprintln!("icacls cannot deny the listing of a junction here");
+                return;
+            }
+            let first_target = target_of(&link);
+            let destination = root.join("destination");
+            fs::create_dir_all(&destination).unwrap();
+            if operation == "move" {
+                super::super::crash::declare_other_volume(&destination);
+            }
+
+            let result =
+                transfer_with(operation, &source, &destination, "error", without_retries());
+
+            let copied = destination.join("source").join("link");
+            let kind = link_kind_of(&copied);
+            let copied_target = (kind.is_some()).then(|| target_of(&copied));
+            let data_copied = destination
+                .join("source")
+                .join("data")
+                .join("a.txt")
+                .is_file();
+            let source_left = fs::symlink_metadata(&link).is_ok();
+            if source_left {
+                icacls(&link, &["/L", "/remove:d", "*S-1-1-0"]);
+                let _ = fs::remove_dir(&link);
+            }
+            let _ = fs::remove_dir(&copied);
+            let _ = fs::remove_dir_all(&root);
+            result.unwrap_or_else(|e| panic!("{operation}: {}", e.message));
+            assert_eq!(kind, Some(LinkKind::Junction), "{operation}");
+            assert_eq!(copied_target, Some(first_target), "{operation}");
+            assert!(data_copied, "{operation}");
+            assert_eq!(source_left, operation == "copy", "{operation}");
+        }
+    }
+
     #[test]
     fn a_dangling_junction_is_copied_as_a_dangling_junction() {
         let root = unique_root("junction_dangling");

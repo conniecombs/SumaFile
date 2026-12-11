@@ -709,6 +709,29 @@ fn modified_timestamp(meta: &fs::Metadata) -> Option<i128> {
         })
 }
 
+/// `FILE_ATTRIBUTE_OFFLINE` and `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`: a file
+/// whose data is brought in as it is read. `FILE_ATTRIBUTE_RECALL_ON_OPEN` is
+/// left out on purpose: it shares its bit with `FILE_ATTRIBUTE_EA`, which a
+/// file with extended attributes reports.
+const BROUGHT_IN_ON_READ: u32 = 0x0000_1000 | 0x0040_0000;
+
+/// Whether a file with these attributes is guarded by its change time while
+/// it is moved: not one whose data is brought in as it is read (an offline
+/// file, an online-only file in a cloud folder), as bringing it in changes
+/// its state and its change time while its bytes and last-write time stay.
+pub fn change_time_guards_reads(attributes: u32) -> bool {
+    attributes & BROUGHT_IN_ON_READ == 0
+}
+
+/// The change time of the source open as `file`, with `attributes`, when it
+/// is to guard the move (`change_time_guards_reads`).
+#[cfg(windows)]
+pub fn guarding_change_time(file: &fs::File, attributes: u32) -> Option<i64> {
+    change_time_guards_reads(attributes)
+        .then(|| file_change_time(file))
+        .flatten()
+}
+
 /// A provider's change timestamp also detects in-place edits that restore the last-write time.
 #[cfg(windows)]
 pub fn file_change_time(file: &fs::File) -> Option<i64> {
@@ -800,7 +823,7 @@ pub fn capture_source_version_for_path(path: &Path) -> Result<SourceVersion, Str
             #[cfg(windows)]
             change_time: None,
             #[cfg(windows)]
-            file_id: open_source_for_verification(path)
+            file_id: open_source_handle(path, false, meta.file_type().is_symlink())
                 .ok()
                 .and_then(|file| file_id_from_handle(&file)),
             content_hash: None,
@@ -897,6 +920,9 @@ pub fn verify_source_unchanged(path: &Path, expected: &SourceVersion) -> Result<
         return Ok(());
     }
 
+    #[cfg(windows)]
+    let mut file = open_source_handle(path, false, expected.is_symlink)?;
+    #[cfg(not(windows))]
     let mut file = open_source_for_verification(path)?;
     crate::ops::record(crate::ops::Op::Query, path);
     let file_meta = file
@@ -935,8 +961,13 @@ pub fn verify_source_unchanged(path: &Path, expected: &SourceVersion) -> Result<
     Ok(())
 }
 
+/// The source opened for its version to be checked (and, with `deleting`,
+/// for it to be deleted). A link (`link`) is opened with attributes access
+/// only: its version is its times and its file ID, and a link whose ACL
+/// denies listing (Windows' compatibility junctions) refuses a request to read
+/// its data.
 #[cfg(windows)]
-fn open_source_handle(path: &Path, deleting: bool) -> Result<fs::File, String> {
+fn open_source_handle(path: &Path, deleting: bool, link: bool) -> Result<fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     crate::ops::record(crate::ops::Op::Open, path);
     use windows_sys::Win32::Storage::FileSystem::{
@@ -946,14 +977,18 @@ fn open_source_handle(path: &Path, deleting: bool) -> Result<fs::File, String> {
     const GENERIC_READ: u32 = 0x8000_0000;
     const DELETE_ACCESS: u32 = 0x0001_0000;
     const FILE_WRITE_ATTRIBUTES_ACCESS: u32 = 0x100;
+    const FILE_READ_ATTRIBUTES_ACCESS: u32 = 0x80;
     fs::OpenOptions::new()
         .access_mode(
-            GENERIC_READ
-                | if deleting {
-                    DELETE_ACCESS | FILE_WRITE_ATTRIBUTES_ACCESS
-                } else {
-                    0
-                },
+            (if link {
+                FILE_READ_ATTRIBUTES_ACCESS
+            } else {
+                GENERIC_READ
+            }) | if deleting {
+                DELETE_ACCESS | FILE_WRITE_ATTRIBUTES_ACCESS
+            } else {
+                0
+            },
         )
         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -968,7 +1003,7 @@ fn open_source_handle(path: &Path, deleting: bool) -> Result<fs::File, String> {
 
 #[cfg(windows)]
 fn open_source_for_verification(path: &Path) -> Result<fs::File, String> {
-    open_source_handle(path, false)
+    open_source_handle(path, false, false)
 }
 
 /// Identity only: attribute access with full sharing, so the check succeeds while
@@ -1141,7 +1176,7 @@ fn delete_source_after(
     }
 
     #[cfg(windows)]
-    let mut file = open_source_handle(path, true)?;
+    let mut file = open_source_handle(path, true, expected.is_symlink)?;
     #[cfg(not(windows))]
     let mut file = open_source_for_verification(path)?;
     crate::ops::record(crate::ops::Op::Query, path);
@@ -2545,6 +2580,25 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    /// A file whose data is brought in as it is read (offline, or online
+    /// only in a cloud folder) changes its state, and its change time, while
+    /// it is read: its change time guards no move. Every other file's does.
+    #[test]
+    fn only_a_file_whose_data_is_on_the_drive_is_guarded_by_its_change_time() {
+        for attributes in [0u32, 0x20, 0x400, 0x8_0000, 0x10_0000, 0x4_0000] {
+            assert!(
+                super::change_time_guards_reads(attributes),
+                "{attributes:#x}"
+            );
+        }
+        for attributes in [0x1000u32, 0x40_0000, 0x40_0000 | 0x400 | 0x10_0000] {
+            assert!(
+                !super::change_time_guards_reads(attributes),
+                "{attributes:#x}"
+            );
+        }
+    }
+
     /// A Replace that could not first write down that the file it replaces
     /// goes to the Recycle Bin has changed nothing, and the record may only
     /// be held for a moment by another pass: it is tried again.
@@ -2931,7 +2985,7 @@ mod tests {
                 permissions.set_readonly(true);
                 fs::set_permissions(&source, permissions).unwrap();
             }
-            let handle = super::open_source_handle(&source, true).unwrap();
+            let handle = super::open_source_handle(&source, true, false).unwrap();
             fs::rename(&source, &moved).unwrap();
             fs::write(&source, b"replacement-must-survive").unwrap();
             super::delete_open_source(&handle, &source).unwrap();

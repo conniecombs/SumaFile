@@ -109,7 +109,7 @@ pub fn reparse_tag_of(path: &Path) -> Option<(u32, bool)> {
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
         };
 
-        let file = open_without_following(path)?;
+        let file = open_link_itself(path).ok()?;
         let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
         // SAFETY: the handle is open for the call, and the buffer is a
         // FILE_ATTRIBUTE_TAG_INFO of the size passed.
@@ -136,9 +136,12 @@ pub fn reparse_tag_of(path: &Path) -> Option<(u32, bool)> {
     }
 }
 
-/// Opens `path` itself, a link included, only to read its attributes.
+/// Opens `path` itself, a link included, only to read its attributes, which
+/// is all `FSCTL_GET_REPARSE_POINT` needs: a link whose ACL denies listing
+/// (Windows' compatibility junctions) opens, as `std::fs::read_link` opens
+/// it, and nobody else is kept out.
 #[cfg(windows)]
-fn open_without_following(path: &Path) -> Option<fs::File> {
+pub(crate) fn open_link_itself(path: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
@@ -150,7 +153,6 @@ fn open_without_following(path: &Path) -> Option<fs::File> {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .ok()
 }
 
 /// The kind of link `path` is, read from the link itself; `None` for
@@ -448,7 +450,7 @@ pub fn link_names(path: &Path) -> LinkNames {
         if crate::utils::is_network_path(path) {
             return LinkNames::default();
         }
-        let Some(file) = open_without_following(path) else {
+        let Ok(file) = open_link_itself(path) else {
             return LinkNames::default();
         };
         let Some(count) = name_count(&file) else {

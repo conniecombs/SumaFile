@@ -1,6 +1,8 @@
-//! Preserve the mount-point record of a junction, including a dangling target.
-//! The source is never followed. The new directory is created and populated through
-//! one exclusive handle so a competing entry cannot receive the reparse record.
+//! The copy's junction maker: preserves the mount-point record of a junction,
+//! including a dangling target. The source is never followed. The new
+//! directory is created and populated through one exclusive handle so a
+//! competing entry cannot receive the reparse record. A new junction (Create
+//! link, Paste as junction) is made by `links::make_junction`.
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -40,6 +42,7 @@ fn create_directory(parent: &File, leaf: &OsStr) -> io::Result<File> {
     };
     let mut handle = null_mut();
     let mut status = IO_STATUS_BLOCK::default();
+    // crash-point: copy_if_junction's, just above its one call, which knows the path
     let code = unsafe {
         NtCreateFile(
             &mut handle,
@@ -64,13 +67,10 @@ fn create_directory(parent: &File, leaf: &OsStr) -> io::Result<File> {
 }
 
 pub(super) fn copy_if_junction(src: &Path, dst: &Path) -> io::Result<bool> {
-    let source = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(src)?;
+    let source = crate::links::open_link_itself(src)?;
     let mut record = [0u8; 16 * 1024]; // MAXIMUM_REPARSE_DATA_BUFFER_SIZE
     let mut bytes = 0;
+    // crash-point: FSCTL_GET_REPARSE_POINT reads the source's record and changes nothing
     if unsafe {
         DeviceIoControl(
             source.as_raw_handle(),
@@ -136,6 +136,7 @@ pub(super) fn copy_if_junction(src: &Path, dst: &Path) -> io::Result<bool> {
     sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, dst);
     let folder = create_directory(&parent, leaf)?;
     let mut written = 0;
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, dst);
     if unsafe {
         DeviceIoControl(
             folder.as_raw_handle(),
@@ -151,6 +152,7 @@ pub(super) fn copy_if_junction(src: &Path, dst: &Path) -> io::Result<bool> {
     {
         let error = io::Error::last_os_error();
         let remove = FILE_DISPOSITION_INFO { DeleteFile: true };
+        sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Delete, dst);
         if unsafe {
             SetFileInformationByHandle(
                 folder.as_raw_handle(),

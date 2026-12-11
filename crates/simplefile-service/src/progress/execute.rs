@@ -919,7 +919,12 @@ pub(crate) fn copy_file_attempt_versioned(
     let source_modified = source_initial.modified().ok();
     #[cfg(windows)]
     let initial_change = (ctx.progress.operation_type == "move")
-        .then(|| sumafile_transfer::staging::file_change_time(&src_file))
+        .then(|| {
+            sumafile_transfer::staging::guarding_change_time(
+                &src_file,
+                source_initial.file_attributes(),
+            )
+        })
         .flatten();
     #[cfg(windows)]
     let source_times = (
@@ -1471,13 +1476,21 @@ pub(crate) fn copy_file_attempt_versioned(
     // Only the deletion of a moved source compares the file ID.
     let version = if ctx.progress.operation_type == "move" {
         count(Op::Query, src);
-        let version = capture_source_version_from_open_file(&src_file, &source_after, content_hash);
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut version =
+            capture_source_version_from_open_file(&src_file, &source_after, content_hash);
+        // The deletion is guarded by the change time only when the copy was:
+        // a file brought in as it is read changes it meanwhile.
         #[cfg(windows)]
-        if initial_change.is_some() && version.change_time != initial_change {
-            return Err(Failure::from(format!(
-                "Source changed while finishing the copy [{}]",
-                src.display()
-            )));
+        match initial_change {
+            Some(stamp) if version.change_time != Some(stamp) => {
+                return Err(Failure::from(format!(
+                    "Source changed while finishing the copy [{}]",
+                    src.display()
+                )));
+            }
+            None => version.change_time = None,
+            Some(_) => {}
         }
         version
     } else {
@@ -3407,7 +3420,7 @@ fn copy_file_once(
     if needed > known {
         ctx.progress.total_bytes.store(needed, Ordering::Relaxed);
     }
-    let resumable = resume_header(ctx, dst, file_len, &source_file, source_modified);
+    let resumable = resume_header(ctx, dst, file_len, &source_file, &source_metadata);
     let mut opened_source = Some((source_file, source_metadata));
 
     // A move deletes this file's source once the file has its final name. Its
@@ -3847,15 +3860,19 @@ fn resume_header(
     dst: &Path,
     file_len: u64,
     source: &fs::File,
-    source_modified: Option<std::time::SystemTime>,
+    source_meta: &fs::Metadata,
 ) -> Option<sumafile_transfer::resume::Header> {
     (file_len >= resumable_from(dst)).then_some(())?;
+    let source_modified = source_meta.modified().ok();
     Some(sumafile_transfer::resume::Header {
         pass: ctx.operation_id.to_string(),
         source_len: file_len,
         source_id: sumafile_transfer::staging::open_file_identity(source),
         #[cfg(windows)]
-        source_change: sumafile_transfer::staging::file_change_time(source),
+        source_change: {
+            use std::os::windows::fs::MetadataExt;
+            sumafile_transfer::staging::guarding_change_time(source, source_meta.file_attributes())
+        },
         #[cfg(not(windows))]
         source_change: None,
         source_modified: sumafile_transfer::resume::modified_nanos(source_modified?),

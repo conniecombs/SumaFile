@@ -495,6 +495,19 @@ public class DialogsAndTransfersUxTests
     }
 
     /// <summary>
+    /// The summary of a Replace the Recycle Bin stopped names the setting that turns that off, and where it is: as
+    /// the Options dialog shows it, in Settings, and in the task's Options in the Transfers window.
+    /// </summary>
+    [Fact]
+    public void TheBinRefusalNamesTheSettingAsTheUiShowsIt()
+    {
+        Assert.Contains($"Content = \"{TransferFailureText.RecycleReplacedSetting}\"", Read("TransferOptionsDialog.cs"));
+        Assert.Contains("<NavigationViewItem Content=\"Transfers\" Tag=\"Transfers\" />", Read("SettingsWindow.xaml"));
+        Assert.Contains("Content=\"Options\" Click=\"OnTaskOptionsClicked\"", Read("TransferProgressWindow.xaml"));
+        Assert.Contains("that file is not replaced and the old one is kept; turn this off to replace it.", Read("TransferOptionsDialog.cs"));
+    }
+
+    /// <summary>
     /// A copy keeps its source whatever happens, so the summaries are told whether the transfer is a move: only a
     /// move says that the original was kept. A retry row shows the raw details under the summaries whose way
     /// forward is in them.

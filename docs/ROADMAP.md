@@ -250,9 +250,11 @@ on-demand column values have shipped. What remains:
   when that file's read is done.
 - A replaced file goes to the Recycle Bin only on a fixed local drive. A
   removable drive that has a bin (an external hard disk Windows reports as
-  removable) is treated as having none, and a file too large for the bin is
-  replaced without it; in both cases the old file is deleted as before, and
-  only `service.log` says so for the second.
+  removable) is treated as having none, and the old file is deleted as
+  before. A file the bin refuses (one too large for it, for example) is not
+  replaced: the replacement stops, the old file is kept, and the failure says
+  to turn off Send files that are replaced to the Recycle Bin to replace it
+  without the bin.
 - The check before a transfer starts counts the selection for two seconds at
   most and compares it with the free space. It does not subtract what a
   Replace frees, does not know the cluster size of the destination, and is

@@ -30,7 +30,28 @@ public class TransferFailureTextTests
     }
 
     private const string BinSummary =
-        "Replacement stopped because the old file could not be kept recoverable. To replace it without the Recycle Bin, turn off \"Send files that are replaced to the Recycle Bin\" in Settings > Transfers.";
+        "Replacement stopped: the Recycle Bin did not take the old file, so it was kept. To replace it without the bin, turn off \"Send files that are replaced to the Recycle Bin\" (this task's Options in the Transfers window, or Settings > Transfers), then retry.";
+
+    private const string UnrecordedSummary = "Replacement stopped because the old file could not be kept recoverable.";
+
+    // A file the bin does not take (one larger than the bin holds, say) is not replaced; the summary says how to
+    // replace it without the bin, with the setting named as the UI shows it.
+    [Fact]
+    public void ABinRefusalSaysHowToReplaceWithoutTheBin()
+    {
+        var summary = TransferFailureText.Describe(
+            "error",
+            @"Could not send the existing file to the Recycle Bin [C:\VMs\disk.vhdx]: windows error: the item is too large for the Recycle Bin",
+            @"C:\VMs\disk.vhdx").Summary;
+        Assert.StartsWith("Replacement stopped", summary);
+        Assert.Contains(TransferFailureText.RecycleReplacedSetting, summary);
+        Assert.Contains("Settings > Transfers", summary);
+        Assert.Contains("this task's Options", summary);
+        // A Replace that could not record where the old file goes is no matter of the setting.
+        Assert.Equal(
+            UnrecordedSummary,
+            TransferFailureText.Describe("error", @"Could not record the recoverable replacement [C:\Docs\report.txt]: in use; the existing file was left as it was", @"C:\Docs\report.txt").Summary);
+    }
 
     // A copy keeps its source whatever happens to it, so only a move says that the original was kept.
     [Theory]
@@ -78,6 +99,7 @@ public class TransferFailureTextTests
             Assert.True(TransferFailureText.ShowsDetailsInRow(Summary("would store an encrypted file as plaintext", move)));
         }
         Assert.True(TransferFailureText.ShowsDetailsInRow(BinSummary));
+        Assert.True(TransferFailureText.ShowsDetailsInRow(UnrecordedSummary));
         Assert.True(TransferFailureText.ShowsDetailsInRow("Replacement stopped because the existing file is open in another program. Close it, then retry."));
         Assert.True(TransferFailureText.ShowsDetailsInRow("The original was kept. Check the destination before retrying."));
         Assert.False(TransferFailureText.ShowsDetailsInRow("Couldn't finish report.txt."));

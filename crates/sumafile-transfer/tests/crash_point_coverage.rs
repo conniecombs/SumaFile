@@ -12,23 +12,35 @@
 use std::path::{Path, PathBuf};
 
 /// The engine's files, from this crate's folder.
-const FILES: [&str; 10] = [
+const FILES: [&str; 13] = [
     "src/journal.rs",
+    "src/journal/kept.rs",
     "src/open_list.rs",
     "src/interrupted.rs",
     "src/staging.rs",
     "src/path_conflict.rs",
     "../simplefile-service/src/progress/execute.rs",
     "../simplefile-service/src/progress/parallel.rs",
+    "../simplefile-service/src/progress/checkpoint.rs",
     "../simplefile-core/src/file_ops/metadata_preserve.rs",
     "../simplefile-core/src/utils.rs",
     "../simplefile-core/src/links/make.rs",
+    "../simplefile-core/src/copy_junction.rs",
+];
+
+/// Files that call `crash_point(` and are not scanned, and why.
+const NOT_SCANNED: [(&str, &str); 2] = [
+    ("src/ops.rs", "where crash points are defined"),
+    (
+        "../simplefile-service/src/progress/native_trials.rs",
+        "built only for the tests on Windows",
+    ),
 ];
 
 /// Calls that change the file system. `rename_exclusive` and
 /// `recreate_symlink` are not among them: their crash points are where they
 /// are defined (`path_conflict.rs`, `utils.rs`), which covers every caller.
-const CHANGES: [&str; 30] = [
+const CHANGES: [&str; 33] = [
     "fs::rename(",
     "fs::remove_file(",
     "fs::remove_dir(",
@@ -59,6 +71,9 @@ const CHANGES: [&str; 30] = [
     ".set_times(",
     ".set_modified(",
     "DeviceIoControl(",
+    "NtCreateFile(",
+    "NtSetEaFile(",
+    "EncryptFileW(",
 ];
 
 /// A crash point this many lines above a call, or on its line, covers it.
@@ -164,4 +179,45 @@ fn the_check_sees_a_call_without_a_crash_point_and_one_with() {
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].contains(":2:"), "{found:?}");
     assert!(found[1].contains(":18:"), "{found:?}");
+}
+
+/// A file of the engine with crash points of its own that the check above
+/// does not read would let a change to the disk slip in unseen.
+#[test]
+fn every_file_that_has_crash_points_is_scanned() {
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let canonical = |file: &str| here.join(file).canonicalize().unwrap();
+    let scanned: Vec<PathBuf> = FILES.iter().map(|file| canonical(file)).collect();
+    let exempt: Vec<PathBuf> = NOT_SCANNED
+        .iter()
+        .map(|(file, _)| canonical(file))
+        .collect();
+    let mut missing = Vec::new();
+    let mut folders: Vec<PathBuf> = ["src", "../simplefile-core/src", "../simplefile-service/src"]
+        .iter()
+        .map(|folder| here.join(folder))
+        .collect();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|end| end != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let calls = shipped(&text).iter().any(|(_, line)| {
+                let code = line.trim_start();
+                !code.starts_with("//") && code.contains("crash_point(")
+            });
+            let path = path.canonicalize().unwrap();
+            if calls && !scanned.contains(&path) && !exempt.contains(&path) {
+                missing.push(path.display().to_string());
+            }
+        }
+    }
+    missing.sort();
+    assert!(missing.is_empty(), "not scanned: {missing:#?}");
 }

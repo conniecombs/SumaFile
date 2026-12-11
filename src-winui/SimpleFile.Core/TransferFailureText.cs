@@ -6,8 +6,12 @@ public static class TransferFailureText
     private const string EncryptionMove = "The original was kept. Choose a destination that supports encryption.";
     private const string EncryptionCopy = "Choose a destination that supports encryption.";
     private const string BinBusy = "Replacement stopped because the existing file is open in another program. Close it, then retry.";
+    /// <summary>The setting that sends a replaced file to the Recycle Bin, as the Options dialog shows it.</summary>
+    public const string RecycleReplacedSetting = "Send files that are replaced to the Recycle Bin";
+
     private const string BinRefused =
-        "Replacement stopped because the old file could not be kept recoverable. To replace it without the Recycle Bin, turn off \"Send files that are replaced to the Recycle Bin\" in Settings > Transfers.";
+        "Replacement stopped: the Recycle Bin did not take the old file, so it was kept. To replace it without the bin, turn off \"" + RecycleReplacedSetting + "\" (this task's Options in the Transfers window, or Settings > Transfers), then retry.";
+    private const string Unrecorded = "Replacement stopped because the old file could not be kept recoverable.";
     private const string MetadataMove = "The original was kept because its Windows file metadata could not be preserved.";
     private const string MetadataCopy = "Its Windows file metadata could not be preserved.";
     private const string SourceKept = "The original was kept. Check the destination before retrying.";
@@ -38,9 +42,13 @@ public static class TransferFailureText
         {
             summary = BinBusy;
         }
-        else if (ContainsAny(haystack, "existing file to the recycle bin", "record the recoverable replacement"))
+        else if (ContainsAny(haystack, "existing file to the recycle bin"))
         {
             summary = BinRefused;
+        }
+        else if (ContainsAny(haystack, "record the recoverable replacement"))
+        {
+            summary = Unrecorded;
         }
         else if (ContainsAny(haystack, "alternate data streams", "folder stream", "extended attributes", "folder metadata could not be matched"))
         {
@@ -76,7 +84,7 @@ public static class TransferFailureText
 
     /// <summary>Whether a summary's way forward is in the raw details, so a retry row shows them under it.</summary>
     public static bool ShowsDetailsInRow(string summary) => summary is
-        EncryptionMove or EncryptionCopy or BinBusy or BinRefused or MetadataMove or MetadataCopy or SourceKept;
+        EncryptionMove or EncryptionCopy or BinBusy or BinRefused or Unrecorded or MetadataMove or MetadataCopy or SourceKept;
 
     private static bool ContainsAny(string haystack, params string[] needles)
     {

@@ -564,6 +564,116 @@ fn a_held_source_does_not_send_the_replaced_file_through_the_bin_and_back() {
     assert!(!case.source.exists());
 }
 
+#[cfg(windows)]
+fn set_attributes(path: &Path, attributes: u32) {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    assert_ne!(
+        unsafe {
+            windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide.as_ptr(), attributes)
+        },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// A file whose data is brought in as it is read (offline, or online only in
+/// a cloud folder) changes its state, and its change time, while it is read:
+/// its move is not refused for that. Here bringing it in is played by taking
+/// the Offline attribute off before the first byte is read.
+#[cfg(windows)]
+#[test]
+fn a_move_of_a_file_brought_in_as_it_is_read_is_not_refused_for_its_change_time() {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE};
+    let root = unique_root("brought_in");
+    let source = root.join("in");
+    let destination = root.join("out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    let file = source.join("cloud.bin");
+    let bytes: Vec<u8> = (0..64 * 1024u32).map(|at| (at % 251) as u8).collect();
+    fs::write(&file, &bytes).unwrap();
+    set_attributes(&file, FILE_ATTRIBUTE_OFFLINE);
+    super::crash::declare_other_volume(&destination);
+    let brought_in = file.clone();
+    super::execute::test_faults::at_offset(
+        "cloud.bin",
+        0,
+        1,
+        super::execute::test_faults::At::then(move || {
+            set_attributes(&brought_in, FILE_ATTRIBUTE_NORMAL)
+        }),
+    );
+
+    let result = super::bench::transfer(
+        "move",
+        vec![file.clone()],
+        &destination,
+        "error",
+        Policy {
+            low_level_retries: 1,
+            high_level_retries: 1,
+            ..one_at_a_time()
+        },
+    );
+
+    result.map_err(|e| e.message).expect("the move is made");
+    assert_eq!(fs::read(destination.join("cloud.bin")).unwrap(), bytes);
+    assert!(!file.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// An ordinary file whose attributes change while it is read is still
+/// refused for its change time: the guard stays for every file whose data is
+/// on the drive.
+#[cfg(windows)]
+#[test]
+fn a_move_whose_source_attributes_change_while_it_is_read_keeps_its_source() {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_NORMAL};
+    let root = unique_root("attributes_changed");
+    let source = root.join("in");
+    let destination = root.join("out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    let file = source.join("plain-changed.bin");
+    let bytes: Vec<u8> = (0..64 * 1024u32).map(|at| (at % 241) as u8).collect();
+    fs::write(&file, &bytes).unwrap();
+    set_attributes(&file, FILE_ATTRIBUTE_ARCHIVE);
+    super::crash::declare_other_volume(&destination);
+    let changed = file.clone();
+    super::execute::test_faults::at_offset(
+        "plain-changed.bin",
+        0,
+        1,
+        super::execute::test_faults::At::then(move || {
+            set_attributes(&changed, FILE_ATTRIBUTE_NORMAL)
+        }),
+    );
+
+    let result = super::bench::transfer(
+        "move",
+        vec![file.clone()],
+        &destination,
+        "error",
+        Policy {
+            low_level_retries: 1,
+            high_level_retries: 1,
+            ..one_at_a_time()
+        },
+    );
+
+    let error = result.expect_err("the move is refused");
+    assert!(
+        error.message.contains("Source changed"),
+        "{}",
+        error.message
+    );
+    assert_eq!(fs::read(&file).unwrap(), bytes, "the source is kept");
+    assert!(!destination.join("plain-changed.bin").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Replace used to delete the file it replaced. It goes to the Recycle Bin
 /// under its own name, where the user can get it back.
 #[cfg(windows)]
@@ -709,7 +819,14 @@ fn a_refused_recycle_retains_both_originals() {
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
         let error = case.transfer(operation, one_at_a_time()).unwrap_err();
-        assert!(error.message.contains("Recycle Bin"), "{}", error.message);
+        // The very text the app's summary goes by, to name the setting.
+        assert!(
+            error
+                .message
+                .contains("Could not send the existing file to the Recycle Bin"),
+            "{}",
+            error.message
+        );
         assert!(case.source.exists());
 
         assert_eq!(
@@ -718,6 +835,8 @@ fn a_refused_recycle_retains_both_originals() {
             "{operation}"
         );
         assert!(case.in_the_bin().is_empty());
+        // No partial file, backup or record is left beside it.
+        case.nothing_else_is_left();
     }
 }
 
