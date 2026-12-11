@@ -800,7 +800,7 @@ public sealed partial class MainWindow
                         PushUndoIfAny();
                         // Why the pass was stopped, not the first thing it reported: that can be a conflict.
                         var stopped = TransferRetryPlan.StopReason(failures);
-                        var (reason, _) = TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source);
+                        var (reason, _) = TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source, move);
                         operation.SetErrorMessage(reason);
                         ShowMessage(
                             move ? "Move stopped" : "Copy stopped",
@@ -874,7 +874,7 @@ public sealed partial class MainWindow
         }
         catch (Exception exception)
         {
-            var (summary, details) = TransferFailureText.Describe(null, exception.Message, null);
+            var (summary, details) = TransferFailureText.Describe(null, exception.Message, null, move);
             operation.SetErrorMessage(summary);
             ShowMessage(
                 move ? "Move" : "Copy",
@@ -1293,11 +1293,16 @@ public sealed partial class MainWindow
             var rows = new StackPanel { Spacing = 4 };
             foreach (var failure in errors.Take(6))
             {
-                var (summary, details) = TransferFailureText.Describe(failure.Kind, failure.Error, failure.Source);
+                var (summary, details) = TransferFailureText.Describe(failure.Kind, failure.Error, failure.Source, move);
                 var text = FailureRowText(failure.Source, summary);
                 if (TransferKeptFiles.IsKept(failure, kept))
                 {
                     text += " (can be continued)";
+                }
+
+                if (!string.IsNullOrWhiteSpace(details) && TransferFailureText.ShowsDetailsInRow(summary))
+                {
+                    text += Environment.NewLine + details;
                 }
 
                 var row = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };

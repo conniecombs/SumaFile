@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+// `scripts/measure-paired-transfers.ps1` times SumaFile, Explorer's copy and robocopy on the same generated trees and
+// checks every copy's files, streams and hashes. It runs on Windows only and no CI runs it, so these tests read it,
+// with the benchmark program's side in bench.rs and the reference's paired section.
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const read = relative => readFileSync(path.join(root, relative), 'utf8');
+const script = () => read('scripts/measure-paired-transfers.ps1');
+const bench = () => read('crates/simplefile-service/src/progress/bench.rs');
+const tuning = () => read('docs/TRANSFER_TUNING.md');
+const fn = (text, start) => {
+  const at = text.indexOf(start);
+  assert.ok(at >= 0, start);
+  return text.slice(at, text.indexOf('\n}\n', at));
+};
+
+test('the script runs on the PowerShell every Windows has', () => {
+  const text = script();
+  assert.match(text, /^#Requires -Version 5\.1$/mu);
+  // The C# it compiles with Add-Type is not PowerShell: it is left out of this check.
+  const powershell = text.replace(/Add-Type -TypeDefinition @'[\s\S]*?\n'@/gu, '');
+  assert.doesNotMatch(powershell, /\?\?|\s\?\s[^\n]*\s:\s|&&|\|\|/u, 'no PowerShell 7 syntax');
+});
+
+test('SumaFile keeps its settings in a database of the run\'s own on this PC', () => {
+  const text = script();
+  assert.match(text, /\$state = Join-Path \(\[IO\.Path\]::GetTempPath\(\)\) "sumafile-paired-state-\$id"/u);
+  assert.match(text, /foreach \(\$folder in @\(\$work,\$target,\$state\)\)/u);
+  assert.match(text, /\$appData = Join-Path \$state /u);
+  assert.doesNotMatch(text, /\$appData = Join-Path \$work/u, 'not on the drive or share being measured');
+  assert.match(text, /EnvironmentVariables\['SIMPLEFILE_METADATA_DB'\] = Join-Path \$AppData 'metadata\.db'/u);
+  assert.match(fn(bench(), 'fn paired_hardware_copy'), /var_os\("SIMPLEFILE_METADATA_DB"\)\.is_some\(\)/u);
+  assert.match(fn(bench(), 'fn transfer_benchmark'), /set_var\("SIMPLEFILE_METADATA_DB"/u, 'never the app\'s own database');
+  assert.match(tuning(), /never in the app's own database/u);
+});
+
+test('robocopy and Explorer are compared with a SumaFile row that does not flush', () => {
+  const text = script();
+  assert.match(text, /if \(\$Operation -eq 'copy'\) \{ \$writers \+= 'SumaFile flush off' \}/u);
+  assert.match(text, /SUMAFILE_PAIR_FLUSH'\] = 'off'/u);
+  assert.match(text, /EnvironmentVariables\.Remove\('SUMAFILE_PAIR_FLUSH'\)/u);
+  assert.match(fn(bench(), 'fn paired_hardware_copy'), /var\("SUMAFILE_PAIR_FLUSH"\)\.as_deref\(\) == Ok\("off"\)[\s\S]*policy\.flush_on_close = false/u);
+});
+
+test('no timed run writes back what an earlier step left in memory', () => {
+  const text = script();
+  assert.match(text, /public static class SumaFileBenchmarkDisk/u);
+  assert.match(text, /Flush\(true\)/u);
+  assert.ok((text.match(/New-Tree \$case \$work \$block; \[SumaFileBenchmarkDisk\]::FlushTree\(\$tree\.Path\)/gu) ?? []).length >= 2,
+    'each new source tree is flushed');
+  assert.match(text, /New-MergeSeed[^\n]*\n\s*\[SumaFileBenchmarkDisk\]::FlushTree\(\$seedPath\)/u);
+  assert.match(text, /\$row = Invoke-Run[^\n]*\n(?:\s*#[^\n]*\n)*\s*\[SumaFileBenchmarkDisk\]::FlushTree\(\$out\)\n\s*\$actual = Get-Manifest \(Join-Path \$out \$case\)/u);
+  const run = text.slice(text.indexOf('function Invoke-Run'), text.indexOf('\n}\n', text.indexOf('function Invoke-Run')));
+  assert.doesNotMatch(run, /FlushTree/u, 'outside the timer');
+});
+
+test('the report says what is not like-for-like', () => {
+  const text = script();
+  const notes = text.slice(text.indexOf('function Get-ComparisonNotes'), text.indexOf('\n}\n', text.indexOf('function Get-ComparisonNotes')));
+  for (const phrase of ['warm-cache', 'SumaFile flush off', 'Explorer replaces every file', 'test program', 'share a drive root',
+    '5% and 10%', "can exceed the run''s wall time"]) {
+    assert.ok(notes.includes(phrase), `the notes say: ${phrase}`);
+  }
+  assert.match(text, /comparison=\$notes/u);
+  assert.match(text, /foreach \(\$note in \$notes\) \{ Write-Host "Note: \$note" \}/u);
+  const doc = tuning();
+  for (const lead of ['**The source is warm.**', '**Flushing.**', '**Merges.**', '**Thresholds.**']) assert.ok(doc.includes(lead), lead);
+});
+
+test('robocopy merge moves include files that differ only in change time', () => {
+  const text = script();
+  assert.match(text, /if \(\$SeedPath\) \{ \$info\.Arguments \+= ' \/IS \/IT \/IM' \}/u);
+  assert.match(text, /left its source folder with/u, 'a robocopy run that leaves files is still left out');
+  assert.match(text, /retainedSourceRuns/u);
+  assert.match(tuning(), /`\/IS \/IT \/IM`/u);
+  assert.doesNotMatch(tuning(), /request `\/IS \/IT` for matching/u);
+});
+
+test('the phase counters and the queue result are described as what they are', () => {
+  const doc = tuning();
+  assert.match(doc, /add up, over all threads/u);
+  assert.match(doc, /a file of one buffer or less/iu);
+  assert.match(doc, /counts a retried file's kept prefix once for every try/u);
+  assert.match(doc, /No change in transfer speed was measured/u);
+  assert.doesNotMatch(doc, /The paired reports distinguish process wall time from cumulative instrumented service time/u);
+});
+
+test('the hosted checks say what they ran and what they did not', () => {
+  const doc = tuning();
+  assert.doesNotMatch(doc, /independently verified/u);
+  assert.match(doc, /^### Checks run on GitHub-hosted Windows during the rebuild$/mu);
+  assert.match(doc, /one NTFS volume/u);
+  assert.match(doc, /`declare_other_volume`/u);
+  assert.match(doc, /did not run the move to another drive/u);
+  assert.match(doc, /actions\/runs\/48647156412/u);
+  assert.match(doc, /actions\/runs\/48627176255/u);
+});

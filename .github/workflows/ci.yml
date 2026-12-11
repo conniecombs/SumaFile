@@ -104,6 +104,9 @@ jobs:
           # The tests with made-up input make this many times their usual number of cases (crate sumafile-transfer,
           # module fuzz): once on a push, more when a run started by hand asks.
           SUMAFILE_FUZZ_CASES: ${{ inputs.made_up_cases || '1' }}
+          # The hosted runner has EFS: a test that cannot encrypt fails rather than passing untested. On a PC the EFS
+          # tests run only when asked this way, as the first encryption makes a certificate for the user.
+          SUMAFILE_EFS: required
         run: cargo test --locked --all-features --no-fail-fast
 
       # Recovery tells a transfer's leftovers by their file IDs, which FAT and exFAT do not keep across a rename:

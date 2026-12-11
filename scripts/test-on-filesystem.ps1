@@ -62,21 +62,24 @@ try {
 
     if (-not $failure) {
         $env:SUMAFILE_TEST_ROOT = "${Letter}:\"
+        # An encrypted file goes there encrypted, or fails alone: the EFS tests run, and fail where EFS cannot.
+        $env:SUMAFILE_EFS = 'required'
         Push-Location -LiteralPath $root
         try {
-            & cargo test --locked --all-features --no-fail-fast -- journal crash interrupted:: open_list::
+            & cargo test --locked --all-features --no-fail-fast -- journal crash interrupted:: open_list:: drive_without_streams_or_eas on_the_test_drive::
             $code = $LASTEXITCODE
         } finally {
             Pop-Location
         }
         if ($code -eq 0) {
-            Write-Outcome "The recovery and crash tests pass on $FileSystem."
+            Write-Outcome "The recovery, crash and metadata tests pass on $FileSystem."
         } else {
-            $failure = "The recovery and crash tests fail on $FileSystem (exit code $code). The step's log names the tests."
+            $failure = "The recovery, crash and metadata tests fail on $FileSystem (exit code $code). The step's log names the tests."
         }
     }
 } finally {
     Remove-Item Env:SUMAFILE_TEST_ROOT -ErrorAction SilentlyContinue
+    Remove-Item Env:SUMAFILE_EFS -ErrorAction SilentlyContinue
     # Whatever diskpart got as far as: a disk attached without a letter is attached all the same. A detach of a disk
     # that is not attached fails, and is passed over.
     if (Test-Path -LiteralPath $vhd) {

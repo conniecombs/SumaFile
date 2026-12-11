@@ -19,12 +19,15 @@ pub(crate) use sumafile_transfer::policy::{CheckMode, Mode, OrderBy, Policy};
 
 /// The stored transfer policy, normalized; the default when none is stored.
 pub(crate) fn load_policy() -> Policy {
-    get_db_setting(POLICY_KEY.into())
+    let mut policy = get_db_setting(POLICY_KEY.into())
         .ok()
         .flatten()
         .and_then(|s| serde_json::from_str::<Policy>(&s).ok())
         .unwrap_or_default()
-        .normalized()
+        .normalized();
+    // Compatibility writes require an explicit choice for the current job.
+    policy.inplace = false;
+    policy
 }
 
 /// The per-operation override the Transfers window saved, or the stored policy.

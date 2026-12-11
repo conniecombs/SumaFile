@@ -17,6 +17,105 @@ under 1.2.0 below.
 
 See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
+### Transfer engine rebuild
+
+- **Transfer options on two pages.** The opening page of Transfer defaults,
+  Task transfer options and the Transfers page of Settings has **Transfer
+  speed** (Automatic, or Limit bandwidth with its rate) and
+  **Send files that are replaced to the Recycle Bin**. **Advanced options…** opens the rest,
+  and **Back** returns with your edits kept. Mode and Files at once are now
+  under Advanced options, and so is **Forget learned settings**, which says
+  beside it what it did. The sections are headings to a screen reader, and a
+  keyboard user sees where the focus went.
+- **Verifying copies is its own setting.**
+  **Verify copied contents before finishing** reads back newly copied file
+  data and named streams from the
+  drive and compares them with the source. It used to be the Checksum choice
+  of "Decide a file is already up to date by", which also compared existing
+  files in full; that list now offers Size and modification time, Size only,
+  and Contents, read in full. A saved Checksum setting keeps doing both.
+  Earlier items of this release that say "Checksum mode" mean these two
+  settings together.
+- **Write directly to the destination is chosen per task.** It is offered
+  only in Task transfer options of a copy. Transfer defaults and Settings no
+  longer have it, and a default saved as on by an earlier version is neither
+  applied nor kept, so ordinary copies always publish each file from a hidden
+  temporary name.
+- **Conflict prompt: More rules.** Replace if the copied file is newer and
+  Replace if the files are different are under **More rules…**. The note
+  under Replace says whether a replaced file can be recovered; on a network
+  share, a server-named one included, it cannot be restored from the Recycle
+  Bin.
+- **A Recycle Bin that refuses a file stops the replace.** A file the bin did
+  not take (one larger than the bin holds, say) used to be deleted and
+  replaced anyway. Now that file's replace stops and the existing file stays,
+  and the message says how to go on: turn off
+  **Send files that are replaced to the Recycle Bin** (the task's Options, or
+  Settings > Transfers), then retry. A replace that meets a file another program holds, the old one or
+  the new one, waits for it without sending the old file to the bin and back,
+  and one whose record another pass holds waits for that too.
+- **Moves keep their source until the copy is proven.** A move to another
+  drive deletes a source file only after the copy is complete, flushed and
+  under its final name, and the source is unchanged; meanwhile the copy is
+  held so that no other program can change it. A move that is retried or
+  continued compares what it kept with the source as it is now, also after
+  an edit that kept the size and time. On FAT32 and exFAT, which can give a
+  new file a deleted file's ID, the destination's contents are compared
+  under a lock first. A read-only file moved to another drive, with Replace,
+  after a retry or continued, now completes. A file whose data is brought in
+  as it is read (offline, or online only in a cloud folder) is not refused
+  for the change that brings about.
+- **Moves within a drive rename, also into a folder that is there.** A move
+  to a free name on the same drive renames the folder without reading what
+  is inside. If Windows refuses that rename because a file in it is in use,
+  each file is renamed on its own; only a folder that is on another drive
+  than its path shows is copied, after a check of the free space. The check
+  before a transfer no longer warns of missing space for a same-drive move
+  into a folder that is there or onto a name that is taken.
+- **Extended attributes are copied.** A copy now takes a file's NTFS extended
+  attributes with its named streams, and a new folder gets its source
+  folder's streams and extended attributes. Attributes Windows keeps for
+  itself ($KERNEL.…) are never copied. A destination that cannot hold streams
+  or extended attributes (FAT32, exFAT, some shares) gets the file without
+  them, for copies and moves alike, as before, and `service.log` says so; so
+  does a source whose extended attributes cannot be read. Any other failure
+  to write them fails a move, which keeps its source, and a copy only logs
+  it. A folder's own metadata never stops what is in it: a folder that was
+  already there keeps its own, and is given a moved folder's only when it has
+  none of its own or only part of the moved folder's (what an earlier pass
+  left unfinished). A moved folder's source is removed once its destination
+  is still a folder, unless its own streams or extended attributes could not
+  go with it, to a drive that holds them or to a folder there whose own
+  differ: then it is kept, with them, and the move says so.
+- **Encrypted files stay encrypted.** An EFS-encrypted file is copied as an
+  encrypted file, also into an unencrypted NTFS folder. Where the destination
+  cannot encrypt (FAT32, exFAT, a share), that file fails with a message
+  saying so rather than being written decrypted, and the rest of the folder
+  is copied. A copy that another program holds while it is encrypted is
+  tried again. Before, a copy took the destination folder's encryption.
+- **Compatibility junctions are copied.** A junction whose ACL denies its
+  listing, as Windows' own Application Data and My Documents do, is copied
+  and moved as a junction; profile and AppData folders now go whole.
+- **Server copies on a NAS.** When the server refuses to copy, this PC goes
+  on from where the file stood and keeps what an earlier try kept. A share
+  pair whose server refused is asked again after five minutes, with the
+  usual request, instead of never again in that task. A server copy with an
+  unclear result starts the file again from its first byte in a new
+  temporary file, without using up one of its tries; a partial the server
+  was given that cannot be deleted at once is tried again like any other
+  failure.
+- **Clearer failures.** Only a move's failure says that the original was
+  kept. A full drive is named as such whichever step it stopped, and a
+  replace the Recycle Bin stopped says how to go on.
+- **For developers: a paired benchmark.** The transfer benchmark kit has
+  `measure-paired-transfers.ps1`: SumaFile, Explorer's copy (IFileOperation)
+  and robocopy on the same generated files in shuffled order, with every
+  copy's files, streams and SHA-256 checked outside the timer. The report
+  lists what is not like-for-like, a copy is also timed with SumaFile's
+  flush off, and SumaFile's settings go in a database of its own. It has
+  been run only on GitHub's Windows runners, on one volume with a few small
+  files; nothing was measured on a NAS or on physical drives.
+
 ### Links
 
 - **Links are shown for what they are, and junctions are copied as
@@ -743,7 +842,8 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   multi-stream settings, retry rounds and wait) are in a closed section,
   **Engine tuning**, at its end. The choice "Always copy" under "Decide a
   file is already up to date by" is now called **Contents, read in full**,
-  which is what it does; saved settings are unchanged.
+  which is what it does; saved settings are unchanged. The rebuild moved them
+  again: see Transfer options on two pages.
 - **Conflicts can be answered with a rule.** The conflict prompt has two more
   choices: **Replace if the copied file is newer** and **Replace if the files
   are different**. With "Do this for all remaining conflicts" they settle a
@@ -840,8 +940,8 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
   transfer options and is on. If the new file cannot take the name, the old
   one is taken back out of the bin. After a crash between the two steps, the
   message at the next start says that the file is in the Recycle Bin. A file
-  the bin does not take is replaced as before. Recycling takes a few
-  milliseconds for each replaced file.
+  the bin refuses stops that replace (see Transfer engine rebuild). Recycling
+  takes a few milliseconds for each replaced file.
 - **Verification reads the drive.** In Checksum mode the copy is read back
   without the Windows cache, so that what is compared is what the drive
   returns. It used to be read through the cache, which could answer from

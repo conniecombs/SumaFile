@@ -111,6 +111,8 @@ fn header_of(source: &Path, pass: &str) -> Header {
     Header {
         pass: pass.into(),
         source_len: meta.len(),
+        source_id: None,
+        source_change: None,
         source_modified: crate::resume::modified_nanos(meta.modified().unwrap()),
     }
 }

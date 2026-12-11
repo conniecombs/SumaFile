@@ -1735,6 +1735,21 @@ public sealed partial class MainWindow
         if (!condition) throw new InvalidOperationException(message);
     }
 
+    /// <summary>
+    /// Whether <paramref name="element"/> is shown inside <paramref name="root"/>: it has a size, and it and every
+    /// element above it up to <paramref name="root"/> are visible. <see cref="SmokeDescendants{T}"/> also finds the
+    /// controls of a collapsed panel.
+    /// </summary>
+    private static bool SmokeShown(FrameworkElement element, DependencyObject root)
+    {
+        if (element.ActualWidth <= 0 || element.ActualHeight <= 0) return false;
+        for (DependencyObject? at = element; at is not null && !ReferenceEquals(at, root); at = VisualTreeHelper.GetParent(at))
+        {
+            if (at is UIElement { Visibility: not Visibility.Visible }) return false;
+        }
+        return true;
+    }
+
     private static IEnumerable<T> SmokeDescendants<T>(DependencyObject root) where T : DependencyObject
     {
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)

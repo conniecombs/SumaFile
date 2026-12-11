@@ -552,24 +552,71 @@ fn queue_order(
     }
 }
 
-/// Queue the file `index` (already in `tasks`) at its place in the chosen
-/// order. The queue stays sorted, so the place is found by bisection; sorting
-/// the whole queue again for each file the scan delivered cost a full sort of
-/// up to "Maximum queued items" entries per file.
+/// The coordinator bounds a lane by its backlog. Size ordering stores the scalar key once,
+/// so dispatch never shifts the backlog or looks up every comparison in the task map.
+#[derive(Default)]
+struct ReadyQueue {
+    sequence: VecDeque<usize>,
+    sizes: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize)>>,
+}
+
+impl ReadyQueue {
+    fn len(&self) -> usize {
+        self.sequence.len() + self.sizes.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.sequence.is_empty() && self.sizes.is_empty()
+    }
+    fn front(&self) -> Option<&usize> {
+        self.sizes
+            .peek()
+            .map(|std::cmp::Reverse((_, index))| index)
+            .or_else(|| self.sequence.front())
+    }
+    fn pop_front(&mut self) -> Option<usize> {
+        self.sizes
+            .pop()
+            .map(|std::cmp::Reverse((_, index))| index)
+            .or_else(|| self.sequence.pop_front())
+    }
+    fn iter(&self) -> impl Iterator<Item = &usize> {
+        self.sequence
+            .iter()
+            .chain(self.sizes.iter().map(|std::cmp::Reverse((_, index))| index))
+    }
+    fn drain(&mut self) -> impl Iterator<Item = usize> + '_ {
+        self.sequence.drain(..).chain(
+            self.sizes
+                .drain()
+                .map(|std::cmp::Reverse((_, index))| index),
+        )
+    }
+}
+
 fn enqueue_ready(
-    queue: &mut VecDeque<usize>,
+    queue: &mut ReadyQueue,
     tasks: &BTreeMap<usize, FileTask>,
     order_by: OrderBy,
     index: usize,
 ) {
-    if matches!(order_by, OrderBy::Default) {
-        queue.push_back(index);
-        return;
+    match order_by {
+        OrderBy::SizeAsc | OrderBy::SizeDesc => {
+            let size = tasks[&index].size;
+            let key = if order_by == OrderBy::SizeAsc {
+                size
+            } else {
+                u64::MAX - size
+            };
+            queue.sizes.push(std::cmp::Reverse((key, index)));
+        }
+        OrderBy::Default => queue.sequence.push_back(index),
+        OrderBy::Name => {
+            let at = queue
+                .sequence
+                .partition_point(|&queued| !queue_order(tasks, order_by, queued, index).is_gt());
+            queue.sequence.insert(at, index);
+        }
     }
-    let place = queue.partition_point(|&queued| {
-        queue_order(tasks, order_by, queued, index) != std::cmp::Ordering::Greater
-    });
-    queue.insert(place, index);
 }
 
 #[derive(Clone, Debug)]
@@ -834,6 +881,12 @@ struct MarchState {
     created_dirs: Vec<(usize, usize, PathBuf, PathBuf)>,
     source_dirs: Vec<(usize, usize, PathBuf, SourceVersion)>,
     dir_failures: Vec<TaskFailure>,
+    /// What became of the own metadata of the folders a move made, or found
+    /// there and gave its metadata, counted as carried, or left with its own
+    /// (`existing_folder`), by root and source folder: what retiring each
+    /// source folder needs.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    folder_metadata: Vec<(usize, PathBuf, simplefile_core::file_ops::FolderMetadata)>,
 }
 
 /// Outcome of one selected directory after the walk, metadata and promotion.
@@ -842,6 +895,12 @@ pub(crate) struct RootOutcome {
     pub changes: Option<super::TransferChanges>,
     /// The root itself could not be created, promoted or recovered.
     pub error: Option<Failure>,
+    /// For a move: what became of the own metadata of each source folder, by
+    /// source folder, whether this pass made its folder or found it there
+    /// (`existing_folder`). A folder not named here had nothing of its own to
+    /// carry, or this pass did not reach it.
+    pub folder_metadata:
+        std::collections::HashMap<PathBuf, simplefile_core::file_ops::FolderMetadata>,
 }
 
 pub(crate) struct SelectionResult {
@@ -1203,6 +1262,30 @@ pub(crate) fn copy_selection(
                                 }
                                 Err(error) => return Err(error),
                             };
+                            // Its own streams and extended attributes are best
+                            // effort: what becomes of them only decides what
+                            // a move needs before it deletes the source folder.
+                            #[cfg(windows)]
+                            {
+                                let metadata =
+                                    simplefile_core::file_ops::preserve_directory_streams(
+                                        &src_dir,
+                                        &dst_dir,
+                                        created,
+                                        delete_source,
+                                    )
+                                    .map_err(|error| Failure::new(error, false))?;
+                                if delete_source
+                                    && metadata
+                                        != simplefile_core::file_ops::FolderMetadata::Untouched
+                                {
+                                    march_state
+                                        .lock()
+                                        .expect("march state lock poisoned")
+                                        .folder_metadata
+                                        .push((root_index, src_dir.clone(), metadata));
+                                }
+                            }
                             if depth == 0 {
                                 merged_roots[root_index].store(
                                     !created
@@ -1636,6 +1719,7 @@ pub(crate) fn copy_selection(
             changes: merged.load(Ordering::Acquire).then_some(changes),
             manifest: TreeCopyManifest::default(),
             error,
+            folder_metadata: std::collections::HashMap::new(),
         })
         .collect();
     for (_, root_index, src, version) in state.source_dirs {
@@ -1643,6 +1727,11 @@ pub(crate) fn copy_selection(
             .manifest
             .source_dirs
             .push((src, version));
+    }
+    for (root_index, src, metadata) in state.folder_metadata {
+        root_outcomes[root_index]
+            .folder_metadata
+            .insert(src, metadata);
     }
 
     for (_, index, _, dst) in &state.created_dirs {
@@ -1852,8 +1941,7 @@ fn copy_task_as(
     // is deleted is then the file whose bytes are at the destination, and a
     // file saved under the source's name meanwhile is kept.
     let moved_already = if retried && task.delete_source {
-        crate::transfer_staging::source_already_moved(&task.source, &task.destination)
-            .unwrap_or(None)
+        crate::transfer_staging::matched_move_destination(&task.source, &task.destination)?
     } else {
         None
     };
@@ -1882,12 +1970,14 @@ fn copy_task_as(
             return Ok(outcome);
         }
     }
-    let outcome = if already_copied {
+    let mut matched_destination = None;
+    let mut outcome = if already_copied {
         let version = match moved_already {
-            Some(version) => {
+            Some((version, destination)) => {
                 // What a first pass does between the copy and the delete,
                 // and the pass that failed may not have done.
-                super::execute::finish_reused_move(&task.source, &task.destination)?;
+                super::execute::finish_reused_move(&task.source, &task.destination, &destination)?;
+                matched_destination = Some(destination);
                 version
             }
             None => crate::transfer_staging::capture_source_version_for_path(&task.source)?,
@@ -1897,6 +1987,8 @@ fn copy_task_as(
             .progress
             .complete_file(*copied, task.source.to_string_lossy().into());
         FileOutcome::Copied {
+            #[cfg(windows)]
+            published_id: None,
             reused: true,
             version,
             destination: task.destination.clone(),
@@ -1914,17 +2006,42 @@ fn copy_task_as(
         )?
     };
     if task.delete_source {
-        if let FileOutcome::Copied { version, .. } = &outcome {
-            crate::transfer_staging::delete_verified_source(&task.source, version).map_err(
-                |error| {
-                    Failure::with_kind(
-                        format!("Copied but failed to delete source: {error}"),
-                        FailureKind::Permanent,
+        if let FileOutcome::Copied {
+            version,
+            #[cfg(windows)]
+            published_id,
+            #[cfg(windows)]
+            destination,
+            ..
+        } = &mut outcome
+        {
+            #[cfg(windows)]
+            if matched_destination.is_none() {
+                let id = published_id.ok_or_else(|| {
+                    Failure::from(
+                        "Copied, source retained: missing destination identity".to_string(),
                     )
-                },
-            )?;
+                })?;
+                matched_destination = Some(crate::transfer_staging::guard_published_destination(
+                    destination,
+                    id,
+                    &task.source,
+                    version,
+                )?);
+            }
+            measured!(
+                Retire,
+                crate::transfer_staging::delete_verified_source(&task.source, version)
+            )
+            .map_err(|error| {
+                Failure::with_kind(
+                    format!("Copied but failed to delete source: {error}"),
+                    FailureKind::Permanent,
+                )
+            })?;
         }
     }
+    drop(matched_destination);
     Ok(outcome)
 }
 
@@ -1966,6 +2083,8 @@ fn copy_files_using(
     let wrapped = |task: &FileTask, context: &CopyContext<'_>, copied: &mut u64| {
         copy(task, context, copied).map_err(Failure::from)?;
         Ok(FileOutcome::Copied {
+            #[cfg(windows)]
+            published_id: None,
             reused: false,
             version: SourceVersion {
                 is_symlink: task.symlink,
@@ -1976,6 +2095,8 @@ fn copy_files_using(
                 creation_time: 0,
                 #[cfg(windows)]
                 last_write_time: 0,
+                #[cfg(windows)]
+                change_time: None,
                 #[cfg(windows)]
                 file_id: None,
                 content_hash: None,
@@ -2024,7 +2145,7 @@ fn lane_load(active: &BTreeMap<usize, ActiveFile>, two_lanes: bool) -> ([usize; 
 fn open_lanes(
     session: &mut Session<'_>,
     open: &mut [bool; 2],
-    ready: &[VecDeque<usize>; 2],
+    ready: &[ReadyQueue; 2],
     tasks: &BTreeMap<usize, FileTask>,
     buffer_size: usize,
     moved: &[u64; 2],
@@ -2093,7 +2214,7 @@ fn copy_files_streaming_with_sink(
     let mut result = CopyResult::new();
     let mut tasks = BTreeMap::<usize, FileTask>::new();
     let mut next_index = 0usize;
-    let mut ready = [VecDeque::with_capacity(PRIME_COUNT), VecDeque::new()];
+    let mut ready = [ReadyQueue::default(), ReadyQueue::default()];
     // Bytes of finished files per lane; `result.bytes` stays the job's total.
     let mut lane_done = [0u64; 2];
     // Files copied per lane: the small-file lane is tuned on files per second.
@@ -2254,7 +2375,7 @@ fn copy_files_streaming_with_sink(
         let mut idle_since: Option<Instant> = None;
         let mut details_emptied = false;
         let mut last_retries = [(0u64, 0u64); 2];
-        if let Some(&first_idx) = ready.iter().filter_map(VecDeque::front).min() {
+        if let Some(&first_idx) = ready.iter().filter_map(ReadyQueue::front).min() {
             if let Some(first) = tasks.get(&first_idx) {
                 ctx.emit_now(
                     offset,
@@ -2454,6 +2575,7 @@ fn copy_files_streaming_with_sink(
                             reused,
                             version,
                             destination,
+                            ..
                         }) => {
                             result.bytes = result.bytes.saturating_add(bytes);
                             if let Some(lane) = lane {
@@ -2597,7 +2719,7 @@ fn copy_files_streaming_with_sink(
             }
 
             if (producer_done || deferred_retries.len() >= backlog_limit)
-                && ready.iter().all(VecDeque::is_empty)
+                && ready.iter().all(ReadyQueue::is_empty)
                 && active.is_empty()
                 && !worker_cancel.load(Ordering::Relaxed)
                 && !deferred_retries.is_empty()
@@ -2684,7 +2806,7 @@ fn copy_files_streaming_with_sink(
             };
             if !producer_done
                 && !worker_cancel.load(Ordering::Relaxed)
-                && ready.iter().all(VecDeque::is_empty)
+                && ready.iter().all(ReadyQueue::is_empty)
                 && active.len() < room_for_more
             {
                 need_scan_wake.store(true, Ordering::Release);
@@ -2709,7 +2831,7 @@ fn copy_files_streaming_with_sink(
             }
             if active.is_empty()
                 && ((producer_done
-                    && ready.iter().all(VecDeque::is_empty)
+                    && ready.iter().all(ReadyQueue::is_empty)
                     && deferred_retries.is_empty())
                     || worker_cancel.load(Ordering::Relaxed))
             {
@@ -2730,7 +2852,7 @@ fn copy_files_streaming_with_sink(
             let (lane_active, _) = lane_load(&active, two_lanes);
             let saturated = [0, 1].map(|lane| lane_active[lane] >= session.concurrency(lane));
             let demand = [0, 1].map(|lane| lane_active[lane] > 0 || !ready[lane].is_empty());
-            let ready_empty = ready.iter().all(VecDeque::is_empty);
+            let ready_empty = ready.iter().all(ReadyQueue::is_empty);
             match event_rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(first_msg) => {
                     handle_event(
@@ -2894,8 +3016,7 @@ fn copy_files_streaming_with_sink(
         // Retry did not offer them.
         if let Some(error) = result.scan_error.clone() {
             if ctx.check_cancelled().is_ok() {
-                let mut left: Vec<usize> =
-                    ready.iter_mut().flat_map(|lane| lane.drain(..)).collect();
+                let mut left: Vec<usize> = ready.iter_mut().flat_map(ReadyQueue::drain).collect();
                 left.extend(deferred_retries.drain(..).map(|(index, _)| index));
                 left.sort_unstable();
                 for index in left {
@@ -3026,7 +3147,7 @@ mod tests {
                 vec![6, 5, 4, 3, 2, 1, 0],
                 vec![3, 0, 6, 1, 5, 2, 4],
             ] {
-                let mut queue = VecDeque::new();
+                let mut queue = ReadyQueue::default();
                 for &index in &arrival {
                     enqueue_ready(&mut queue, &tasks, order_by, index);
                 }
@@ -3035,7 +3156,7 @@ mod tests {
                     sorted.sort_by(|&a, &b| queue_order(&tasks, order_by, a, b));
                 }
                 assert_eq!(
-                    queue.iter().copied().collect::<Vec<_>>(),
+                    std::iter::from_fn(|| queue.pop_front()).collect::<Vec<_>>(),
                     sorted,
                     "{order_by:?}, arrival {arrival:?}"
                 );
@@ -3043,13 +3164,12 @@ mod tests {
         }
         // Spot checks of what the orders mean.
         let ordered = |order_by| {
-            let mut queue = VecDeque::new();
+            let mut queue = ReadyQueue::default();
             for index in 0..files.len() {
                 enqueue_ready(&mut queue, &tasks, order_by, index);
             }
-            queue
-                .iter()
-                .map(|index| files[*index].0)
+            std::iter::from_fn(|| queue.pop_front())
+                .map(|index| files[index].0)
                 .collect::<Vec<_>>()
         };
         assert_eq!(ordered(OrderBy::SizeAsc)[0], "c.bin");
@@ -3058,6 +3178,40 @@ mod tests {
             ordered(OrderBy::Name),
             ["a.bin", "a2.bin", "b.bin", "c.bin", "k.bin", "m.bin", "z.bin"]
         );
+    }
+
+    #[test]
+    #[ignore = "hardware kit queue comparison"]
+    fn benchmark_size_order_queue() {
+        use std::time::Instant;
+        for count in [128, 1_000, 10_000, 100_000] {
+            let tasks: BTreeMap<_, _> = (0..count)
+                .map(|i| (i, queued_task("entry", (i as u64 * 2_654_435_761) % 31_991)))
+                .collect();
+            let start = Instant::now();
+            let mut old = VecDeque::new();
+            for &index in tasks.keys() {
+                let at = old.partition_point(|&item| {
+                    !queue_order(&tasks, OrderBy::SizeAsc, item, index).is_gt()
+                });
+                old.insert(at, index);
+            }
+            let reference: Vec<_> = old.into_iter().collect();
+            let baseline = start.elapsed();
+            let start = Instant::now();
+            let mut queue = ReadyQueue::default();
+            for &index in tasks.keys() {
+                enqueue_ready(&mut queue, &tasks, OrderBy::SizeAsc, index);
+            }
+            let result: Vec<_> = std::iter::from_fn(|| queue.pop_front()).collect();
+            let elapsed = start.elapsed();
+            assert_eq!(result, reference);
+            println!(
+                "queue entries={count} sorted_deque_us={} size_heap_us={}",
+                baseline.as_micros(),
+                elapsed.as_micros()
+            );
+        }
     }
 
     /// Every created folder gets its source's times, on one thread or several.
@@ -3160,6 +3314,8 @@ mod tests {
                 // would have taken the next file.
                 std::thread::sleep(Duration::from_millis(1));
                 Ok(FileOutcome::Copied {
+                    #[cfg(windows)]
+                    published_id: None,
                     reused: false,
                     version: version.clone(),
                     destination: task.destination.clone(),
@@ -3265,6 +3421,8 @@ mod tests {
             context.progress.emit(0, item.clone(), "running", None);
             context.progress.finalizing(1, item);
             Ok(FileOutcome::Copied {
+                #[cfg(windows)]
+                published_id: None,
                 reused: false,
                 version: version.clone(),
                 destination: task.destination.clone(),
@@ -3380,6 +3538,8 @@ mod tests {
                 counts.files.fetch_add(1, Ordering::Relaxed);
             }
             Ok(FileOutcome::Copied {
+                #[cfg(windows)]
+                published_id: None,
                 reused: false,
                 version: version.clone(),
                 destination: task.destination.clone(),
@@ -3848,6 +4008,8 @@ mod tests {
                 }
             }
             Ok(FileOutcome::Copied {
+                #[cfg(windows)]
+                published_id: None,
                 reused: false,
                 version: snapshot.clone(),
                 destination: task.destination.clone(),
@@ -4268,8 +4430,99 @@ mod tests {
     /// source of a file it had never copied.
     #[test]
     fn a_retried_move_keeps_its_source_when_a_different_file_is_at_the_destination() {
+        retried_move("sumafile_retried_move", |root, ctx, task| {
+            // Same size, different bytes: not the copy.
+            let different = task("different.txt");
+            fs::write(&different.source, b"NEW").unwrap();
+            fs::write(&different.destination, b"OLD").unwrap();
+            let mut bytes = 0u64;
+            let error = copy_task(&different, ctx, &mut bytes)
+                .expect_err("a different file at the destination is a conflict");
+            assert!(error.is_conflict(), "{error}");
+            assert_eq!(fs::read(&different.source).unwrap(), b"NEW");
+            assert_eq!(fs::read(&different.destination).unwrap(), b"OLD");
+
+            // The same bytes: the earlier pass copied it, and only the source is left to delete.
+            let same = task("same.txt");
+            fs::write(&same.source, b"NEW").unwrap();
+            fs::write(&same.destination, b"NEW").unwrap();
+            // The copy may then be the only one: it is forced to disk under its
+            // name before the source goes, as a first pass forces it. The retry
+            // used to delete the source of a copy the first pass had refused to
+            // delete it for, because that copy could not be forced to disk.
+            let counter = sumafile_transfer::ops::Counter::under(&root.join("dst"));
+            let outcome = copy_task(&same, ctx, &mut bytes).expect("the copy is already there");
+            assert!(matches!(outcome, FileOutcome::Copied { reused: true, .. }));
+            assert_eq!(
+                counter.counts().get(sumafile_transfer::ops::Op::Flush),
+                1,
+                "the copy is forced to disk before its source is deleted"
+            );
+            assert!(!same.source.exists());
+            assert_eq!(fs::read(&same.destination).unwrap(), b"NEW");
+        });
+    }
+
+    /// A move retried with a destination that the earlier pass completed and
+    /// that is read-only, like its source: the retry opens it past its
+    /// attribute, which is put back at once, writes its streams with the
+    /// attribute off for that time only, flushes it and deletes the source.
+    /// It used to fail on every retry, and keep the source.
+    #[test]
+    fn a_retried_move_finishes_a_read_only_destination_with_its_streams() {
+        retried_move("sumafile_retried_read_only", |root, ctx, task| {
+            sumafile_transfer::staging::read_only_rule::applies_under(root);
+            let readonly = task("readonly.txt");
+            fs::write(&readonly.source, b"NEW").unwrap();
+            #[cfg(windows)]
+            fs::write(
+                readonly.source.with_file_name("readonly.txt:notes"),
+                b"only copy",
+            )
+            .unwrap();
+            fs::write(&readonly.destination, b"NEW").unwrap();
+            let set_read_only = |read_only: bool| {
+                let mut permissions = fs::metadata(&readonly.destination).unwrap().permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(read_only);
+                fs::set_permissions(&readonly.destination, permissions).unwrap();
+            };
+            set_read_only(true);
+            let counter = sumafile_transfer::ops::Counter::under(&root.join("dst"));
+            let mut bytes = 0u64;
+
+            let outcome = copy_task(&readonly, ctx, &mut bytes);
+
+            sumafile_transfer::staging::read_only_rule::lifted(root);
+            let read_only = fs::metadata(&readonly.destination)
+                .unwrap()
+                .permissions()
+                .readonly();
+            set_read_only(false);
+            let outcome = outcome.expect("the retry finishes the move");
+            assert!(matches!(outcome, FileOutcome::Copied { reused: true, .. }));
+            assert!(!readonly.source.exists());
+            assert_eq!(fs::read(&readonly.destination).unwrap(), b"NEW");
+            assert!(read_only, "the destination is read-only again");
+            // The file is forced to disk, and on Windows its one stream too.
+            let flushes = if cfg!(windows) { 2 } else { 1 };
+            assert_eq!(
+                counter.counts().get(sumafile_transfer::ops::Op::Flush),
+                flushes
+            );
+            #[cfg(windows)]
+            assert_eq!(
+                fs::read(readonly.destination.with_file_name("readonly.txt:notes")).unwrap(),
+                b"only copy"
+            );
+        });
+    }
+
+    /// A move retried onto `root/dst`, with what [`copy_task`] needs: its
+    /// context, and a task for a file of three bytes named in `root/src`.
+    fn retried_move(name: &str, body: impl FnOnce(&Path, &CopyContext, &dyn Fn(&str) -> FileTask)) {
         let root = std::env::temp_dir().join(format!(
-            "sumafile_retried_move_{}",
+            "{name}_{}",
             crate::progress::generate_transfer_operation_id()
         ));
         fs::create_dir_all(root.join("src")).unwrap();
@@ -4319,37 +4572,8 @@ mod tests {
             scan: None,
         };
 
-        // Same size, different bytes: not the copy.
-        let different = task("different.txt");
-        fs::write(&different.source, b"NEW").unwrap();
-        fs::write(&different.destination, b"OLD").unwrap();
-        let mut bytes = 0u64;
-        let error = copy_task(&different, &ctx, &mut bytes)
-            .expect_err("a different file at the destination is a conflict");
-        assert!(error.is_conflict(), "{error}");
-        assert_eq!(fs::read(&different.source).unwrap(), b"NEW");
-        assert_eq!(fs::read(&different.destination).unwrap(), b"OLD");
-
-        // The same bytes: the earlier pass copied it, and only the source is left to delete.
-        let same = task("same.txt");
-        fs::write(&same.source, b"NEW").unwrap();
-        fs::write(&same.destination, b"NEW").unwrap();
-        // The copy may then be the only one: it is forced to disk under its
-        // name before the source goes, as a first pass forces it. The retry
-        // used to delete the source of a copy the first pass had refused to
-        // delete it for, because that copy could not be forced to disk.
-        let counter = sumafile_transfer::ops::Counter::under(&root.join("dst"));
-        let outcome = copy_task(&same, &ctx, &mut bytes).expect("the copy is already there");
-        assert!(matches!(outcome, FileOutcome::Copied { reused: true, .. }));
-        assert_eq!(
-            counter.counts().get(sumafile_transfer::ops::Op::Flush),
-            1,
-            "the copy is forced to disk before its source is deleted"
-        );
-        assert!(!same.source.exists());
-        assert_eq!(fs::read(&same.destination).unwrap(), b"NEW");
-
-        fs::remove_dir_all(&root).unwrap();
+        body(&root, &ctx, &task);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// F05 of the audit of 2026-12-09. Each stream of a large file opens the
@@ -4657,6 +4881,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
                 *copied = SIZE;
                 Ok(FileOutcome::Copied {
+                    #[cfg(windows)]
+                    published_id: None,
                     reused: false,
                     version: version.clone(),
                     destination: task.destination.clone(),

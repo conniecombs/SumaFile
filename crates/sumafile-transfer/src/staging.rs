@@ -285,6 +285,9 @@ pub struct SourceVersion {
     #[cfg(windows)]
     pub last_write_time: u64,
     #[cfg(windows)]
+    #[serde(default)]
+    pub change_time: Option<i64>,
+    #[cfg(windows)]
     pub file_id: Option<FileIdentity>,
     pub content_hash: Option<[u8; 32]>,
 }
@@ -304,6 +307,8 @@ impl SourceVersion {
             creation_time: 0,
             #[cfg(windows)]
             last_write_time: 0,
+            #[cfg(windows)]
+            change_time: None,
             #[cfg(windows)]
             file_id: None,
             content_hash: None,
@@ -704,6 +709,48 @@ fn modified_timestamp(meta: &fs::Metadata) -> Option<i128> {
         })
 }
 
+/// `FILE_ATTRIBUTE_OFFLINE` and `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`: a file
+/// whose data is brought in as it is read. `FILE_ATTRIBUTE_RECALL_ON_OPEN` is
+/// left out on purpose: it shares its bit with `FILE_ATTRIBUTE_EA`, which a
+/// file with extended attributes reports.
+const BROUGHT_IN_ON_READ: u32 = 0x0000_1000 | 0x0040_0000;
+
+/// Whether a file with these attributes is guarded by its change time while
+/// it is moved: not one whose data is brought in as it is read (an offline
+/// file, an online-only file in a cloud folder), as bringing it in changes
+/// its state and its change time while its bytes and last-write time stay.
+pub fn change_time_guards_reads(attributes: u32) -> bool {
+    attributes & BROUGHT_IN_ON_READ == 0
+}
+
+/// The change time of the source open as `file`, with `attributes`, when it
+/// is to guard the move (`change_time_guards_reads`).
+#[cfg(windows)]
+pub fn guarding_change_time(file: &fs::File, attributes: u32) -> Option<i64> {
+    change_time_guards_reads(attributes)
+        .then(|| file_change_time(file))
+        .flatten()
+}
+
+/// A provider's change timestamp also detects in-place edits that restore the last-write time.
+#[cfg(windows)]
+pub fn file_change_time(file: &fs::File) -> Option<i64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+    };
+    let mut info = FILE_BASIC_INFO::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    };
+    (ok != 0 && info.ChangeTime != 0).then_some(info.ChangeTime)
+}
+
 pub fn capture_source_version_from_open_file(
     // Only Windows reads the file identity from the handle.
     #[cfg_attr(not(windows), allow(unused_variables))] file: &fs::File,
@@ -722,6 +769,8 @@ pub fn capture_source_version_from_open_file(
         creation_time: meta.creation_time(),
         #[cfg(windows)]
         last_write_time: meta.last_write_time(),
+        #[cfg(windows)]
+        change_time: file_change_time(file),
         #[cfg(windows)]
         file_id: file_id_from_handle(file),
         content_hash,
@@ -747,6 +796,8 @@ pub fn source_version_from_metadata(
         #[cfg(windows)]
         last_write_time: meta.last_write_time(),
         #[cfg(windows)]
+        change_time: None,
+        #[cfg(windows)]
         file_id: None,
         content_hash,
     }
@@ -770,7 +821,9 @@ pub fn capture_source_version_for_path(path: &Path) -> Result<SourceVersion, Str
             #[cfg(windows)]
             last_write_time: meta.last_write_time(),
             #[cfg(windows)]
-            file_id: open_source_for_verification(path)
+            change_time: None,
+            #[cfg(windows)]
+            file_id: open_source_handle(path, false, meta.file_type().is_symlink())
                 .ok()
                 .and_then(|file| file_id_from_handle(&file)),
             content_hash: None,
@@ -867,6 +920,9 @@ pub fn verify_source_unchanged(path: &Path, expected: &SourceVersion) -> Result<
         return Ok(());
     }
 
+    #[cfg(windows)]
+    let mut file = open_source_handle(path, false, expected.is_symlink)?;
+    #[cfg(not(windows))]
     let mut file = open_source_for_verification(path)?;
     crate::ops::record(crate::ops::Op::Query, path);
     let file_meta = file
@@ -881,7 +937,12 @@ pub fn verify_source_unchanged(path: &Path, expected: &SourceVersion) -> Result<
     #[cfg(windows)]
     {
         crate::ops::record(crate::ops::Op::Query, path);
-        if expected.file_id.is_none() || expected.file_id != file_id_from_handle(&file) {
+        if expected.file_id.is_none()
+            || expected.file_id != file_id_from_handle(&file)
+            || expected
+                .change_time
+                .is_some_and(|stamp| Some(stamp) != file_change_time(&file))
+        {
             return Err(format!(
                 "Source identity changed before move completion and was retained: {}",
                 path.display()
@@ -900,8 +961,13 @@ pub fn verify_source_unchanged(path: &Path, expected: &SourceVersion) -> Result<
     Ok(())
 }
 
+/// The source opened for its version to be checked (and, with `deleting`,
+/// for it to be deleted). A link (`link`) is opened with attributes access
+/// only: its version is its times and its file ID, and a link whose ACL
+/// denies listing (Windows' compatibility junctions) refuses a request to read
+/// its data.
 #[cfg(windows)]
-fn open_source_handle(path: &Path, deleting: bool) -> Result<fs::File, String> {
+fn open_source_handle(path: &Path, deleting: bool, link: bool) -> Result<fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
     crate::ops::record(crate::ops::Op::Open, path);
     use windows_sys::Win32::Storage::FileSystem::{
@@ -911,14 +977,18 @@ fn open_source_handle(path: &Path, deleting: bool) -> Result<fs::File, String> {
     const GENERIC_READ: u32 = 0x8000_0000;
     const DELETE_ACCESS: u32 = 0x0001_0000;
     const FILE_WRITE_ATTRIBUTES_ACCESS: u32 = 0x100;
+    const FILE_READ_ATTRIBUTES_ACCESS: u32 = 0x80;
     fs::OpenOptions::new()
         .access_mode(
-            GENERIC_READ
-                | if deleting {
-                    DELETE_ACCESS | FILE_WRITE_ATTRIBUTES_ACCESS
-                } else {
-                    0
-                },
+            (if link {
+                FILE_READ_ATTRIBUTES_ACCESS
+            } else {
+                GENERIC_READ
+            }) | if deleting {
+                DELETE_ACCESS | FILE_WRITE_ATTRIBUTES_ACCESS
+            } else {
+                0
+            },
         )
         .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -933,7 +1003,7 @@ fn open_source_handle(path: &Path, deleting: bool) -> Result<fs::File, String> {
 
 #[cfg(windows)]
 fn open_source_for_verification(path: &Path) -> Result<fs::File, String> {
-    open_source_handle(path, false)
+    open_source_handle(path, false, false)
 }
 
 /// Identity only: attribute access with full sharing, so the check succeeds while
@@ -1064,6 +1134,14 @@ fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
 }
 
 pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(), String> {
+    delete_source_after(path, expected, |_| Ok(None))
+}
+
+fn delete_source_after(
+    path: &Path,
+    expected: &SourceVersion,
+    verify: impl FnOnce(&fs::File) -> Result<Option<fs::File>, String>,
+) -> Result<(), String> {
     crate::ops::record(crate::ops::Op::Stat, path);
     let lstat = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed to stat source [{}]: {e}", path.display()))?;
@@ -1098,7 +1176,7 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     }
 
     #[cfg(windows)]
-    let mut file = open_source_handle(path, true)?;
+    let mut file = open_source_handle(path, true, expected.is_symlink)?;
     #[cfg(not(windows))]
     let mut file = open_source_for_verification(path)?;
     crate::ops::record(crate::ops::Op::Query, path);
@@ -1114,7 +1192,12 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     #[cfg(windows)]
     {
         crate::ops::record(crate::ops::Op::Query, path);
-        if expected.file_id.is_none() || expected.file_id != file_id_from_handle(&file) {
+        if expected.file_id.is_none()
+            || expected.file_id != file_id_from_handle(&file)
+            || expected
+                .change_time
+                .is_some_and(|stamp| Some(stamp) != file_change_time(&file))
+        {
             return Err(format!(
                 "Source identity changed before move completion and was retained: {}",
                 path.display()
@@ -1132,6 +1215,7 @@ pub fn delete_verified_source(path: &Path, expected: &SourceVersion) -> Result<(
     }
 
     crate::ops::record(crate::ops::Op::Delete, path);
+    let _destination = verify(&file)?;
     #[cfg(windows)]
     {
         delete_open_source(&file, path)
@@ -1159,6 +1243,16 @@ pub fn delete_verified_source_tree_recording(
     root: &Path,
     manifest: &TreeCopyManifest,
     failed_sources: &[PathBuf],
+    removed: impl FnMut(&Path),
+) -> Result<(), String> {
+    delete_verified_tree_with_destination(root, manifest, failed_sources, |_, _| Ok(None), removed)
+}
+
+pub fn delete_verified_tree_with_destination(
+    root: &Path,
+    manifest: &TreeCopyManifest,
+    failed_sources: &[PathBuf],
+    verify_dir: impl Fn(&Path, &fs::File) -> Result<Option<fs::File>, String>,
     mut removed: impl FnMut(&Path),
 ) -> Result<(), String> {
     let mut errors = Vec::new();
@@ -1175,7 +1269,9 @@ pub fn delete_verified_source_tree_recording(
     }
     let explained_dirs = ancestors_within(root, failed_sources);
     for (dir_path, version) in manifest.source_dirs.iter().rev() {
-        if let Err(error) = delete_verified_source(dir_path, version) {
+        if let Err(error) =
+            delete_source_after(dir_path, version, |source| verify_dir(dir_path, source))
+        {
             if explained_dirs.contains(dir_path.as_path()) {
                 continue;
             }
@@ -1429,6 +1525,152 @@ pub fn remove_file_or_link(path: &Path, label: &str) -> Result<(), String> {
         ));
     }
     remove_path(path, label)
+}
+
+/// Opens `path` with `options`, which ask for write access, for a moved file
+/// that still owes its destination a flush or, on a retry, its streams.
+/// Windows lets nobody open a read-only file to write. A refused open of a
+/// regular file that is read-only has the attribute taken off, the open is
+/// made again, and the attribute is put back at once through the new handle,
+/// which keeps its write access and can still flush the file.
+pub fn open_past_read_only(path: &Path, options: &fs::OpenOptions) -> std::io::Result<fs::File> {
+    open_past_read_only_with(path, || {
+        #[cfg(any(test, feature = "test-support"))]
+        if read_only_rule::refuses(path) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        options.open(path)
+    })
+}
+
+fn open_past_read_only_with(
+    path: &Path,
+    mut open: impl FnMut() -> std::io::Result<fs::File>,
+) -> std::io::Result<fs::File> {
+    let refused = match open() {
+        Ok(file) => return Ok(file),
+        Err(error) => error,
+    };
+    if refused.kind() != std::io::ErrorKind::PermissionDenied {
+        return Err(refused);
+    }
+    let read_only = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.permissions().readonly() => meta.permissions(),
+        _ => return Err(refused),
+    };
+    crate::ops::record(crate::ops::Op::Set, path);
+    crate::ops::crash_point(crate::ops::Op::Set, path);
+    if fs::set_permissions(path, writable(&read_only)).is_err() {
+        return Err(refused);
+    }
+    let opened = open();
+    crate::ops::record(crate::ops::Op::Set, path);
+    crate::ops::crash_point(crate::ops::Op::Set, path);
+    let put_back = match &opened {
+        Ok(file) => file
+            .set_permissions(read_only.clone())
+            .or_else(|_| fs::set_permissions(path, read_only)),
+        Err(_) => fs::set_permissions(path, read_only),
+    };
+    if let Err(error) = put_back {
+        log::warn!(
+            "A moved file was left without its read-only attribute [{}]: {error}",
+            path.display()
+        );
+    }
+    opened
+}
+
+/// Runs `write`, which writes to the file open as `file` at `path` by its
+/// path (its named streams, which Windows refuses on a read-only file). A
+/// read-only file has its attribute off only while `write` runs; it is put
+/// back through `file`.
+///
+/// The attribute is taken off by path, as [`open_past_read_only`] does.
+/// Through a handle, Windows reads attributes of 0 as "leave them as they
+/// are", so a file whose only attribute is read-only would keep it.
+pub fn with_read_only_lifted<T>(file: &fs::File, path: &Path, write: impl FnOnce() -> T) -> T {
+    let read_only = match file.metadata() {
+        Ok(meta) if meta.permissions().readonly() => meta.permissions(),
+        _ => return write(),
+    };
+    crate::ops::record(crate::ops::Op::Set, path);
+    crate::ops::crash_point(crate::ops::Op::Set, path);
+    let lifted = fs::set_permissions(path, writable(&read_only))
+        .or_else(|_| file.set_permissions(writable(&read_only)));
+    if let Err(error) = lifted {
+        log::debug!(
+            "The read-only attribute of [{}] could not be taken off: {error}",
+            path.display()
+        );
+        return write();
+    }
+    let answer = write();
+    crate::ops::record(crate::ops::Op::Set, path);
+    crate::ops::crash_point(crate::ops::Op::Set, path);
+    if let Err(error) = file.set_permissions(read_only) {
+        log::warn!(
+            "A moved file was left without its read-only attribute [{}]: {error}",
+            path.display()
+        );
+    }
+    answer
+}
+
+/// `read_only` without the attribute: the owner may write.
+fn writable(read_only: &fs::Permissions) -> fs::Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::Permissions::from_mode(read_only.mode() | 0o200)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut writable = read_only.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        writable
+    }
+}
+
+/// The rule Windows keeps and a test run as root on Linux does not: a
+/// read-only file is opened to write by nobody. Under the folders given, a
+/// write open through [`open_past_read_only`] is refused as Windows refuses it,
+/// so a Linux run takes the helper's lift, reopen and put-back. A write open
+/// that does not go through the helper is not refused here: only a Windows run
+/// shows such an open failing on a read-only file.
+#[cfg(any(test, feature = "test-support"))]
+pub mod read_only_rule {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static UNDER: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// From now on, a read-only file under `root` cannot be opened to write.
+    pub fn applies_under(root: &Path) {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(root.to_path_buf());
+    }
+
+    pub fn lifted(root: &Path) {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|under| under != root);
+    }
+
+    pub(super) fn refuses(path: &Path) -> bool {
+        UNDER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|root| path.starts_with(root))
+            && fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().readonly())
+    }
 }
 
 /// For the tests of what a delete that is refused leaves behind: files that
@@ -1741,6 +1983,72 @@ enum ThroughTheBin {
     Failed(Failure),
 }
 
+/// A Replace that could not first record, on disk, that the file it replaces
+/// goes to the Recycle Bin. Nothing has changed yet. The record can be held
+/// for a moment by another pass replacing the same name, so the failure is
+/// tried again.
+pub fn unrecorded_replacement(destination: &Path, error: &str) -> Failure {
+    Failure::new(
+        format!(
+            "Could not record the recoverable replacement [{}]: {error}; the existing file was left as it was",
+            destination.display()
+        ),
+        true,
+    )
+}
+
+/// The Shell reports a failed recycle as text and can collapse a sharing
+/// violation into a generic refusal. Probe the right the operation needs so
+/// the ordinary busy-file retry can wait without altering either file. Both
+/// files the swap renames are probed, `path` (the existing file) and
+/// `incoming` (the file that takes its name), so that a file another program
+/// holds is waited for without sending the existing file to the bin and back.
+pub fn recycle_replacement(
+    bin: &dyn crate::task::Recycler,
+    path: &Path,
+    incoming: &Path,
+) -> Result<(), Failure> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let busy = |probed: &Path| {
+            fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(probed)
+                .err()
+                .filter(|error| matches!(error.raw_os_error(), Some(32 | 33)))
+        };
+        if let Some(error) = busy(path) {
+            return Err(Failure::io(
+                "Send existing file to the Recycle Bin",
+                path,
+                error,
+            ));
+        }
+        if let Some(error) = busy(incoming) {
+            return Err(Failure::io(
+                "Give the file its name (the existing file was left where it is)",
+                incoming,
+                error,
+            ));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = incoming;
+    bin.recycle(path).map_err(|error| {
+        Failure::from(format!(
+            "Could not send the existing file to the Recycle Bin [{}]: {error}",
+            path.display()
+        ))
+    })
+}
+
 /// Replaces the file at `final_path` with the complete partial file by
 /// sending the old one to the Recycle Bin, under its own name, and then
 /// giving the new one the name.
@@ -1763,23 +2071,13 @@ fn replace_through_the_bin(
     }
     if let Some(owner) = lease {
         if let Err(error) = owner.recycle_intent() {
-            log::warn!(
-                "The replaced file is not sent to the Recycle Bin, as its record could not say so [{}]: {error}",
-                final_path.display()
-            );
-            return ThroughTheBin::NotUsed;
+            return ThroughTheBin::Failed(unrecorded_replacement(final_path, &error));
         }
     }
     crate::ops::record(crate::ops::Op::Delete, final_path);
     crate::ops::crash_point(crate::ops::Op::Delete, final_path);
-    if let Err(error) = bin.recycle(final_path) {
-        // The user asked for the Replace; the bin is where the old file goes
-        // when it can.
-        log::warn!(
-            "The replaced file could not be sent to the Recycle Bin and is replaced without it [{}]: {error}",
-            final_path.display()
-        );
-        return ThroughTheBin::NotUsed;
+    if let Err(error) = recycle_replacement(bin, final_path, staged_path) {
+        return ThroughTheBin::Failed(error);
     }
     let error = match rename_exclusive(staged_path, final_path) {
         Ok(()) => return ThroughTheBin::Replaced,
@@ -2036,6 +2334,92 @@ pub fn retried_file_already_transferred(
 /// left the caller to open the path again for the version, and what it
 /// found there, compared with nothing, was what it then deleted.
 pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersion>, String> {
+    Ok(compare_move_destination(src, dst, false)?.map(|(version, _)| version))
+}
+
+/// Lock the committed directory entry through deletion of the source, including a copied reparse point.
+#[cfg(windows)]
+pub fn guard_published_destination(
+    path: &Path,
+    expected: FileIdentity,
+    source_path: &Path,
+    version: &mut SourceVersion,
+) -> Result<fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+    // Attribute-only opens do not participate in Windows data sharing checks.
+    // Read access is necessary to exclude competing writers and deletions.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .map_err(|e| {
+            format!(
+                "Copied, source retained: could not lock the destination [{}]: {e}",
+                path.display()
+            )
+        })?;
+    let unstable = pretended_ids_change() || is_on_a_volume_that_changes_ids(&file);
+    if !unstable && file_id_from_handle(&file) != Some(expected) {
+        return Err(format!(
+            "Copied, source retained: the published destination changed [{}]",
+            path.display()
+        ));
+    }
+    if unstable {
+        // FAT can also reuse the *same* directory-entry ID for another file.
+        // Prove what survived the gap between the writer and this lock even
+        // when the numeric ID matches.
+        if version.is_dir || version.is_symlink {
+            return Err(format!(
+                "Copied, source retained: could not establish destination identity [{}]",
+                path.display()
+            ));
+        }
+        let (source_hash, recheck) = match version.content_hash {
+            Some(hash) => (hash, true),
+            None => {
+                let mut source = open_source_for_verification(source_path)?;
+                let hash = hash_file_contents(&mut source)?;
+                // A source with a change time, on a volume whose IDs last, is
+                // proven unchanged at its deletion by its ID and change time,
+                // as on any other move. Only one without (itself on FAT or
+                // exFAT) is hashed again there.
+                let recheck =
+                    version.change_time.is_none() || is_on_a_volume_that_changes_ids(&source);
+                (hash, recheck)
+            }
+        };
+        if hash_file_contents(&mut file)? != source_hash {
+            return Err(format!(
+                "Copied, source retained: destination contents changed [{}]",
+                path.display()
+            ));
+        }
+        if recheck {
+            version.content_hash = Some(source_hash);
+        }
+    }
+    Ok(file)
+}
+
+/// Keeps the compared destination open through finalization and retirement of the source.
+/// On Windows the sharing mode prevents replacement or writes to the compared data stream.
+pub fn matched_move_destination(
+    src: &Path,
+    dst: &Path,
+) -> Result<Option<(SourceVersion, fs::File)>, String> {
+    compare_move_destination(src, dst, true)
+}
+
+fn compare_move_destination(
+    src: &Path,
+    dst: &Path,
+    finalize: bool,
+) -> Result<Option<(SourceVersion, fs::File)>, String> {
     let source = fs::symlink_metadata(src)
         .map_err(|error| format!("Failed to stat source [{}]: {error}", src.display()))?;
     let destination = fs::symlink_metadata(dst)
@@ -2050,8 +2434,46 @@ pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersi
         .metadata()
         .map_err(|error| format!("Failed to stat opened source [{}]: {error}", src.display()))?;
     crate::ops::record(crate::ops::Op::Open, dst);
-    let mut destination =
-        fs::File::open(dst).map_err(|error| format!("Failed to open destination file: {error}"))?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(finalize);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let destination_opened = if finalize {
+        open_past_read_only(dst, &options)
+    } else {
+        options.open(dst)
+    };
+    let mut destination = destination_opened.map_err(|error| {
+        format!(
+            "Could not secure the destination for a move; source retained [{}]: {error}",
+            dst.display()
+        )
+    })?;
+    #[cfg(windows)]
+    if finalize
+        && file_id_from_handle(&source)
+            .is_some_and(|id| Some(id) == file_id_from_handle(&destination))
+    {
+        return Err(format!(
+            "Source and destination name the same file; source retained [{}]",
+            src.display()
+        ));
+    }
+    if !destination
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Ok(None);
+    }
     let mut source_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
     let mut destination_buffer = crate::resources::PooledBuffer::acquire(VERIFY_CHUNK);
     let mut hasher = ContentHasher::new();
@@ -2074,11 +2496,8 @@ pub fn source_already_moved(src: &Path, dst: &Path) -> Result<Option<SourceVersi
         }
         hasher.update(&source_buffer[..source_read]);
     }
-    Ok(Some(capture_source_version_from_open_file(
-        &source,
-        &opened,
-        Some(hasher.finish()),
-    )))
+    let version = capture_source_version_from_open_file(&source, &opened, Some(hasher.finish()));
+    Ok(Some((version, destination)))
 }
 
 fn files_have_same_contents(left: &Path, right: &Path) -> Result<bool, String> {
@@ -2141,6 +2560,188 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn read_only_root(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile-staging-read-only-{label}-{}",
+            crate::ids::generate_transfer_operation_id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        super::read_only_rule::applies_under(&root);
+        root
+    }
+
+    fn make_read_only(path: &Path, read_only: bool) {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(read_only);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    fn done_with(root: &Path) {
+        super::read_only_rule::lifted(root);
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                make_read_only(&path, false);
+            }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A file whose data is brought in as it is read (offline, or online
+    /// only in a cloud folder) changes its state, and its change time, while
+    /// it is read: its change time guards no move. Every other file's does.
+    #[test]
+    fn only_a_file_whose_data_is_on_the_drive_is_guarded_by_its_change_time() {
+        for attributes in [0u32, 0x20, 0x400, 0x8_0000, 0x10_0000, 0x4_0000] {
+            assert!(
+                super::change_time_guards_reads(attributes),
+                "{attributes:#x}"
+            );
+        }
+        for attributes in [0x1000u32, 0x40_0000, 0x40_0000 | 0x400 | 0x10_0000] {
+            assert!(
+                !super::change_time_guards_reads(attributes),
+                "{attributes:#x}"
+            );
+        }
+    }
+
+    /// A Replace that could not first write down that the file it replaces
+    /// goes to the Recycle Bin has changed nothing, and the record may only
+    /// be held for a moment by another pass: it is tried again.
+    #[test]
+    fn a_replacement_that_could_not_be_recorded_is_tried_again() {
+        let failure = super::unrecorded_replacement(Path::new("/x/report.txt"), "in use");
+        assert_eq!(failure.kind, crate::reliability::FailureKind::Retryable);
+        assert!(
+            failure
+                .message
+                .starts_with("Could not record the recoverable replacement ["),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("report.txt"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure
+                .message
+                .ends_with("the existing file was left as it was"),
+            "{}",
+            failure.message
+        );
+    }
+
+    /// A moved file that is read-only still owes its destination a flush:
+    /// it is opened to write past its attribute, which is put back at once
+    /// through the handle, and the handle can still flush it.
+    #[test]
+    fn a_read_only_file_is_opened_to_write_and_left_read_only() {
+        let root = read_only_root("open");
+        let file = root.join("moved.txt");
+        fs::write(&file, b"moved").unwrap();
+        make_read_only(&file, true);
+
+        let opened = super::open_past_read_only(&file, fs::OpenOptions::new().write(true))
+            .expect("opened past its attribute");
+        opened.sync_all().unwrap();
+        drop(opened);
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        assert_eq!(fs::read(&file).unwrap(), b"moved");
+
+        // A folder is not a file to open past its attribute.
+        let folder = root.join("folder");
+        fs::create_dir(&folder).unwrap();
+        let before = fs::metadata(&folder).unwrap().permissions();
+        assert!(super::open_past_read_only(&folder, fs::OpenOptions::new().write(true)).is_err());
+        assert_eq!(fs::metadata(&folder).unwrap().permissions(), before);
+
+        // An open refused again once the attribute is off fails as it was
+        // refused, and the attribute is back.
+        let mut calls = 0;
+        let mut writable_on_second = false;
+        let refused = super::open_past_read_only_with(&file, || {
+            calls += 1;
+            if calls == 1 {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                writable_on_second = !fs::metadata(&file).unwrap().permissions().readonly();
+                Err(std::io::Error::other("refused again"))
+            }
+        })
+        .unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::Other);
+        assert_eq!(calls, 2);
+        assert!(writable_on_second, "the second open saw the file writable");
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        done_with(&root);
+    }
+
+    /// A destination that a retried move found complete is written by path
+    /// for its streams: its attribute is off only while that happens.
+    #[test]
+    fn streams_are_written_with_the_read_only_attribute_lifted_and_put_back() {
+        let root = read_only_root("lifted");
+        let file = root.join("moved.txt");
+        fs::write(&file, b"moved").unwrap();
+        make_read_only(&file, true);
+        let handle = super::open_past_read_only(&file, fs::OpenOptions::new().write(true)).unwrap();
+
+        let answer = super::with_read_only_lifted(&handle, &file, || {
+            assert!(!fs::metadata(&file).unwrap().permissions().readonly());
+            Err::<(), &str>("refused")
+        });
+        assert_eq!(answer, Err("refused"));
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+
+        let plain = root.join("plain.txt");
+        fs::write(&plain, b"plain").unwrap();
+        let handle_plain = fs::OpenOptions::new().write(true).open(&plain).unwrap();
+        let before = fs::metadata(&plain).unwrap().permissions();
+        let ran = super::with_read_only_lifted(&handle_plain, &plain, || true);
+        assert!(ran);
+        assert_eq!(fs::metadata(&plain).unwrap().permissions(), before);
+        drop((handle, handle_plain));
+        done_with(&root);
+    }
+
+    /// A file whose only attribute is read-only (a share that keeps no
+    /// archive bit, or one a backup tool cleared) still has it taken off:
+    /// through a handle, attributes of 0 mean "leave them as they are".
+    #[cfg(windows)]
+    #[test]
+    fn a_file_whose_only_attribute_is_read_only_has_it_lifted_for_its_streams() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY,
+        };
+        let root = read_only_root("only-read-only");
+        let file = root.join("moved.txt");
+        fs::write(&file, b"moved").unwrap();
+        let wide: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+        assert_ne!(
+            unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_READONLY) },
+            0
+        );
+        assert_eq!(
+            unsafe { GetFileAttributesW(wide.as_ptr()) },
+            FILE_ATTRIBUTE_READONLY
+        );
+        let handle = super::open_past_read_only(&file, fs::OpenOptions::new().write(true)).unwrap();
+
+        let mut stream = file.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let written = super::with_read_only_lifted(&handle, &file, || fs::write(&stream, b"zone"));
+        written.unwrap();
+        assert_eq!(fs::read(&stream).unwrap(), b"zone");
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        drop(handle);
+        done_with(&root);
+    }
 
     /// A staged or replaced folder link (a junction, a folder symbolic link)
     /// is removed as a link: on Windows its type says file, and remove_file
@@ -2427,7 +3028,7 @@ mod tests {
                 permissions.set_readonly(true);
                 fs::set_permissions(&source, permissions).unwrap();
             }
-            let handle = super::open_source_handle(&source, true).unwrap();
+            let handle = super::open_source_handle(&source, true, false).unwrap();
             fs::rename(&source, &moved).unwrap();
             fs::write(&source, b"replacement-must-survive").unwrap();
             super::delete_open_source(&handle, &source).unwrap();
@@ -2867,6 +3468,43 @@ mod tests {
     /// A retried move deletes its source when the destination counts as
     /// already transferred. By size, or by size and time, a different file
     /// counted, and the source was deleted for a file that was never copied.
+    #[cfg(windows)]
+    #[test]
+    fn a_move_on_a_volume_that_renumbers_files_requires_matching_contents() {
+        let root = unique_temp_dir("renumbered-move");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::write(&src, b"original").unwrap();
+        fs::write(&dst, b"modified").unwrap();
+        let mut version = super::capture_source_version_for_path(&src).unwrap();
+        let previous = super::file_id_from_handle(&fs::File::open(&dst).unwrap()).unwrap();
+        super::pretend_ids_change_on_rename(true);
+        let different = super::guard_published_destination(&dst, previous, &src, &mut version);
+        assert!(different
+            .unwrap_err()
+            .contains("destination contents changed"));
+        fs::copy(&src, &dst).unwrap();
+        let same = super::guard_published_destination(&dst, previous, &src, &mut version);
+        super::pretend_ids_change_on_rename(false);
+        let guard = same.unwrap();
+        assert!(
+            version.content_hash.is_none(),
+            "a source with a change time is proven by it at its deletion"
+        );
+        assert!(fs::OpenOptions::new().write(true).open(&dst).is_err());
+        assert!(fs::remove_file(&dst).is_err());
+        drop(guard);
+        // A source without a change time is hashed again at its deletion.
+        let mut timeless = super::capture_source_version_for_path(&src).unwrap();
+        timeless.change_time = None;
+        super::pretend_ids_change_on_rename(true);
+        let guard = super::guard_published_destination(&dst, previous, &src, &mut timeless);
+        super::pretend_ids_change_on_rename(false);
+        drop(guard.unwrap());
+        assert!(timeless.content_hash.is_some());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_retried_move_counts_a_file_as_transferred_only_when_the_bytes_match() {
         use crate::policy::CheckMode;

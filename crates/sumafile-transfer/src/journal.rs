@@ -242,6 +242,11 @@ fn open_locked(path: &Path, create: bool) -> Result<File, String> {
 }
 
 impl StagingLease {
+    /// The object the journal recorded when the staging name was exclusively claimed.
+    pub fn staged_identity(&self) -> FileIdentity {
+        self.record.staged_id
+    }
+
     /// `overwrite` is only for an in-place replacement (`staged == destination`):
     /// the existing destination is truncated and rewritten, so an interrupted
     /// copy leaves no original to restore.
@@ -537,8 +542,17 @@ impl StagingLease {
     pub fn abort(self) -> Result<(), String> {
         // A clean-up that fails leaves the lease unsettled, and with it the
         // record, for the next try of this file or the next visit to the folder.
-        clean_up(&self.record, &mut Report::default())?;
-        self.finish()
+        self.abort_or_keep().map_err(|(_, error)| error)
+    }
+
+    /// [`Self::abort`] that hands the lease back, unsettled and with its
+    /// partial file and record as they were, when the partial cannot be
+    /// deleted yet: its owner can try again.
+    pub fn abort_or_keep(self) -> Result<(), (Option<Box<Self>>, String)> {
+        if let Err(error) = clean_up(&self.record, &mut Report::default()) {
+            return Err((Some(Box::new(self)), error));
+        }
+        self.finish().map_err(|error| (None, error))
     }
 }
 
@@ -1942,6 +1956,40 @@ mod tests {
         fs::create_dir(&root).unwrap();
         root
     }
+    /// A lease whose partial file cannot be deleted yet is handed back, with
+    /// the partial and its record as they were, so that its owner can try
+    /// again; `abort` used to take it away all the same.
+    #[cfg(unix)]
+    #[test]
+    fn abort_or_keep_hands_the_lease_back_while_the_partial_cannot_be_deleted() {
+        let root = root();
+        let destination = root.join("large.bin");
+        let stage = crate::staging::staging_path_for(&destination, "keep").unwrap();
+        let record = record_path(&stage).unwrap();
+        let lease = StagingLease::begin("source", &destination, &stage, false).unwrap();
+        // A folder with something in it under the partial's name, which no
+        // file deletion removes.
+        fs::remove_file(&stage).unwrap();
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("held.txt"), b"held").unwrap();
+
+        let (kept, message) = lease.abort_or_keep().unwrap_err();
+
+        let lease = kept.expect("the lease is handed back");
+        assert!(
+            message.contains(&*stage.file_name().unwrap().to_string_lossy()),
+            "{message}"
+        );
+        assert!(record.exists(), "its record stays");
+        fs::remove_dir_all(&stage).unwrap();
+        (*lease)
+            .abort_or_keep()
+            .map_err(|(_, message)| message)
+            .unwrap();
+        assert!(!record.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// An attempt whose cleanup failed leaves its record and partial behind; the
     /// retry of the same file takes them over instead of failing on the record.
     #[test]

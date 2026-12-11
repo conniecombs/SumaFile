@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SimpleFile.Core;
@@ -40,9 +42,13 @@ public sealed partial class ConflictDialog : ContentDialog
     // Ends the picture reads of the comparisons shown before, when new ones are set or the dialog closes.
     private CancellationTokenSource? _thumbnails;
 
+    private readonly RadioButton[] _conditionalRules;
+
     public ConflictDialog()
     {
         InitializeComponent();
+        _conditionalRules = [ReplaceIfNewerChoice, ReplaceIfDifferentChoice];
+        ShowConditionalRules(false);
         // Enter = Continue with the selected choice; Close / Escape stops the transfer.
         PrimaryButtonClick += (_, _) => Result = ChoiceButtons.SelectedIndex switch
         {
@@ -72,6 +78,8 @@ public sealed partial class ConflictDialog : ContentDialog
     /// </summary>
     public void SetConflict(TransferConflictPromptContext context)
     {
+        ReplaceConsequence.Text = TransferConflictPromptFormatter.ReplaceConsequence(context.Destination);
+        AutomationProperties.SetHelpText(ReplaceChoice, ReplaceConsequence.Text);
         var text = TransferConflictPromptFormatter.Format(context);
         Title = text.Title;
         // Paste as makes links, not a transfer.
@@ -86,8 +94,42 @@ public sealed partial class ConflictDialog : ContentDialog
         ReplaceChoice.IsEnabled = true;
         ReplaceIfNewerChoice.IsEnabled = ReplaceChoice.IsEnabled;
         ReplaceIfDifferentChoice.IsEnabled = ReplaceChoice.IsEnabled;
+        ShowConditionalRules(false);
         ChoiceButtons.SelectedIndex = SkipIndex;
         Result = ConflictResolution.Cancel;
+    }
+
+    private void MoreRules_Click(object sender, RoutedEventArgs args)
+    {
+        var show = ChoiceButtons.Items.Count == ReplaceIfNewerIndex;
+        ShowConditionalRules(show);
+        // Only the user's click is announced; a prompt set up again is not.
+        FrameworkElementAutomationPeer.FromElement(MoreRules)?.RaiseNotificationEvent(
+            show ? AutomationNotificationKind.ItemAdded : AutomationNotificationKind.ItemRemoved,
+            AutomationNotificationProcessing.ImportantMostRecent,
+            show
+                ? "Two more choices are shown: Replace if the copied file is newer, and Replace if the files are different."
+                : "The two rules are hidden.",
+            "ConflictRules");
+    }
+
+    private void ShowConditionalRules(bool show)
+    {
+        // RadioButtons realizes item containers from Items. Inserting and removing
+        // the optional choices keeps both layout and keyboard navigation in sync.
+        MoreRules.Content = show ? "Fewer rules" : "More rules…";
+        var rulesHelp = show
+            ? "Hides the two rules."
+            : "Shows two more choices: Replace if the copied file is newer, and Replace if the files are different.";
+        AutomationProperties.SetHelpText(MoreRules, rulesHelp);
+        if (!show && ChoiceButtons.SelectedIndex >= ReplaceIfNewerIndex)
+            ChoiceButtons.SelectedIndex = SkipIndex;
+        foreach (var rule in _conditionalRules)
+        {
+            if (ChoiceButtons.Items.Contains(rule) == show) continue;
+            if (show) ChoiceButtons.Items.Add(rule);
+            else ChoiceButtons.Items.Remove(rule);
+        }
     }
 
     public void SetComparisons(IReadOnlyList<TransferConflictComparison> comparisons, bool allowReplace = true)

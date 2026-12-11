@@ -42,11 +42,11 @@ test('every setting of the transfer options dialog is described', () => {
 
   assert.equal(numbers.length, 13, `the dialog has ${numbers.length} number boxes: ${numbers.join(' | ')}`);
   assert.deepEqual(headers.sort(), [
-    'Advanced', 'Decide a file is already up to date by', 'Engine tuning', 'Mode', 'Transfer order',
+    'Decide a file is already up to date by', 'Engine tuning', 'Mode', 'Transfer order', 'Transfer speed',
     'Wait before retrying (seconds)',
   ]);
-  assert.equal(contents.length, 8, `seven check boxes and one button: ${contents.join(' | ')}`);
-  assert.equal(choices.length, 12, `four modes, four orders, four checks: ${choices.join(' | ')}`);
+  assert.equal(contents.length, 10, `seven check boxes and three buttons: ${contents.join(' | ')}`);
+  assert.equal(choices.length, 13, `two speed choices, four modes, four orders, three comparisons: ${choices.join(' | ')}`);
   assert.deepEqual(buttons.sort(), ['Apply', 'Use defaults']);
   assert.deepEqual(titles.sort(), ['Task transfer options', 'Transfer defaults']);
 
@@ -59,13 +59,25 @@ test('every setting has its default and its range in the table of settings', () 
   assert.ok(start > 0, 'the guide has a chapter "Every setting"');
   const chapter = text.slice(start, text.indexOf('\n## ', start + 4));
   const dialog = read(`${app}/TransferOptionsDialog.cs`);
-  // Number("Header", policy.Field, minimum, maximum): the limits the dialog itself holds a value to.
-  for (const [, header, minimum, maximum] of dialog.matchAll(/Number\("([^"]+)", policy\.\w+, ([\d_]+), ([\d_]+)\)/gu)) {
+  // Number("Header", policy.Field, minimum, maximum), or with Math.Max(n, policy.Field): the limits the dialog
+  // itself holds a value to. The guide's table and the transfer reference's table give the same range.
+  const tuning = read('docs/TRANSFER_TUNING.md').split('\n');
+  let boxes = 0;
+  for (const [, header, minimum, maximum] of dialog.matchAll(/Number\("([^"]+)", (?:Math\.Max\(\d+, )?policy\.\w+\)?, ([\d_]+), ([\d_]+)\)/gu)) {
+    boxes += 1;
     const row = chapter.split('\n').find(line => line.startsWith(`| ${bold(header)} |`));
     assert.ok(row, `"${header}" has a row in the table`);
     const range = `${Number(minimum.replaceAll('_', '')).toLocaleString('en-US')}–${Number(maximum.replaceAll('_', '')).toLocaleString('en-US')}`;
     assert.ok(row.includes(range), `the row of "${header}" gives its range as ${range}: ${row}`);
+    const reference = tuning.find(line => line.startsWith(`| ${header} |`));
+    if (reference) assert.ok(reference.includes(range), `TRANSFER_TUNING's row of "${header}" gives its range as ${range}: ${reference}`);
   }
+  assert.ok(boxes >= 13, `${boxes} number boxes were found`);
+  assert.ok(tuning.some(line => line.startsWith('| Bandwidth limit (MiB/s) |')), 'the bandwidth box has a row in TRANSFER_TUNING');
+});
+
+test('the guide names no Checksum mode, which the dialog no longer offers', () => {
+  assert.doesNotMatch(guide(), /\bChecksum\b/u);
 });
 
 test('every button of the Transfers window is described', () => {
@@ -404,4 +416,33 @@ test('the script defaults to the last passed smoke and to the guide', () => {
   // Only its own files are deleted, one by one, and never through a link.
   assert.doesNotMatch(script, /-Recurse/u);
   assert.match(script, /ReparsePoint/u);
+});
+
+test('Write directly is described where the dialog offers it', () => {
+  // Offered in a copy task's own options only; the file service never applies it from the defaults.
+  assert.match(read(`${app}/TransferOptionsDialog.cs`), /if \(forOneTask && copyTask\)\s*\{\s*advanced\.Children\.Add\(inplace\);/u);
+  assert.match(read('crates/simplefile-service/src/progress/tuning.rs'), /policy\.inplace = false;/u);
+  const tuning = read('docs/TRANSFER_TUNING.md');
+  assert.doesNotMatch(tuning, /refuses? renaming/u);
+  assert.match(tuning, /is offered only in \*\*Task transfer options\*\* of a copy task/u);
+  assert.match(tuning, /\| Write directly to the destination instead of a temporary file \| Off \| \| Only in Task transfer options of a copy\./u);
+});
+
+test('the changelog describes the transfer engine rebuild', () => {
+  const changelog = read('docs/CHANGELOG.md');
+  const release = changelog.indexOf('## [1.2.0]');
+  const rebuild = changelog.indexOf('### Transfer engine rebuild');
+  const links = changelog.indexOf('### Links');
+  assert.ok(release >= 0 && rebuild > release && rebuild < links, 'the rebuild comes first in 1.2.0, before Links');
+  const section = changelog.slice(rebuild, changelog.indexOf('\n### ', rebuild + 4));
+  for (const lead of ['**Transfer options on two pages.**', '**Verifying copies is its own setting.**',
+    '**Write directly to the destination is chosen per task.**', '**A Recycle Bin that refuses a file stops the replace.**',
+    '**Moves keep their source until the copy is proven.**', '**Extended attributes are copied.**',
+    '**Encrypted files stay encrypted.**']) {
+    assert.ok(section.includes(lead), lead);
+  }
+  for (const phrase of ['Send files that are replaced to the Recycle Bin', '$KERNEL', 'service.log', 'Verify copied contents before finishing']) {
+    assert.ok(section.includes(phrase), phrase);
+  }
+  assert.ok(!changelog.slice(release).includes('the bin does not take is replaced as before'), 'the old bin sentence is gone');
 });

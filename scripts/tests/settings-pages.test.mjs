@@ -35,7 +35,7 @@ test('every page of Settings is in the menu, can be shown, hidden and searched',
 test('the Transfers page shows the form of the Transfer defaults dialog and saves with Save', () => {
   const dialog = read(`${app}/TransferOptionsDialog.cs`);
   assert.match(dialog, /internal sealed class TransferOptionsForm/u);
-  assert.match(dialog, /var form = new TransferOptionsForm\(policy, backend, forOneTask: operation is not null\);/u);
+  assert.match(dialog, /var form = new TransferOptionsForm\(policy, backend, forOneTask: operation is not null, copyTask: operation\?\.Move == false\);/u);
   assert.match(pages, /_transferForm = new TransferOptionsForm\(policy, _fileOps, forOneTask: false\);/u);
   assert.match(pages, /TransferOptionsHost\.Children\.Add\(_transferForm\.Content\);/u);
   // What Save writes is what differs from the saved defaults, not from what the form was last filled with: a
@@ -186,6 +186,15 @@ test('the smoke shows every new page, holds it to cutting nothing off, and leave
   for (const tag of ['transfers', 'behavior', 'appearance', 'backup', 'diagnostics']) {
     assert.ok(verification.includes(`\`settings-${tag}-polish.png\``), `the document names settings-${tag}-polish.png`);
   }
+  // Mode is on the advanced page, which starts hidden: the scenario presses Advanced options… and holds that page,
+  // and its Engine tuning, to the same rules. A check that found Mode among hidden controls proved nothing.
+  assert.match(scenario, /Equals\(button\.Content, "Advanced options…"\)/u);
+  assert.match(scenario, /SmokeShown\(Mode\(\), host\)/u);
+  assert.match(scenario, /Settings > Transfers > Advanced options cuts off: /u);
+  assert.match(scenario, /Settings > Transfers > Engine tuning cuts off: /u);
+  assert.doesNotMatch(scenario, /SmokeDescendants<ComboBox>\(settings\.SmokeTransferOptionsHost\)\.Any\(box => Equals\(box\.Header, "Mode"\)\)/u);
+  assert.match(smoke, /private static bool SmokeShown\(FrameworkElement element, DependencyObject root\)/u);
+  assert.ok(verification.includes('`settings-transfers-advanced-polish.png`'), 'the document names the advanced page picture');
 });
 
 test('the documents say where the settings are and what a settings file leaves out', () => {

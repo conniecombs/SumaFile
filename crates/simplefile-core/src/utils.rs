@@ -728,6 +728,10 @@ fn classify_symlink_target(
     })
 }
 
+#[cfg(windows)]
+#[path = "copy_junction.rs"]
+mod copy_junction;
+
 /// Makes `dst_path` again as the link `source_path` is: a junction as a
 /// junction, pointing where the source points, and a symbolic link as a
 /// symbolic link. A drive mounted into a folder is not made again, and no
@@ -763,11 +767,15 @@ pub fn recreate_symlink(source_path: &Path, dst_path: &Path) -> Result<(), Strin
         Err(e) => return Err(format!("Failed to stat destination: {e}")),
     }
 
+    #[cfg(windows)]
+    if kind == Some(LinkKind::Junction)
+        && copy_junction::copy_if_junction(source_path, dst_path)
+            .map_err(|e| format!("Could not preserve link [{}]: {e}", source_path.display()))?
+    {
+        return Ok(());
+    }
     let link_target =
         fs::read_link(source_path).map_err(|e| format!("Failed to read symlink target: {e}"))?;
-    if kind == Some(LinkKind::Junction) {
-        return crate::links::make_junction(dst_path, &link_target);
-    }
     let target_kind = classify_symlink_target(source_path, &link_target)?;
     sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Open, dst_path);
     let result = match target_kind {
@@ -946,6 +954,28 @@ mod tests {
         assert_eq!(listed.link_state, read.link_state);
         assert_eq!(broken.link_kind.as_deref(), Some("junction"));
         assert_eq!(broken.link_state.as_deref(), Some("broken"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_junction_copy_keeps_its_type_and_does_not_follow_a_missing_target() {
+        let dir = scratch("junction-copy");
+        let src = junction(&dir);
+        let live = dir.join("copy-live");
+        super::recreate_symlink(&src, &live).unwrap();
+        assert_eq!(
+            std::fs::read_link(&src).unwrap(),
+            std::fs::read_link(&live).unwrap()
+        );
+        std::fs::remove_dir(dir.join("target")).unwrap();
+        let broken = dir.join("copy-broken");
+        super::recreate_symlink(&src, &broken).unwrap();
+        assert!(super::copy_junction::copy_if_junction(&broken, &dir.join("copy-again")).unwrap());
+        assert!(!broken.exists());
+        assert!(super::recreate_symlink(&src, &live)
+            .unwrap_err()
+            .contains("CONFLICT"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The slow listing, used where the fast one cannot be, lists a folder
@@ -1134,6 +1164,138 @@ mod tests {
             Err(e) if symlink_unavailable(&e) => false,
             Err(e) => panic!("failed to create test file symlink: {e}"),
         }
+    }
+
+    /// Denies everyone the listing of `link` itself, as Windows' own
+    /// compatibility junctions do. False where icacls cannot, or where the
+    /// deny does not refuse a read of the link (an account that bypasses it).
+    #[cfg(windows)]
+    fn deny_listing(link: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let denied = std::process::Command::new("icacls")
+            .arg(link)
+            .args(["/L", "/deny", "*S-1-1-0:(RD)"])
+            .output()
+            .is_ok_and(|output| output.status.success());
+        denied
+            && std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(link)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+
+    #[cfg(windows)]
+    fn allow_listing(link: &Path) {
+        let _ = std::process::Command::new("icacls")
+            .arg(link)
+            .args(["/L", "/remove:d", "*S-1-1-0"])
+            .output();
+    }
+
+    /// Windows' compatibility junctions (Application Data, My Documents)
+    /// deny everyone their listing. A junction is copied from its record,
+    /// which needs only its attributes: such a junction is copied too.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_that_denies_listing_is_copied_as_a_junction() {
+        let dir = scratch("junction-denied");
+        let link = junction(&dir);
+        if !deny_listing(&link) {
+            allow_listing(&link);
+            let _ = std::fs::remove_dir(&link);
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("icacls cannot deny the listing of a junction here");
+            return;
+        }
+        let copy = dir.join("copy");
+        let copied = super::recreate_symlink(&link, &copy);
+        let kind = crate::links::link_kind_of(&copy);
+        let same = std::fs::read_link(&copy).ok() == std::fs::read_link(&link).ok();
+        allow_listing(&link);
+        let _ = std::fs::remove_dir(&copy);
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        copied.unwrap();
+        assert_eq!(kind, Some(crate::links::LinkKind::Junction));
+        assert!(same, "it points where the first one points");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_held_open_for_writing_is_still_copied() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let dir = scratch("junction-held");
+        let link = junction(&dir);
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&link)
+            .unwrap();
+        let copy = dir.join("copy");
+        let copied = super::recreate_symlink(&link, &copy);
+        let kind = crate::links::link_kind_of(&copy);
+        drop(held);
+        let _ = std::fs::remove_dir(&copy);
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        copied.unwrap();
+        assert_eq!(kind, Some(crate::links::LinkKind::Junction));
+    }
+
+    /// A folder symbolic link is made again from its target, read as std
+    /// reads it: it never goes to the junction copier, which read every link.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_symbolic_link_that_denies_listing_is_made_again_as_a_symbolic_link() {
+        let dir = scratch("dir-symlink-denied");
+        std::fs::create_dir_all(dir.join("target-dir")).unwrap();
+        let link = dir.join("link");
+        if !try_symlink_dir(Path::new("target-dir"), &link) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        if !deny_listing(&link) {
+            allow_listing(&link);
+            let _ = std::fs::remove_dir(&link);
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("icacls cannot deny the listing of a link here");
+            return;
+        }
+        let copy = dir.join("copy");
+        let copied = super::recreate_symlink(&link, &copy);
+        let is_link = std::fs::symlink_metadata(&copy).is_ok_and(|m| m.file_type().is_symlink());
+        let target = std::fs::read_link(&copy).ok();
+        allow_listing(&link);
+        let _ = std::fs::remove_dir(&copy);
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        copied.unwrap();
+        assert!(is_link);
+        assert_eq!(target.as_deref(), Some(Path::new("target-dir")));
+    }
+
+    /// A junction on a network share would be resolved against the server's
+    /// own drives: it is refused before anything is made, with no wait on
+    /// the network.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_refused_on_a_share_before_anything_is_made() {
+        let dir = scratch("junction-share");
+        let link = junction(&dir);
+        let refused =
+            super::recreate_symlink(&link, Path::new(r"\\sumafile-no-such-server\share\copy"));
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(refused.unwrap_err(), crate::links::JUNCTION_ON_A_SHARE);
     }
 
     #[cfg(windows)]

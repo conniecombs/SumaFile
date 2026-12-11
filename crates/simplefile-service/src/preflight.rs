@@ -85,13 +85,25 @@ struct Walk {
     too_large: Finding,
 }
 
+/// How a source gets to the destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Takes {
+    /// It is copied: every byte needs room.
+    Copy,
+    /// It is renamed file by file, because its name is taken (a folder that
+    /// merges, a file that is replaced or kept beside): no room, but its
+    /// files are counted.
+    Renames,
+    /// One rename to a free name: no room, and nothing below it is read.
+    OneRename,
+}
+
 /// Walks the sources until `deadline`. Links are counted and not followed,
-/// as a transfer recreates them. `renamed` says that a source is moved by
-/// renaming, which needs no room.
+/// as a transfer recreates them. `takes` says how each source gets there.
 fn walk(
     sources: &[PathBuf],
     max_file_bytes: Option<u64>,
-    renamed: &dyn Fn(&Path) -> bool,
+    takes: &dyn Fn(&Path) -> Takes,
     deadline: Instant,
 ) -> Walk {
     let mut walk = Walk {
@@ -104,7 +116,8 @@ fn walk(
     };
     let mut seen = 0u32;
     for source in sources {
-        let needs_room = !renamed(source);
+        let how = takes(source);
+        let needs_room = how == Takes::Copy;
         let mut folders = Vec::new();
         let file = |walk: &mut Walk, path: &Path, length: u64| {
             walk.files += 1;
@@ -124,6 +137,8 @@ fn walk(
             }
         };
         match fs::symlink_metadata(source) {
+            // A free-name directory rename neither reads nor allocates its descendants.
+            Ok(meta) if meta.is_dir() && how == Takes::OneRename => continue,
             Ok(meta) if meta.is_dir() => folders.push(source.clone()),
             Ok(meta) if meta.is_file() => file(&mut walk, source, meta.len()),
             // A link, or a source that is gone: the transfer says what it
@@ -218,6 +233,27 @@ fn refusal_to_create_in(folder: &Path) -> Option<String> {
     }
 }
 
+/// A whole folder whose rename on one drive was refused because it is on
+/// another volume than its path shows (a drive mounted in a folder) is copied:
+/// whether the destination has room for it. A file too large for the
+/// destination fails on its own when it is copied, as on any copy.
+pub(crate) fn room_for_folder_copy(source: &Path, target: &Path) -> Option<String> {
+    let free = simplefile_core::utils::volume_facts(target.parent()?).free_bytes?;
+    let contents = walk(
+        &[source.to_path_buf()],
+        None,
+        &|_| Takes::Copy,
+        Instant::now() + BUDGET,
+    );
+    (free < contents.needed_bytes).then(|| {
+        format!(
+            "Not enough free space to move this folder [{}]: it is on another drive than its path shows (a drive mounted in a folder), so it has to be copied: {} bytes are needed and {free} are free",
+            target.display(),
+            contents.needed_bytes
+        )
+    })
+}
+
 /// The check the service makes for `preflight_transfer`.
 pub fn check(sources: &[String], destination: &str, operation: &str) -> TransferPreflight {
     let destination = PathBuf::from(destination);
@@ -228,9 +264,23 @@ pub fn check(sources: &[String], destination: &str, operation: &str) -> Transfer
         .and_then(sumafile_transfer::task::max_file_size_on);
     let moving = operation == "move";
     let sources: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
-    let renamed =
-        |source: &Path| moving && crate::progress::same_volume_for_move(source, &destination);
-    let walk = walk(&sources, max_file_bytes, &renamed, Instant::now() + BUDGET);
+    // A move on one volume renames, whether the name is free or taken (a
+    // merge, a Replace): only a copy needs room.
+    let takes = |source: &Path| {
+        if !moving || !crate::progress::same_volume_for_move(source, &destination) {
+            return Takes::Copy;
+        }
+        let free = source.file_name().is_some_and(|name| {
+            fs::symlink_metadata(destination.join(name))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        });
+        if free {
+            Takes::OneRename
+        } else {
+            Takes::Renames
+        }
+    };
+    let walk = walk(&sources, max_file_bytes, &takes, Instant::now() + BUDGET);
     let mut found = assess(
         walk,
         Destination {
@@ -282,8 +332,8 @@ mod tests {
         vec![album, root.join("notes.txt")]
     }
 
-    fn copied(_: &Path) -> bool {
-        false
+    fn copied(_: &Path) -> Takes {
+        Takes::Copy
     }
 
     #[test]
@@ -404,13 +454,56 @@ mod tests {
         let walk = walk(
             &sources,
             Some(100),
-            &|source: &Path| source == album,
+            &|source: &Path| {
+                if source == album {
+                    Takes::OneRename
+                } else {
+                    Takes::Copy
+                }
+            },
             later(),
         );
 
-        assert_eq!((walk.files, walk.bytes), (3, 2350));
+        assert_eq!(
+            (walk.files, walk.bytes),
+            (1, 50),
+            "rename did not enumerate the album"
+        );
         assert_eq!(walk.needed_bytes, 50, "only the file from elsewhere");
         assert_eq!(walk.too_large.count, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A move on one volume into a folder that is there (a merge), or onto a
+    /// file whose name is taken, renames each file: no room is needed. Only
+    /// a move onto free names skips reading the folder.
+    #[test]
+    fn a_same_volume_move_onto_taken_names_needs_no_room() {
+        let root = root("taken");
+        let sources: Vec<String> = sources(&root)
+            .iter()
+            .map(|source| source.to_string_lossy().into_owned())
+            .collect();
+        let out = root.join("out");
+        fs::create_dir_all(out.join("album")).unwrap();
+        fs::write(out.join("notes.txt"), b"old notes").unwrap();
+        let destination = out.to_string_lossy().into_owned();
+
+        let moved = check(&sources, &destination, "move");
+        assert_eq!((moved.files, moved.bytes, moved.needed_bytes), (3, 2350, 0));
+        assert!(moved
+            .findings
+            .iter()
+            .all(|finding| finding.kind != "no_space"));
+
+        fs::remove_dir_all(out.join("album")).unwrap();
+        let moved = check(&sources, &destination, "move");
+        assert_eq!(
+            (moved.files, moved.bytes, moved.needed_bytes),
+            (1, 50, 0),
+            "a folder renamed to a free name is not read"
+        );
+        assert_eq!(check(&sources, &destination, "copy").needed_bytes, 2350);
         fs::remove_dir_all(root).unwrap();
     }
 

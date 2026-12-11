@@ -5,6 +5,8 @@ namespace SimpleFile.Core;
 
 public sealed record TransferPolicy
 {
+    [JsonPropertyName("policyVersion")]
+    public int PolicyVersion { get; init; } = 2;
     [JsonPropertyName("mode")]
     public string Mode { get; init; } = "automatic";
     [JsonPropertyName("maxConcurrency")]
@@ -39,6 +41,11 @@ public sealed record TransferPolicy
     public int MultiThreadStreams { get; init; }
     [JsonPropertyName("checkMode")]
     public string CheckMode { get; init; } = "size_and_mod_time";
+    [JsonPropertyName("verifyContents")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? VerifyContents { get; init; }
+    [JsonIgnore]
+    public bool VerifiesContents => VerifyContents ?? (CheckMode == "checksum");
     [JsonPropertyName("inplace")]
     public bool Inplace { get; init; }
     [JsonPropertyName("preallocate")]
@@ -74,6 +81,7 @@ public sealed record TransferPolicy
 
     public TransferPolicy Normalize() => this with
     {
+        PolicyVersion = 2,
         Mode = Mode is "automatic" or "conservative" or "maximum" or "manual" ? Mode : "automatic",
         MaxConcurrency = Math.Clamp(MaxConcurrency, 1, 32),
         ManualConcurrency = Math.Clamp(ManualConcurrency, 1, 32),
@@ -126,11 +134,16 @@ public static class TransferPolicyStore
         lock (Running) Running.Remove(operationId);
     }
 
+    /// <summary>
+    /// The defaults for transfers. "Write directly to the destination" is chosen for one copy task, in that task's own
+    /// options (<see cref="SetOverrideAsync"/> keeps it). A saved default never applies, because the file service's
+    /// load_policy ignores it, so the defaults neither show nor keep it.
+    /// </summary>
     public static async Task<TransferPolicy> LoadAsync(ISettingsBackend backend, CancellationToken ct = default) =>
-        TransferPolicy.Parse(await backend.GetSettingAsync(DefaultKey, ct).ConfigureAwait(false));
+        TransferPolicy.Parse(await backend.GetSettingAsync(DefaultKey, ct).ConfigureAwait(false)) with { Inplace = false };
 
     public static Task SaveAsync(ISettingsBackend backend, TransferPolicy policy, CancellationToken ct = default) =>
-        backend.SetSettingAsync(DefaultKey, JsonSerializer.Serialize(policy.Normalize()), ct);
+        backend.SetSettingAsync(DefaultKey, JsonSerializer.Serialize((policy with { Inplace = false }).Normalize()), ct);
 
     public static Task ClearLearningAsync(ISettingsBackend backend, CancellationToken ct = default) =>
         backend.SetSettingAsync("transfer.learning.v1", "{}", ct);

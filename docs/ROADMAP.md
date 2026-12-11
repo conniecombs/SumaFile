@@ -103,7 +103,8 @@ on-demand column values have shipped. What remains:
   the app offers the user then was not checked.
 - A copy to a destination that cannot hold alternate data streams (FAT, some
   shares) loses the mark of a downloaded file, and only `service.log` says
-  so. Explorer asks first. A folder's alternate data streams are not copied.
+  so. Explorer asks first. The same goes for a folder's own streams and
+  extended attributes, which a folder the transfer makes gets otherwise.
 - After an interrupted move, the partial file of a hidden file stays under
   its partial name instead of getting its final name: the Hidden attribute is
   what tells recovery that a partial file is complete. A file the move wrote
@@ -249,16 +250,18 @@ on-demand column values have shipped. What remains:
   when that file's read is done.
 - A replaced file goes to the Recycle Bin only on a fixed local drive. A
   removable drive that has a bin (an external hard disk Windows reports as
-  removable) is treated as having none, and a file too large for the bin is
-  replaced without it; in both cases the old file is deleted as before, and
-  only `service.log` says so for the second.
+  removable) is treated as having none, and the old file is deleted as
+  before. A file the bin refuses (one too large for it, for example) is not
+  replaced: the replacement stops, the old file is kept, and the failure says
+  to turn off Send files that are replaced to the Recycle Bin to replace it
+  without the bin.
 - The check before a transfer starts counts the selection for two seconds at
   most and compares it with the free space. It does not subtract what a
   Replace frees, does not know the cluster size of the destination, and is
   not asked again before a Retry.
 - An FTP/SFTP download that replaces a local file deletes it; it does not
   use the Recycle Bin.
-- A small file copied into a new folder costs 15 Windows calls (see
+- A small file copied into a new folder costs 16 Windows calls (see
   [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer)). A plain
   copy makes none of these: the file's line in its folder's record, the query
   for the ID the line names, the rename, and with "Flush to disk before

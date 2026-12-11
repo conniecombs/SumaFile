@@ -196,3 +196,37 @@ test('CI runs the server-side copy tests on a share of the runner', () => {
   assert.match(wire, /fn a_real_server_copies_ranges_between_two_of_its_files\(\)/u);
   assert.match(wire, /var_os\("SUMAFILE_SMB_SHARE"\)/u);
 });
+
+test("the paired script's disk helper compiles and leaves file times alone", { skip: missing }, () => {
+  // The flushes outside the timer go through C# the script compiles with Add-Type. Windows PowerShell 5.1 compiles
+  // it as C# 5, so it is kept to that; here pwsh compiles it and runs it on a small tree.
+  const text = readFileSync(path.join(root, 'scripts', 'measure-paired-transfers.ps1'), 'utf8');
+  const from = text.indexOf("Add-Type -TypeDefinition @'");
+  const source = text.slice(text.indexOf('\n', from) + 1, text.indexOf("\n'@", from));
+  assert.match(source, /public static class SumaFileBenchmarkDisk/u);
+  // The allocation helper calls into kernel32, which exists only on Windows: only the disk helper is compiled here.
+  const disk = source.slice(source.indexOf('public static class SumaFileBenchmarkDisk'));
+  const work = mkdtempSync(path.join(tmpdir(), 'sumafile-flushtree-'));
+  try {
+    const folder = path.join(work, 'tree', 'inner');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(work, 'tree', 'a.bin'), 'first');
+    writeFileSync(path.join(folder, 'b.bin'), 'second file');
+    const typeFile = path.join(work, 'disk.cs');
+    writeFileSync(typeFile, disk);
+    const run = pwsh(['-Command', `
+      $ErrorActionPreference = 'Stop'
+      Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath '${typeFile}')
+      $when = [datetime]::new(2020, 1, 2, 3, 4, 5, [DateTimeKind]::Utc)
+      $files = @('${path.join(work, 'tree', 'a.bin')}', '${path.join(folder, 'b.bin')}')
+      foreach ($file in $files) { [IO.File]::SetLastWriteTimeUtc($file, $when) }
+      [SumaFileBenchmarkDisk]::FlushTree('${path.join(work, 'tree')}')
+      foreach ($file in $files) { "$((Get-Item -LiteralPath $file).Length) $([IO.File]::GetLastWriteTimeUtc($file).ToString('o'))" }
+    `]);
+    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    const lines = run.stdout.trim().split(/\r?\n/u);
+    assert.deepEqual(lines, ['5 2020-01-02T03:04:05.0000000Z', '11 2020-01-02T03:04:05.0000000Z']);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

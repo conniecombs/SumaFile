@@ -90,12 +90,14 @@ public class DialogsAndTransfersUxTests
         Assert.DoesNotContain("(--", options);
         // Settings shows the same form on its Transfers page, so there is one set of labels.
         Assert.Contains("internal sealed class TransferOptionsForm", options);
-        Assert.Contains("new TransferOptionsForm(policy, backend, forOneTask: operation is not null)", options);
+        Assert.Contains("new TransferOptionsForm(policy, backend, forOneTask: operation is not null, copyTask: operation?.Move == false)", options);
         Assert.DoesNotContain("ShowDefaultsAsync", options);
-        Assert.Contains("Header = \"Advanced\"", options);
-        Assert.Contains("Bandwidth limit (MB/s, 0 = unlimited)", options);
-        Assert.Contains("Verify copies with a checksum (slower)", options);
+        Assert.Contains("Content = \"Advanced options…\"", options);
+        Assert.Contains("Bandwidth limit (MiB/s)", options);
+        Assert.Contains("Verify copied contents before finishing", options);
         Assert.Contains("Wait before retrying (seconds)", options);
+        // The store applies the rule that a default never writes directly, for Settings and this dialog alike.
+        Assert.DoesNotContain("with { Inplace = false }", options);
     }
 
     /// <summary>
@@ -108,12 +110,11 @@ public class DialogsAndTransfersUxTests
         var options = Read("TransferOptionsDialog.cs");
         Assert.Contains("Content = \"Send files that are replaced to the Recycle Bin\"", options);
         Assert.Contains("IsChecked = policy.RecycleReplaced", options);
-        Assert.Contains("content.Children.Add(recycleReplaced);", options);
+        Assert.Contains("basic.Children.Add(recycleReplaced);", options);
         Assert.DoesNotContain("advanced.Children.Add(recycleReplaced);", options);
-        Assert.True(
-            options.IndexOf("content.Children.Add(verify);", StringComparison.Ordinal)
-            < options.IndexOf("content.Children.Add(recycleReplaced);", StringComparison.Ordinal),
-            "the Recycle Bin switch follows the verify switch");
+        Assert.Contains("advanced.Children.Add(verify);", options);
+        Assert.Contains("basic.Children.Add(more);", options);
+        Assert.Contains("advanced.Visibility = Visibility.Collapsed;", options);
         Assert.Contains("next = next with { RecycleReplaced = recycleReplaced.IsChecked != false }", options);
         // It says where it does not apply, so that a file gone for good is no surprise.
         Assert.Contains("A drive without a Recycle Bin", options);
@@ -128,13 +129,13 @@ public class DialogsAndTransfersUxTests
     {
         var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
         var section = Slice(options, "var tuning = new StackPanel", "var content = new StackPanel");
-        foreach (var number in new[] { "checkers", "maxBacklog", "bufferSize", "memory", "multiThreadCutoff", "multiThreadStreams", "highLevelRetries", "retryWait" })
+        foreach (var number in new[] { "checkers", "maxBacklog", "bufferSize", "memory", "multiThreadCutoff", "multiThreadStreams" })
         {
             Assert.Contains($"tuning.Children.Add({number});", section);
             Assert.DoesNotContain($"advanced.Children.Add({number});", options);
         }
 
-        foreach (var behaviour in new[] { "maxConcurrency", "orderBy", "compareBy", "inplace", "preallocate", "flushOnClose", "directIo", "lowLevelRetries" })
+        foreach (var behaviour in new[] { "maxConcurrency", "orderBy", "compareBy", "inplace", "preallocate", "flushOnClose", "directIo", "lowLevelRetries", "highLevelRetries", "retryWait" })
         {
             Assert.Contains($"advanced.Children.Add({behaviour});", options);
         }
@@ -142,11 +143,6 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("Header = \"Engine tuning\"", section);
         Assert.Matches(new Regex("Header = \"Engine tuning\",\\s+IsExpanded = false,"), section);
         Assert.Contains("Content = tuning,", section);
-        // The section is the last thing in Advanced, below everything a user is more likely to want.
-        Assert.True(
-            options.LastIndexOf("advanced.Children.Add(", StringComparison.Ordinal)
-            == options.IndexOf("advanced.Children.Add(new Expander", StringComparison.Ordinal),
-            "the Engine tuning section closes Advanced");
         // Moved, not dropped: each number is still written back.
         foreach (var saved in new[] { "Checkers = scanners", "MaxBacklog = queued", "BufferSizeKib = buffer", "MemoryBudgetMb = budget", "MultiThreadCutoffMib = cutoff", "MultiThreadStreams = streams", "HighLevelRetries = rounds", "RetrySleepMs = waitMs" })
         {
@@ -196,16 +192,18 @@ public class DialogsAndTransfersUxTests
         var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
         Assert.Contains("Content = \"Bypass the Windows cache for large files\"", options);
         Assert.Contains("IsChecked = policy.DirectIo,", options);
-        Assert.Contains("advanced.Children.Add(directIo);", options);
-        Assert.Contains("advanced.Children.Add(directIoNote);", options);
-        // Below "Flush to disk", above the retries: with the other switches about how a file is written.
-        Assert.True(
-            options.IndexOf("advanced.Children.Add(flushOnClose);", StringComparison.Ordinal)
-            < options.IndexOf("advanced.Children.Add(directIo);", StringComparison.Ordinal));
-        Assert.True(
-            options.IndexOf("advanced.Children.Add(directIoNote);", StringComparison.Ordinal)
-            < options.IndexOf("advanced.Children.Add(lowLevelRetries);", StringComparison.Ordinal));
         Assert.Contains("next = next with { DirectIo = directIo.IsChecked == true }", options);
+        // With the other switches about how a file is written, under Performance, above Engine tuning.
+        int At(string text)
+        {
+            var at = options.IndexOf(text, StringComparison.Ordinal);
+            Assert.True(at >= 0, text);
+            return at;
+        }
+        Assert.True(At("advanced.Children.Add(preallocate);") < At("advanced.Children.Add(directIo);"));
+        Assert.True(At("advanced.Children.Add(directIo);") < At("advanced.Children.Add(directIoNote);"));
+        Assert.True(At("advanced.Children.Add(directIoNote);") < At("advanced.Children.Add(new Expander"));
+        Assert.True(At("Heading(\"Recovery and compatibility\")") < At("advanced.Children.Add(flushOnClose);"));
         // The note names the size and says that the setting is not a general speed-up.
         var note = Slice(options, "var directIoNote = new TextBlock", "};");
         Assert.Contains("64 MiB", note);
@@ -225,9 +223,94 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("\"Contents, read in full\"", options);
         Assert.Contains("\"ignore_times\"", options);
         var picker = Slice(options, "var compareBy = new ComboBox", "};");
-        Assert.True(
-            picker.IndexOf("\"Checksum\"", StringComparison.Ordinal) < picker.IndexOf("\"Contents, read in full\"", StringComparison.Ordinal),
-            "the order of the choices is the order of the stored values");
+        Assert.DoesNotContain("\"Checksum\"", picker);
+        Assert.Contains("VerifyContents = verifyContents", options);
+    }
+
+    /// <summary>
+    /// The comparison picker saves the value at the place of the label chosen: each label is tied to the stored
+    /// value it saves, and the read-back and the seed index the same array.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_PairEachComparisonLabelWithTheValueItSaves()
+    {
+        var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
+        static string[] Quoted(string text) =>
+            Regex.Matches(text, "\"([^\"]+)\"").Select(match => match.Groups[1].Value).ToArray();
+        var values = Quoted(Slice(options, "string[] checkModes = [", "];"));
+        var labels = Quoted(Slice(Slice(options, "var compareBy = new ComboBox", "};"), "ItemsSource = new[]", "}"));
+        Assert.Equal(
+            new[]
+            {
+                ("Size and modification time", "size_and_mod_time"),
+                ("Size only", "size_only"),
+                ("Contents, read in full", "ignore_times"),
+            },
+            labels.Zip(values).ToArray());
+        Assert.Contains("checkModes[Math.Clamp(compareBy.SelectedIndex, 0, checkModes.Length - 1)]", options);
+        Assert.Contains("Array.IndexOf(checkModes, policy.CheckMode == ChecksumMode ? \"ignore_times\" : policy.CheckMode)", options);
+    }
+
+    /// <summary>
+    /// What Forget learned settings did is said beside the button, and read out: it used to be written to a line
+    /// at the top of the page, out of view, over the description of the mode.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_SayWhatForgetDidBesideTheButton()
+    {
+        var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
+        var handler = Slice(options, "forget.Click +=", "advanced.Children.Add(forget);");
+        Assert.DoesNotContain("status.Text", handler);
+        Assert.Contains("Remembered speeds cleared. Future transfers will measure again.", handler);
+        Assert.Contains("Remembered speeds could not be cleared: ", handler);
+        Assert.Matches(new Regex(@"advanced\.Children\.Add\(forget\);\s*advanced\.Children\.Add\(forgetResult\);"), options);
+        Assert.Contains("AutomationLiveSetting.Polite", options);
+        Assert.Contains("AutomationEvents.LiveRegionChanged", options);
+    }
+
+    /// <summary>
+    /// The sections of the options are headings to a screen reader, and a keyboard user who presses Advanced
+    /// options… or Back sees where the focus went.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_AnnounceHeadingsAndKeepKeyboardFocusVisible()
+    {
+        var options = Read("TransferOptionsDialog.cs");
+        Assert.Contains("AutomationHeadingLevel.Level2", options);
+        foreach (var heading in new[] { "Verification and comparison", "Performance", "Recovery and compatibility" })
+        {
+            Assert.Contains($"Heading(\"{heading}\")", options);
+        }
+        Assert.Single(Regex.Matches(options, "FontSize = 18"));
+        Assert.Contains("ShowAdvanced(true, more.FocusState)", options);
+        Assert.Contains("ShowAdvanced(false, back.FocusState)", options);
+        Assert.DoesNotContain(".Focus(FocusState.Programmatic);", options);
+    }
+
+    /// <summary>
+    /// The conflict prompt's rules are explained to a screen reader, and showing or hiding them is announced.
+    /// </summary>
+    [Fact]
+    public void ConflictDialog_ExplainsTheRulesToScreenReaders()
+    {
+        var xaml = Read("ConflictDialog.xaml");
+        Assert.Matches(new Regex("x:Name=\"ReplaceIfNewerChoice\"[^>]*AutomationProperties.HelpText=\"An existing file that is as new, or newer, is kept.\""), xaml);
+        Assert.Matches(new Regex("x:Name=\"ReplaceIfDifferentChoice\"[^>]*AutomationProperties.HelpText=\"A file that is the same at both ends is skipped. In a move it stays where it is.\""), xaml);
+        var code = Read("ConflictDialog.xaml.cs").ReplaceLineEndings("\n");
+        Assert.Contains("SetHelpText(ReplaceChoice, ReplaceConsequence.Text)", code);
+        Assert.Contains("SetHelpText(MoreRules", code);
+        Assert.Contains("RaiseNotificationEvent(", Slice(code, "private void MoreRules_Click(", "\n    }\n"));
+    }
+
+    /// <summary>
+    /// The share warning of a Replace is shown for any network destination, a server-named one too.
+    /// </summary>
+    [Fact]
+    public void ConflictDialog_NamesTheShareForAnyNetworkDestination()
+    {
+        var code = Read("ConflictDialog.xaml.cs");
+        Assert.Contains("TransferConflictPromptFormatter.ReplaceConsequence(context.Destination)", code);
+        Assert.DoesNotContain("new DriveInfo(", code);
     }
 
     [Fact]
@@ -501,9 +584,38 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("if (TransferRetryPlan.NotStartedLine(notStarted, move) is { } left)", prompt);
 
         Assert.Contains("var stopped = TransferRetryPlan.StopReason(failures);", transfer);
-        Assert.Contains("TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source);", transfer);
+        Assert.Contains("TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source, move);", transfer);
         Assert.Contains("operation.SetErrorMessage(reason);", transfer);
         Assert.DoesNotContain("failures[0].Kind", transfer);
+    }
+
+    /// <summary>
+    /// The summary of a Replace the Recycle Bin stopped names the setting that turns that off, and where it is: as
+    /// the Options dialog shows it, in Settings, and in the task's Options in the Transfers window.
+    /// </summary>
+    [Fact]
+    public void TheBinRefusalNamesTheSettingAsTheUiShowsIt()
+    {
+        Assert.Contains($"Content = \"{TransferFailureText.RecycleReplacedSetting}\"", Read("TransferOptionsDialog.cs"));
+        Assert.Contains("<NavigationViewItem Content=\"Transfers\" Tag=\"Transfers\" />", Read("SettingsWindow.xaml"));
+        Assert.Contains("Content=\"Options\" Click=\"OnTaskOptionsClicked\"", Read("TransferProgressWindow.xaml"));
+        Assert.Contains("that file is not replaced and the old one is kept; turn this off to replace it.", Read("TransferOptionsDialog.cs"));
+    }
+
+    /// <summary>
+    /// A copy keeps its source whatever happens, so the summaries are told whether the transfer is a move: only a
+    /// move says that the original was kept. A retry row shows the raw details under the summaries whose way
+    /// forward is in them.
+    /// </summary>
+    [Fact]
+    public void FailureSummariesAreToldWhetherTheTransferIsAMove()
+    {
+        var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
+        Assert.Contains("TransferFailureText.Describe(null, exception.Message, null, move);", transfer);
+        Assert.Contains("TransferFailureText.Describe(failure.Kind, failure.Error, failure.Source, move);", transfer);
+        var prompt = Slice(transfer, "private async Task<bool?> PromptRetryFailedTransfersAsync(", "\n    }\n");
+        Assert.Contains("TransferFailureText.ShowsDetailsInRow(summary)", prompt);
+        Assert.DoesNotContain("summary.StartsWith(\"The original was kept\"", prompt);
     }
 
     /// <summary>
@@ -551,7 +663,8 @@ public class DialogsAndTransfersUxTests
         Assert.DoesNotContain("advanced.Children.Add(serverSideCopy);", options);
         Assert.Contains("next = next with { ServerSideCopy = serverSideCopy.IsChecked != false }", options);
         var note = Slice(options, "var serverSideCopyNote = new TextBlock", "};");
-        Assert.Contains("Checksum", note);
+        Assert.Contains("contents are verified never uses it", note);
+        Assert.DoesNotContain("Checksum", note);
         Assert.True(new TransferPolicy().ServerSideCopy);
     }
 }

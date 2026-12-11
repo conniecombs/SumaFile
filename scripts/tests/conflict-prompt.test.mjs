@@ -29,4 +29,12 @@ test('the UI smoke shows the prompt in a short window and finds its choices abov
   assert.match(check, /it is cut off/u);
   // A picture of it, kept with the polish screenshots of a passing run.
   assert.match(check, /conflict-short-polish\.png/u);
+  // And with all five choices once More rules… is pressed, again once the prompt is set up anew and reused.
+  const method = check.slice(0, check.indexOf('private static void SmokeInvoke('));
+  assert.match(method, /"MoreRules"/u);
+  assert.match(method, /Items\.Count == 5/u);
+  assert.match(method, /with all five choices/u);
+  assert.ok((method.match(/SetConflict\(/gu) ?? []).length >= 2, 'the prompt is set up again, as a reused one is');
+  assert.match(method, /conflict-short-expanded-polish\.png/u);
+  assert.match(read('docs/WINUI_RUNTIME_VERIFICATION.md'), /all five/u);
 });

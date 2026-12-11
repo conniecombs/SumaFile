@@ -58,7 +58,20 @@ test('the tests on the disk are the build of the test step before, with the name
   const before = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? '')).run.trim();
   const script = read('scripts/test-on-filesystem.ps1');
   const onDisk = /&\s+(cargo test [^\n]*)/u.exec(script)?.[1].trim();
-  assert.equal(onDisk, `${before} -- journal crash interrupted:: open_list::`);
+  // With the copies to a drive without named streams or extended attributes, which only such a disk can test.
+  assert.equal(onDisk, `${before} -- journal crash interrupted:: open_list:: drive_without_streams_or_eas on_the_test_drive::`);
+});
+
+test('CI tests EFS, and a host that cannot encrypt does not pass the tests untested', () => {
+  // The EFS tests make a certificate for the user, so a developer's cargo test leaves them alone; CI asks for them.
+  const testStep = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? ''));
+  assert.equal(testStep.env?.SUMAFILE_EFS, 'required');
+  const script = read('scripts/test-on-filesystem.ps1');
+  assert.match(script, /\$env:SUMAFILE_EFS = 'required'/u);
+  assert.match(script, /Remove-Item Env:SUMAFILE_EFS/u, 'and takes it away again');
+  const fidelity = read('crates/simplefile-service/src/progress/fidelity.rs');
+  assert.doesNotMatch(fidelity, /EFS fixture unavailable on this host/u);
+  assert.match(fidelity, /SUMAFILE_EFS/u);
 });
 
 test('the recovery and crash tests take their folders from SUMAFILE_TEST_ROOT when it is set', () => {

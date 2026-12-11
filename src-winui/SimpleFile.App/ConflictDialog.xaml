@@ -41,6 +41,8 @@
                         <TextBlock
                             FontSize="12"
                             Foreground="{ThemeResource SfTextMutedBrush}"
+                            x:Name="ReplaceConsequence"
+                            TextWrapping="Wrap"
                             Text="Replaced files cannot be undone." />
                     </StackPanel>
                 </RadioButton>
@@ -48,7 +50,10 @@
                 <TextBlock x:Name="KeepBothOption" Text="Keep both" TextWrapping="Wrap" />
                 <!-- Two rules, which the file service settles file by file. After the three choices that were
                      here, so that those keep their places. -->
-                <RadioButton x:Name="ReplaceIfNewerChoice">
+                <RadioButton
+                    x:Name="ReplaceIfNewerChoice"
+                    AutomationProperties.Name="Replace if the copied file is newer"
+                    AutomationProperties.HelpText="An existing file that is as new, or newer, is kept.">
                     <StackPanel Spacing="2">
                         <TextBlock Text="Replace if the copied file is newer" />
                         <TextBlock
@@ -58,7 +63,10 @@
                             TextWrapping="Wrap" />
                     </StackPanel>
                 </RadioButton>
-                <RadioButton x:Name="ReplaceIfDifferentChoice">
+                <RadioButton
+                    x:Name="ReplaceIfDifferentChoice"
+                    AutomationProperties.Name="Replace if the files are different"
+                    AutomationProperties.HelpText="A file that is the same at both ends is skipped. In a move it stays where it is.">
                     <StackPanel Spacing="2">
                         <TextBlock Text="Replace if the files are different" />
                         <TextBlock
@@ -69,6 +77,7 @@
                     </StackPanel>
                 </RadioButton>
             </RadioButtons>
+            <Button x:Name="MoreRules" Content="More rules…" Click="MoreRules_Click" />
             <TextBlock
                 x:Name="ChoiceHint"
                 FontSize="12"

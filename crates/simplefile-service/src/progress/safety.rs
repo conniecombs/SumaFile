@@ -4,7 +4,7 @@
 
 use super::tuning::{CheckMode, Mode, Policy};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn unique_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -21,6 +21,52 @@ fn one_at_a_time() -> Policy {
         manual_concurrency: 1,
         ..Policy::default()
     }
+}
+
+/// With Checksum mode, a copy's named streams are read back from the drive
+/// too, like its bytes: a read through the handle that wrote them is answered
+/// from memory.
+#[cfg(windows)]
+#[test]
+fn a_verified_copy_reads_its_named_streams_back_from_the_drive() {
+    let root = unique_root("stream_read_back");
+    let source = root.join("album");
+    let destination = root.join("out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    fs::write(source.join("setup.exe"), b"MZ").unwrap();
+    let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+    fs::write(source.join("setup.exe:Zone.Identifier"), mark).unwrap();
+
+    let verified = Policy {
+        check_mode: CheckMode::Checksum,
+        ..one_at_a_time()
+    };
+    super::bench::transfer(
+        "copy",
+        vec![source.clone()],
+        &destination,
+        "error",
+        verified,
+    )
+    .unwrap();
+
+    let copied = destination.join("album");
+    let read_back = crate::transfer_staging::read_back_log();
+    assert!(
+        read_back
+            .iter()
+            .any(|path| path.parent() == Some(copied.as_path())
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with(":Zone.Identifier"))),
+        "the stream was not read back from the drive: {read_back:?}"
+    );
+    assert_eq!(
+        fs::read(copied.join("setup.exe:Zone.Identifier")).unwrap(),
+        mark
+    );
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Checksum mode reads each copy back to see that it arrived. The read-back
@@ -220,6 +266,8 @@ pub(super) struct FolderBin {
     folder: PathBuf,
     serves: PathBuf,
     refuses: std::sync::atomic::AtomicBool,
+    /// How many files it took.
+    taken: std::sync::atomic::AtomicUsize,
     /// Run after a file was taken, with the path it had: what another
     /// program does in the moment before the new file gets the name.
     then: std::sync::Mutex<Option<AfterTaking>>,
@@ -235,6 +283,7 @@ impl FolderBin {
             folder: folder.to_path_buf(),
             serves: serves.to_path_buf(),
             refuses: std::sync::atomic::AtomicBool::new(false),
+            taken: std::sync::atomic::AtomicUsize::new(0),
             then: std::sync::Mutex::new(None),
         })
     }
@@ -257,6 +306,12 @@ impl FolderBin {
                 Some((origin, note.with_extension("data")))
             })
             .collect()
+    }
+
+    /// How many files it took, the ones it gave back included.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) fn taken(&self) -> usize {
+        self.taken.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// What the bin holds of the files sent from `original`, oldest first.
@@ -283,6 +338,8 @@ impl sumafile_transfer::task::Recycler for FolderBin {
         let note = self.folder.join(format!("{number:04}.origin"));
         fs::write(&note, path.to_string_lossy().as_bytes()).map_err(|error| error.to_string())?;
         fs::rename(path, note.with_extension("data")).map_err(|error| error.to_string())?;
+        self.taken
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(then) = self.then.lock().unwrap().as_ref() {
             then(path);
         }
@@ -365,6 +422,361 @@ impl Drop for Replacing {
     }
 }
 
+fn set_read_only(path: &Path, read_only: bool) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(read_only);
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+/// A read-only file moved to another drive with Replace: the old copy goes
+/// to the bin and the new one is published by its path, whose last flush
+/// opens it past its attribute. The move used to fail after the old copy had
+/// gone to the bin, and each retry sent the copy before it there too.
+#[test]
+fn a_read_only_file_moved_to_another_volume_replaces_its_old_copy_once() {
+    let case = Replacing::new("read-only-move-replace");
+    super::crash::declare_other_volume(case.destination.parent().unwrap());
+    sumafile_transfer::staging::read_only_rule::applies_under(&case.root);
+    set_read_only(&case.source, true);
+
+    let result = case.transfer("move", one_at_a_time());
+
+    sumafile_transfer::staging::read_only_rule::lifted(&case.root);
+    let read_only = fs::metadata(&case.destination).map(|m| m.permissions().readonly());
+    if case.destination.exists() {
+        set_read_only(&case.destination, false);
+    }
+    result.map_err(|e| e.message).expect("the move finishes");
+    assert_eq!(case.at_destination().unwrap(), b"the new report");
+    assert!(read_only.unwrap(), "the copy is read-only like its source");
+    assert!(!case.source.exists());
+    assert_eq!(case.in_the_bin(), vec![b"the old report".to_vec()]);
+    case.nothing_else_is_left();
+}
+
+/// A Replace through the bin first writes down where the old file goes.
+/// While another pass holds that record, the Replace waits for it: it used
+/// to fail at once, although nothing had been changed.
+#[test]
+fn a_replace_whose_record_another_pass_holds_waits_for_it() {
+    let case = Replacing::new("record-held");
+    let held = std::sync::Mutex::new(Some(
+        crate::transfer_journal::SwapRecord::begin_recycling(&case.source, &case.destination)
+            .unwrap(),
+    ));
+    let result = super::transfer_with_policy_blocking(
+        "move",
+        super::Request::Selection {
+            sources: vec![case.source.to_string_lossy().into_owned()],
+            conflict_action: "replace".into(),
+        },
+        case.destination
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        super::generate_transfer_operation_id(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &|_| {},
+        &|update| {
+            if update.explanation.contains("Retrying failed I/O") {
+                if let Some(record) = held.lock().unwrap().take() {
+                    record.finish();
+                }
+            }
+        },
+        &|| Policy {
+            low_level_retries: 3,
+            high_level_retries: 1,
+            retry_sleep_ms: 200,
+            ..one_at_a_time()
+        },
+    );
+    let released = held.lock().unwrap().is_none();
+    if let Some(record) = held.into_inner().unwrap() {
+        record.finish();
+    }
+    result
+        .map_err(|e| e.message)
+        .expect("the Replace waits for the record");
+    assert!(released, "the record was released by the retry");
+    assert_eq!(case.at_destination().unwrap(), b"the new report");
+    assert_eq!(case.in_the_bin(), vec![b"the old report".to_vec()]);
+    assert!(!case.source.exists());
+    case.nothing_else_is_left();
+}
+
+/// A move on one drive with Replace whose source another program holds: the
+/// check before the bin looks at both files the swap renames, and waits for
+/// the source without sending the existing file to the bin. It used to be
+/// sent there and back on every try.
+#[cfg(windows)]
+#[test]
+fn a_held_source_does_not_send_the_replaced_file_through_the_bin_and_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let case = Replacing::new("held-source");
+    let held = std::sync::Mutex::new(Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&case.source)
+            .unwrap(),
+    ));
+    let result = super::transfer_with_policy_blocking(
+        "move",
+        super::Request::Selection {
+            sources: vec![case.source.to_string_lossy().into_owned()],
+            conflict_action: "replace".into(),
+        },
+        case.destination
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        super::generate_transfer_operation_id(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &|_| {},
+        &|update| {
+            if update.explanation.contains("Retrying failed I/O") {
+                held.lock().unwrap().take();
+            }
+        },
+        &|| Policy {
+            low_level_retries: 3,
+            high_level_retries: 1,
+            retry_sleep_ms: 200,
+            ..one_at_a_time()
+        },
+    );
+    held.lock().unwrap().take();
+    result
+        .map_err(|e| e.message)
+        .expect("the move waits for its source");
+    assert_eq!(
+        case.bin.taken(),
+        1,
+        "the existing file went to the bin once"
+    );
+    assert_eq!(case.in_the_bin(), vec![b"the old report".to_vec()]);
+    assert_eq!(case.at_destination().unwrap(), b"the new report");
+    assert!(!case.source.exists());
+}
+
+#[cfg(windows)]
+fn set_attributes(path: &Path, attributes: u32) {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    assert_ne!(
+        unsafe {
+            windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide.as_ptr(), attributes)
+        },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// Sets `attributes` on `path` a few clock ticks after its last change, and
+/// tells whether its change time moved. NTFS moves it once per tick (about
+/// 16 ms): two changes within one tick leave it as it was, and a test that
+/// relies on it moving would pass or fail on timing alone.
+#[cfg(windows)]
+fn change_attributes_later(path: &Path, attributes: u32) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Attribute access only: no sharing clash with the transfer's handle.
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    let change_time = || {
+        fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .open(path)
+            .ok()
+            .and_then(|file| sumafile_transfer::staging::file_change_time(&file))
+    };
+    let before = change_time();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    set_attributes(path, attributes);
+    before.is_some() && change_time() != before
+}
+
+/// A file whose data is brought in as it is read (offline, or online only in
+/// a cloud folder) changes its state, and its change time, while it is read:
+/// its move is not refused for that. Here bringing it in is played by taking
+/// the Offline attribute off before the first byte is read.
+#[cfg(windows)]
+#[test]
+fn a_move_of_a_file_brought_in_as_it_is_read_is_not_refused_for_its_change_time() {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE};
+    let root = unique_root("brought_in");
+    let source = root.join("in");
+    let destination = root.join("out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    let file = source.join("cloud.bin");
+    let bytes: Vec<u8> = (0..64 * 1024u32).map(|at| (at % 251) as u8).collect();
+    fs::write(&file, &bytes).unwrap();
+    set_attributes(&file, FILE_ATTRIBUTE_OFFLINE);
+    super::crash::declare_other_volume(&destination);
+    let brought_in = file.clone();
+    let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let change_moved = moved.clone();
+    super::execute::test_faults::at_offset(
+        "cloud.bin",
+        0,
+        1,
+        super::execute::test_faults::At::then(move || {
+            let moved = change_attributes_later(&brought_in, FILE_ATTRIBUTE_NORMAL);
+            change_moved.store(moved, std::sync::atomic::Ordering::SeqCst);
+        }),
+    );
+
+    let result = super::bench::transfer(
+        "move",
+        vec![file.clone()],
+        &destination,
+        "error",
+        Policy {
+            low_level_retries: 1,
+            high_level_retries: 1,
+            ..one_at_a_time()
+        },
+    );
+
+    assert!(
+        moved.load(std::sync::atomic::Ordering::SeqCst),
+        "bringing the file in moved its change time"
+    );
+    result.map_err(|e| e.message).expect("the move is made");
+    assert_eq!(fs::read(destination.join("cloud.bin")).unwrap(), bytes);
+    assert!(!file.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// An ordinary file whose attributes change while it is read is still
+/// refused for its change time: the guard stays for every file whose data is
+/// on the drive.
+#[cfg(windows)]
+#[test]
+fn a_move_whose_source_attributes_change_while_it_is_read_keeps_its_source() {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_NORMAL};
+    let root = unique_root("attributes_changed");
+    let source = root.join("in");
+    let destination = root.join("out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    let file = source.join("plain-changed.bin");
+    let bytes: Vec<u8> = (0..64 * 1024u32).map(|at| (at % 241) as u8).collect();
+    fs::write(&file, &bytes).unwrap();
+    set_attributes(&file, FILE_ATTRIBUTE_ARCHIVE);
+    super::crash::declare_other_volume(&destination);
+    let changed = file.clone();
+    let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let change_moved = moved.clone();
+    super::execute::test_faults::at_offset(
+        "plain-changed.bin",
+        0,
+        1,
+        super::execute::test_faults::At::then(move || {
+            let moved = change_attributes_later(&changed, FILE_ATTRIBUTE_NORMAL);
+            change_moved.store(moved, std::sync::atomic::Ordering::SeqCst);
+        }),
+    );
+
+    let result = super::bench::transfer(
+        "move",
+        vec![file.clone()],
+        &destination,
+        "error",
+        Policy {
+            low_level_retries: 1,
+            high_level_retries: 1,
+            ..one_at_a_time()
+        },
+    );
+
+    assert!(
+        moved.load(std::sync::atomic::Ordering::SeqCst),
+        "the attribute change moved the change time"
+    );
+    let error = result.expect_err("the move is refused");
+    assert!(
+        error.message.contains("Source changed"),
+        "{}",
+        error.message
+    );
+    assert_eq!(fs::read(&file).unwrap(), bytes, "the source is kept");
+    assert!(!destination.join("plain-changed.bin").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A replaced file that another program holds open cannot go to the bin
+/// yet: the try fails as Busy, the original stays, and the retry replaces it
+/// once the file is let go.
+#[cfg(windows)]
+#[test]
+fn a_locked_recycle_is_retryable_and_keeps_the_original() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let case = Replacing::new("locked-recycle");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&case.destination)
+        .unwrap();
+    let result = crate::transfer_staging::recycle_replacement(
+        case.bin.as_ref(),
+        &case.destination,
+        &case.source,
+    );
+    assert_eq!(
+        result.unwrap_err().kind,
+        crate::transfer_reliability::FailureKind::Busy
+    );
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the old report"[..])
+    );
+    assert!(case.in_the_bin().is_empty());
+    let lock = std::sync::Mutex::new(Some(held));
+    super::transfer_with_policy_blocking(
+        "copy",
+        super::Request::Selection {
+            sources: vec![case.source.to_string_lossy().into_owned()],
+            conflict_action: "replace".into(),
+        },
+        case.destination
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        super::generate_transfer_operation_id(),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &|_| {},
+        &|update| {
+            if update.explanation.contains("Retrying failed I/O") {
+                lock.lock().unwrap().take();
+            }
+        },
+        &|| Policy {
+            low_level_retries: 3,
+            high_level_retries: 1,
+            retry_sleep_ms: 200,
+            ..one_at_a_time()
+        },
+    )
+    .unwrap();
+    assert!(
+        lock.into_inner().unwrap().is_none(),
+        "the transfer reported the retry before the file was released"
+    );
+    assert_eq!(
+        case.at_destination().as_deref(),
+        Some(&b"the new report"[..])
+    );
+    assert_eq!(case.in_the_bin(), [b"the old report".to_vec()]);
+}
+
 /// Replace used to delete the file it replaced. It goes to the Recycle Bin
 /// under its own name, where the user can get it back.
 #[test]
@@ -436,23 +848,37 @@ fn without_the_setting_or_without_a_bin_the_replaced_file_is_deleted() {
 }
 
 /// A bin that will not take the file (full, switched off for the drive)
-/// does not stop the Replace the user asked for.
+/// stops replacement before the old file is removed.
 #[test]
-fn a_bin_that_refuses_the_file_does_not_stop_the_replace() {
+fn a_refused_recycle_retains_both_originals() {
     for operation in ["copy", "move"] {
         let case = Replacing::new("bin_refuses");
         case.bin
             .refuses
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
-        case.transfer(operation, one_at_a_time()).unwrap();
+        let error = case.transfer(operation, one_at_a_time()).unwrap_err();
+        // The very text the app's summary goes by, to name the setting.
+        assert!(
+            error
+                .message
+                .contains("Could not send the existing file to the Recycle Bin"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            fs::read(&case.source).unwrap(),
+            b"the new report",
+            "{operation}"
+        );
 
         assert_eq!(
             case.at_destination().as_deref(),
-            Some(&b"the new report"[..]),
+            Some(&b"the old report"[..]),
             "{operation}"
         );
         assert!(case.in_the_bin().is_empty());
+        // No partial file, backup or record is left beside it.
         case.nothing_else_is_left();
     }
 }
@@ -516,4 +942,43 @@ fn a_name_taken_meanwhile_leaves_the_original_in_the_bin_and_says_so() {
         "{}",
         error.outcome.failed[0].error
     );
+}
+
+/// Windows may merge streams from the overwritten file. Keep this behavior visible when
+/// evaluating whether native replacement can implement an exact-content transfer.
+#[cfg(windows)]
+#[test]
+fn native_replacement_preserves_backup_and_inherits_unmatched_streams() {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let root = super::bench::unique_root("replacefile_trial");
+    fs::create_dir(&root).unwrap();
+    let old = root.join("target");
+    let incoming = root.join("incoming");
+    let backup = root.join("backup");
+    fs::write(&old, b"old").unwrap();
+    fs::write(root.join("target:prior"), b"old stream").unwrap();
+    fs::write(&incoming, b"new").unwrap();
+    let wide = |p: &Path| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let result = unsafe {
+        ReplaceFileW(
+            wide(&old).as_ptr(),
+            wide(&incoming).as_ptr(),
+            wide(&backup).as_ptr(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_ne!(result, 0, "{}", std::io::Error::last_os_error());
+    assert_eq!(fs::read(&old).unwrap(), b"new");
+    assert_eq!(fs::read(&backup).unwrap(), b"old");
+    assert_eq!(fs::read(root.join("target:prior")).unwrap(), b"old stream");
+    fs::remove_dir_all(root).unwrap();
 }

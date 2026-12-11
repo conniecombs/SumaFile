@@ -12,6 +12,19 @@ public sealed class TransferPolicyTests
     /// saved. The dialog used to show 192 MiB and 4 streams against the service's 256 MiB and
     /// no streams, so the first change to any setting also saved those two.
     /// </summary>
+    [Theory]
+    [InlineData("checksum", null, true)]
+    [InlineData("ignore_times", null, false)]
+    [InlineData("size_only", true, true)]
+    [InlineData("checksum", false, false)]
+    public void VerificationSurvivesRoundTripIndependently(string comparison, bool? verification, bool expected)
+    {
+        var policy = new TransferPolicy { CheckMode = comparison, VerifyContents = verification };
+        var restored = TransferPolicy.Parse(System.Text.Json.JsonSerializer.Serialize(policy));
+        Assert.Equal(comparison, restored.CheckMode);
+        Assert.Equal(expected, restored.VerifiesContents);
+    }
+
     [Fact]
     public void TheDefaultsAreTheServicesDefaults()
     {
@@ -152,7 +165,9 @@ public sealed class TransferPolicyTests
         await TransferPolicyStore.SaveAsync(backend, policy);
         await TransferPolicyStore.SetOverrideAsync(backend, "job-a", policy with { ManualConcurrency = 2 });
         await TransferPolicyStore.SetOverrideAsync(backend, "job-b", policy with { ManualConcurrency = 3 });
-        Assert.Equal(policy, await TransferPolicyStore.LoadAsync(backend));
+        // Write directly is a task's own choice: a default neither shows nor keeps it.
+        Assert.Equal(policy with { Inplace = false }, await TransferPolicyStore.LoadAsync(backend));
+        Assert.Contains("\"inplace\":true", ipc.Settings["transfer.overrides.v1"]);
         // Under the names the file service reads them by.
         Assert.Contains("\"checkersSource\":2", ipc.Settings[TransferPolicyStore.DefaultKey]);
         Assert.Contains("\"checkersDestination\":12", ipc.Settings[TransferPolicyStore.DefaultKey]);
@@ -163,6 +178,26 @@ public sealed class TransferPolicyTests
         Assert.Contains("job-b", ipc.Settings["transfer.overrides.v1"]);
         await TransferPolicyStore.ClearLearningAsync(backend);
         Assert.Equal("{}", ipc.Settings["transfer.learning.v1"]);
+    }
+
+    /// <summary>
+    /// "Write directly to the destination" is chosen for one copy task, in its own options. The file service
+    /// ignores it in the defaults, so the defaults neither show nor keep it: a default saved by an earlier version
+    /// is dropped, and Settings and the defaults dialog agree.
+    /// </summary>
+    [Fact]
+    public async Task AWriteDirectlyDefaultIsNeitherReadNorKept()
+    {
+        var ipc = new ConfigurableIpc();
+        var backend = new FileOperationService(ipc);
+        ipc.Settings[TransferPolicyStore.DefaultKey] = "{\"inplace\":true,\"mode\":\"manual\"}";
+        var loaded = await TransferPolicyStore.LoadAsync(backend);
+        Assert.False(loaded.Inplace);
+        Assert.Equal("manual", loaded.Mode);
+        await TransferPolicyStore.SaveAsync(backend, new TransferPolicy { Inplace = true });
+        Assert.Contains("\"inplace\":false", ipc.Settings[TransferPolicyStore.DefaultKey]);
+        await TransferPolicyStore.SetOverrideAsync(backend, "job", new TransferPolicy { Inplace = true });
+        Assert.Contains("\"inplace\":true", ipc.Settings["transfer.overrides.v1"]);
     }
 
     /// <summary>

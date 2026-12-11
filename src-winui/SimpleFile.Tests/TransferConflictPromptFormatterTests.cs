@@ -5,6 +5,30 @@ namespace SimpleFile.Tests;
 
 public class TransferConflictPromptFormatterTests
 {
+    // A Replace onto a share removes the existing file for good: its server has no Recycle Bin for it. The share is
+    // found for a server-named destination too, which DriveInfo could not read.
+    [Theory]
+    [InlineData(@"\\nas\backup\report.txt", false, true)]
+    [InlineData(@"\\?\UNC\nas\backup\report.txt", false, true)]
+    [InlineData(@"Z:\backup\report.txt", true, true)]
+    [InlineData(@"C:\Docs\report.txt", false, false)]
+    public void AReplaceOntoAShareSaysTheShareHasNoBin(string destination, bool letterIsNetwork, bool share)
+    {
+        var network = new NetworkPaths(_ => letterIsNetwork ? System.IO.DriveType.Network : System.IO.DriveType.Fixed);
+        Assert.Equal(
+            share ? TransferConflictPromptFormatter.ShareReplaceConsequence : TransferConflictPromptFormatter.LocalReplaceConsequence,
+            TransferConflictPromptFormatter.ReplaceConsequence(destination, network));
+    }
+
+    [Fact]
+    public void ADriveThatCannotBeAskedGetsTheUsualReplaceText()
+    {
+        var network = new NetworkPaths(_ => throw new System.IO.IOException("gone"));
+        Assert.Equal(
+            TransferConflictPromptFormatter.LocalReplaceConsequence,
+            TransferConflictPromptFormatter.ReplaceConsequence(@"Q:\report.txt", network));
+    }
+
     [Fact]
     public void Format_NamesOperationDestinationPaneAndConflicts()
     {
