@@ -35,15 +35,40 @@ pub fn preserve_basic_metadata(src: &Path, dst: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn preserve_basic_metadata(src: &Path, dst: &Path) -> Result<(), String> {
     let metadata = fs::metadata(src).map_err(|e| format!("Failed to stat copied source: {e}"))?;
-    filetime::set_file_times(
-        dst,
-        filetime::FileTime::from_last_access_time(&metadata),
-        filetime::FileTime::from_last_modification_time(&metadata),
-    )
-    .map_err(|e| format!("Failed to preserve file timestamps: {e}"))?;
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, dst);
+    let mut times = fs::FileTimes::new();
+    if let Ok(accessed) = metadata.accessed() {
+        times = times.set_accessed(accessed);
+    }
+    if let Ok(modified) = metadata.modified() {
+        times = times.set_modified(modified);
+    }
+    set_path_times(dst, times).map_err(|e| format!("Failed to preserve file timestamps: {e}"))?;
     sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, dst);
     fs::set_permissions(dst, metadata.permissions())
         .map_err(|e| format!("Failed to preserve permissions: {e}"))
+}
+
+/// Sets the times of the file or folder at `path`, following a link, through
+/// a handle opened only for that. On Windows a folder opens only with backup
+/// semantics, and asking for no more than attribute access also lets a
+/// read-only file's times be set.
+pub(crate) fn set_path_times(path: &Path, times: fs::FileTimes) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+        fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = fs::File::open(path)?;
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, path);
+    file.set_times(times)
 }
 
 /// The attributes a copy takes from its source: read-only, hidden, system
@@ -1365,6 +1390,82 @@ fn copy_stream(
         }
     }
     Ok(())
+}
+
+/// Times set with the standard library (main's a8ea87a), on every platform.
+#[cfg(test)]
+mod times_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!("sumafile-times-{name}-{nanos}"));
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// A folder's times are set by path too: copied folders and extracted
+    /// entries keep their times. Windows opens a folder only with backup
+    /// semantics.
+    #[test]
+    fn times_are_set_by_path_on_a_folder_and_on_a_read_only_file() {
+        let root = folder("by-path");
+        let inner = root.join("inner");
+        fs::create_dir(&inner).unwrap();
+        let file = root.join("read-only.txt");
+        fs::write(&file, b"x").unwrap();
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+        let then = UNIX_EPOCH + Duration::from_secs(1_276_603_200);
+
+        for path in [&inner, &file] {
+            set_path_times(path, fs::FileTimes::new().set_modified(then)).unwrap();
+            assert_eq!(
+                fs::metadata(path).unwrap().modified().unwrap(),
+                then,
+                "{path:?}"
+            );
+        }
+
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&file, permissions).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preserve_basic_metadata_copies_the_access_and_write_times() {
+        let root = folder("preserve");
+        let source = root.join("source.txt");
+        let copy = root.join("copy.txt");
+        fs::write(&source, b"x").unwrap();
+        fs::write(&copy, b"x").unwrap();
+        let accessed = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let modified = UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_accessed(accessed)
+                    .set_modified(modified),
+            )
+            .unwrap();
+
+        preserve_basic_metadata(&source, &copy).unwrap();
+
+        let copied = fs::metadata(&copy).unwrap();
+        assert_eq!(copied.modified().unwrap(), modified);
+        assert_eq!(copied.accessed().unwrap(), accessed);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// Tests that run on every platform: the decisions and the list formats,

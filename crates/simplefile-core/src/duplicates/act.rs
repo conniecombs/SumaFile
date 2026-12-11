@@ -401,7 +401,7 @@ mod tests {
         let scanned_b = as_scanned(&b, true);
         let time = fs::metadata(&b).unwrap().modified().unwrap();
         fs::write(&b, b"diff").unwrap();
-        filetime::set_file_mtime(&b, filetime::FileTime::from_system_time(time)).unwrap();
+        crate::file_ops::set_path_times(&b, fs::FileTimes::new().set_modified(time)).unwrap();
         let group = DuplicateGroupToCheck {
             hash: hash_of(b"same"),
             keep: vec![as_scanned(&a, false)],

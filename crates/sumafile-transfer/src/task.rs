@@ -150,7 +150,7 @@ impl ServerCopyRoute {
         // Concurrent refusals of an older, larger request cannot raise the current limit.
         let _ = self
             .range_limit
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                 (old == 0 || smaller < old).then_some(smaller)
             });
         true

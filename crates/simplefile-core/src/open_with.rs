@@ -578,8 +578,9 @@ mod tests {
         fs::write(other.join("c.txt"), b"other").unwrap();
 
         // Force stale mtime into the past.
-        let old = filetime::FileTime::from_unix_time(1_600_000_000, 0);
-        filetime::set_file_mtime(&stale, old).expect("set stale mtime");
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        crate::file_ops::set_path_times(&stale, fs::FileTimes::new().set_modified(old))
+            .expect("set stale mtime");
 
         sweep_expired_archive_open_temps(Duration::from_secs(60));
 

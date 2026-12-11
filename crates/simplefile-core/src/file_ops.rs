@@ -21,6 +21,7 @@ mod shortcut;
 
 pub use folder_metadata::{folder_part, folder_retirement, FolderMetadata, FolderRetirement};
 pub use folder_metrics::{calculate_folder_size, count_folder_items, get_folder_metrics};
+pub(crate) use metadata_preserve::set_path_times;
 pub use metadata_preserve::StreamsNotCopied;
 pub use metadata_preserve::{apply_basic_metadata_to_handle, preserve_basic_metadata};
 #[cfg(windows)]

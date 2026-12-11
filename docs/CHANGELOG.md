@@ -13,7 +13,7 @@ under 1.2.0 below.
 
 ---
 
-## [1.2.0] - 2026-11-29
+## [1.2.0] - 2026-12-11
 
 See the [v1.2.0 release notes](RELEASE_1.2.0.md).
 
@@ -1460,6 +1460,12 @@ Each item names its entry in [CODEBASE_AUDIT_2026-12-05.md](CODEBASE_AUDIT_2026-
 
 ### Maintenance, CI and releases
 
+- Built with Rust 1.100.1, the .NET SDK 10.0.404 and Node 24.22.3 (#109).
+  The `filetime` crate marks its functions as deprecated when built with
+  Rust 1.99 or later, and CI treats every warning as an error, so
+  `simplefile-core` sets file and folder times with the standard library now
+  and no longer depends on `filetime`. On Windows the times of a read-only
+  file can be set by path as well.
 - The UI smoke takes the pictures of the transfer guide (`guide-*.png`, kept
   beside the polish screenshots of a passing run and in CI's
   `sumafile-winui-runtime` artifact), in the scenarios that show a transfer

@@ -172,8 +172,11 @@ fn restore_zip_mtime(path: &Path, stamp: Option<zip::DateTime>) {
     let Some(local) = chrono::Local.from_local_datetime(&naive).single() else {
         return;
     };
-    let mtime = filetime::FileTime::from_unix_time(local.timestamp(), 0);
-    let _ = filetime::set_file_mtime(path, mtime);
+    let Ok(seconds) = u64::try_from(local.timestamp()) else {
+        return;
+    };
+    let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    let _ = crate::file_ops::set_path_times(path, std::fs::FileTimes::new().set_modified(mtime));
 }
 
 pub(super) fn extract_tar(
