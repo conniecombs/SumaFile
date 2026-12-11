@@ -911,7 +911,35 @@ mod folder_metadata {
         transfer_with("move", &album, &out, "error", without_retries())
             .unwrap_or_else(|e| panic!("{}", e.message));
         assert_eq!(fs::read(there.join("a.txt")).unwrap(), b"a file");
+        assert_eq!(
+            fs::read(tag(&there)).unwrap(),
+            b"new",
+            "its stream went with it"
+        );
         assert!(!album.exists(), "the source folder is retired");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_move_into_a_folder_with_its_own_stream_keeps_the_source_folder_with_its_stream() {
+        let root = unique_root("folder_there_own_move");
+        let album = album(&root, b"new");
+        let out = root.join("out");
+        let there = out.join("album");
+        fs::create_dir_all(&there).unwrap();
+        fs::write(tag(&there), b"old").unwrap();
+        super::super::crash::declare_other_volume(&out);
+        let error = transfer_with("move", &album, &out, "error", without_retries())
+            .expect_err("the source folder is kept");
+        let failed = &error.outcome.failed;
+        assert!(
+            failed.len() == 1 && failed[0].error.contains("already there"),
+            "{failed:?}"
+        );
+        assert_eq!(fs::read(there.join("a.txt")).unwrap(), b"a file");
+        assert!(!album.join("a.txt").exists(), "its files were moved");
+        assert_eq!(fs::read(tag(&there)).unwrap(), b"old");
+        assert_eq!(fs::read(tag(&album)).unwrap(), b"new");
         let _ = fs::remove_dir_all(&root);
     }
 

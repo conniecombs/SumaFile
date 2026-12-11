@@ -1693,36 +1693,63 @@ fn keep_encrypted(
     if attributes.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0 {
         return Ok(first_open);
     }
-    let reason = match first_open {
+    let refused = match first_open {
         Ok(file) if attributes.len() == 0 => match encrypt_staged(file, dst) {
             Ok(file) => return Ok(Ok(file)),
-            Err(reason) => reason,
+            Err(refused) => refused,
         },
-        Ok(_) => "the file there is not empty".to_string(),
-        Err(_) => "an unencrypted partial copy from an earlier try is there".to_string(),
-    };
-    Err(Failure::new(
-        format!(
-            "The destination would store an encrypted file as plaintext: {reason}. It was not written there. Choose an encrypted destination, such as a folder on an NTFS drive of this PC [{}]",
-            src.display()
+        Ok(_) => EncryptRefused::Cannot("the file there is not empty".to_string()),
+        Err(_) => EncryptRefused::Cannot(
+            "an unencrypted partial copy from an earlier try is there".to_string(),
         ),
-        false,
-    ))
+    };
+    Err(encryption_failure(src, dst, refused))
+}
+
+/// Why the new copy of an encrypted file could not be encrypted.
+#[cfg(windows)]
+enum EncryptRefused {
+    /// Another program (an antivirus) still had it open after the retries.
+    InUse(std::io::Error),
+    /// The destination cannot encrypt it, or something else stopped it.
+    Cannot(String),
+}
+
+/// The failure of an encrypted file whose new copy could not be encrypted:
+/// busy, and tried again later, while another program holds it; otherwise
+/// the file fails, and only it, without being written as plaintext.
+#[cfg(windows)]
+fn encryption_failure(src: &Path, dst: &Path, refused: EncryptRefused) -> Failure {
+    match refused {
+        EncryptRefused::InUse(error) => Failure::io(
+            "Encrypt the new copy, which another program had open; it was not written",
+            dst,
+            error,
+        ),
+        EncryptRefused::Cannot(reason) => Failure::new(
+            format!(
+                "The destination would store an encrypted file as plaintext: {reason}. It was not written there. Choose an encrypted destination, such as a folder on an NTFS drive of this PC [{}]",
+                src.display()
+            ),
+            false,
+        ),
+    }
 }
 
 /// Encrypts the empty staging file `file` is open on, at `dst`, and opens it
 /// again: the same file, empty and encrypted, with the access it was made
 /// with.
 #[cfg(windows)]
-fn encrypt_staged(file: fs::File, dst: &Path) -> Result<fs::File, String> {
+fn encrypt_staged(file: fs::File, dst: &Path) -> Result<fs::File, EncryptRefused> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{EncryptFileW, FILE_ATTRIBUTE_ENCRYPTED};
     const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
+    let cannot = |reason: String| EncryptRefused::Cannot(reason);
     let id = sumafile_transfer::staging::file_id_from_handle(&file)
-        .ok_or("its file ID could not be read")?;
+        .ok_or_else(|| cannot("its file ID could not be read".into()))?;
     let partial = dst
         .file_name()
         .and_then(|name| name.to_str())
@@ -1737,11 +1764,14 @@ fn encrypt_staged(file: fs::File, dst: &Path) -> Result<fs::File, String> {
         }
         let error = std::io::Error::last_os_error();
         // Another program (an antivirus) may open the file once it is closed.
-        if error.raw_os_error() == Some(32) && attempt < TRIES {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
+        if error.raw_os_error() == Some(32) {
+            if attempt < TRIES {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            return Err(EncryptRefused::InUse(error));
         }
-        return Err(format!("it cannot encrypt files ({error})"));
+        return Err(cannot(format!("it cannot encrypt files ({error})")));
     }
     count(Op::Open, dst);
     let mut options = fs::OpenOptions::new();
@@ -1752,15 +1782,19 @@ fn encrypt_staged(file: fs::File, dst: &Path) -> Result<fs::File, String> {
     } else {
         options.write(true);
     }
-    let reopened = options
-        .open(dst)
-        .map_err(|e| format!("it could not be opened again after it was encrypted ({e})"))?;
+    let reopened = options.open(dst).map_err(|e| {
+        cannot(format!(
+            "it could not be opened again after it was encrypted ({e})"
+        ))
+    })?;
     if sumafile_transfer::staging::file_id_from_handle(&reopened) != Some(id) {
-        return Err("another file took its place while it was encrypted".to_string());
+        return Err(cannot(
+            "another file took its place while it was encrypted".to_string(),
+        ));
     }
-    let meta = reopened.metadata().map_err(|e| e.to_string())?;
+    let meta = reopened.metadata().map_err(|e| cannot(e.to_string()))?;
     if meta.len() != 0 || meta.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED == 0 {
-        return Err("it was not encrypted".to_string());
+        return Err(cannot("it was not encrypted".to_string()));
     }
     Ok(reopened)
 }
@@ -4502,5 +4536,35 @@ fn renamed_outcome(dst: &Path) -> FileOutcome {
         reused: false,
         version: SourceVersion::renamed(),
         destination: dst.to_path_buf(),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod encryption_tests {
+    use super::{encryption_failure, EncryptRefused};
+    use crate::transfer_reliability::FailureKind;
+    use std::path::Path;
+
+    /// A program (an antivirus) that held the new file past the retries is
+    /// a busy file, tried again later, not a destination that cannot encrypt.
+    #[test]
+    fn a_new_copy_another_program_holds_is_busy_not_refused() {
+        let (src, dst) = (Path::new(r"C:\src\a.bin"), Path::new(r"D:\out\a.bin"));
+        let busy = encryption_failure(
+            src,
+            dst,
+            EncryptRefused::InUse(std::io::Error::from_raw_os_error(32)),
+        );
+        assert_eq!(busy.kind, FailureKind::Busy);
+        assert!(busy.message.contains("another program"), "{}", busy.message);
+        assert!(!busy.message.contains("Choose an encrypted destination"));
+
+        let refused = encryption_failure(
+            src,
+            dst,
+            EncryptRefused::Cannot("it cannot encrypt files".into()),
+        );
+        assert_eq!(refused.kind, FailureKind::Permanent);
+        assert!(refused.message.contains("plaintext"), "{}", refused.message);
     }
 }

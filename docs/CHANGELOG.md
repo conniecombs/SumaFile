@@ -80,14 +80,18 @@ See the [v1.2.0 release notes](RELEASE_1.2.0.md).
   them, for copies and moves alike, as before, and `service.log` says so; so
   does a source whose extended attributes cannot be read. Any other failure
   to write them fails a move, which keeps its source, and a copy only logs
-  it. A folder's own metadata never stops the folder: a folder that was
-  already there keeps its own, and a moved folder's source is removed once
-  its destination is still a folder.
+  it. A folder's own metadata never stops what is in it: a folder that was
+  already there keeps its own, and is given a moved folder's only when it has
+  none of its own. A moved folder's source is removed once its destination
+  is still a folder, unless its own streams or extended attributes could not
+  go with it, to a drive that holds them or to a folder there that has its
+  own: then it is kept, with them, and the move says so.
 - **Encrypted files stay encrypted.** An EFS-encrypted file is copied as an
   encrypted file, also into an unencrypted NTFS folder. Where the destination
   cannot encrypt (FAT32, exFAT, a share), that file fails with a message
   saying so rather than being written decrypted, and the rest of the folder
-  is copied. Before, a copy took the destination folder's encryption.
+  is copied. A copy that another program holds while it is encrypted is
+  tried again. Before, a copy took the destination folder's encryption.
 - **Compatibility junctions are copied.** A junction whose ACL denies its
   listing, as Windows' own Application Data and My Documents do, is copied
   and moved as a junction; profile and AppData folders now go whole.

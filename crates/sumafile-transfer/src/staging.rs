@@ -1585,6 +1585,10 @@ fn open_past_read_only_with(
 /// path (its named streams, which Windows refuses on a read-only file). A
 /// read-only file has its attribute off only while `write` runs; it is put
 /// back through `file`.
+///
+/// The attribute is taken off by path, as [`open_past_read_only`] does.
+/// Through a handle, Windows reads attributes of 0 as "leave them as they
+/// are", so a file whose only attribute is read-only would keep it.
 pub fn with_read_only_lifted<T>(file: &fs::File, path: &Path, write: impl FnOnce() -> T) -> T {
     let read_only = match file.metadata() {
         Ok(meta) if meta.permissions().readonly() => meta.permissions(),
@@ -1592,7 +1596,9 @@ pub fn with_read_only_lifted<T>(file: &fs::File, path: &Path, write: impl FnOnce
     };
     crate::ops::record(crate::ops::Op::Set, path);
     crate::ops::crash_point(crate::ops::Op::Set, path);
-    if let Err(error) = file.set_permissions(writable(&read_only)) {
+    let lifted = fs::set_permissions(path, writable(&read_only))
+        .or_else(|_| file.set_permissions(writable(&read_only)));
+    if let Err(error) = lifted {
         log::debug!(
             "The read-only attribute of [{}] could not be taken off: {error}",
             path.display()
@@ -1629,7 +1635,10 @@ fn writable(read_only: &fs::Permissions) -> fs::Permissions {
 
 /// The rule Windows keeps and a test run as root on Linux does not: a
 /// read-only file is opened to write by nobody. Under the folders given, a
-/// write open through [`open_past_read_only`] is refused as Windows refuses it.
+/// write open through [`open_past_read_only`] is refused as Windows refuses it,
+/// so a Linux run takes the helper's lift, reopen and put-back. A write open
+/// that does not go through the helper is not refused here: only a Windows run
+/// shows such an open failing on a read-only file.
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_only_rule {
     use std::fs;
@@ -2697,6 +2706,40 @@ mod tests {
         assert!(ran);
         assert_eq!(fs::metadata(&plain).unwrap().permissions(), before);
         drop((handle, handle_plain));
+        done_with(&root);
+    }
+
+    /// A file whose only attribute is read-only (a share that keeps no
+    /// archive bit, or one a backup tool cleared) still has it taken off:
+    /// through a handle, attributes of 0 mean "leave them as they are".
+    #[cfg(windows)]
+    #[test]
+    fn a_file_whose_only_attribute_is_read_only_has_it_lifted_for_its_streams() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_READONLY,
+        };
+        let root = read_only_root("only-read-only");
+        let file = root.join("moved.txt");
+        fs::write(&file, b"moved").unwrap();
+        let wide: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+        assert_ne!(
+            unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_READONLY) },
+            0
+        );
+        assert_eq!(
+            unsafe { GetFileAttributesW(wide.as_ptr()) },
+            FILE_ATTRIBUTE_READONLY
+        );
+        let handle = super::open_past_read_only(&file, fs::OpenOptions::new().write(true)).unwrap();
+
+        let mut stream = file.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let written = super::with_read_only_lifted(&handle, &file, || fs::write(&stream, b"zone"));
+        written.unwrap();
+        assert_eq!(fs::read(&stream).unwrap(), b"zone");
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        drop(handle);
         done_with(&root);
     }
 

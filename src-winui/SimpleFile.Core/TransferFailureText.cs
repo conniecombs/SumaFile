@@ -11,6 +11,8 @@ public static class TransferFailureText
 
     private const string BinRefused =
         "Replacement stopped: the Recycle Bin did not take the old file, so it was kept. To replace it without the bin, turn off \"" + RecycleReplacedSetting + "\" (this task's Options in the Transfers window, or Settings > Transfers), then retry.";
+    private const string BinDeleted =
+        "Replacement stopped: the old file was deleted, and the Recycle Bin of its drive keeps no files, so it is not there. Retry to copy the new file.";
     private const string Unrecorded = "Replacement stopped because the old file could not be kept recoverable.";
     private const string MetadataMove = "The original was kept because its Windows file metadata could not be preserved.";
     private const string MetadataCopy = "Its Windows file metadata could not be preserved.";
@@ -33,14 +35,27 @@ public static class TransferFailureText
         {
             summary = "The destination drive is full.";
         }
+        else if (ContainsAny(haystack, "not enough free space"))
+        {
+            summary = $"There isn't enough free space at the destination for {name}.";
+        }
         else if (ContainsAny(haystack, "would store an encrypted file as plaintext", "choose an encrypted destination", "is unencrypted"))
         {
             summary = move ? EncryptionMove : EncryptionCopy;
+        }
+        else if (ContainsAny(haystack, "encrypt the new copy, which another program had open"))
+        {
+            summary = $"The copy of {name} couldn't be encrypted while another program had it open. Close that program, then retry.";
         }
         else if (haystack.Contains("existing file to the recycle bin", StringComparison.Ordinal)
             && ContainsAny(haystack, "(os error 32)", "(os error 33)", "being used by another process", "another process has locked"))
         {
             summary = BinBusy;
+        }
+        else if (haystack.Contains("existing file to the recycle bin", StringComparison.Ordinal)
+            && ContainsAny(haystack, "was deleted and is not in the recycle bin"))
+        {
+            summary = BinDeleted;
         }
         else if (ContainsAny(haystack, "existing file to the recycle bin"))
         {
@@ -84,7 +99,7 @@ public static class TransferFailureText
 
     /// <summary>Whether a summary's way forward is in the raw details, so a retry row shows them under it.</summary>
     public static bool ShowsDetailsInRow(string summary) => summary is
-        EncryptionMove or EncryptionCopy or BinBusy or BinRefused or Unrecorded or MetadataMove or MetadataCopy or SourceKept;
+        EncryptionMove or EncryptionCopy or BinBusy or BinRefused or BinDeleted or Unrecorded or MetadataMove or MetadataCopy or SourceKept;
 
     private static bool ContainsAny(string haystack, params string[] needles)
     {

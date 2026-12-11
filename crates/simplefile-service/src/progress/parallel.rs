@@ -1266,7 +1266,10 @@ pub(crate) fn copy_selection(
                             {
                                 let metadata =
                                     simplefile_core::file_ops::preserve_directory_streams(
-                                        &src_dir, &dst_dir, created,
+                                        &src_dir,
+                                        &dst_dir,
+                                        created,
+                                        delete_source,
                                     )
                                     .map_err(|error| Failure::new(error, false))?;
                                 if delete_source

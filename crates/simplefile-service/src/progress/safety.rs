@@ -578,6 +578,28 @@ fn set_attributes(path: &Path, attributes: u32) {
     );
 }
 
+/// Sets `attributes` on `path` a few clock ticks after its last change, and
+/// tells whether its change time moved. NTFS moves it once per tick (about
+/// 16 ms): two changes within one tick leave it as it was, and a test that
+/// relies on it moving would pass or fail on timing alone.
+#[cfg(windows)]
+fn change_attributes_later(path: &Path, attributes: u32) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Attribute access only: no sharing clash with the transfer's handle.
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    let change_time = || {
+        fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .open(path)
+            .ok()
+            .and_then(|file| sumafile_transfer::staging::file_change_time(&file))
+    };
+    let before = change_time();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    set_attributes(path, attributes);
+    before.is_some() && change_time() != before
+}
+
 /// A file whose data is brought in as it is read (offline, or online only in
 /// a cloud folder) changes its state, and its change time, while it is read:
 /// its move is not refused for that. Here bringing it in is played by taking
@@ -597,12 +619,15 @@ fn a_move_of_a_file_brought_in_as_it_is_read_is_not_refused_for_its_change_time(
     set_attributes(&file, FILE_ATTRIBUTE_OFFLINE);
     super::crash::declare_other_volume(&destination);
     let brought_in = file.clone();
+    let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let change_moved = moved.clone();
     super::execute::test_faults::at_offset(
         "cloud.bin",
         0,
         1,
         super::execute::test_faults::At::then(move || {
-            set_attributes(&brought_in, FILE_ATTRIBUTE_NORMAL)
+            let moved = change_attributes_later(&brought_in, FILE_ATTRIBUTE_NORMAL);
+            change_moved.store(moved, std::sync::atomic::Ordering::SeqCst);
         }),
     );
 
@@ -618,6 +643,10 @@ fn a_move_of_a_file_brought_in_as_it_is_read_is_not_refused_for_its_change_time(
         },
     );
 
+    assert!(
+        moved.load(std::sync::atomic::Ordering::SeqCst),
+        "bringing the file in moved its change time"
+    );
     result.map_err(|e| e.message).expect("the move is made");
     assert_eq!(fs::read(destination.join("cloud.bin")).unwrap(), bytes);
     assert!(!file.exists());
@@ -642,12 +671,15 @@ fn a_move_whose_source_attributes_change_while_it_is_read_keeps_its_source() {
     set_attributes(&file, FILE_ATTRIBUTE_ARCHIVE);
     super::crash::declare_other_volume(&destination);
     let changed = file.clone();
+    let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let change_moved = moved.clone();
     super::execute::test_faults::at_offset(
         "plain-changed.bin",
         0,
         1,
         super::execute::test_faults::At::then(move || {
-            set_attributes(&changed, FILE_ATTRIBUTE_NORMAL)
+            let moved = change_attributes_later(&changed, FILE_ATTRIBUTE_NORMAL);
+            change_moved.store(moved, std::sync::atomic::Ordering::SeqCst);
         }),
     );
 
@@ -663,6 +695,10 @@ fn a_move_whose_source_attributes_change_while_it_is_read_keeps_its_source() {
         },
     );
 
+    assert!(
+        moved.load(std::sync::atomic::Ordering::SeqCst),
+        "the attribute change moved the change time"
+    );
     let error = result.expect_err("the move is refused");
     assert!(
         error.message.contains("Source changed"),

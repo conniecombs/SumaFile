@@ -261,7 +261,7 @@ on-demand column values have shipped. What remains:
   not asked again before a Retry.
 - An FTP/SFTP download that replaces a local file deletes it; it does not
   use the Recycle Bin.
-- A small file copied into a new folder costs 15 Windows calls (see
+- A small file copied into a new folder costs 16 Windows calls (see
   [Measuring a transfer](TRANSFER_TUNING.md#measuring-a-transfer)). A plain
   copy makes none of these: the file's line in its folder's record, the query
   for the ID the line names, the rename, and with "Flush to disk before

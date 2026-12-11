@@ -89,6 +89,48 @@ public class TransferFailureTextTests
             TransferFailureText.Describe("error", @"Could not send the existing file to the Recycle Bin [C:\Docs\report.txt]: C:\Docs\report.txt: the Recycle Bin did not take the file", @"C:\Docs\report.txt").Summary);
     }
 
+    // A bin that turned out to keep no files deleted the old file: the summary must not say it was kept.
+    [Fact]
+    public void Describe_DoesNotSayAnOldFileTheBinDeletedWasKept()
+    {
+        var (summary, details) = TransferFailureText.Describe(
+            "error",
+            @"Could not send the existing file to the Recycle Bin [C:\Docs\report.txt]: C:\Docs\report.txt: the file was deleted and is not in the Recycle Bin; the bin of its drive keeps no files",
+            @"C:\Docs\report.txt");
+        Assert.Equal(
+            "Replacement stopped: the old file was deleted, and the Recycle Bin of its drive keeps no files, so it is not there. Retry to copy the new file.",
+            summary);
+        Assert.DoesNotContain("kept", summary);
+        Assert.True(TransferFailureText.ShowsDetailsInRow(summary));
+        Assert.Contains("keeps no files", details);
+    }
+
+    // A folder move that has to be copied (a drive mounted in a folder) and does not fit says so.
+    [Fact]
+    public void Describe_SaysAFolderDoesNotFit()
+    {
+        Assert.Equal(
+            "There isn't enough free space at the destination for Photos.",
+            TransferFailureText.Describe(
+                "error",
+                @"Not enough free space to move this folder [D:\Mounted\Photos]: it is on another drive than its path shows (a drive mounted in a folder), so it has to be copied: 900 bytes are needed and 12 are free",
+                @"D:\Mounted\Photos",
+                true).Summary);
+    }
+
+    // The new copy of an encrypted file that another program held while it was being encrypted is no matter of
+    // the destination: it is tried again once that program lets go.
+    [Fact]
+    public void Describe_TellsAnEncryptionThatWaitedOnAnotherProgramFromAnUnencryptedDestination()
+    {
+        var summary = TransferFailureText.Describe(
+            "busy",
+            @"Encrypt the new copy, which another program had open; it was not written [D:\Out\report.txt]: The process cannot access the file because it is being used by another process. (os error 32)",
+            @"C:\Docs\report.txt",
+            true).Summary;
+        Assert.Equal("The copy of report.txt couldn't be encrypted while another program had it open. Close that program, then retry.", summary);
+    }
+
     [Fact]
     public void ShowsDetailsInRow_OnlyForSummariesWhoseWayForwardIsInTheDetails()
     {

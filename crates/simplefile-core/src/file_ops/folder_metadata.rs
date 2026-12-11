@@ -74,9 +74,198 @@ pub fn folder_retirement(outcome: Option<&FolderMetadata>) -> FolderRetirement {
     }
 }
 
+/// What a moved folder's destination already had of its own when it was
+/// there: each user extended attribute as (name, flags, value) and each named
+/// stream as (name, hash of its contents). Names are compared in capitals, as
+/// Windows compares them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnMetadata {
+    attributes: Vec<(Vec<u8>, u8, Vec<u8>)>,
+    streams: Vec<(String, [u8; 32])>,
+}
+
+impl OwnMetadata {
+    pub fn new(attributes: Vec<(Vec<u8>, u8, Vec<u8>)>, streams: Vec<(String, [u8; 32])>) -> Self {
+        let mut attributes: Vec<_> = attributes
+            .into_iter()
+            .map(|(name, flags, value)| (name.to_ascii_uppercase(), flags, value))
+            .collect();
+        attributes.sort();
+        let mut streams: Vec<_> = streams
+            .into_iter()
+            .map(|(name, hash)| (name.to_uppercase(), hash))
+            .collect();
+        streams.sort();
+        Self {
+            attributes,
+            streams,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.attributes.is_empty() && self.streams.is_empty()
+    }
+
+    /// Whether everything in it is also in `other`, with the same value.
+    fn within(&self, other: &Self) -> bool {
+        self.attributes
+            .iter()
+            .all(|entry| other.attributes.contains(entry))
+            && self
+                .streams
+                .iter()
+                .all(|entry| other.streams.contains(entry))
+    }
+}
+
+/// What a move does with a source folder's own metadata when the folder was
+/// already at the destination.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExistingFolder {
+    /// A copy (the source folder stays), or a source folder with nothing of
+    /// its own: both folders are left as they are.
+    Leave,
+    /// The folder there has nothing of its own, or only part of the source
+    /// folder's (an earlier pass that made it and failed partway): it is
+    /// given the source folder's, as a folder the pass made would be.
+    Give,
+    /// It already holds the same: as if this pass had carried it.
+    AlreadyThere,
+    /// It has metadata of its own that the source folder does not: it keeps
+    /// it, and the source folder is kept with its own.
+    KeepBoth,
+}
+
+impl ExistingFolder {
+    /// The outcome to record, or `None` when the metadata is to be written
+    /// and the write decides it.
+    pub fn outcome(&self) -> Option<FolderMetadata> {
+        match self {
+            ExistingFolder::Leave => Some(FolderMetadata::Untouched),
+            ExistingFolder::Give => None,
+            ExistingFolder::AlreadyThere => Some(FolderMetadata::Carried),
+            ExistingFolder::KeepBoth => Some(FolderMetadata::Failed(
+                "the folder already there has extended attributes or named streams of its own, which it keeps".into(),
+            )),
+        }
+    }
+}
+
+/// What a move (`moving`) or a copy does with the own metadata of a source
+/// folder (`source`) whose destination folder was already there with
+/// `destination` of its own. Without this, a move retried after its folder
+/// metadata failed would find the folder the first pass made, leave it as it
+/// is, and delete the source folder with the only copy of that metadata.
+pub fn existing_folder(
+    moving: bool,
+    source: &OwnMetadata,
+    destination: &OwnMetadata,
+) -> ExistingFolder {
+    if !moving || source.is_empty() {
+        ExistingFolder::Leave
+    } else if source == destination {
+        ExistingFolder::AlreadyThere
+    } else if destination.within(source) {
+        ExistingFolder::Give
+    } else {
+        ExistingFolder::KeepBoth
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{folder_part, folder_retirement, FolderMetadata, FolderRetirement};
+    use super::{
+        existing_folder, folder_part, folder_retirement, ExistingFolder, FolderMetadata,
+        FolderRetirement, OwnMetadata,
+    };
+
+    fn own(attributes: &[(&str, &str)], streams: &[(&str, u8)]) -> OwnMetadata {
+        OwnMetadata::new(
+            attributes
+                .iter()
+                .map(|(name, value)| (name.as_bytes().to_vec(), 0, value.as_bytes().to_vec()))
+                .collect(),
+            streams
+                .iter()
+                .map(|(name, hash)| (name.to_string(), [*hash; 32]))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_copy_leaves_a_folder_that_was_there_as_it_is() {
+        let source = own(&[("A", "1")], &[("tag", 1)]);
+        assert_eq!(
+            existing_folder(false, &source, &OwnMetadata::default()),
+            ExistingFolder::Leave
+        );
+    }
+
+    #[test]
+    fn a_moved_folder_without_metadata_of_its_own_leaves_the_folder_there() {
+        let there = own(&[("B", "2")], &[]);
+        assert_eq!(
+            existing_folder(true, &OwnMetadata::default(), &there),
+            ExistingFolder::Leave
+        );
+    }
+
+    /// A folder an earlier pass made, whose write failed, or one that had
+    /// nothing of its own: the moved folder's metadata goes to it, else the
+    /// retry would delete the only copy.
+    #[test]
+    fn a_folder_there_with_none_or_part_of_the_moved_folder_s_metadata_is_given_it() {
+        let source = own(&[("A", "1"), ("B", "2")], &[("tag", 1)]);
+        assert_eq!(
+            existing_folder(true, &source, &OwnMetadata::default()),
+            ExistingFolder::Give
+        );
+        assert_eq!(
+            existing_folder(true, &source, &own(&[("b", "2")], &[])),
+            ExistingFolder::Give
+        );
+    }
+
+    #[test]
+    fn a_folder_there_with_the_same_metadata_counts_as_carried() {
+        let source = own(&[("A", "1"), ("B", "2")], &[("tag", 1)]);
+        let there = own(&[("b", "2"), ("a", "1")], &[("TAG", 1)]);
+        assert_eq!(
+            existing_folder(true, &source, &there),
+            ExistingFolder::AlreadyThere
+        );
+        assert_eq!(
+            ExistingFolder::AlreadyThere.outcome(),
+            Some(FolderMetadata::Carried)
+        );
+    }
+
+    #[test]
+    fn a_folder_there_with_its_own_keeps_it_and_so_does_the_moved_folder() {
+        let source = own(&[("A", "1")], &[("tag", 1)]);
+        for there in [
+            own(&[("A", "other")], &[]),
+            own(&[], &[("tag", 2)]),
+            own(&[], &[("note", 1)]),
+        ] {
+            assert_eq!(
+                existing_folder(true, &source, &there),
+                ExistingFolder::KeepBoth
+            );
+        }
+        let outcome = ExistingFolder::KeepBoth.outcome().unwrap();
+        match folder_retirement(Some(&outcome)) {
+            FolderRetirement::Keep(reason) => {
+                assert!(reason.contains("already there"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            ExistingFolder::Leave.outcome(),
+            Some(FolderMetadata::Untouched)
+        );
+        assert_eq!(ExistingFolder::Give.outcome(), None);
+    }
 
     #[test]
     fn a_folder_that_was_already_there_is_retired_once_its_destination_is_a_folder() {

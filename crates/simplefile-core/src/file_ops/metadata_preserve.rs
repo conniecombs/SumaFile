@@ -612,12 +612,15 @@ fn checked_directory_attributes(file: &fs::File) -> Result<u32, String> {
 /// hold is left out and logged; a write that fails is told in the outcome,
 /// which keeps a moved source folder (`folder_retirement`); nothing here fails
 /// the folder or what is in it. A folder that was already there keeps its
-/// own. `Err` only when the source is no longer a real folder.
+/// own; when a folder is moved (`moving`) into one, `existing_folder` decides
+/// whether it is given the moved folder's, which a retried move needs. `Err`
+/// only when the source is no longer a real folder.
 #[cfg(windows)]
 pub fn preserve_directory_streams(
     src: &Path,
     dst: &Path,
     created: bool,
+    moving: bool,
 ) -> Result<FolderMetadata, String> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -630,7 +633,7 @@ pub fn preserve_directory_streams(
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
     };
-    let opened = if created {
+    let opened = if created || moving {
         directory(src, FILE_READ_ATTRIBUTES | FILE_READ_EA)
             .map(|source| (source, true))
             .or_else(|error| {
@@ -660,9 +663,40 @@ pub fn preserve_directory_streams(
     };
     let source_attributes = checked_directory_attributes(&source)?;
     if !created {
-        return Ok(FolderMetadata::Untouched);
-    }
-    if source_attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+        if !moving {
+            return Ok(FolderMetadata::Untouched);
+        }
+        let plan = own_metadata(&source, src, eas_readable, false).and_then(|source_own| {
+            let destination_own = directory(dst, FILE_READ_ATTRIBUTES | FILE_READ_EA)
+                .map_err(|e| format!("Open the folder that was there for its own metadata: {e}"))
+                .and_then(|there| own_metadata(&there, dst, true, true))?;
+            Ok(super::folder_metadata::existing_folder(
+                true,
+                &source_own,
+                &destination_own,
+            ))
+        });
+        match plan.map(|plan| plan.outcome()) {
+            Err(reason) => {
+                let outcome = FolderMetadata::Failed(reason);
+                log_folder_part(&outcome, "own metadata", src, dst);
+                return Ok(outcome);
+            }
+            Ok(Some(outcome)) => {
+                if let FolderMetadata::Failed(reason) = &outcome {
+                    log::warn!(
+                        "{} keeps its own metadata, and {} keeps its own: {reason}",
+                        dst.display(),
+                        src.display()
+                    );
+                }
+                return Ok(outcome);
+            }
+            // The folder there gets the moved folder's metadata, as one this
+            // pass made would; its encryption is its own.
+            Ok(None) => {}
+        }
+    } else if source_attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
         if let Err(reason) = encrypt_created_folder(dst) {
             log::warn!(
                 "{} was made without the encryption of {}: {reason}. Its encrypted files are copied encrypted one by one, and fail where they cannot be",
@@ -740,6 +774,68 @@ pub fn preserve_directory_streams(
         outcome = outcome.and(part);
     }
     Ok(outcome)
+}
+
+/// A folder's own user extended attributes and named streams (open as
+/// `folder`, at `path`), for `existing_folder`. Extended attributes that
+/// cannot be read count as none when `eas_readable` is false or, on the
+/// source, when the read fails (they are not copied either). On the folder
+/// that was there (`destination`), what its volume cannot hold counts as
+/// none; anything else that cannot be read is an error, which keeps the
+/// moved folder.
+#[cfg(windows)]
+fn own_metadata(
+    folder: &fs::File,
+    path: &Path,
+    eas_readable: bool,
+    destination: bool,
+) -> Result<super::folder_metadata::OwnMetadata, String> {
+    let attributes = if !eas_readable || (destination && holds_no_eas(folder)) {
+        Vec::new()
+    } else {
+        match extended_attributes(folder) {
+            Ok(attributes) => attributes,
+            Err(error) if !destination => {
+                log::warn!(
+                    "The extended attributes of folder {} could not be read and were not copied: {error}",
+                    path.display()
+                );
+                Vec::new()
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Read the extended attributes of the folder that was there: {error}"
+                ))
+            }
+        }
+    };
+    let names = if destination && holds_no_streams(folder) {
+        Vec::new()
+    } else {
+        alternate_stream_names(folder)
+            .map_err(|e| format!("List the folder's named streams: {e}"))?
+    };
+    let mut streams = Vec::with_capacity(names.len());
+    for name in names {
+        let hash = fs::File::open(stream_path(path, &name))
+            .map_err(|e| e.to_string())
+            .and_then(|mut stream| sumafile_transfer::staging::hash_file_contents(&mut stream))
+            .map_err(|e| {
+                format!(
+                    "Read the folder stream {} of {}: {e}",
+                    name.to_string_lossy(),
+                    path.display()
+                )
+            })?;
+        streams.push((name.to_string_lossy().into_owned(), hash));
+    }
+    Ok(super::folder_metadata::OwnMetadata::new(
+        attributes
+            .into_iter()
+            .map(|entry| (entry.name, entry.flags, entry.value))
+            .collect(),
+        streams,
+    ))
 }
 
 #[cfg(windows)]
@@ -992,18 +1088,27 @@ fn write_extended_attributes(file: &fs::File, path: &Path, list: &[u8]) -> Resul
     // SAFETY: `words` owns at least `list.len()` initialized bytes.
     unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), list.len()) }
         .copy_from_slice(list);
-    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, path);
     let mut io = windows_sys::Win32::System::IO::IO_STATUS_BLOCK::default();
-    let status = unsafe {
-        NtSetEaFile(
-            file.as_raw_handle().cast(),
-            &mut io,
-            words.as_ptr().cast(),
-            list.len() as u32,
-        )
-    };
+    // A test's status stands in for the call, so nothing is written when the
+    // test says the drive refused.
     #[cfg(test)]
-    let status = tests::ea_set_status().unwrap_or(status);
+    let injected = tests::ea_set_status();
+    #[cfg(not(test))]
+    let injected: Option<i32> = None;
+    let status = match injected {
+        Some(status) => status,
+        None => {
+            sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, path);
+            unsafe {
+                NtSetEaFile(
+                    file.as_raw_handle().cast(),
+                    &mut io,
+                    words.as_ptr().cast(),
+                    list.len() as u32,
+                )
+            }
+        }
+    };
     if status == 0 {
         Ok(())
     } else if destination_holds_no_eas(status) {
@@ -1491,7 +1596,7 @@ mod tests {
         folder_with_metadata(&src, b"folder stream");
         fs::create_dir(&dst).unwrap();
         assert_eq!(
-            super::preserve_directory_streams(&src, &dst, true),
+            super::preserve_directory_streams(&src, &dst, true, true),
             Ok(super::FolderMetadata::Carried)
         );
         assert_eq!(folder_stream(&dst).unwrap(), b"folder stream");
@@ -1510,7 +1615,7 @@ mod tests {
         fs::write(super::stream_path(&src, std::ffi::OsStr::new("tag")), b"x").unwrap();
         fs::create_dir(&dst).unwrap();
         NO_STREAMS.set(true);
-        let outcome = super::preserve_directory_streams(&src, &dst, true);
+        let outcome = super::preserve_directory_streams(&src, &dst, true, true);
         NO_STREAMS.set(false);
         assert_eq!(outcome, Ok(super::FolderMetadata::Dropped));
         assert!(folder_stream(&dst).is_err());
@@ -1535,9 +1640,10 @@ mod tests {
         }
         fs::create_dir(&dst).unwrap();
         EA_SET_STATUS.set(Some(0xC000_004F_u32 as i32)); // STATUS_EAS_NOT_SUPPORTED
-        let outcome = super::preserve_directory_streams(&src, &dst, true);
+        let outcome = super::preserve_directory_streams(&src, &dst, true, true);
         EA_SET_STATUS.set(None);
         assert_eq!(outcome, Ok(super::FolderMetadata::Dropped));
+        assert!(folder_extended_attributes(&dst).is_empty());
         remove(&root);
     }
 
@@ -1548,7 +1654,7 @@ mod tests {
         folder_with_metadata(&src, b"folder stream");
         fs::create_dir(&dst).unwrap();
         EA_SET_STATUS.set(Some(0xC000_0022_u32 as i32)); // STATUS_ACCESS_DENIED
-        let outcome = super::preserve_directory_streams(&src, &dst, true);
+        let outcome = super::preserve_directory_streams(&src, &dst, true, true);
         EA_SET_STATUS.set(None);
         match outcome {
             Ok(super::FolderMetadata::Failed(reason)) => {
@@ -1573,10 +1679,59 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            super::preserve_directory_streams(&src, &dst, false),
+            super::preserve_directory_streams(&src, &dst, false, false),
             Ok(super::FolderMetadata::Untouched)
         );
         assert_eq!(folder_stream(&dst).unwrap(), b"old");
+        remove(&root);
+    }
+
+    /// A move retried after the folder it made did not take the moved
+    /// folder's metadata finds that folder there: it is given the metadata
+    /// now, so the source folder is not deleted with the only copy.
+    #[test]
+    fn a_folder_moved_into_one_that_has_nothing_of_its_own_gives_it_its_metadata() {
+        let root = folder("folder-there-empty");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        folder_with_metadata(&src, b"moved");
+        fs::create_dir_all(&dst).unwrap();
+        assert_eq!(
+            super::preserve_directory_streams(&src, &dst, false, true),
+            Ok(super::FolderMetadata::Carried)
+        );
+        assert_eq!(folder_stream(&dst).unwrap(), b"moved");
+        assert!(super::same_extended_attributes(
+            &folder_extended_attributes(&src),
+            &folder_extended_attributes(&dst)
+        ));
+        // Once it holds the same, a further pass counts it as carried.
+        assert_eq!(
+            super::preserve_directory_streams(&src, &dst, false, true),
+            Ok(super::FolderMetadata::Carried)
+        );
+        remove(&root);
+    }
+
+    #[test]
+    fn a_folder_moved_into_one_with_its_own_metadata_leaves_both_as_they_are() {
+        let root = folder("folder-there-own");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        folder_with_metadata(&src, b"moved");
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(
+            super::stream_path(&dst, std::ffi::OsStr::new("tag")),
+            b"its own",
+        )
+        .unwrap();
+        match super::preserve_directory_streams(&src, &dst, false, true) {
+            Ok(super::FolderMetadata::Failed(reason)) => {
+                assert!(reason.contains("already there"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(folder_stream(&dst).unwrap(), b"its own");
+        assert!(folder_extended_attributes(&dst).is_empty());
+        assert_eq!(folder_stream(&src).unwrap(), b"moved");
         remove(&root);
     }
 
@@ -1738,6 +1893,7 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        assert!(super::extended_attributes(&written).unwrap().is_empty());
         assert_eq!(
             fs::read(root.join("copy.exe:Zone.Identifier")).unwrap(),
             fs::read(root.join("setup.exe:Zone.Identifier")).unwrap()

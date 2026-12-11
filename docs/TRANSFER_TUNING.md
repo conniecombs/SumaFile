@@ -439,7 +439,9 @@ permissions of the folder it lands in. Windows applies the destination's compres
 encrypted, its partial file is encrypted on its own while it is still empty.
 Where the destination cannot encrypt it (FAT32, exFAT, a share), that file
 fails, with "The destination would store an encrypted file as plaintext", and
-a move keeps its source; the rest of the transfer goes on. When the destination refuses the times (FAT holds no
+a move keeps its source; the rest of the transfer goes on. When another
+program (an antivirus) holds the new, empty copy while it is to be
+encrypted, the file is busy and is tried again, like any busy file. When the destination refuses the times (FAT holds no
 date before 1980), the attributes are set without them. When it refuses one of
 the attributes (System or not-indexed, say), the copy is still made visible,
 and read-only when its source is; `service.log` says what it lacks. A file
@@ -474,11 +476,17 @@ extended attributes, and its encryption, before its children are copied, as
 far as the destination holds them; what it cannot hold is left out and
 `service.log` says so. A folder that was already there (a merge, Copy missing
 files, a folder an earlier pass made) keeps its own, and nothing about them
-stops the folder or what is in it. A move deletes a source folder once its
+stops the folder or what is in it. When a folder is moved into one that was
+there, the folder there is given the moved folder's streams and extended
+attributes if it has none of its own, or only some of them (a folder an
+earlier pass made, whose write failed); if it already has the same, they
+count as copied. A move deletes a source folder once its
 destination is still a real folder, held meanwhile, and, for a folder that
 took its source's streams or extended attributes, once they still match. A
 source folder whose streams or extended attributes could not be written to a
-destination that holds them is kept, with them.
+destination that holds them is kept, with them, and so is one moved into a
+folder that has streams or extended attributes of its own, which that folder
+keeps.
 
 A link is made again as the kind of link it is, through the same partial
 name and rename: a symbolic link as a symbolic link, a junction as a junction
@@ -696,9 +704,10 @@ reuses the answer for subsequent conflicts in the same transfer.
   begin with different drive letters are on the same drive when the letters
   stand for one volume: a letter given to a folder with `subst` and that
   folder's drive, a mapped drive and its share's path, two letters of one
-  volume. What a letter stands for is looked up once a minute. The clean rename lists no descendants and writes no payload. If Windows
-  reports a volume boundary or a conflicting folder requires a merge, the
-  copy path checks capacity before writing. A selected mounted-drive
+  volume. What a letter stands for is looked up once a minute. The clean rename lists no descendants and writes no payload. A folder
+  whose name is taken is merged (next point), and on the same drive that
+  needs no free space. If Windows reports a volume boundary (a drive mounted
+  in a folder), the folder is copied, and the free space is checked first. A selected mounted-drive
   reparse point is reported and kept in place. One refusal is not answered by a copy: a file that another
   program holds open (a sharing or lock violation) could not be deleted after
   a copy either, so it is reported as busy, gets its further rounds like any
@@ -1946,8 +1955,9 @@ a time and each in one stream, and holds it to a budget:
   exactly;
 * the other calls (looking a file up, asking a handle, opening, setting times
   and attributes, locking a record) together, exactly. Windows also queries the source for extended attributes and alternate streams.
-  The Windows budget allows two additional queries per copied file, except where the numbers were
-  measured on Windows: a move that merges into folders that are there
+  Windows makes two more queries per copied file and one look-up fewer (its
+  rename goes through the file's handle), so its budget allows one more call
+  per copied file, except where the numbers were measured on Windows: a move that merges into folders that are there
   removes each emptied source folder through a handle there, two opens, two
   queries and a delete per folder;
 * the most memory the task's buffers held at once: for each of the four files,
