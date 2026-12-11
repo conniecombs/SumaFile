@@ -417,3 +417,32 @@ test('the script defaults to the last passed smoke and to the guide', () => {
   assert.doesNotMatch(script, /-Recurse/u);
   assert.match(script, /ReparsePoint/u);
 });
+
+test('Write directly is described where the dialog offers it', () => {
+  // Offered in a copy task's own options only; the file service never applies it from the defaults.
+  assert.match(read(`${app}/TransferOptionsDialog.cs`), /if \(forOneTask && copyTask\)\s*\{\s*advanced\.Children\.Add\(inplace\);/u);
+  assert.match(read('crates/simplefile-service/src/progress/tuning.rs'), /policy\.inplace = false;/u);
+  const tuning = read('docs/TRANSFER_TUNING.md');
+  assert.doesNotMatch(tuning, /refuses? renaming/u);
+  assert.match(tuning, /is offered only in \*\*Task transfer options\*\* of a copy task/u);
+  assert.match(tuning, /\| Write directly to the destination instead of a temporary file \| Off \| \| Only in Task transfer options of a copy\./u);
+});
+
+test('the changelog describes the transfer engine rebuild', () => {
+  const changelog = read('docs/CHANGELOG.md');
+  const release = changelog.indexOf('## [1.2.0]');
+  const rebuild = changelog.indexOf('### Transfer engine rebuild');
+  const links = changelog.indexOf('### Links');
+  assert.ok(release >= 0 && rebuild > release && rebuild < links, 'the rebuild comes first in 1.2.0, before Links');
+  const section = changelog.slice(rebuild, changelog.indexOf('\n### ', rebuild + 4));
+  for (const lead of ['**Transfer options on two pages.**', '**Verifying copies is its own setting.**',
+    '**Write directly to the destination is chosen per task.**', '**A Recycle Bin that refuses a file stops the replace.**',
+    '**Moves keep their source until the copy is proven.**', '**Extended attributes are copied.**',
+    '**Encrypted files stay encrypted.**']) {
+    assert.ok(section.includes(lead), lead);
+  }
+  for (const phrase of ['Send files that are replaced to the Recycle Bin', '$KERNEL', 'service.log', 'Verify copied contents before finishing']) {
+    assert.ok(section.includes(phrase), phrase);
+  }
+  assert.ok(!changelog.slice(release).includes('the bin does not take is replaced as before'), 'the old bin sentence is gone');
+});

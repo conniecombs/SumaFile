@@ -48,7 +48,7 @@ its own when a transfer is still running after three seconds.
 
 ## Settings
 
-Transfer speed, its optional bandwidth limit, and recovery are on the opening page. Advanced options contains the other settings. The one-task editor also offers direct writing for an eligible copy when the destination permits creating files but refuses renaming them.
+Transfer speed, its optional bandwidth limit, and recovery are on the opening page. Advanced options contains the other settings. **Write directly to the destination instead of a temporary file** is offered only in **Task transfer options** of a copy task. Transfer defaults and the Transfers page of Settings do not have it, and the file service does not apply a default saved as on by an earlier version.
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ Transfer speed, its optional bandwidth limit, and recovery are on the opening pa
 | Multi-thread cutoff (MiB) | 64 | 1–16,384 | Smallest file that may be copied in several streams. |
 | Streams per large file | 0 | 0–16 | Byte ranges of one large file copied in parallel. 0 or 1 turns this off. See [Large files in several streams](#large-files-in-several-streams). |
 | Decide a file is already up to date by | Size and modification time | Size and modification time, Size only, Contents, read in full | See [Check modes](#check-modes). |
-| Write directly to the destination instead of a temporary file | Off | | See [Write directly to the destination](#write-directly-to-the-destination). |
+| Write directly to the destination instead of a temporary file | Off | | Only in Task transfer options of a copy. See [Write directly to the destination](#write-directly-to-the-destination). |
 | Pre-allocate disk space | On | | Reserves a file's size at the destination before writing it. See [Pre-allocation](#pre-allocation). |
 | Flush to disk before finishing each file | On | | Asks Windows to write the file's data to the disk before the file gets its final name. A move always does this, whatever the setting, because it deletes the source afterwards. Verification also requires a flush before read-back. |
 | Bypass the Windows cache for large files | Off | | A file of 64 MiB or more is read and written without the Windows cache. See [Large files past the Windows cache](#large-files-past-the-windows-cache). |
@@ -848,6 +848,9 @@ server's disks.
   FTP/SFTP plugin does not use it.
 
 ### Write directly to the destination
+
+The option is chosen for one copy task at a time, in its Task transfer
+options; a move never writes directly.
 
 With "Write directly to the destination instead of a temporary file" on, a
 **new** file is created and written under its final name, and is not hidden.
@@ -1998,8 +2001,9 @@ MiB per second, the operations per file and what they cost in Windows calls,
 and the most memory the transfer's buffers held at once.
 The benchmark forgets learned settings before every run, so each run starts
 from the defaults, and keeps them in a database of its own (in
-`SUMAFILE_BENCH_ROOT`, unless `SIMPLEFILE_APP_DATA_DIR` is set), never the
-app's. It deletes what it built when it ends.
+`SUMAFILE_BENCH_ROOT`, unless `SIMPLEFILE_APP_DATA_DIR` or
+`SIMPLEFILE_METADATA_DB` is set), never the app's. It deletes what it built
+when it ends.
 
 To compare two commits that both have the benchmark, run the same cases on
 the same drive with each checked out.
@@ -2171,7 +2175,7 @@ See [Plugins](PLUGINS.md).
 
 ## Paired Windows and Synology measurements
 
-The transfer benchmark kit includes `measure-paired-transfers.ps1`. It runs SumaFile, the Windows Shell IFileOperation API, and robocopy against the same generated contents. The default is seven randomized rounds per workload. It checks relative paths, empty directories, file counts, lengths and SHA-256 outside the timer. The copy input remains intact, and each move input is regenerated before the next run. Use distinct reports for local drives, upload, download, same-share copies, and cross-share moves.
+The transfer benchmark kit includes `measure-paired-transfers.ps1`. It runs SumaFile, the Windows Shell IFileOperation API, and robocopy against the same generated contents. The default is seven randomized rounds per workload. It checks relative paths, empty directories, file counts, lengths and SHA-256 outside the timer. The copy input remains intact, and each move input is regenerated before the next run. Use distinct reports for local drives, upload, download, same-share copies, and cross-share moves. SumaFile's settings for the runs are kept in a database of their own in this PC's temporary folder, never on the drive or share being measured and never in the app's own database. With the default `-Learning cold` every SumaFile run gets a new, empty one; with `-Learning retained` the runs of one report share one. The folder is deleted when the script ends.
 
 ```powershell
 .\measure-paired-transfers.ps1 -Source D:\Bench -Destination '\\NAS\Share\Bench' -Report upload.json -NasDescription 'Model, DSM, filesystem, link rate, snapshot and backup state'
@@ -2179,11 +2183,20 @@ The transfer benchmark kit includes `measure-paired-transfers.ps1`. It runs Suma
 .\measure-paired-transfers.ps1 -Source D:\Bench -Destination E:\Bench -Operation move -Report cross-drive-move.json
 ```
 
-Use `-Learning retained` for a second series that keeps SumaFile scheduling history. Cold learning resets the application's history, while Windows and NAS filesystem caches follow their normal behavior. Each report records individual command times, median, p95, process CPU, peak working set, logical bytes, and system-wide adapter traffic where available. SumaFile also reports its first completed-file event when one is emitted. Shell and robocopy can use processes outside the measured client. Filesystem-specific stress and crash tests run separately from throughput measurements.
+Use `-Learning retained` for a second series that keeps SumaFile scheduling history. A cold run creates its empty database inside its own time, as a first transfer after installing does. Each report records individual command times, median, p95, process CPU, peak working set, logical bytes, and system-wide adapter traffic where available. SumaFile also reports its first completed-file event when one is emitted. Shell and robocopy can use processes outside the measured client. Filesystem-specific stress and crash tests run separately from throughput measurements.
 
 Pass `-NativeTrials` on a copy to include the staged CopyFile2 comparator, a handle-based clone attempt on the large file, and a sparse-file corpus. Use a local NTFS or ReFS source for sparse creation. Clone and sparse experiments operate on the empty staging handle and take the normal metadata, flush and publication path. The JSON records a native success or its fallback. The path-based CopyFile2 comparator uses an exclusively created directory and a new file name. These experiments are available in the benchmark executable. Promotion to automatic application settings depends on paired local and Synology measurements and equivalent recovery results.
 
 For a local or Synology concurrency sweep, add `-FilesAtOnce 1,4,8,16 -BufferKiB 256,1024,4096`. Each selected configuration is paired against the same controls. The large and sparse cases report allocated bytes after publication. The WinUI smoke report's `adaptive-bulk-copy` row times the normal transfer command, including preflight and completion handling. It records the first observed rename to an expected final file when Windows delivers that notification.
+
+The writers do not do the same work in every respect, and the report's `comparison` list says so for the cases it ran:
+
+* **The source is warm.** Every writer reads a source that was just written, flushed and hashed, so these are warm-cache timings at the source.
+* **No run writes back what the one before it left.** Each source tree is flushed before the timer starts, and each output tree after it stops, outside the timer.
+* **Flushing.** SumaFile flushes every file before it gets its name; robocopy and Explorer do not. In a copy, compare robocopy and Explorer with **SumaFile flush off**. A SumaFile move flushes every file before it deletes the source, whatever the setting, and no move row leaves the flush out.
+* **Merges.** Explorer replaces every file that is there, SumaFile replaces only files whose size or time differ, and robocopy copies only files whose size or times differ. A merge move replaces every file in all three.
+* **What SumaFile is here.** SumaFile and Explorer run inside the benchmark program, the file service's test program built with `--release`: a SumaFile run includes the check before a transfer starts, and every run includes starting its program.
+* **Thresholds.** The 5% and 10% figures below are for comparing SumaFile with SumaFile on the same drives: a setting against the default, or one commit against another.
 
 ### Rebuild route validation
 
@@ -2195,22 +2208,24 @@ For a local or Synology concurrency sweep, add `-FilesAtOnce 1,4,8,16 -BufferKiB
 | FAT32 or exFAT move | Take the identity from the renamed handle. FAT-family directory entries can reuse the same ID for another file, so compare contents under a locked destination before source removal. The source is read once more before it is deleted only when it has no change time or is itself on FAT or exFAT; otherwise its ID and change time prove it unchanged, as on any other move. | Hosted crash recovery runs on each filesystem. |
 | Retried or resumed move | Bind reusable output to a stable object and prove retained bytes before removing the source. | Replace a source while preserving length and last-write time, then retry. |
 | SMB copy offload | Negotiate per share pair and retry a refused route after five minutes. Fall back to a fresh staging identity after an ambiguous write. | Compare upload, download, same-share and cross-share results separately. Include negotiated signing and encryption. |
-| Explicit size order | Use a bounded heap with stable ties. Automatic arrival order and alphabetical ordering retain their existing algorithms. | The kit includes a reproducible queue comparison. This measures scheduling CPU, not disk throughput. |
+| Explicit size order | Use a bounded heap with stable ties. Automatic arrival order and alphabetical ordering retain their existing algorithms. | The kit includes a reproducible queue comparison. This measures scheduling CPU, not disk throughput. No change in transfer speed was measured. |
 | Sparse ranges, ReFS cloning and staged CopyFile2 | Available as benchmark trials. A clone needs compatible local storage. | Compare full hashes, allocation, client traffic and interrupted recovery on eligible media. Record fallback explicitly. |
 | Replacement through the Windows Recycle Bin | Journal the intent. A refusal stops replacement. A successful recycle can temporarily free the original name. | Check a full bin, a competing name, and Undo. The native ReplaceFileW fixture also checks merging of pre-existing streams. |
 
-The paired reports distinguish process wall time from cumulative instrumented service time. Buffered reads and writes can overlap on different threads. The service also times final flush, read-back, publication and source retirement at the instrumented points. A zero counter can mean that a provider used a different data path. Run seven or more paired samples; investigate a repeatable 5% median regression on either priority route before promoting a change, and look for a repeatable 10% gain or a material reduction in latency, CPU or network traffic. A speed improvement cannot compensate for a failed safety case.
+`commandSeconds`, the wall time of the writer's program from start to end, is what the medians and p95 use. `engineSeconds` is the time of SumaFile's transfer inside that program. `measuredPhaseNanoseconds` add up, over all threads, the time in a few instrumented calls: reading and writing a file larger than one buffer copied in one stream, the flush before a file gets its name, the read-back of a verified copy, the rename that publishes a file, and the delete of a moved source. Reads and writes overlap on different threads, so the phases can add up to more than the wall time. A file of one buffer or less, a file in several streams, a file past the Windows cache and a file a server copies record no read or write time. `checkpointPrefixBytes` counts a retried file's kept prefix once for every try. Run seven or more paired samples; investigate a repeatable 5% median regression on either priority route before promoting a change, and look for a repeatable 10% gain or a material reduction in latency, CPU or network traffic. A speed improvement cannot compensate for a failed safety case.
 
-The paired kit accepts additional cases via `-Cases empty-files,deep-tree,mixed-files,named-streams`. The named-stream case compares the list and SHA-256 of every file stream independently. The report includes confirmed SMB offload bytes, reused contiguous prefix bytes, and the Windows Shell's per-item result count. Unsupported metadata or a failed Shell item fails that run.
+The paired kit accepts additional cases via `-Cases empty-files,deep-tree,mixed-files,named-streams`. The named-stream case compares the list and SHA-256 of every file stream independently. The report includes confirmed SMB offload bytes, reused contiguous prefix bytes, and the Windows Shell's per-item result count. A failed Shell item fails that run, and so does a destination that does not hold named streams, since the stream list then differs.
 
-Use `-Cases merge-unchanged,merge-changed,competing-jobs` to measure a second pass and contention. The merge cases seed the destination with matching files and timestamps. In the changed case, every tenth destination file is shorter and older. SumaFile copies use **Replace if the files are different** to measure the incremental pass. Moves use **Replace** to retire every source. The merge trials disable Recycle Bin recovery for their disposable files. Robocopy merge moves request `/IS /IT` for matching and tweaked files. If a reference writer leaves its source folder or any entries, the report records the remaining manifest and excludes its time from completed-move statistics. SumaFile must remove the entire move source in these fixtures. The competing case compares one SumaFile request with two operations running inside the same SumaFile service process. Each operation handles its own half of the tree. The report includes local volume capacity, Windows disk type and Defender real-time protection when the host exposes them.
+Use `-Cases merge-unchanged,merge-changed,competing-jobs` to measure a second pass and contention. The merge cases seed the destination with matching files and timestamps. In the changed case, every tenth destination file is shorter and older. SumaFile copies use **Replace if the files are different** to measure the incremental pass. Moves use **Replace** to retire every source. The merge trials disable Recycle Bin recovery for their disposable files. Robocopy merge moves add `/IS /IT /IM`, so that robocopy also moves the files it finds the same, tweaked, or different only in their change time: the seeded copies were written after their sources, and without `/IM` robocopy leaves them, and with `/MOVE` their sources, where they are. If a reference writer leaves its source folder or any entries, the report records the remaining manifest and excludes its time from completed-move statistics. Until a run on Windows shows `retainedSourceRuns` 0 for robocopy, its merge-move medians may be empty. SumaFile must remove the entire move source in these fixtures. The competing case compares one SumaFile request with two operations running inside the same SumaFile service process. Each operation handles its own half of the tree. The report includes local volume capacity, Windows disk type and Defender real-time protection when the host exposes them.
 
-### Validation on GitHub-hosted Windows
+### Checks run on GitHub-hosted Windows during the rebuild
 
-| Environment or operation | Evidence |
-| --- | --- |
-| NTFS copies and moves | The [paired Windows run](https://github.com/conniecombs/SumaFile/actions/runs/48620347330) independently verified 31 copies and 24 moves, including zero-byte files, a deep tree, mixed sizes and named streams. One pair per case exercises the writers. It does not establish a throughput ranking. |
-| Size-sorted dispatch | At 10,000 queued entries, enqueue and drain took 11.277 ms with the sorted deque and 0.983 ms with the heap. At 100,000 entries the times were 361.230 ms and 16.673 ms. These are single hosted CPU measurements. [Windows queue result](https://github.com/conniecombs/SumaFile/actions/runs/48619897906) |
-| Windows permissions and EFS | The [Windows fidelity run](https://github.com/conniecombs/SumaFile/actions/runs/48627176255) exercised EFS on NTFS through the cross-volume copy-and-delete path, destination ACL inheritance on copy, explicit ACL preservation on rename, and denial of writes and deletion while a move protects its destination. |
-| SMB | The hosted tests exercise a Windows-hosted share and scripted partial/refused replies. Synology upload, download, same-share and cross-share offload still need measurements on the target NAS. |
-| Physical SSD, HDD, removable media and ReFS | Device throughput, hardware disconnect and power-loss behavior, and successful ReFS block cloning remain hardware qualification items. The default policy keeps the existing staged writer. |
+These ran on the EngineRebuild branch while it was being built. The workflow step that ran them was removed when the branch was merged; the kit is now built by hand (see [Measuring a transfer](#measuring-a-transfer)). They show that the writers produce the same files and streams. They do not measure speed, and none of them ran on a NAS, a second physical drive or a hard disk.
+
+| What | What was run | What it does not show |
+| --- | --- | --- |
+| NTFS copies and moves | The paired kit at the rebuild's last commit, da07386 ([run 48647156412](https://github.com/conniecombs/SumaFile/actions/runs/48647156412)), checked 41 copies and 34 moves for matching files, streams and SHA-256. Every SumaFile move removed its whole source; two robocopy merge moves left files behind and were left out. Source and destination were both the runner's temporary folder on one NTFS volume, with 4 small files, 1 medium file and a 5 MiB file, one pair per case. An earlier run at d80daac ([48620347330](https://github.com/conniecombs/SumaFile/actions/runs/48620347330)) checked 31 copies and 24 moves; CI failed its FAT32 and exFAT crash tests at that commit. | Every move was a rename of the folder on one volume, so the kit did not run the move to another drive (stage, flush, publish, check the source, delete). The Windows test suite runs that path on one volume that a test declares to be another (`declare_other_volume`), not on a second drive. |
+| Size-sorted dispatch | `benchmark_size_order_queue`, a CPU test of the queue alone that also checks that the heap gives the same order as the sorted list. At 10,000 queued entries, filling and emptying the queue took 11.3 ms with the sorted list and 1.0 ms with the heap at 775082e ([run 48619897906](https://github.com/conniecombs/SumaFile/actions/runs/48619897906)), and 13.0 and 1.1 ms at da07386; at 100,000, 361 and 17 ms, and 439 and 18 ms. | That is about 1 µs a queued file at the default of 10,000 queued items, small beside the cost of copying a file. No change in transfer speed was measured. |
+| Windows permissions and EFS | The Windows fidelity run at fd10273 ([48627176255](https://github.com/conniecombs/SumaFile/actions/runs/48627176255); CI failed the WinUI smoke at that commit) moved an EFS-encrypted file through the copy-and-delete path. It also checked destination ACL inheritance on copy, explicit ACLs kept on rename, and refusal of writes and deletion while a move protects its destination. Since the merge, the EFS tests run in every Windows CI run (`SUMAFILE_EFS=required`), copying into an unencrypted NTFS folder too. | The EFS move used one NTFS volume declared to be another, not a second drive. |
+| SMB | The hosted tests exercise a Windows-hosted share and scripted partial or refused replies. | Not measured on the target NAS: Synology upload, download, same-share and cross-share offload still need measurements there. |
+| Physical SSD, HDD, removable media and ReFS | Device throughput, hardware disconnect and power-loss behavior, and successful ReFS block cloning remain hardware qualification items. The default policy keeps the existing staged writer. | Not run on physical hardware. |

@@ -58,6 +58,16 @@ public static class SumaFileBenchmarkAllocation {
         return low == uint.MaxValue && Marshal.GetLastWin32Error() != 0 ? -1 : (long)(((ulong)high << 32) | low);
     }
 }
+public static class SumaFileBenchmarkDisk {
+    public static void FlushTree(string root) {
+        foreach (string file in System.IO.Directory.EnumerateFiles(root, "*", System.IO.SearchOption.AllDirectories)) {
+            if ((System.IO.File.GetAttributes(file) & System.IO.FileAttributes.ReadOnly) != 0) { continue; }
+            using (System.IO.FileStream stream = new System.IO.FileStream(file, System.IO.FileMode.Open, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete)) {
+                stream.Flush(true);
+            }
+        }
+    }
+}
 '@
 # A merge starts with the same relative names and times at each writer. One in ten
 # files in the changed case has an older timestamp and different bytes and length.
@@ -93,7 +103,9 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
         $info.Arguments = '"{0}" "{1}" /E /COPY:DAT /DCOPY:DAT /MT:8 /R:0 /W:0 /NP /NFL /NDL /NJH /NJS' -f $InputPath,$targetTree
         if ($Operation -eq 'move') {
             $info.Arguments += ' /MOVE'
-            if ($SeedPath) { $info.Arguments += ' /IS /IT' }
+            # The seeds were written after their sources: same size and modification time, a later change time.
+            # Without /IM robocopy skips them as Modified, and /MOVE then leaves their sources.
+            if ($SeedPath) { $info.Arguments += ' /IS /IT /IM' }
         }
         if ($SeedPath) {
             New-Item -ItemType Directory -Path $OutputPath -ErrorAction Stop | Out-Null
@@ -105,6 +117,11 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
         $info.EnvironmentVariables['SUMAFILE_PAIR_SOURCE'] = $InputPath
         $info.EnvironmentVariables['SUMAFILE_PAIR_DESTINATION'] = $OutputPath
         $info.EnvironmentVariables['SUMAFILE_PAIR_WRITER'] = $Writer
+        $info.EnvironmentVariables.Remove('SUMAFILE_PAIR_FLUSH')
+        if ($Writer -eq 'SumaFile flush off') {
+            $info.EnvironmentVariables['SUMAFILE_PAIR_WRITER'] = 'SumaFile'
+            $info.EnvironmentVariables['SUMAFILE_PAIR_FLUSH'] = 'off'
+        }
         if ($SeedPath) { $info.EnvironmentVariables['SUMAFILE_PAIR_SEED'] = $SeedPath }
         else { $info.EnvironmentVariables.Remove('SUMAFILE_PAIR_SEED') }
         if ($Writer -match '^SumaFile tuning (\d+) files (\d+) KiB$') {
@@ -114,6 +131,9 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
         }
         $info.EnvironmentVariables['SUMAFILE_PAIR_OPERATION'] = $Operation
         $info.EnvironmentVariables['SIMPLEFILE_APP_DATA_DIR'] = $AppData
+        # The database is named: SumaFile otherwise takes the first folder that already holds one, which on a PC with
+        # SumaFile installed is the app's own.
+        $info.EnvironmentVariables['SIMPLEFILE_METADATA_DB'] = Join-Path $AppData 'metadata.db'
     }
     $netBefore = Get-NetworkBytes
     $time = [Diagnostics.Stopwatch]::StartNew()
@@ -152,27 +172,56 @@ function Invoke-Run([string]$Writer, [string]$InputPath, [string]$OutputPath, [s
             machineNetworkBytes=$(if ($null -ne $netBefore -and $null -ne $netAfter) { $netAfter - $netBefore }) }
     } finally { $child.Dispose() }
 }
+# What is not like-for-like between the writers, for the report and the console.
+function Get-ComparisonNotes([string]$Operation, [string[]]$Cases, [bool]$SameDrive) {
+    $notes = New-Object Collections.ArrayList
+    [void]$notes.Add('SumaFile and Explorer run inside the benchmark program, the file service''s test program built with --release; a SumaFile run includes the check before a transfer starts, and every run includes starting its program.')
+    [void]$notes.Add('Every writer reads a source that was just written, flushed and hashed, so these are warm-cache timings at the source.')
+    [void]$notes.Add('Each source tree is flushed before the timer starts and each output tree after it stops, outside the timer.')
+    if ($Operation -eq 'copy') {
+        [void]$notes.Add('SumaFile flushes every file before it gets its name; robocopy and Explorer do not. Compare them with "SumaFile flush off".')
+    } else {
+        [void]$notes.Add('A SumaFile move flushes every file before deleting its source, whatever the flush setting; robocopy and Explorer do not, and no SumaFile move row leaves the flush out.')
+        if ($SameDrive) { [void]$notes.Add('Source and destination share a drive root: SumaFile and Explorer move a folder by renaming it, robocopy copies and deletes every file.') }
+    }
+    if ($Cases -contains 'merge-unchanged' -or $Cases -contains 'merge-changed') {
+        if ($Operation -eq 'copy') {
+            [void]$notes.Add('Merge copies do different work: Explorer replaces every file that is there, SumaFile replaces only files whose size or time differ, robocopy copies only files whose size or times differ.')
+        } else {
+            [void]$notes.Add('Merge moves replace every file in all three writers (robocopy with /IS /IT /IM). A writer that leaves source files is counted in retainedSourceRuns and left out of the medians.')
+        }
+    }
+    [void]$notes.Add('measuredPhaseNanoseconds add up the time of every thread and can exceed the run''s wall time. Read and write are timed only for a file larger than one buffer copied in one stream; checkpointPrefixBytes counts a retried file''s kept prefix on every try.')
+    [void]$notes.Add('The 5% and 10% thresholds in docs/TRANSFER_TUNING.md compare SumaFile with SumaFile on the same drives, not SumaFile with robocopy or Explorer.')
+    [void]$notes.Add('A cold run creates SumaFile''s empty settings database inside its time.')
+    return $notes
+}
 $id = [guid]::NewGuid().ToString('N')
 $work = Join-Path $roots[0] "sumafile-input-$id"
 $target = Join-Path $roots[1] "sumafile-output-$id"
+# SumaFile's settings for these runs stay on this PC, as the app's do, and are never the app's own.
+$state = Join-Path ([IO.Path]::GetTempPath()) "sumafile-paired-state-$id"
 $random = New-Object Random $Seed
 $block = New-Object byte[] (4MB)
 (New-Object Random 20261202).NextBytes($block)
 $results = New-Object Collections.ArrayList
 $created = New-Object Collections.ArrayList
 try {
-    foreach ($folder in @($work,$target)) {
+    foreach ($folder in @($work,$target,$state)) {
         New-Item -ItemType Directory -Path $folder -ErrorAction Stop | Out-Null
         [void]$created.Add($folder)
     }
     $selected = @($Cases)
     if ($NativeTrials -and $Operation -eq 'copy' -and $selected -contains 'one-large-file' -and $selected -notcontains 'sparse-file') { $selected += 'sparse-file' }
+    $sameDrive = [IO.Path]::GetPathRoot($roots[0]) -eq [IO.Path]::GetPathRoot($roots[1])
+    $notes = @(Get-ComparisonNotes $Operation $selected $sameDrive)
     foreach ($case in $selected) {
-        $tree = New-Tree $case $work $block
+        $tree = New-Tree $case $work $block; [SumaFileBenchmarkDisk]::FlushTree($tree.Path)
         $expected = @(Get-Manifest $tree.Path)
         $originalEntries = [Collections.Generic.HashSet[string]]::new([string[]]$expected, [StringComparer]::Ordinal)
         for ($pair=1; $pair -le $Runs; $pair++) {
             $writers = @('SumaFile','Explorer','Robocopy')
+            if ($Operation -eq 'copy') { $writers += 'SumaFile flush off' }
             foreach ($count in $FilesAtOnce) {
                 foreach ($kib in $BufferKiB) { $writers += "SumaFile tuning $count files $kib KiB" }
             }
@@ -186,15 +235,18 @@ try {
                 $writers[$i],$writers[$j]=$writers[$j],$writers[$i]
             }
             foreach ($writer in $writers) {
-                if (-not (Test-Path -LiteralPath $tree.Path)) { $tree = New-Tree $case $work $block }
+                if (-not (Test-Path -LiteralPath $tree.Path)) { $tree = New-Tree $case $work $block; [SumaFileBenchmarkDisk]::FlushTree($tree.Path) }
                 $out = Join-Path $target "$case-$pair-$writer"
-                $appData = Join-Path $work $(if ($Learning -eq 'retained') { 'learned' } else { "learning-$case-$pair-$writer" })
+                $appData = Join-Path $state $(if ($Learning -eq 'retained') { 'learned' } else { "learning-$case-$pair-$writer" })
                 $seedPath = ''
                 if ($case -in 'merge-unchanged','merge-changed') {
                     $seedPath = Join-Path $target "seed-$pair-$writer"
                     New-MergeSeed $tree.Path $seedPath ($case -eq 'merge-changed')
+                    [SumaFileBenchmarkDisk]::FlushTree($seedPath)
                 }
                 $row = Invoke-Run $writer $tree.Path $out $appData $seedPath
+                # Outside the timer: what the writer left for Windows to write later is written now, not during the next run.
+                [SumaFileBenchmarkDisk]::FlushTree($out)
                 $actual = Get-Manifest (Join-Path $out $case)
                 if (Compare-Object $expected $actual -CaseSensitive) { throw "$case pair $pair $writer produced different files or contents" }
                 if ($Operation -eq 'copy' -and (Compare-Object $expected (Get-Manifest $tree.Path) -CaseSensitive)) { throw "$writer changed its copy source" }
@@ -241,10 +293,11 @@ try {
         volumes=$(try { @(Get-Volume -ErrorAction Stop | Select-Object DriveLetter,FileSystem,Size,SizeRemaining) } catch { @() })
         disks=$(try { @(Get-PhysicalDisk -ErrorAction Stop | Select-Object FriendlyName,MediaType,BusType,Size) } catch { @() })
         defenderRealTimeProtection=$(try { (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch { $null })
-        binarySHA256=(Get-FileHash -LiteralPath $program).Hash; summary=$summary; runs=$results } |
+        binarySHA256=(Get-FileHash -LiteralPath $program).Hash; comparison=$notes; summary=$summary; runs=$results } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Report -Encoding UTF8
     $retained = @($results | Where-Object { $_.sourceRetired -eq $false }).Count
     Write-Host "Verified $($results.Count) destination manifests; $retained runs retained a move source. Report: $Report"
+    foreach ($note in $notes) { Write-Host "Note: $note" }
 } finally {
     foreach ($folder in $created) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }

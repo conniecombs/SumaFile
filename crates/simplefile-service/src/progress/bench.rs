@@ -574,9 +574,18 @@ fn transfer_benchmark() {
         .unwrap_or_else(|| root.join("destination"));
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&destination_root).unwrap();
-    // Learned settings go to a database of the benchmark's own, never the app's.
+    // Learned settings go to a database of the benchmark's own, never the
+    // app's: the folder alone is not enough, as the settings store takes the
+    // first folder that already holds a database, which on a PC with SumaFile
+    // installed is the app's own (and the runs forget what it learned).
+    let app_data = std::env::var_os("SIMPLEFILE_APP_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("app-data"));
     if std::env::var_os("SIMPLEFILE_APP_DATA_DIR").is_none() {
-        std::env::set_var("SIMPLEFILE_APP_DATA_DIR", root.join("app-data"));
+        std::env::set_var("SIMPLEFILE_APP_DATA_DIR", &app_data);
+    }
+    if std::env::var_os("SIMPLEFILE_METADATA_DB").is_none() {
+        std::env::set_var("SIMPLEFILE_METADATA_DB", app_data.join("metadata.db"));
     }
     // What the app does on these drives: one task at a time on a hard disk,
     // not what a test's "unknown" drive gets.
@@ -953,6 +962,12 @@ fn paired_hardware_copy() {
     let get = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
     let src = get("SUMAFILE_PAIR_SOURCE");
     let dst = get("SUMAFILE_PAIR_DESTINATION");
+    // Without it, an installed SumaFile's database in %APPDATA% is found
+    // first, and the runs would read and change the app's learned settings.
+    assert!(
+        std::env::var_os("SIMPLEFILE_METADATA_DB").is_some(),
+        "SIMPLEFILE_METADATA_DB must name the benchmark's own settings database"
+    );
     fs::create_dir(&dst).expect("a fresh output directory is required");
     let seed = std::env::var_os("SUMAFILE_PAIR_SEED").map(PathBuf::from);
     if let Some(seed) = &seed {
@@ -983,6 +998,11 @@ fn paired_hardware_copy() {
                 .and_then(|n| n.parse().ok())
             {
                 policy.buffer_size_kib = n;
+            }
+            // robocopy and Explorer leave every file to Windows to write
+            // later; a move flushes each file whatever this says (must_sync).
+            if std::env::var("SUMAFILE_PAIR_FLUSH").as_deref() == Ok("off") {
+                policy.flush_on_close = false;
             }
             let first = std::sync::OnceLock::new();
             // Replacement fixtures are disposable. Keep generated files out of the user's Recycle Bin.
