@@ -125,6 +125,10 @@ public sealed partial class MainWindow
         SmokeDescendants<NumberBox>(dialog!).Single(n => Equals(n.Header, "Bandwidth limit (MiB/s)")).Value = 4;
         SmokeInvoke(SmokeDescendants<Button>(dialog!).Single(button => Equals(button.Content, "Advanced options…")));
         await SmokeWaitAsync(() => SmokeDescendants<ComboBox>(dialog!).Any(c => Equals(c.Header, "Mode") && c.ActualHeight > 0), "advanced performance options");
+        // The focus follows the switch, to the button that switches back.
+        await SmokeWaitAsync(
+            () => Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(dialog!.XamlRoot) is Button { Content: "Back" },
+            "the focus on Back once the advanced options are shown");
         var mode = SmokeDescendants<ComboBox>(dialog!).Single(c => Equals(c.Header, "Mode"));
         mode.SelectedIndex = 3;
         SmokeDescendants<NumberBox>(dialog!).Single(n => Equals(n.Header, "Files at once")).Value = 4;

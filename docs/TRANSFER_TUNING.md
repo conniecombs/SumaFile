@@ -55,7 +55,7 @@ Transfer speed, its optional bandwidth limit, and recovery are on the opening pa
 | Transfer speed | Automatic | Automatic, Limit bandwidth | Choose a rate limit or let the engine use the available bandwidth. |
 | Mode | Automatic | Automatic, Conservative, Maximum throughput, Custom | How the number of files copied at once is chosen. See [Modes](#modes). |
 | Files at once | 4 | 1–32 | Shown only in Custom mode: the fixed number of files copied at once, within the caps listed below the table. |
-| Bandwidth limit (MiB/s) | Unlimited | 0–1,048,576 | Byte-rate limit for one task, shared with the other tasks running at the same time (see [Limits](#limits)). The unit is mebibytes: 1 means 1,048,576 bytes per second. 0 means no limit, in every mode. |
+| Bandwidth limit (MiB/s) | Unlimited | 1–1,048,576 | Shown when Transfer speed is Limit bandwidth. Byte-rate limit for one task, shared with the other tasks running at the same time (see [Limits](#limits)). The unit is mebibytes: 1 means 1,048,576 bytes per second. Transfer speed Automatic means no limit, in every mode (stored as 0). |
 | Verify copied contents before finishing | Off | | Read back and compare newly copied file data and named streams. The comparison setting for existing files is independent. See [Check modes](#check-modes). |
 | Send files that are replaced to the Recycle Bin | On | | A file that Replace replaces goes to the Recycle Bin instead of being deleted, where its drive has one. See [When the destination exists](#when-the-destination-exists). |
 | Most files at once in automatic modes | 16 | 1–32 | Ceiling for Automatic and Maximum throughput. Conservative never exceeds 4. It also caps Custom. |
@@ -804,7 +804,7 @@ cache" row with `robocopy /J`, which reads the same way.
   through the first handle.
 * With this on, a large file is not copied in several streams, whatever
   "Streams per large file" says: it goes past the cache in one.
-* Checksum mode, the flush before a file gets its name, pre-allocation,
+* Content verification, the flush before a file gets its name, pre-allocation,
   pause, cancel and the bandwidth limit work as they do for any other file.
 * The FTP/SFTP plugin does not use the setting.
 
@@ -1332,7 +1332,7 @@ neither can a task that is still queued.
   one buffer of each file in flight is still written, and three more may have
   been read ahead). Its partial file and its record stay, open, exactly as
   they are; nothing is flushed, renamed or deleted because of the pause.
-* A file that is being verified in Checksum mode stops before its next read
+* A file whose copy is being verified stops before its next read
   (1 MiB).
 * A file that was waiting for a retry stays waiting.
 
@@ -1452,7 +1452,7 @@ as failed with that error, so that Retry offers them.
 
 | Kind | Errors | What happens |
 | --- | --- | --- |
-| Transient | Timeouts; interrupted and would-block calls; connection reset or aborted; not connected; broken pipe; Windows errors 21 (device not ready), 54 (network busy), 64 (network name no longer available), 121 (semaphore timeout), 170 (resource in use), 995 (I/O aborted), 1117 (I/O device error), 1231 (network unreachable), 1450 and 1453 (insufficient system resources or quota); a checksum mismatch in Checksum mode | Tried again, up to "Retry a failing file up to" |
+| Transient | Timeouts; interrupted and would-block calls; connection reset or aborted; not connected; broken pipe; Windows errors 21 (device not ready), 54 (network busy), 64 (network name no longer available), 121 (semaphore timeout), 170 (resource in use), 995 (I/O aborted), 1117 (I/O device error), 1231 (network unreachable), 1450 and 1453 (insufficient system resources or quota); a checksum mismatch while copied contents are verified | Tried again, up to "Retry a failing file up to" |
 | Busy | Windows errors 32 (sharing violation) and 33 (lock violation): another program holds the file | 3 tries while copying; the full number of tries for the rename that gives the file its final name |
 | Conflict | The destination exists, or exists as a different type | Not tried again; you are asked |
 | Permanent | Everything else, including access denied, file not found, invalid data, a file too large for the destination's file system, and a source that changed or shrank during the copy | Not tried again |
@@ -1605,13 +1605,13 @@ In legacy settings, `checksum` enabled both content comparison and verification.
   once for the task's first such file. A difference fails the try as a
   transient error, and the next try
   copies the file again from its first byte. In a move, the source is read
-  once more and must still have that hash before it is deleted. Checksum turns
+  once more and must still have that hash before it is deleted. Verification turns
   copying in several streams off. The extra reads and the flush cost time,
   most of all on slow or cloud storage. The hash itself is not to hold a copy
   up: a piece of 128 KiB or more is hashed on several cores, at most four,
   and one core is always left to everything else. On one core the hash is
   slower than a fast SSD reads; on several it is not. The benchmark's
-  `one-large-file-checksum` case measures Checksum mode between two drives
+  `one-large-file-checksum` case measures a verified copy between two drives
   (see [Measuring a transfer](#measuring-a-transfer)).
 
 **In a first pass.** A copy leaves a file that counts as already copied as it
@@ -1978,7 +1978,7 @@ cargo test -p simplefile-service --release -- --ignored --nocapture transfer_ben
 | `one-large-file` | one file of 1 GiB |
 | `one-large-file-no-cache` | the same file with "Bypass the Windows cache for large files" on (the file must be at least 64 MiB) |
 | `one-large-file-checkpoints` | the same file with a checkpoint for every 64 MiB, which is the most [continuing large files](#large-files-are-continued) can cost: the app takes one only when 15 seconds have passed as well. The other cases take none |
-| `one-large-file-checksum` | the same file in Checksum mode: beside `one-large-file` it says what hashing every byte twice and reading the copy back cost between these two drives |
+| `one-large-file-checksum` | the same file with "Verify copied contents before finishing" on: beside `one-large-file` it says what hashing every byte twice and reading the copy back cost between these two drives |
 | `skip-all-300-folders` | the 300 folders again into a copy of them, with Skip |
 | `copied-again-300-folders` | the same with nothing decided: every file is there and the same, so nothing is copied and nothing asked |
 | `merge-move-300-folders` | a move of the 300 folders into a destination that already holds them empty, so the move merges file by file |

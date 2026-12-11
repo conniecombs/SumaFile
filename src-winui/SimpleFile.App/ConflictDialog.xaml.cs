@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SimpleFile.Core;
@@ -76,7 +78,8 @@ public sealed partial class ConflictDialog : ContentDialog
     /// </summary>
     public void SetConflict(TransferConflictPromptContext context)
     {
-        ReplaceConsequence.Text = ReplacementConsequence(context.Destination);
+        ReplaceConsequence.Text = TransferConflictPromptFormatter.ReplaceConsequence(context.Destination);
+        AutomationProperties.SetHelpText(ReplaceChoice, ReplaceConsequence.Text);
         var text = TransferConflictPromptFormatter.Format(context);
         Title = text.Title;
         // Paste as makes links, not a transfer.
@@ -96,26 +99,29 @@ public sealed partial class ConflictDialog : ContentDialog
         Result = ConflictResolution.Cancel;
     }
 
-    private static string ReplacementConsequence(string destination)
+    private void MoreRules_Click(object sender, RoutedEventArgs args)
     {
-        try
-        {
-            var drive = Path.GetPathRoot(destination);
-            if (!string.IsNullOrEmpty(drive) && new DriveInfo(drive).DriveType == DriveType.Network)
-                return "Replace removes the existing file from this share. Windows cannot restore it from the Recycle Bin.";
-        }
-        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException) { }
-        return "Undo cannot restore a replaced file. Recovery depends on this drive's Recycle Bin and your transfer settings.";
+        var show = ChoiceButtons.Items.Count == ReplaceIfNewerIndex;
+        ShowConditionalRules(show);
+        // Only the user's click is announced; a prompt set up again is not.
+        FrameworkElementAutomationPeer.FromElement(MoreRules)?.RaiseNotificationEvent(
+            show ? AutomationNotificationKind.ItemAdded : AutomationNotificationKind.ItemRemoved,
+            AutomationNotificationProcessing.ImportantMostRecent,
+            show
+                ? "Two more choices are shown: Replace if the copied file is newer, and Replace if the files are different."
+                : "The two rules are hidden.",
+            "ConflictRules");
     }
-
-    private void MoreRules_Click(object sender, RoutedEventArgs args) =>
-        ShowConditionalRules(ChoiceButtons.Items.Count == ReplaceIfNewerIndex);
 
     private void ShowConditionalRules(bool show)
     {
         // RadioButtons realizes item containers from Items. Inserting and removing
         // the optional choices keeps both layout and keyboard navigation in sync.
         MoreRules.Content = show ? "Fewer rules" : "More rules…";
+        var rulesHelp = show
+            ? "Hides the two rules."
+            : "Shows two more choices: Replace if the copied file is newer, and Replace if the files are different.";
+        AutomationProperties.SetHelpText(MoreRules, rulesHelp);
         if (!show && ChoiceButtons.SelectedIndex >= ReplaceIfNewerIndex)
             ChoiceButtons.SelectedIndex = SkipIndex;
         foreach (var rule in _conditionalRules)

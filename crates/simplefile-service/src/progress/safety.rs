@@ -674,8 +674,9 @@ fn a_move_whose_source_attributes_change_while_it_is_read_keeps_its_source() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// Replace used to delete the file it replaced. It goes to the Recycle Bin
-/// under its own name, where the user can get it back.
+/// A replaced file that another program holds open cannot go to the bin
+/// yet: the try fails as Busy, the original stays, and the retry replaces it
+/// once the file is let go.
 #[cfg(windows)]
 #[test]
 fn a_locked_recycle_is_retryable_and_keeps_the_original() {
@@ -740,6 +741,8 @@ fn a_locked_recycle_is_retryable_and_keeps_the_original() {
     assert_eq!(case.in_the_bin(), [b"the old report".to_vec()]);
 }
 
+/// Replace used to delete the file it replaced. It goes to the Recycle Bin
+/// under its own name, where the user can get it back.
 #[test]
 fn a_replaced_file_goes_to_the_bin() {
     let case = Replacing::new("bin_copy");
@@ -827,7 +830,11 @@ fn a_refused_recycle_retains_both_originals() {
             "{}",
             error.message
         );
-        assert!(case.source.exists());
+        assert_eq!(
+            fs::read(&case.source).unwrap(),
+            b"the new report",
+            "{operation}"
+        );
 
         assert_eq!(
             case.at_destination().as_deref(),

@@ -918,9 +918,14 @@ fn every_benchmark_case_stays_within_its_budget() {
                 metadata == windows_metadata,
             ),
             None if own_routine => (structural[3..] == budget.structural[3..], true),
+            // Windows asks one more question of each copied file than the
+            // budget's system does (its extended attributes and its named
+            // streams are two queries), and its folder-level counts were
+            // never measured case by case: at most one call more per file,
+            // the allowance Windows CI passed before the rebuild doubled it.
             None if cfg!(windows) => (
                 structural == budget.structural,
-                metadata <= budget.metadata + 2 * files,
+                metadata <= budget.metadata + files,
             ),
             None => (structural == budget.structural, metadata == budget.metadata),
         };

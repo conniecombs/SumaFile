@@ -86,6 +86,23 @@ test('every rule is numbered, says what it protects, and is held by a test that 
   }
 });
 
+test('each promise a rule makes is held by the test named for it', () => {
+  // A sentence of a rule, and the test that holds it: the rule's own Held-by list must name that test, so that the
+  // check above makes sure the test is there and runs.
+  const safety = 'crates/simplefile-service/src/progress/safety.rs';
+  const promises = [
+    [4, 'A refusal by an available bin stops the replacement.', safety, 'a_refused_recycle_retains_both_originals'],
+    [4, 'A competing file that takes the name is kept.', safety, 'a_name_taken_meanwhile_leaves_the_original_in_the_bin_and_says_so'],
+  ];
+  const all = rules();
+  for (const [number, sentence, file, name] of promises) {
+    const rule = all.find(candidate => candidate.number === number);
+    assert.ok(rule, `rule ${number}`);
+    assert.ok(rule.text.includes(sentence), `rule ${number} says: ${sentence}`);
+    assert.ok(rule.tests.some(held => held.file === file && held.name === name), `rule ${number} names ${name} for: ${sentence}`);
+  }
+});
+
 test('the rules are reached from the README and the transfer reference, and link to headings that exist', () => {
   assert.match(read('README.md'), /\(docs\/INTEGRITY_RULES\.md\)/u);
   assert.match(read('docs/TRANSFER_TUNING.md'), /\(INTEGRITY_RULES\.md\)/u);

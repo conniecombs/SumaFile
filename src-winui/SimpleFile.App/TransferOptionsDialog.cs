@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
 
@@ -169,7 +171,7 @@ internal sealed class TransferOptionsForm
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
             Margin = new Thickness(28, -8, 0, 0),
-            Text = "When both ends of a copy are on the same file server (a NAS), the server copies the file itself instead of sending it through this PC, as Windows' own copy does. A server that cannot is copied to the usual way. Checksum mode never uses it. Turn it off if a server copies files wrongly.",
+            Text = "When both ends of a copy are on the same file server (a NAS), the server copies the file itself instead of sending it through this PC, as Windows' own copy does. A server that cannot is copied to the usual way. A copy whose contents are verified never uses it: this PC reads every byte. Turn it off if a server copies files wrongly.",
         };
         var lowLevelRetries = Number("Retry a failing file up to", policy.LowLevelRetries, 1, 50);
         var highLevelRetries = Number("Retry rounds for the whole task", policy.HighLevelRetries, 1, 20);
@@ -195,7 +197,7 @@ internal sealed class TransferOptionsForm
         var advanced = new StackPanel { Spacing = 12 };
         var back = new Button { Content = "Back" };
         advanced.Children.Add(back);
-        advanced.Children.Add(new TextBlock { Text = "Verification and comparison", FontSize = 18 });
+        advanced.Children.Add(Heading("Verification and comparison"));
         advanced.Children.Add(verify);
         advanced.Children.Add(compareBy);
         advanced.Children.Add(new TextBlock
@@ -203,7 +205,7 @@ internal sealed class TransferOptionsForm
             TextWrapping = TextWrapping.Wrap,
             Text = "Full verification reads back the copied file data. A move that reuses a previous copy first compares its contents.",
         });
-        advanced.Children.Add(new TextBlock { Text = "Performance", FontSize = 18 });
+        advanced.Children.Add(Heading("Performance"));
         advanced.Children.Add(mode);
         advanced.Children.Add(status);
         advanced.Children.Add(filesAtOnce);
@@ -251,15 +253,17 @@ internal sealed class TransferOptionsForm
         content.Children.Add(basic);
         content.Children.Add(advanced);
         advanced.Visibility = Visibility.Collapsed;
-        void ShowAdvanced(bool show)
+        // Focus goes to the button that switches back, the way it came: a button pressed with the keyboard leaves
+        // the focus rectangle on the next one, which a pointer click does not show.
+        void ShowAdvanced(bool show, FocusState how)
         {
             basic.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
             advanced.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            (show ? back : more).Focus(FocusState.Programmatic);
+            (show ? back : more).Focus(how is FocusState.Keyboard or FocusState.Pointer ? how : FocusState.Programmatic);
         }
-        more.Click += (_, _) => ShowAdvanced(true);
-        back.Click += (_, _) => ShowAdvanced(false);
-        advanced.Children.Add(new TextBlock { Text = "Recovery and compatibility", FontSize = 18 });
+        more.Click += (_, _) => ShowAdvanced(true, more.FocusState);
+        back.Click += (_, _) => ShowAdvanced(false, back.FocusState);
+        advanced.Children.Add(Heading("Recovery and compatibility"));
         if (forOneTask && copyTask)
         {
             advanced.Children.Add(inplace);
@@ -273,17 +277,27 @@ internal sealed class TransferOptionsForm
         if (!forOneTask && backend is not null)
         {
             var forget = new Button { Content = "Forget learned settings" };
+            // What Forget did is said beside it, and read out.
+            var forgetResult = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Visibility = Visibility.Collapsed };
+            AutomationProperties.SetLiveSetting(forgetResult, AutomationLiveSetting.Polite);
+            void ShowForgetResult(string text)
+            {
+                forgetResult.Text = text;
+                forgetResult.Visibility = Visibility.Visible;
+                (FrameworkElementAutomationPeer.FromElement(forgetResult) ?? FrameworkElementAutomationPeer.CreatePeerForElement(forgetResult))
+                    ?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+            }
             forget.Click += async (_, _) =>
             {
                 forget.IsEnabled = false;
                 try
                 {
                     await TransferPolicyStore.ClearLearningAsync(backend);
-                    status.Text = "Remembered speeds cleared. Future transfers will measure again.";
+                    ShowForgetResult("Remembered speeds cleared. Future transfers will measure again.");
                 }
                 catch (Exception error)
                 {
-                    status.Text = error.Message;
+                    ShowForgetResult($"Remembered speeds could not be cleared: {error.Message}");
                 }
                 finally
                 {
@@ -291,6 +305,7 @@ internal sealed class TransferOptionsForm
                 }
             };
             advanced.Children.Add(forget);
+            advanced.Children.Add(forgetResult);
         }
 
         Content = content;
@@ -332,6 +347,14 @@ internal sealed class TransferOptionsForm
         };
     }
 
+    /// <summary>A section heading of the options, which a screen reader announces as such.</summary>
+    private static TextBlock Heading(string text)
+    {
+        var heading = new TextBlock { Text = text, FontSize = 18 };
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
+        return heading;
+    }
+
     private static NumberBox Number(string header, int value, int minimum, int maximum) => new()
     {
         Header = header,
@@ -356,7 +379,7 @@ internal static class TransferOptionsDialog
         try
         {
             // Seed from the real current values; only fields the user changes are written back.
-            var policy = (operation?.PolicyOverride ?? ((await TransferPolicyStore.LoadAsync(backend)) with { Inplace = false })).Normalize();
+            var policy = (operation?.PolicyOverride ?? await TransferPolicyStore.LoadAsync(backend)).Normalize();
             var form = new TransferOptionsForm(policy, backend, forOneTask: operation is not null, copyTask: operation?.Move == false);
 
             var scroll = new ScrollViewer

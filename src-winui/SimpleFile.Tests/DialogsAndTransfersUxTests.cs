@@ -96,6 +96,8 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("Bandwidth limit (MiB/s)", options);
         Assert.Contains("Verify copied contents before finishing", options);
         Assert.Contains("Wait before retrying (seconds)", options);
+        // The store applies the rule that a default never writes directly, for Settings and this dialog alike.
+        Assert.DoesNotContain("with { Inplace = false }", options);
     }
 
     /// <summary>
@@ -190,10 +192,18 @@ public class DialogsAndTransfersUxTests
         var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
         Assert.Contains("Content = \"Bypass the Windows cache for large files\"", options);
         Assert.Contains("IsChecked = policy.DirectIo,", options);
-        Assert.Contains("advanced.Children.Add(directIo);", options);
-        Assert.Contains("advanced.Children.Add(directIoNote);", options);
-        Assert.Contains("advanced.Children.Add(directIoNote);", options);
         Assert.Contains("next = next with { DirectIo = directIo.IsChecked == true }", options);
+        // With the other switches about how a file is written, under Performance, above Engine tuning.
+        int At(string text)
+        {
+            var at = options.IndexOf(text, StringComparison.Ordinal);
+            Assert.True(at >= 0, text);
+            return at;
+        }
+        Assert.True(At("advanced.Children.Add(preallocate);") < At("advanced.Children.Add(directIo);"));
+        Assert.True(At("advanced.Children.Add(directIo);") < At("advanced.Children.Add(directIoNote);"));
+        Assert.True(At("advanced.Children.Add(directIoNote);") < At("advanced.Children.Add(new Expander"));
+        Assert.True(At("Heading(\"Recovery and compatibility\")") < At("advanced.Children.Add(flushOnClose);"));
         // The note names the size and says that the setting is not a general speed-up.
         var note = Slice(options, "var directIoNote = new TextBlock", "};");
         Assert.Contains("64 MiB", note);
@@ -215,7 +225,92 @@ public class DialogsAndTransfersUxTests
         var picker = Slice(options, "var compareBy = new ComboBox", "};");
         Assert.DoesNotContain("\"Checksum\"", picker);
         Assert.Contains("VerifyContents = verifyContents", options);
+    }
 
+    /// <summary>
+    /// The comparison picker saves the value at the place of the label chosen: each label is tied to the stored
+    /// value it saves, and the read-back and the seed index the same array.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_PairEachComparisonLabelWithTheValueItSaves()
+    {
+        var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
+        static string[] Quoted(string text) =>
+            Regex.Matches(text, "\"([^\"]+)\"").Select(match => match.Groups[1].Value).ToArray();
+        var values = Quoted(Slice(options, "string[] checkModes = [", "];"));
+        var labels = Quoted(Slice(Slice(options, "var compareBy = new ComboBox", "};"), "ItemsSource = new[]", "}"));
+        Assert.Equal(
+            new[]
+            {
+                ("Size and modification time", "size_and_mod_time"),
+                ("Size only", "size_only"),
+                ("Contents, read in full", "ignore_times"),
+            },
+            labels.Zip(values).ToArray());
+        Assert.Contains("checkModes[Math.Clamp(compareBy.SelectedIndex, 0, checkModes.Length - 1)]", options);
+        Assert.Contains("Array.IndexOf(checkModes, policy.CheckMode == ChecksumMode ? \"ignore_times\" : policy.CheckMode)", options);
+    }
+
+    /// <summary>
+    /// What Forget learned settings did is said beside the button, and read out: it used to be written to a line
+    /// at the top of the page, out of view, over the description of the mode.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_SayWhatForgetDidBesideTheButton()
+    {
+        var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
+        var handler = Slice(options, "forget.Click +=", "advanced.Children.Add(forget);");
+        Assert.DoesNotContain("status.Text", handler);
+        Assert.Contains("Remembered speeds cleared. Future transfers will measure again.", handler);
+        Assert.Contains("Remembered speeds could not be cleared: ", handler);
+        Assert.Matches(new Regex(@"advanced\.Children\.Add\(forget\);\s*advanced\.Children\.Add\(forgetResult\);"), options);
+        Assert.Contains("AutomationLiveSetting.Polite", options);
+        Assert.Contains("AutomationEvents.LiveRegionChanged", options);
+    }
+
+    /// <summary>
+    /// The sections of the options are headings to a screen reader, and a keyboard user who presses Advanced
+    /// options… or Back sees where the focus went.
+    /// </summary>
+    [Fact]
+    public void TransferOptions_AnnounceHeadingsAndKeepKeyboardFocusVisible()
+    {
+        var options = Read("TransferOptionsDialog.cs");
+        Assert.Contains("AutomationHeadingLevel.Level2", options);
+        foreach (var heading in new[] { "Verification and comparison", "Performance", "Recovery and compatibility" })
+        {
+            Assert.Contains($"Heading(\"{heading}\")", options);
+        }
+        Assert.Single(Regex.Matches(options, "FontSize = 18"));
+        Assert.Contains("ShowAdvanced(true, more.FocusState)", options);
+        Assert.Contains("ShowAdvanced(false, back.FocusState)", options);
+        Assert.DoesNotContain(".Focus(FocusState.Programmatic);", options);
+    }
+
+    /// <summary>
+    /// The conflict prompt's rules are explained to a screen reader, and showing or hiding them is announced.
+    /// </summary>
+    [Fact]
+    public void ConflictDialog_ExplainsTheRulesToScreenReaders()
+    {
+        var xaml = Read("ConflictDialog.xaml");
+        Assert.Matches(new Regex("x:Name=\"ReplaceIfNewerChoice\"[^>]*AutomationProperties.HelpText=\"An existing file that is as new, or newer, is kept.\""), xaml);
+        Assert.Matches(new Regex("x:Name=\"ReplaceIfDifferentChoice\"[^>]*AutomationProperties.HelpText=\"A file that is the same at both ends is skipped. In a move it stays where it is.\""), xaml);
+        var code = Read("ConflictDialog.xaml.cs").ReplaceLineEndings("\n");
+        Assert.Contains("SetHelpText(ReplaceChoice, ReplaceConsequence.Text)", code);
+        Assert.Contains("SetHelpText(MoreRules", code);
+        Assert.Contains("RaiseNotificationEvent(", Slice(code, "private void MoreRules_Click(", "\n    }\n"));
+    }
+
+    /// <summary>
+    /// The share warning of a Replace is shown for any network destination, a server-named one too.
+    /// </summary>
+    [Fact]
+    public void ConflictDialog_NamesTheShareForAnyNetworkDestination()
+    {
+        var code = Read("ConflictDialog.xaml.cs");
+        Assert.Contains("TransferConflictPromptFormatter.ReplaceConsequence(context.Destination)", code);
+        Assert.DoesNotContain("new DriveInfo(", code);
     }
 
     [Fact]
@@ -568,7 +663,8 @@ public class DialogsAndTransfersUxTests
         Assert.DoesNotContain("advanced.Children.Add(serverSideCopy);", options);
         Assert.Contains("next = next with { ServerSideCopy = serverSideCopy.IsChecked != false }", options);
         var note = Slice(options, "var serverSideCopyNote = new TextBlock", "};");
-        Assert.Contains("Checksum", note);
+        Assert.Contains("contents are verified never uses it", note);
+        Assert.DoesNotContain("Checksum", note);
         Assert.True(new TransferPolicy().ServerSideCopy);
     }
 }

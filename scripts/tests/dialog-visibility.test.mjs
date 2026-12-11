@@ -110,8 +110,12 @@ test('the conflict prompt in a short window is held to the same rules', () => {
   const polish = read('src-winui/SimpleFile.App/MainWindow.UiPolishSmoke.cs');
   const short = method(polish, 'private async Task SmokeConflictPromptInAShortWindowAsync(string root)');
   assert.match(short, /await SmokeHoldDialogAsync\(dialog\);\s+var \(cutOff, held\) = SmokeDialogFindings\(dialog\);/u);
-  assert.match(short, /SmokeAssert\(held >= 5,/u);
+  assert.match(short, /SmokeAssert\(held >= fewest,/u);
   assert.match(short, /SmokeAssert\(cutOff\.Count == 0,/u);
+  // Five controls at least with three choices, seven with all five, also once the prompt is reused.
+  assert.match(short, /await CheckInViewAsync\("with three choices", 5\);/u);
+  assert.match(short, /await CheckInViewAsync\("with all five choices", 7\);/u);
+  assert.match(short, /await CheckInViewAsync\("reused, with all five choices", 7\);/u);
 });
 
 test('the script says what was looked at, and the check is described where the smoke is', () => {

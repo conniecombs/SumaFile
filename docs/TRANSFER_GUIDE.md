@@ -330,9 +330,10 @@ cloud drive or a share to a NAS:
    network route and tunes each side's folder reading by itself. On a route
    like this, most of the time goes into opening and creating files, and that
    is what Automatic measures.
-2. **Do not turn on checksums** unless you need the proof. Checksum reads
-   every new copy back from the NAS, and reads both files in full wherever a
-   file is already there.
+2. **Leave Verify copied contents before finishing off** unless you need the
+   proof: it reads every new copy back from the NAS. Leave **Decide a file is
+   already up to date by** on **Size and modification time**: **Contents, read
+   in full** reads both files wherever a file is already there.
 3. **If the copy stops, run it again.** Select the same folders and copy them
    to the same place. Nothing that is there is copied twice.
 4. **Compare first when you are unsure.** **Compare with other pane…** reads

@@ -1239,8 +1239,8 @@ pub(crate) fn copy_file_attempt_versioned(
     let mut stream_hasher = ContentHasher::new();
     // Between two folders of one file server, the server copies the bytes
     // itself. What it does not take (it refused, or stopped part-way) is
-    // copied the ordinary way below, from where the server stopped. Not in
-    // Checksum mode, which promises that this PC saw the bytes.
+    // copied the ordinary way below, from where the server stopped. Not while
+    // copies are verified, which promises that this PC saw the bytes.
     #[cfg(test)]
     let checkpoint_end = resume_from;
     let resume_from = match (!need_hash

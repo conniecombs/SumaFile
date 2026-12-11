@@ -283,10 +283,14 @@ run folder by hand.
   with the transfer options on the page, and Transfers, Behavior,
   Appearance, Backup & reset and Diagnostics are each shown and held to
   cutting no control off; Reset this page is off on Backup & reset alone.
+  On Transfers, Mode is not shown until Advanced options… is pressed; the
+  advanced page, and its Engine tuning section opened, are held to the same
+  rules, and Back shows the opening page again.
   A settings file is exported and read back, holds no plugin setting, puts
   back a setting changed after the export, and the import is undone; a
   damaged file is refused and changes nothing. The settings are left as they
   were found. The run captures `settings-transfers-polish.png`,
+  `settings-transfers-advanced-polish.png`,
   `settings-behavior-polish.png`, `settings-appearance-polish.png`,
   `settings-backup-polish.png` and `settings-diagnostics-polish.png`.
 - The conflict prompt keeps its choices in view. It is shown for two
@@ -298,7 +302,10 @@ run folder by hand.
   A dialog cuts off what does not fit, from its end, and the check box is
   the last thing in this one. The prompt is also held there to the rules of
   `dialog-visibility`, which go by where the content is cut off and not by
-  where the buttons begin.
+  where the buttons begin. The check runs with three choices, again with
+  all five once More rules… is pressed (`conflict-short-expanded-polish.png`),
+  and again after the prompt is set up anew and reused, as a transfer reuses
+  it; hiding the rules leaves no hidden rule chosen.
 - The conflict prompt offers five choices, with Skip selected. The fourth,
   "Replace if the copied file is newer", is chosen and confirmed, and the
   rule is then sent through the real file service for two files: the one

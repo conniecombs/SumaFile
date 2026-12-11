@@ -66,7 +66,7 @@ A replacement through the Recycle Bin or a backup rename can temporarily leave t
 Held by:
 
 - `crates/simplefile-service/src/progress/crash.rs` — `three_files_copied_with_replace`, `three_files_copied_with_replace_through_the_bin`, `a_move_on_the_same_volume_with_replace_through_the_bin`
-- `crates/simplefile-service/src/progress/safety.rs` — `a_replace_that_cannot_finish_puts_the_original_back`
+- `crates/simplefile-service/src/progress/safety.rs` — `a_replace_that_cannot_finish_puts_the_original_back`, `a_refused_recycle_retains_both_originals`, `a_name_taken_meanwhile_leaves_the_original_in_the_bin_and_says_so`, `a_locked_recycle_is_retryable_and_keeps_the_original`
 - `crates/simplefile-core/src/recycle_bin.rs` — `a_replaced_file_is_not_put_back_over_a_file_that_has_its_name`
 - UI smoke — `storage-pressure-recovery`
 

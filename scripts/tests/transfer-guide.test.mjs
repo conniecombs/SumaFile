@@ -59,13 +59,25 @@ test('every setting has its default and its range in the table of settings', () 
   assert.ok(start > 0, 'the guide has a chapter "Every setting"');
   const chapter = text.slice(start, text.indexOf('\n## ', start + 4));
   const dialog = read(`${app}/TransferOptionsDialog.cs`);
-  // Number("Header", policy.Field, minimum, maximum): the limits the dialog itself holds a value to.
-  for (const [, header, minimum, maximum] of dialog.matchAll(/Number\("([^"]+)", policy\.\w+, ([\d_]+), ([\d_]+)\)/gu)) {
+  // Number("Header", policy.Field, minimum, maximum), or with Math.Max(n, policy.Field): the limits the dialog
+  // itself holds a value to. The guide's table and the transfer reference's table give the same range.
+  const tuning = read('docs/TRANSFER_TUNING.md').split('\n');
+  let boxes = 0;
+  for (const [, header, minimum, maximum] of dialog.matchAll(/Number\("([^"]+)", (?:Math\.Max\(\d+, )?policy\.\w+\)?, ([\d_]+), ([\d_]+)\)/gu)) {
+    boxes += 1;
     const row = chapter.split('\n').find(line => line.startsWith(`| ${bold(header)} |`));
     assert.ok(row, `"${header}" has a row in the table`);
     const range = `${Number(minimum.replaceAll('_', '')).toLocaleString('en-US')}–${Number(maximum.replaceAll('_', '')).toLocaleString('en-US')}`;
     assert.ok(row.includes(range), `the row of "${header}" gives its range as ${range}: ${row}`);
+    const reference = tuning.find(line => line.startsWith(`| ${header} |`));
+    if (reference) assert.ok(reference.includes(range), `TRANSFER_TUNING's row of "${header}" gives its range as ${range}: ${reference}`);
   }
+  assert.ok(boxes >= 13, `${boxes} number boxes were found`);
+  assert.ok(tuning.some(line => line.startsWith('| Bandwidth limit (MiB/s) |')), 'the bandwidth box has a row in TRANSFER_TUNING');
+});
+
+test('the guide names no Checksum mode, which the dialog no longer offers', () => {
+  assert.doesNotMatch(guide(), /\bChecksum\b/u);
 });
 
 test('every button of the Transfers window is described', () => {

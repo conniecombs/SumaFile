@@ -78,9 +78,39 @@ public sealed partial class MainWindow
                 () => settings.SmokeTransferOptionsHost.Children.Count == 1
                     && settings.SmokeTransferOptionsHost.ActualHeight > 0,
                 "the transfer options on the Transfers page");
+            // The opening page shows Advanced options…; Mode is on the advanced page, which is shown only once the
+            // button is pressed. That page, and its Engine tuning, are held to the same rules as the others.
+            var host = settings.SmokeTransferOptionsHost;
+            Button Labelled(string label) =>
+                SmokeDescendants<Button>(host).Single(button => Equals(button.Content, label));
+            ComboBox Mode() => SmokeDescendants<ComboBox>(host).Single(box => Equals(box.Header, "Mode"));
             SmokeAssert(
-                SmokeDescendants<ComboBox>(settings.SmokeTransferOptionsHost).Any(box => Equals(box.Header, "Mode")),
-                "The Transfers page does not show the Mode of the transfer options");
+                SmokeDescendants<Button>(host).Any(button => Equals(button.Content, "Advanced options…"))
+                    && SmokeShown(Labelled("Advanced options…"), host),
+                "The Transfers page does not show Advanced options…");
+            SmokeAssert(!SmokeShown(Mode(), host), "The Transfers page shows Mode before Advanced options… is pressed");
+            SmokeInvoke(Labelled("Advanced options…"));
+            await SmokeWaitAsync(
+                () => SmokeShown(Mode(), host) && SmokeShown(Labelled("Back"), host),
+                "the advanced transfer options in Settings");
+            await Task.Delay(400);
+            var (advancedCutOff, advancedHeld) = SmokeFindings(page, content: null);
+            SmokeAssert(advancedHeld >= 12, $"Only {advancedHeld} controls of Settings > Transfers > Advanced options were held to the rules");
+            SmokeAssert(advancedCutOff.Count == 0, "Settings > Transfers > Advanced options cuts off: " + string.Join("; ", advancedCutOff));
+            var tuning = SmokeDescendants<Expander>(host).Single(expander => Equals(expander.Header, "Engine tuning"));
+            tuning.IsExpanded = true;
+            await SmokeWaitAsync(
+                () => SmokeDescendants<NumberBox>(host).Any(box => Equals(box.Header, "Folder scanners") && SmokeShown(box, host)),
+                "the engine tuning in Settings");
+            await Task.Delay(400);
+            var (tuningCutOff, _) = SmokeFindings(page, content: null);
+            SmokeAssert(tuningCutOff.Count == 0, "Settings > Transfers > Engine tuning cuts off: " + string.Join("; ", tuningCutOff));
+            tuning.IsExpanded = false;
+            await SmokeCaptureAsync(page, Path.Combine(root, "settings-transfers-advanced-polish.png"));
+            SmokeInvoke(Labelled("Back"));
+            await SmokeWaitAsync(
+                () => SmokeShown(Labelled("Advanced options…"), host) && !SmokeShown(Mode(), host),
+                "the opening transfer options in Settings again");
             SmokeAssert(!settings.HasUnsavedChanges, "Settings says it has changes before anything was changed");
 
             foreach (var tag in new[] { "Transfers", "Behavior", "Appearance", "Backup", "Diagnostics" })
