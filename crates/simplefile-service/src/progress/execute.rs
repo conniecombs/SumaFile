@@ -172,6 +172,7 @@ pub(crate) fn copy_file_attempt(
         file_len,
         true,
         None,
+        None,
     )
     .map(|(copied, _, _)| copied)
 }
@@ -899,7 +900,10 @@ pub(crate) fn copy_file_attempt_versioned(
     file_len: u64,
     must_sync: bool,
     mut checkpoints: Option<&mut Checkpointer<'_>>,
+    staged_identity: Option<sumafile_transfer::staging::FileIdentity>,
 ) -> Result<(u64, SourceVersion, fs::File), Failure> {
+    #[cfg(not(windows))]
+    let _ = staged_identity;
     #[cfg(windows)]
     use std::os::windows::fs::MetadataExt;
 
@@ -948,7 +952,7 @@ pub(crate) fn copy_file_attempt_versioned(
         },
     };
     #[cfg(windows)]
-    let first_open = keep_encrypted(src, dst, &source_initial, first_open)?;
+    let first_open = keep_encrypted(src, dst, &source_initial, first_open, staged_identity)?;
     // For a file that goes on from a checkpoint, with copies verified: from
     // which byte on its blocks are still to be read back and compared at the
     // end. The blocks before were compared when the file was taken up.
@@ -1679,6 +1683,7 @@ pub(super) fn keep_encrypted(
     dst: &Path,
     source: &fs::Metadata,
     first_open: std::io::Result<fs::File>,
+    ours: Option<sumafile_transfer::staging::FileIdentity>,
 ) -> Result<std::io::Result<fs::File>, Failure> {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
@@ -1699,17 +1704,24 @@ pub(super) fn keep_encrypted(
             Err(refused) => refused,
         },
         Ok(_) => EncryptRefused::Cannot("the file there is not empty".to_string()),
-        // An earlier try's partial file, still empty: another program held it
-        // while it was to be encrypted. It holds nothing in plaintext, so it
-        // is encrypted now and this try writes it from its first byte.
-        Err(_) if attributes.is_file() && attributes.len() == 0 && is_partial_name(dst) => {
-            match open_empty_partial(dst) {
-                Ok(file) => match encrypt_staged(file, dst) {
-                    Ok(file) => return Ok(Ok(file)),
-                    Err(refused) => refused,
-                },
+        // An earlier try's file, still empty: another program held it while
+        // it was to be encrypted. When it is the file this copy's record
+        // claimed (`ours`), under a partial name or written directly under its
+        // final one, it holds nothing in plaintext: it is encrypted now and
+        // this try writes it from its first byte.
+        Err(_) if attributes.is_file() && attributes.len() == 0 && ours.is_some() => {
+            match open_for_its_id(dst) {
+                Ok(file) if sumafile_transfer::staging::file_id_from_handle(&file) == ours => {
+                    match encrypt_staged(file, dst) {
+                        Ok(file) => return Ok(Ok(file)),
+                        Err(refused) => refused,
+                    }
+                }
+                Ok(_) => EncryptRefused::Cannot(
+                    "an empty file this copy did not make is there".to_string(),
+                ),
                 Err(error) => EncryptRefused::Cannot(format!(
-                    "the empty partial copy from an earlier try could not be opened ({error})"
+                    "the empty copy from an earlier try could not be opened ({error})"
                 )),
             }
         }
@@ -1728,10 +1740,10 @@ fn is_partial_name(dst: &Path) -> bool {
         .is_some_and(|name| name.ends_with(".sumafile-partial"))
 }
 
-/// Opens an earlier try's empty partial file for its file ID, with attribute
-/// access only: `encrypt_staged` closes it before it encrypts the file.
+/// Opens an earlier try's empty file for its file ID, with attribute access
+/// only: `encrypt_staged` closes it before it encrypts the file.
 #[cfg(windows)]
-fn open_empty_partial(dst: &Path) -> std::io::Result<fs::File> {
+fn open_for_its_id(dst: &Path) -> std::io::Result<fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_READ_ATTRIBUTES: u32 = 0x0080;
     count(Op::Open, dst);
@@ -3679,6 +3691,9 @@ fn copy_file_once(
         } else {
             Partial::Compare
         };
+        // The file this copy's record claimed: a later try may find it still
+        // empty after another program held it (`keep_encrypted`).
+        let staged_identity = lease.as_ref().map(|owner| owner.staged_identity());
         let mut checkpoints = lease
             .as_mut()
             .filter(|owner| owner.kept().is_some())
@@ -3706,6 +3721,7 @@ fn copy_file_once(
             file_len,
             must_sync,
             checkpoints.as_mut(),
+            staged_identity,
         );
         if let Some(checkpoints) = checkpoints.as_ref() {
             unproven = checkpoints.awaits_proof();

@@ -763,10 +763,13 @@ mod efs {
 
     /// A try whose new copy another program held while it was to be
     /// encrypted leaves that copy there, empty and unencrypted. The next try
-    /// finds it under the same name: it holds nothing in plaintext, so it is
-    /// encrypted and used. One that holds bytes is never encrypted after them.
+    /// finds it, under its partial name or, written directly, under its final
+    /// name: it is the file this copy's record claimed and it holds nothing in
+    /// plaintext, so it is encrypted and used. A file that holds bytes, or that
+    /// is not the one the record claimed, is never encrypted after the fact.
     #[test]
-    fn an_empty_partial_an_earlier_try_left_is_encrypted_and_used() {
+    fn an_empty_copy_an_earlier_try_left_is_encrypted_and_used() {
+        use sumafile_transfer::staging::file_identity;
         let root = unique_root("efs_partial_left");
         if !efs_tested(&root.join("probe")) {
             return;
@@ -781,21 +784,32 @@ mod efs {
                 .create_new(true)
                 .open(path)
         };
+        let keep = |path: &Path, ours| {
+            super::super::execute::keep_encrypted(&secret, path, &source, open_new(path), ours)
+        };
 
-        let empty = plain.join("secret.txt.sumafile-partial");
-        fs::write(&empty, b"").unwrap();
-        let opened =
-            super::super::execute::keep_encrypted(&secret, &empty, &source, open_new(&empty))
-                .unwrap_or_else(|e| panic!("{}", e.message))
-                .expect("the empty partial is opened");
-        drop(opened);
-        assert!(encrypted(&empty));
+        for name in ["secret.txt.sumafile-partial", "direct.txt"] {
+            let empty = plain.join(name);
+            fs::write(&empty, b"").unwrap();
+            let ours = Some(file_identity(&empty).unwrap());
+            let opened = keep(&empty, ours)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.message))
+                .expect("the empty copy is opened");
+            drop(opened);
+            assert!(encrypted(&empty), "{name}");
+        }
+
+        let not_ours = plain.join("not-ours.txt.sumafile-partial");
+        fs::write(&not_ours, b"").unwrap();
+        let other = Some(file_identity(&secret).unwrap());
+        assert!(keep(&not_ours, other).is_err(), "another file is refused");
+        assert!(keep(&not_ours, None).is_err(), "so is one with no record");
+        assert!(!encrypted(&not_ours));
 
         let written = plain.join("other.txt.sumafile-partial");
         fs::write(&written, b"plain bytes").unwrap();
-        let failure =
-            super::super::execute::keep_encrypted(&secret, &written, &source, open_new(&written))
-                .expect_err("a partial with bytes in it is refused");
+        let ours = Some(file_identity(&written).unwrap());
+        let failure = keep(&written, ours).expect_err("a copy with bytes in it is refused");
         assert!(failure.message.contains("plaintext"), "{}", failure.message);
         assert!(!encrypted(&written));
         let _ = fs::remove_dir_all(&root);

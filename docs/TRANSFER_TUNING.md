@@ -480,9 +480,9 @@ far as the destination holds them; what it cannot hold is left out and
 files, a folder an earlier pass made) keeps its own, and nothing about them
 stops the folder or what is in it. When a folder is moved into one that was
 there, the folder there is given the moved folder's streams and extended
-attributes if it has none of its own, or only some of them, or an empty or
-shortened copy of one of its streams (what an earlier pass that made it and
-was stopped or failed while writing leaves); if it already has the same, they
+attributes if it has none of its own, or only some of them, or an empty,
+shortened or zero-filled copy of one of its streams (what an earlier pass
+that made it and was stopped, failed or lost power while writing leaves); if it already has the same, they
 count as copied, and if the moved folder has none, the folder there is not
 read. A move deletes a source folder once its
 destination is still a real folder, held meanwhile, and, for a folder that

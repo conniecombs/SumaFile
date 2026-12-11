@@ -84,7 +84,9 @@ pub fn folder_retirement(outcome: Option<&FolderMetadata>) -> FolderRetirement {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnMetadata {
     attributes: Vec<(Vec<u8>, u8, Vec<u8>)>,
-    streams: Vec<(String, [u8; 32])>,
+    /// Each stream as (name in capitals, hash, name as it was read): compared
+    /// by the first two, opened by the last.
+    streams: Vec<(String, [u8; 32], String)>,
     /// Streams that hold only a beginning of the moved folder's stream of
     /// the same name: what a pass stopped or failed while writing it leaves.
     unfinished: Vec<String>,
@@ -99,7 +101,7 @@ impl OwnMetadata {
         attributes.sort();
         let mut streams: Vec<_> = streams
             .into_iter()
-            .map(|(name, hash)| (name.to_uppercase(), hash))
+            .map(|(name, hash)| (name.to_uppercase(), hash, name))
             .collect();
         streams.sort();
         Self {
@@ -110,24 +112,24 @@ impl OwnMetadata {
     }
 
     /// The same, with the streams named (`unfinished_against`, checked with
-    /// `begins`) holding only a beginning of the moved folder's.
+    /// `unfinished_copy`) holding only a beginning of the moved folder's.
     pub fn with_unfinished(mut self, names: Vec<String>) -> Self {
         self.unfinished = names.into_iter().map(|name| name.to_uppercase()).collect();
         self
     }
 
-    /// The names of its streams that `source` has with another value: the
-    /// ones that may be an unfinished copy of the source's.
+    /// The names, as read, of its streams that `source` has with another
+    /// value: the ones that may be an unfinished copy of the source's.
     pub fn unfinished_against(&self, source: &Self) -> Vec<String> {
         self.streams
             .iter()
-            .filter(|(name, hash)| {
+            .filter(|(key, hash, _)| {
                 source
                     .streams
                     .iter()
-                    .any(|(other, value)| other == name && value != hash)
+                    .any(|(other, value, _)| other == key && value != hash)
             })
-            .map(|(name, _)| name.clone())
+            .map(|(_, _, read)| read.clone())
             .collect()
     }
 
@@ -137,7 +139,13 @@ impl OwnMetadata {
 
     /// Whether both hold the same extended attributes and streams.
     fn same_as(&self, other: &Self) -> bool {
-        self.attributes == other.attributes && self.streams == other.streams
+        let compared = |streams: &[(String, [u8; 32], String)]| -> Vec<(String, [u8; 32])> {
+            streams
+                .iter()
+                .map(|(key, hash, _)| (key.clone(), *hash))
+                .collect()
+        };
+        self.attributes == other.attributes && compared(&self.streams) == compared(&other.streams)
     }
 
     /// Whether everything in it is also in `other`, with the same value, or,
@@ -146,35 +154,41 @@ impl OwnMetadata {
         self.attributes
             .iter()
             .all(|entry| other.attributes.contains(entry))
-            && self.streams.iter().all(|entry| {
-                other.streams.contains(entry)
-                    || (self.unfinished.contains(&entry.0)
-                        && other.streams.iter().any(|(name, _)| *name == entry.0))
+            && self.streams.iter().all(|(key, hash, _)| {
+                other.streams.iter().any(|(name, value, _)| {
+                    name == key && (value == hash || self.unfinished.contains(key))
+                })
             })
     }
 }
 
-/// Whether what `beginning` reads is the beginning of what `whole` reads
-/// (all of it, or nothing, counts).
-pub fn begins(
-    beginning: &mut impl std::io::Read,
-    whole: &mut impl std::io::Read,
+/// Whether what `there` reads is what a pass stopped or failed while writing
+/// `moved` leaves: its beginning (all of it, or nothing, counts), or, after a
+/// power loss that kept the new length and lost the bytes, zeros no longer
+/// than it.
+pub fn unfinished_copy(
+    there: &mut impl std::io::Read,
+    moved: &mut impl std::io::Read,
 ) -> std::io::Result<bool> {
     let mut start = vec![0u8; 64 * 1024];
     let mut same = vec![0u8; 64 * 1024];
+    let (mut beginning, mut zeros) = (true, true);
     loop {
-        let read = beginning.read(&mut start)?;
+        let read = there.read(&mut start)?;
         if read == 0 {
-            return Ok(true);
+            return Ok(beginning || zeros);
         }
-        if let Err(error) = whole.read_exact(&mut same[..read]) {
+        zeros &= start[..read].iter().all(|byte| *byte == 0);
+        if let Err(error) = moved.read_exact(&mut same[..read]) {
+            // Longer than the moved stream: neither.
             return if error.kind() == std::io::ErrorKind::UnexpectedEof {
                 Ok(false)
             } else {
                 Err(error)
             };
         }
-        if start[..read] != same[..read] {
+        beginning &= start[..read] == same[..read];
+        if !beginning && !zeros {
             return Ok(false);
         }
     }
@@ -237,8 +251,8 @@ pub fn existing_folder(
 #[cfg(test)]
 mod tests {
     use super::{
-        begins, existing_folder, folder_part, folder_retirement, ExistingFolder, FolderMetadata,
-        FolderRetirement, OwnMetadata,
+        existing_folder, folder_part, folder_retirement, unfinished_copy, ExistingFolder,
+        FolderMetadata, FolderRetirement, OwnMetadata,
     };
 
     fn own(attributes: &[(&str, &str)], streams: &[(&str, u8)]) -> OwnMetadata {
@@ -326,20 +340,47 @@ mod tests {
         );
     }
 
+    /// Streams are compared by name in capitals, but opened by the name they
+    /// were read with: NTFS's capitals are not always the same (ß).
     #[test]
-    fn a_stream_is_unfinished_only_when_it_is_the_beginning_of_the_moved_one() {
+    fn a_stream_to_look_at_is_named_as_it_was_read() {
+        let source = own(&[], &[("maße", 1)]);
+        let there = own(&[], &[("Maße", 2)]);
+        assert_eq!(there.unfinished_against(&source), vec!["Maße".to_string()]);
+        assert_eq!(
+            existing_folder(
+                true,
+                &source,
+                &there.clone().with_unfinished(vec!["Maße".into()])
+            ),
+            ExistingFolder::Give
+        );
+    }
+
+    #[test]
+    fn a_stream_is_unfinished_when_it_is_the_beginning_of_the_moved_one_or_zeros() {
         let whole: &[u8] = b"folder stream";
-        assert!(begins(&mut &b""[..], &mut &whole[..]).unwrap());
-        assert!(begins(&mut &b"folder"[..], &mut &whole[..]).unwrap());
-        assert!(begins(&mut &whole[..], &mut &whole[..]).unwrap());
-        assert!(!begins(&mut &b"folder streams"[..], &mut &whole[..]).unwrap());
-        assert!(!begins(&mut &b"Folder"[..], &mut &whole[..]).unwrap());
+        let unfinished =
+            |there: &[u8], moved: &[u8]| unfinished_copy(&mut &there[..], &mut &moved[..]).unwrap();
+        assert!(unfinished(b"", whole));
+        assert!(unfinished(b"folder", whole));
+        assert!(unfinished(whole, whole));
+        assert!(!unfinished(b"folder streams", whole));
+        assert!(!unfinished(b"Folder", whole));
+        // A power loss can keep a stream's new length and lose its bytes,
+        // which then read as zeros.
+        assert!(unfinished(&[0; 13], whole));
+        assert!(unfinished(&[0; 5], whole));
+        assert!(!unfinished(&[0; 14], whole));
+        assert!(!unfinished(&[0, 0, 1], whole));
         // Longer than one read on each side.
         let long: Vec<u8> = (0..200_000u32).map(|at| (at % 253) as u8).collect();
-        assert!(begins(&mut &long[..150_001], &mut &long[..]).unwrap());
+        assert!(unfinished(&long[..150_001], &long));
         let mut changed = long[..150_001].to_vec();
         changed[150_000] ^= 1;
-        assert!(!begins(&mut &changed[..], &mut &long[..]).unwrap());
+        assert!(!unfinished(&changed, &long));
+        assert!(unfinished(&vec![0; 200_000], &long));
+        assert!(!unfinished(&vec![0; 200_001], &long));
     }
 
     #[test]

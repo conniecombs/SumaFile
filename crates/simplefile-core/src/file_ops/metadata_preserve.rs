@@ -847,17 +847,17 @@ fn own_metadata(
     ))
 }
 
-/// Whether the stream `name` of the folder at `dst` holds only a beginning of
-/// the same stream of `src` (or nothing): what a pass stopped or failed while
-/// writing it leaves. One that cannot be read counts as not.
+/// Whether the stream `name` of the folder at `dst` is what a pass stopped or
+/// failed while writing the same stream of `src` leaves (`unfinished_copy`).
+/// One that cannot be read counts as not.
 #[cfg(windows)]
 fn unfinished_stream(src: &Path, dst: &Path, name: &str) -> bool {
     let name = std::ffi::OsStr::new(name);
     let opened = fs::File::open(stream_path(dst, name))
         .and_then(|there| Ok((there, fs::File::open(stream_path(src, name))?)));
-    match opened
-        .and_then(|(mut there, mut moved)| super::folder_metadata::begins(&mut there, &mut moved))
-    {
+    match opened.and_then(|(mut there, mut moved)| {
+        super::folder_metadata::unfinished_copy(&mut there, &mut moved)
+    }) {
         Ok(unfinished) => unfinished,
         Err(error) => {
             log::debug!(
@@ -1767,22 +1767,30 @@ mod tests {
     }
 
     /// A moved folder with nothing of its own leaves the folder there, and
-    /// what it holds, unread and as it is.
+    /// what it holds, unread and as it is: a stream there that cannot be read
+    /// (held here by another handle that shares nothing) keeps no source.
     #[test]
     fn a_moved_folder_with_nothing_of_its_own_leaves_the_folder_there() {
         let root = folder("folder-there-nothing-moved");
         let (src, dst) = (root.join("src"), root.join("dst"));
         fs::create_dir_all(&src).unwrap();
         fs::create_dir_all(&dst).unwrap();
-        fs::write(
-            super::stream_path(&dst, std::ffi::OsStr::new("tag")),
-            b"its own",
-        )
-        .unwrap();
+        let stream = super::stream_path(&dst, std::ffi::OsStr::new("tag"));
+        fs::write(&stream, b"its own").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&stream)
+            .unwrap();
+        assert!(
+            fs::File::open(&stream).is_err(),
+            "the stream cannot be read"
+        );
         assert_eq!(
             super::preserve_directory_streams(&src, &dst, false, true),
             Ok(super::FolderMetadata::Untouched)
         );
+        drop(held);
         assert_eq!(folder_stream(&dst).unwrap(), b"its own");
         remove(&root);
     }
