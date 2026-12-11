@@ -439,7 +439,10 @@ permissions of the folder it lands in. Windows applies the destination's compres
 encrypted, its partial file is encrypted on its own while it is still empty.
 Where the destination cannot encrypt it (FAT32, exFAT, a share), that file
 fails, with "The destination would store an encrypted file as plaintext", and
-a move keeps its source; the rest of the transfer goes on. When another
+a move keeps its source; the rest of the transfer goes on. Windows does
+encrypt files on FAT32 and exFAT, but by writing each anew with a new
+identity, which the copy's record could not follow: such a drive counts as
+one that cannot encrypt, and nothing is encrypted there. When another
 program (an antivirus) holds the new, empty copy while it is to be
 encrypted, the file is busy and is tried again, like any busy file: the next
 try finds that copy still empty and encrypts it. A partial copy that already

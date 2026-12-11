@@ -1794,6 +1794,14 @@ fn encrypt_staged(file: fs::File, dst: &Path) -> Result<fs::File, EncryptRefused
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const DELETE: u32 = 0x0001_0000;
     let cannot = |reason: String| EncryptRefused::Cannot(reason);
+    // Windows encrypts a file on a FAT or exFAT drive by writing it anew,
+    // with a new ID: the copy's record would no longer know its own file.
+    // Such a drive counts as one that cannot encrypt, as the docs say.
+    if sumafile_transfer::staging::renumbers_files(&file) {
+        return Err(cannot(
+            "it is a FAT or exFAT drive, where an encrypted file gets a new identity that a transfer cannot keep track of".into(),
+        ));
+    }
     let id = sumafile_transfer::staging::file_id_from_handle(&file)
         .ok_or_else(|| cannot("its file ID could not be read".into()))?;
     let partial = is_partial_name(dst);

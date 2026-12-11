@@ -159,6 +159,14 @@ fn is_on_a_volume_that_changes_ids(file: &fs::File) -> bool {
     is_fat_family(&String::from_utf16_lossy(&name[..length]))
 }
 
+/// Whether the file open as `file` is on a volume without lasting file IDs
+/// (FAT, FAT32, exFAT). There a file gets a new ID when it is renamed, and
+/// also when it is encrypted, which writes it anew.
+#[cfg(windows)]
+pub fn renumbers_files(file: &fs::File) -> bool {
+    pretended_ids_change() || is_on_a_volume_that_changes_ids(file)
+}
+
 /// Windows names the file system of a volume: `FAT` (for FAT12 and FAT16),
 /// `FAT32` and `exFAT` are the ones without lasting file IDs.
 #[cfg(any(windows, test))]

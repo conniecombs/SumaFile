@@ -1055,6 +1055,44 @@ mod on_the_test_drive {
         flags
     }
 
+    /// The name Windows gives the file system of `folder`'s volume.
+    fn file_system(folder: &Path) -> String {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetVolumeInformationByHandleW, FILE_FLAG_BACKUP_SEMANTICS,
+        };
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(folder)
+            .unwrap();
+        let mut name = [0u16; 32];
+        let answered = unsafe {
+            GetVolumeInformationByHandleW(
+                handle.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+            )
+        } != 0;
+        assert!(answered, "{}", std::io::Error::last_os_error());
+        let length = name
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(name.len());
+        String::from_utf16_lossy(&name[..length])
+    }
+
+    fn is_fat_family(file_system: &str) -> bool {
+        let name = file_system.to_ascii_uppercase();
+        name == "EXFAT" || name.starts_with("FAT")
+    }
+
     fn tag(folder: &Path) -> PathBuf {
         let mut path = folder.as_os_str().to_os_string();
         path.push(":tag");
@@ -1116,7 +1154,10 @@ mod on_the_test_drive {
         let drive = super::super::crash::test_root("efs_to_drive");
         fs::create_dir_all(&drive).unwrap();
         super::super::crash::declare_other_volume(&drive);
-        let can_encrypt = volume_flags(&drive) & FILE_SUPPORTS_ENCRYPTION != 0;
+        // Windows encrypts on FAT32 and exFAT too, but gives the file a new
+        // ID as it does: a transfer counts those drives as unable to encrypt.
+        let can_encrypt = volume_flags(&drive) & FILE_SUPPORTS_ENCRYPTION != 0
+            && !is_fat_family(&file_system(&drive));
 
         let result = transfer_with("move", &mixed, &drive, "error", without_retries());
 

@@ -1297,10 +1297,18 @@ fn alternate_stream_names(file: &fs::File) -> std::io::Result<Vec<std::ffi::OsSt
 
 #[cfg(windows)]
 fn stream_path(path: &Path, name: &std::ffi::OsStr) -> std::path::PathBuf {
-    let mut full = path.as_os_str().to_os_string();
+    let mut full = stream_base(path).as_os_str().to_os_string();
     full.push(":");
     full.push(name);
     full.into()
+}
+
+/// `path` without a trailing separator, which a folder reached as
+/// `root.join(relative)` with nothing relative has: a stream's name goes
+/// straight after the file's or folder's name. A drive's root keeps its own.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn stream_base(path: &Path) -> &Path {
+    path.components().as_path()
 }
 
 #[cfg(windows)]
@@ -1375,6 +1383,23 @@ mod neutral_tests {
             name: name.to_vec(),
             value: value.to_vec(),
         }
+    }
+
+    /// A folder reached as `root.join(relative)` with nothing relative ends in
+    /// a separator ("C:\\out\\album\\"), and "album\\:tag" is no name Windows
+    /// takes (os error 123): a stream goes straight after the folder's name.
+    #[test]
+    fn a_stream_goes_straight_after_the_folder_s_name() {
+        use std::path::Path;
+        let root = Path::new("/out");
+        let album = root.join("album").join("");
+        assert!(album.as_os_str().to_string_lossy().ends_with('/'));
+        assert_eq!(super::stream_base(&album), Path::new("/out/album"));
+        assert_eq!(
+            super::stream_base(Path::new("/out/album")),
+            Path::new("/out/album")
+        );
+        assert_eq!(super::stream_base(Path::new("/")), Path::new("/"));
     }
 
     #[test]
