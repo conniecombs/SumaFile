@@ -80,7 +80,7 @@ const BACKUP: &str = ".sumafile-replace-backup";
 const TEST_ROOT: &str = "SUMAFILE_TEST_ROOT";
 
 /// A new folder name for one test's trees.
-fn test_root(name: &str) -> PathBuf {
+pub(super) fn test_root(name: &str) -> PathBuf {
     match std::env::var_os(TEST_ROOT) {
         Some(base) => PathBuf::from(base).join(format!(
             "sumafile_{name}_{}",
@@ -144,6 +144,10 @@ struct Fixture {
     /// (`sumafile_transfer::resume`): megabytes in the app, far less here.
     /// `None` for a fixture whose files are too small to be kept.
     resumable: Option<(u64, u64)>,
+    /// Source folders with a named stream of their own (Windows): the
+    /// folder, the stream's name and what it holds. On a disk without named
+    /// streams the folder simply has none.
+    folder_streams: Vec<(PathBuf, &'static str, Vec<u8>)>,
 }
 
 impl Fixture {
@@ -222,6 +226,7 @@ fn one_small_file_copied_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -245,6 +250,7 @@ fn three_files_copied_with_replace_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -265,6 +271,7 @@ fn files_moved_to_another_volume_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -292,6 +299,35 @@ fn a_folder_moved_on_the_same_volume_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
+    }
+}
+
+/// A folder with a named stream of its own, moved to another volume: the
+/// folder it makes there takes the stream, and a stop at any point while it
+/// does lets the request made again finish.
+fn a_folder_with_a_named_stream_moved_to_another_volume_fixture(root: &Path) -> Fixture {
+    let album = root.join("src").join("album");
+    let destination = root.join("other");
+    Fixture {
+        operation: "move",
+        sources: vec![album.clone()],
+        destination: destination.clone(),
+        conflict: "error",
+        policy: one_at_a_time(),
+        files: vec![Expected {
+            source: album.join("a.txt"),
+            destination: destination.join("album").join("a.txt"),
+            content: bytes(21, SMALL),
+        }],
+        replaced: Vec::new(),
+        other_volume: Some(destination),
+        untouched: Vec::new(),
+        hidden: Vec::new(),
+        rerun: true,
+        bin: false,
+        resumable: None,
+        folder_streams: vec![(album, "tag", b"folder stream".to_vec())],
     }
 }
 
@@ -317,6 +353,7 @@ fn a_copy_that_keeps_both_fixture(root: &Path) -> Fixture {
         rerun: false,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -356,6 +393,7 @@ fn a_move_on_the_same_volume_with_replace_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -408,6 +446,7 @@ fn a_file_copied_in_several_streams_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -436,6 +475,7 @@ fn a_tree_two_levels_deep_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -460,6 +500,7 @@ fn a_hidden_source_file_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -496,6 +537,7 @@ fn two_files_at_once_fixture(root: &Path) -> Fixture {
         rerun: true,
         bin: false,
         resumable: None,
+        folder_streams: Vec::new(),
     }
 }
 
@@ -526,7 +568,7 @@ fn a_large_file_with_checkpoints_and_checksums_fixture(root: &Path) -> Fixture {
     fixture
 }
 
-const SCENARIOS: [Scenario; 17] = [
+const SCENARIOS: [Scenario; 18] = [
     Scenario {
         name: "a_large_file_with_checkpoints",
         describe: a_large_file_with_checkpoints_fixture,
@@ -562,6 +604,10 @@ const SCENARIOS: [Scenario; 17] = [
     Scenario {
         name: "a_copy_that_keeps_both",
         describe: a_copy_that_keeps_both_fixture,
+    },
+    Scenario {
+        name: "a_folder_with_a_named_stream_moved_to_another_volume",
+        describe: a_folder_with_a_named_stream_moved_to_another_volume_fixture,
     },
     Scenario {
         name: "a_move_to_another_volume_with_replace",
@@ -617,6 +663,18 @@ fn build(fixture: &Fixture) {
     }
     for path in &fixture.hidden {
         hide(path);
+    }
+    for (folder, name, content) in &fixture.folder_streams {
+        fs::create_dir_all(folder).unwrap();
+        #[cfg(windows)]
+        {
+            let mut stream = folder.as_os_str().to_os_string();
+            stream.push(":");
+            stream.push(name);
+            let _ = fs::write(PathBuf::from(stream), content);
+        }
+        #[cfg(not(windows))]
+        let _ = (name, content);
     }
 }
 
@@ -1273,6 +1331,11 @@ fn files_moved_to_another_volume() {
 #[test]
 fn a_folder_moved_on_the_same_volume() {
     sweep("a_folder_moved_on_the_same_volume");
+}
+
+#[test]
+fn a_folder_with_a_named_stream_moved_to_another_volume() {
+    sweep("a_folder_with_a_named_stream_moved_to_another_volume");
 }
 
 #[test]

@@ -103,7 +103,8 @@ on-demand column values have shipped. What remains:
   the app offers the user then was not checked.
 - A copy to a destination that cannot hold alternate data streams (FAT, some
   shares) loses the mark of a downloaded file, and only `service.log` says
-  so. Explorer asks first. A folder's alternate data streams are not copied.
+  so. Explorer asks first. The same goes for a folder's own streams and
+  extended attributes, which a folder the transfer makes gets otherwise.
 - After an interrupted move, the partial file of a hidden file stays under
   its partial name instead of getting its final name: the Hidden attribute is
   what tells recovery that a partial file is complete. A file the move wrote

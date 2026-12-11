@@ -881,6 +881,10 @@ struct MarchState {
     created_dirs: Vec<(usize, usize, PathBuf, PathBuf)>,
     source_dirs: Vec<(usize, usize, PathBuf, SourceVersion)>,
     dir_failures: Vec<TaskFailure>,
+    /// What became of the own metadata of the folders a move made, by root
+    /// and source folder: what retiring each source folder needs.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    folder_metadata: Vec<(usize, PathBuf, simplefile_core::file_ops::FolderMetadata)>,
 }
 
 /// Outcome of one selected directory after the walk, metadata and promotion.
@@ -889,6 +893,11 @@ pub(crate) struct RootOutcome {
     pub changes: Option<super::TransferChanges>,
     /// The root itself could not be created, promoted or recovered.
     pub error: Option<Failure>,
+    /// For a move: what became of the own metadata of each source folder
+    /// whose folder this pass made, by source folder. A folder not named here
+    /// was there already, or this pass did not reach it.
+    pub folder_metadata:
+        std::collections::HashMap<PathBuf, simplefile_core::file_ops::FolderMetadata>,
 }
 
 pub(crate) struct SelectionResult {
@@ -1250,11 +1259,27 @@ pub(crate) fn copy_selection(
                                 }
                                 Err(error) => return Err(error),
                             };
+                            // Its own streams and extended attributes are best
+                            // effort: what becomes of them only decides what
+                            // a move needs before it deletes the source folder.
                             #[cfg(windows)]
-                            simplefile_core::file_ops::preserve_directory_streams(
-                                &src_dir, &dst_dir, created,
-                            )
-                            .map_err(|error| Failure::new(error, false))?;
+                            {
+                                let metadata =
+                                    simplefile_core::file_ops::preserve_directory_streams(
+                                        &src_dir, &dst_dir, created,
+                                    )
+                                    .map_err(|error| Failure::new(error, false))?;
+                                if delete_source
+                                    && metadata
+                                        != simplefile_core::file_ops::FolderMetadata::Untouched
+                                {
+                                    march_state
+                                        .lock()
+                                        .expect("march state lock poisoned")
+                                        .folder_metadata
+                                        .push((root_index, src_dir.clone(), metadata));
+                                }
+                            }
                             if depth == 0 {
                                 merged_roots[root_index].store(
                                     !created
@@ -1688,6 +1713,7 @@ pub(crate) fn copy_selection(
             changes: merged.load(Ordering::Acquire).then_some(changes),
             manifest: TreeCopyManifest::default(),
             error,
+            folder_metadata: std::collections::HashMap::new(),
         })
         .collect();
     for (_, root_index, src, version) in state.source_dirs {
@@ -1695,6 +1721,11 @@ pub(crate) fn copy_selection(
             .manifest
             .source_dirs
             .push((src, version));
+    }
+    for (root_index, src, metadata) in state.folder_metadata {
+        root_outcomes[root_index]
+            .folder_metadata
+            .insert(src, metadata);
     }
 
     for (_, index, _, dst) in &state.created_dirs {

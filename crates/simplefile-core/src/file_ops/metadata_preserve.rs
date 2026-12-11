@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use super::folder_metadata::FolderMetadata;
 use std::fs;
 use std::path::Path;
 
@@ -355,6 +357,29 @@ pub(crate) fn build_ea_list(entries: &[ExtendedAttribute]) -> Vec<u8> {
     list
 }
 
+/// Whether two lists hold the same user extended attributes: names in any
+/// case (NTFS gives them back in upper case), in any order, Windows' own left
+/// out.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn same_extended_attributes(a: &[ExtendedAttribute], b: &[ExtendedAttribute]) -> bool {
+    fn normal(list: &[ExtendedAttribute]) -> Vec<(Vec<u8>, u8, &[u8])> {
+        let mut entries: Vec<(Vec<u8>, u8, &[u8])> = list
+            .iter()
+            .filter(|entry| !is_kernel_ea(&entry.name))
+            .map(|entry| {
+                (
+                    entry.name.to_ascii_uppercase(),
+                    entry.flags,
+                    entry.value.as_slice(),
+                )
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+    normal(a) == normal(b)
+}
+
 /// Whether `NtSetEaFile`'s answer says the destination holds no extended
 /// attributes at all, rather than that it refused these.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -581,14 +606,23 @@ fn checked_directory_attributes(file: &fs::File) -> Result<u32, String> {
     Ok(metadata.file_attributes())
 }
 
-/// Copy named directory data before any child of a moved directory can be retired.
-/// Merging into an existing directory must never overwrite its streams without a decision.
+/// Gives a folder this pass made (`created`) the source folder's own named
+/// streams and extended attributes, as far as the destination holds them,
+/// and its encryption where it can. Best effort: what the destination cannot
+/// hold is left out and logged; a write that fails is told in the outcome,
+/// which keeps a moved source folder (`folder_retirement`); nothing here fails
+/// the folder or what is in it. A folder that was already there keeps its
+/// own. `Err` only when the source is no longer a real folder.
 #[cfg(windows)]
-pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Result<(), String> {
+pub fn preserve_directory_streams(
+    src: &Path,
+    dst: &Path,
+    created: bool,
+) -> Result<FolderMetadata, String> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_READ_EA, FILE_WRITE_EA,
+        FILE_ATTRIBUTE_ENCRYPTED, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_WRITE_EA,
     };
     let directory = |path: &Path, access| {
         fs::OpenOptions::new()
@@ -596,81 +630,231 @@ pub fn preserve_directory_streams(src: &Path, dst: &Path, created: bool) -> Resu
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
     };
-    let source = directory(src, FILE_READ_ATTRIBUTES | FILE_READ_EA).map_err(|e| e.to_string())?;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
-    if checked_directory_attributes(&source)? & FILE_ATTRIBUTE_ENCRYPTED != 0 {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            EncryptFileW, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        };
-        let target = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(dst)
-            .map_err(|e| e.to_string())?;
-        if checked_directory_attributes(&target)? & FILE_ATTRIBUTE_ENCRYPTED == 0 {
-            let name: Vec<_> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-            if !created
-                || unsafe { EncryptFileW(name.as_ptr()) } == 0
-                || checked_directory_attributes(&target)? & FILE_ATTRIBUTE_ENCRYPTED == 0
-            {
-                return Err(format!("The destination cannot preserve the folder's encryption. Choose an encrypted destination. Source retained [{}]", src.display()));
+    let opened = if created {
+        directory(src, FILE_READ_ATTRIBUTES | FILE_READ_EA)
+            .map(|source| (source, true))
+            .or_else(|error| {
+                log::warn!(
+                    "The extended attributes of folder {} could not be read and were not copied: {error}",
+                    src.display()
+                );
+                directory(src, FILE_READ_ATTRIBUTES).map(|source| (source, false))
+            })
+    } else {
+        directory(src, FILE_READ_ATTRIBUTES).map(|source| (source, false))
+    };
+    let (source, eas_readable) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            // The listing that follows tells of a folder that cannot be read.
+            log::warn!(
+                "Folder {} could not be opened for its own metadata: {error}",
+                src.display()
+            );
+            return Ok(if created {
+                FolderMetadata::Dropped
+            } else {
+                FolderMetadata::Untouched
+            });
+        }
+    };
+    let source_attributes = checked_directory_attributes(&source)?;
+    if !created {
+        return Ok(FolderMetadata::Untouched);
+    }
+    if source_attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+        if let Err(reason) = encrypt_created_folder(dst) {
+            log::warn!(
+                "{} was made without the encryption of {}: {reason}. Its encrypted files are copied encrypted one by one, and fail where they cannot be",
+                dst.display(),
+                src.display()
+            );
+        }
+    }
+
+    let mut outcome = FolderMetadata::Untouched;
+    if eas_readable {
+        match extended_attributes(&source) {
+            Err(error) => log::warn!(
+                "The extended attributes of folder {} could not be read and were not copied: {error}",
+                src.display()
+            ),
+            Ok(attributes) if attributes.is_empty() => {}
+            Ok(attributes) => {
+                let part = match directory(dst, FILE_READ_ATTRIBUTES | FILE_WRITE_EA) {
+                    Err(error) => FolderMetadata::Failed(format!(
+                        "Open the folder for its extended attributes: {error}"
+                    )),
+                    Ok(dest) if holds_no_eas(&dest) => FolderMetadata::Dropped,
+                    Ok(dest) => {
+                        match write_extended_attributes(&dest, dst, &build_ea_list(&attributes)) {
+                            Ok(()) => FolderMetadata::Carried,
+                            Err(EaRefused::NotHeld) => FolderMetadata::Dropped,
+                            Err(EaRefused::Failed(error)) => FolderMetadata::Failed(format!(
+                                "Preserve folder extended attributes: {error}"
+                            )),
+                        }
+                    }
+                };
+                log_folder_part(&part, "extended attributes", src, dst);
+                outcome = outcome.and(part);
             }
         }
     }
-    let names = alternate_stream_names(&source).map_err(|e| e.to_string())?;
-    let attributes = extended_attributes(&source).map_err(|e| {
-        format!(
-            "Inspect folder extended attributes [{}]: {e}",
-            src.display()
-        )
-    })?;
-    if names.is_empty() && attributes.is_empty() {
-        return Ok(());
-    }
-    if !created {
-        // A resumed merge can find exactly the streams installed by its earlier pass.
-        // Verify them before allowing child sources to be retired.
-        return guard_folder_metadata(&source, src, dst).map(|_| ()).map_err(|e|
-            format!("Existing folder metadata could not be matched [{}]: {e}. Choose a new destination folder.", dst.display()));
-    }
-    let access = if attributes.is_empty() {
-        FILE_READ_ATTRIBUTES
-    } else {
-        FILE_READ_ATTRIBUTES | FILE_WRITE_EA
+    let streams = match alternate_stream_names(&source) {
+        Err(error) => Some(FolderMetadata::Failed(format!(
+            "List the folder's named streams: {error}"
+        ))),
+        Ok(names) if names.is_empty() => None,
+        Ok(names) => Some(match directory(dst, FILE_READ_ATTRIBUTES) {
+            Err(error) => {
+                FolderMetadata::Failed(format!("Open the folder for its named streams: {error}"))
+            }
+            Ok(dest) if holds_no_streams(&dest) => FolderMetadata::Dropped,
+            Ok(_) => {
+                let mut part = FolderMetadata::Carried;
+                let mut failures = Vec::new();
+                for name in &names {
+                    match copy_stream(src, dst, name, true, true) {
+                        Ok(()) => {}
+                        Err(StreamFailure::Unsupported) => {
+                            part = FolderMetadata::Dropped;
+                            break;
+                        }
+                        Err(error) => failures.push(format!("{}: {error}", name.to_string_lossy())),
+                    }
+                }
+                if failures.is_empty() {
+                    part
+                } else {
+                    FolderMetadata::Failed(format!(
+                        "Copy the folder streams ({})",
+                        failures.join("; ")
+                    ))
+                }
+            }
+        }),
     };
-    let dest = directory(dst, access).map_err(|e| e.to_string())?;
-    if !attributes.is_empty() {
-        write_extended_attributes(&dest, dst, &build_ea_list(&attributes)).map_err(|e| {
-            format!(
-                "Preserve folder extended attributes [{}]: {e:?}",
-                dst.display()
-            )
-        })?;
+    if let Some(part) = streams {
+        log_folder_part(&part, "named streams", src, dst);
+        outcome = outcome.and(part);
     }
-    if names.is_empty() {
-        return Ok(());
-    }
-    if holds_no_streams(&dest) {
-        return Err(format!(
-            "The destination cannot preserve the folder's named streams [{}]",
-            dst.display()
-        ));
-    }
-    for name in names {
-        copy_stream(src, dst, &name, true, true).map_err(|e| {
-            format!(
-                "Could not copy the folder stream {} [{}]: {e}",
-                name.to_string_lossy(),
-                dst.display()
-            )
-        })?;
-    }
-    Ok(())
+    Ok(outcome)
 }
 
-/// Recheck folder streams and EAs that could have been changed since enumeration.
+#[cfg(windows)]
+fn log_folder_part(part: &FolderMetadata, what: &str, src: &Path, dst: &Path) {
+    match part {
+        FolderMetadata::Dropped => log::warn!(
+            "{} was made without the {what} of {}: the destination cannot hold them",
+            dst.display(),
+            src.display()
+        ),
+        FolderMetadata::Failed(reason) => log::warn!(
+            "{} was made without the {what} of {}: {reason}",
+            dst.display(),
+            src.display()
+        ),
+        FolderMetadata::Untouched | FolderMetadata::Carried => {}
+    }
+}
+
+/// Encrypts the folder this pass made at `dst`, as its source is. No handle
+/// is held on it meanwhile: EncryptFile needs the folder to itself, and one
+/// that another program holds for a moment (Explorer, an antivirus) is tried
+/// again.
+#[cfg(windows)]
+fn encrypt_created_folder(dst: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{EncryptFileW, FILE_ATTRIBUTE_ENCRYPTED};
+    let encrypted = || -> Result<bool, String> {
+        let folder = folder_for_its_attributes(dst)?;
+        Ok(checked_directory_attributes(&folder)? & FILE_ATTRIBUTE_ENCRYPTED != 0)
+    };
+    // A folder made in an encrypted folder is encrypted already.
+    if encrypted()? {
+        return Ok(());
+    }
+    let name: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    const TRIES: u32 = 5;
+    for attempt in 1..=TRIES {
+        sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, dst);
+        if unsafe { EncryptFileW(name.as_ptr()) } != 0 {
+            break;
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(32) && attempt < TRIES {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
+        return Err(format!("it cannot encrypt it ({error})"));
+    }
+    if encrypted()? {
+        Ok(())
+    } else {
+        Err("it was not encrypted".to_string())
+    }
+}
+
+/// `dst` opened only to read its attributes, sharing everything.
+#[cfg(windows)]
+fn folder_for_its_attributes(dst: &Path) -> Result<fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dst)
+        .map_err(|e| {
+            format!(
+                "The destination folder could not be opened [{}]: {e}",
+                dst.display()
+            )
+        })
+}
+
+/// The destination folder of a moved folder, checked to be a real folder and
+/// held so that nobody deletes or renames it while the source folder is
+/// deleted. Other programs may still write in it and list it: the hold is
+/// the one `cmd.exe` keeps on its current folder. Where even that is refused,
+/// the folder is checked without being held.
+#[cfg(windows)]
+pub fn pin_destination_folder(dst: &Path) -> Result<fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+    };
+    let held = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dst);
+    let folder = match held {
+        Ok(folder) => folder,
+        Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+            folder_for_its_attributes(dst)?
+        }
+        Err(error) => {
+            return Err(format!(
+                "The destination folder could not be opened [{}]: {error}",
+                dst.display()
+            ))
+        }
+    };
+    checked_directory_attributes(&folder).map_err(|e| format!("{e} [{}]", dst.display()))?;
+    Ok(folder)
+}
+
+/// What a move needs of a folder it made and gave the source folder's own
+/// metadata, before it deletes the source folder (open as `source`, at
+/// `src`): the destination is still a real folder, held meanwhile
+/// (`pin_destination_folder`), and the extended attributes and named streams
+/// copied to it still match the source's.
 #[cfg(windows)]
 pub fn guard_folder_metadata(
     source: &fs::File,
@@ -679,42 +863,47 @@ pub fn guard_folder_metadata(
 ) -> Result<Option<fs::File>, String> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_EA, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
-    let names = alternate_stream_names(source).map_err(|e| e.to_string())?;
+    let pin = pin_destination_folder(dst)?;
     let attributes = extended_attributes(source).map_err(|e| e.to_string())?;
-    let guard = fs::File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(dst)
-        .map_err(|e| e.to_string())?;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
-    let protection = checked_directory_attributes(source)? & FILE_ATTRIBUTE_ENCRYPTED;
-    if checked_directory_attributes(&guard)? & protection != protection {
-        return Err(format!(
-            "Destination folder lost its encryption [{}]",
-            dst.display()
-        ));
+    if !attributes.is_empty() {
+        let copied = fs::OpenOptions::new()
+            .access_mode(FILE_READ_EA)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dst)
+            .and_then(|folder| extended_attributes(&folder))
+            .map_err(|e| e.to_string())?;
+        if !same_extended_attributes(&attributes, &copied) {
+            return Err(format!(
+                "The folder's extended attributes changed after they were copied [{}]",
+                dst.display()
+            ));
+        }
     }
-    if !attributes.is_empty()
-        && attributes != extended_attributes(&guard).map_err(|e| e.to_string())?
-    {
-        return Err(format!(
-            "Folder extended attributes differ [{}]",
-            dst.display()
-        ));
-    }
-    for name in names {
+    for name in alternate_stream_names(source).map_err(|e| e.to_string())? {
         let hash = |p: &Path| {
             let mut stream = fs::File::open(stream_path(p, &name)).map_err(|e| e.to_string())?;
             sumafile_transfer::staging::hash_file_contents(&mut stream)
         };
-        if hash(src)? != hash(dst)? {
-            return Err(format!("Folder data stream differs [{}]", dst.display()));
+        let copied = hash(dst).map_err(|e| {
+            format!(
+                "The folder stream {} is not at the destination [{}]: {e}",
+                name.to_string_lossy(),
+                dst.display()
+            )
+        })?;
+        if hash(src)? != copied {
+            return Err(format!(
+                "The folder stream {} changed after it was copied [{}]",
+                name.to_string_lossy(),
+                dst.display()
+            ));
         }
     }
-    Ok(Some(guard))
+    Ok(Some(pin))
 }
 
 /// The user extended attributes of the already-open object, without Windows'
@@ -851,6 +1040,10 @@ fn volume_flags(file: &fs::File) -> Option<u32> {
 /// that does not answer is taken to hold them; creating a stream then tells.
 #[cfg(windows)]
 fn holds_no_streams(file: &fs::File) -> bool {
+    #[cfg(test)]
+    if tests::no_streams() {
+        return true;
+    }
     volume_lacks(volume_flags(file), FILE_NAMED_STREAMS)
 }
 
@@ -1139,6 +1332,27 @@ mod neutral_tests {
     }
 
     #[test]
+    fn kernel_eas_order_and_case_do_not_make_two_lists_differ() {
+        use super::same_extended_attributes;
+        let source = [ea(0, b"user.b", b"2"), ea(0, b"SumaFile", b"abc")];
+        let copied = [
+            ea(0, b"SUMAFILE", b"abc"),
+            ea(0, b"$KERNEL.PURGE.ESBCACHE", b"x"),
+            ea(0, b"USER.B", b"2"),
+        ];
+        assert!(same_extended_attributes(&source, &copied));
+        assert!(!same_extended_attributes(
+            &source,
+            &[ea(0, b"SUMAFILE", b"abc")]
+        ));
+        assert!(!same_extended_attributes(
+            &source,
+            &[ea(0, b"SUMAFILE", b"abd"), ea(0, b"USER.B", b"2")]
+        ));
+        assert!(same_extended_attributes(&[], &[ea(0, b"$Kernel.X", b"1")]));
+    }
+
+    #[test]
     fn the_statuses_of_a_destination_without_eas() {
         for status in [0xC000_004F_u32, 0xC000_00BB, 0xC000_0010] {
             assert!(destination_holds_no_eas(status as i32), "{status:#x}");
@@ -1233,6 +1447,196 @@ mod tests {
         static REFUSE_SYSTEM: Cell<bool> = const { Cell::new(false) };
         static EA_SET_STATUS: Cell<Option<i32>> = const { Cell::new(None) };
         static EA_QUERY_STATUS: Cell<Option<i32>> = const { Cell::new(None) };
+        static NO_STREAMS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether this thread's volumes say they hold no named streams.
+    pub(super) fn no_streams() -> bool {
+        NO_STREAMS.get()
+    }
+
+    /// A folder with one named stream, tag, and one user extended attribute.
+    fn folder_with_metadata(path: &Path, tag: &[u8]) {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_WRITE_EA,
+        };
+        fs::create_dir_all(path).unwrap();
+        fs::write(super::stream_path(path, std::ffi::OsStr::new("tag")), tag).unwrap();
+        let folder = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_EA)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap();
+        give_an_extended_attribute(&folder, path);
+    }
+
+    fn folder_extended_attributes(path: &Path) -> Vec<super::ExtendedAttribute> {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_EA};
+        let folder = fs::OpenOptions::new()
+            .access_mode(FILE_READ_EA)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap();
+        super::extended_attributes(&folder).unwrap()
+    }
+
+    fn folder_stream(path: &Path) -> std::io::Result<Vec<u8>> {
+        fs::read(super::stream_path(path, std::ffi::OsStr::new("tag")))
+    }
+
+    #[test]
+    fn a_new_folder_takes_the_source_folder_s_stream_and_extended_attribute() {
+        let root = folder("folder-carried");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        folder_with_metadata(&src, b"folder stream");
+        fs::create_dir(&dst).unwrap();
+        assert_eq!(
+            super::preserve_directory_streams(&src, &dst, true),
+            Ok(super::FolderMetadata::Carried)
+        );
+        assert_eq!(folder_stream(&dst).unwrap(), b"folder stream");
+        assert_eq!(
+            folder_extended_attributes(&dst),
+            folder_extended_attributes(&src)
+        );
+        remove(&root);
+    }
+
+    #[test]
+    fn a_new_folder_on_a_volume_without_streams_is_made_without_them() {
+        let root = folder("folder-no-streams");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::write(super::stream_path(&src, std::ffi::OsStr::new("tag")), b"x").unwrap();
+        fs::create_dir(&dst).unwrap();
+        NO_STREAMS.set(true);
+        let outcome = super::preserve_directory_streams(&src, &dst, true);
+        NO_STREAMS.set(false);
+        assert_eq!(outcome, Ok(super::FolderMetadata::Dropped));
+        assert!(folder_stream(&dst).is_err());
+        remove(&root);
+    }
+
+    #[test]
+    fn a_folder_extended_attribute_the_destination_cannot_hold_is_left_out() {
+        let root = folder("folder-ea-not-held");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        {
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_WRITE_EA,
+            };
+            let folder = fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_EA)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&src)
+                .unwrap();
+            give_an_extended_attribute(&folder, &src);
+        }
+        fs::create_dir(&dst).unwrap();
+        EA_SET_STATUS.set(Some(0xC000_004F_u32 as i32)); // STATUS_EAS_NOT_SUPPORTED
+        let outcome = super::preserve_directory_streams(&src, &dst, true);
+        EA_SET_STATUS.set(None);
+        assert_eq!(outcome, Ok(super::FolderMetadata::Dropped));
+        remove(&root);
+    }
+
+    #[test]
+    fn a_folder_extended_attribute_that_fails_to_be_written_is_a_failure_for_the_move() {
+        let root = folder("folder-ea-failed");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        folder_with_metadata(&src, b"folder stream");
+        fs::create_dir(&dst).unwrap();
+        EA_SET_STATUS.set(Some(0xC000_0022_u32 as i32)); // STATUS_ACCESS_DENIED
+        let outcome = super::preserve_directory_streams(&src, &dst, true);
+        EA_SET_STATUS.set(None);
+        match outcome {
+            Ok(super::FolderMetadata::Failed(reason)) => {
+                assert!(reason.contains("extended attributes"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+        // The stream still went.
+        assert_eq!(folder_stream(&dst).unwrap(), b"folder stream");
+        remove(&root);
+    }
+
+    #[test]
+    fn a_merge_leaves_the_folder_that_was_there_as_it_is() {
+        let root = folder("folder-merge");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        folder_with_metadata(&src, b"new");
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(
+            super::stream_path(&dst, std::ffi::OsStr::new("tag")),
+            b"old",
+        )
+        .unwrap();
+        assert_eq!(
+            super::preserve_directory_streams(&src, &dst, false),
+            Ok(super::FolderMetadata::Untouched)
+        );
+        assert_eq!(folder_stream(&dst).unwrap(), b"old");
+        remove(&root);
+    }
+
+    #[test]
+    fn a_destination_folder_another_program_writes_into_is_still_held() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let root = folder("folder-held-writer");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let source = fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&src)
+            .unwrap();
+        let writer = fs::OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY | FILE_ADD_FILE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&dst)
+            .unwrap();
+        let held = super::guard_folder_metadata(&source, &src, &dst)
+            .expect("checked while another program writes in it")
+            .expect("and held");
+        drop(writer);
+        assert!(
+            fs::remove_dir(&dst).is_err(),
+            "nobody deletes it while it is held"
+        );
+        drop((held, source));
+        remove(&root);
+    }
+
+    #[test]
+    fn a_destination_folder_another_program_may_delete_is_still_checked() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let root = folder("folder-held-deleter");
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let source = fs::File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&src)
+            .unwrap();
+        let deleter = fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&dst)
+            .unwrap();
+        assert!(super::guard_folder_metadata(&source, &src, &dst).is_ok());
+        drop((deleter, source));
+        remove(&root);
     }
 
     /// The answer this thread's `NtSetEaFile` gives instead of its own.

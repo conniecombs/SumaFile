@@ -435,7 +435,11 @@ A copy takes from its source:
 * the read-only, hidden, system and not-indexed attributes.
 
 It does not take the access-control list: as in Explorer, the copy gets the
-permissions of the folder it lands in. Windows applies the destination's compression policy. An EFS-encrypted source requires an encrypted destination file. If the service cannot preserve encryption, the transfer reports the failure and keeps the source. When the destination refuses the times (FAT holds no
+permissions of the folder it lands in. Windows applies the destination's compression policy. An EFS-encrypted file is copied encrypted: in a folder that is not
+encrypted, its partial file is encrypted on its own while it is still empty.
+Where the destination cannot encrypt it (FAT32, exFAT, a share), that file
+fails, with "The destination would store an encrypted file as plaintext", and
+a move keeps its source; the rest of the transfer goes on. When the destination refuses the times (FAT holds no
 date before 1980), the attributes are set without them. When it refuses one of
 the attributes (System or not-indexed, say), the copy is still made visible,
 and read-only when its source is; `service.log` says what it lacks. A file
@@ -465,7 +469,16 @@ into, and is [compared from its listing](#compared-from-two-listings) first.
 When all files are done, each folder the task created gets its source
 folder's created, modified and accessed times and its read-only, hidden,
 system and not-indexed attributes, in one call; folders that existed before
-keep their basic metadata, and a cancelled task skips this step. New folders receive source streams and extended attributes before their children transfer. A merge checks that the source folder's required metadata matches at the destination. If it differs, the service reports the folder and leaves its sources in place.
+keep their basic metadata, and a cancelled task skips this step. A folder the task makes gets its source folder's own named streams and
+extended attributes, and its encryption, before its children are copied, as
+far as the destination holds them; what it cannot hold is left out and
+`service.log` says so. A folder that was already there (a merge, Copy missing
+files, a folder an earlier pass made) keeps its own, and nothing about them
+stops the folder or what is in it. A move deletes a source folder once its
+destination is still a real folder, held meanwhile, and, for a folder that
+took its source's streams or extended attributes, once they still match. A
+source folder whose streams or extended attributes could not be written to a
+destination that holds them is kept, with them.
 
 A link is made again as the kind of link it is, through the same partial
 name and rename: a symbolic link as a symbolic link, a junction as a junction

@@ -920,39 +920,7 @@ pub(crate) fn copy_file_attempt_versioned(
         },
     };
     #[cfg(windows)]
-    if source_initial.file_attributes()
-        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED
-        != 0
-    {
-        let attributes = match &first_open {
-            Ok(file) => file.metadata(),
-            Err(_) => fs::symlink_metadata(dst),
-        }
-        .map_err(|error| Failure::io("Inspect destination encryption", dst, error))?;
-        if attributes.file_attributes()
-            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED
-            == 0
-        {
-            use std::os::windows::ffi::OsStrExt;
-            use windows_sys::Win32::Storage::FileSystem::{EncryptFileW, FILE_ATTRIBUTE_ENCRYPTED};
-            let wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
-            // Only protect a newly created, still-empty staging file. Confirm the attribute on
-            // the owned handle before any payload or alternate stream can be written.
-            let protected = first_open.as_ref().is_ok_and(|file| {
-                if attributes.len() != 0 {
-                    return false;
-                }
-                crash_point(Op::Set, dst);
-                (unsafe { EncryptFileW(wide.as_ptr()) != 0 })
-                    && file
-                        .metadata()
-                        .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0)
-            });
-            if !protected {
-                return Err(Failure::new(format!("The destination would store an encrypted file as plaintext. Choose an encrypted destination. Source retained [{}]", src.display()), false));
-            }
-        }
-    }
+    let first_open = keep_encrypted(src, dst, &source_initial, first_open)?;
     // For a file that goes on from a checkpoint, with copies verified: from
     // which byte on its blocks are still to be read back and compared at the
     // end. The blocks before were compared when the file was taken up.
@@ -1608,6 +1576,103 @@ pub(crate) fn copy_file_attempt_versioned(
     }
     ctx.progress.check_cancelled()?;
     Ok((copied, version, dst_file))
+}
+
+/// An EFS-encrypted source is never written as plaintext. A staging file its
+/// folder did not encrypt is encrypted while it is still empty, with no
+/// handle open on it (EncryptFile needs the file to itself), and opened again
+/// with the access it had. Where that cannot be, the file fails, and only it:
+/// the rest of the transfer goes on.
+#[cfg(windows)]
+fn keep_encrypted(
+    src: &Path,
+    dst: &Path,
+    source: &fs::Metadata,
+    first_open: std::io::Result<fs::File>,
+) -> Result<std::io::Result<fs::File>, Failure> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
+    if source.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED == 0 {
+        return Ok(first_open);
+    }
+    let attributes = match &first_open {
+        Ok(file) => file.metadata(),
+        Err(_) => fs::symlink_metadata(dst),
+    }
+    .map_err(|error| Failure::io("Inspect destination encryption", dst, error))?;
+    if attributes.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+        return Ok(first_open);
+    }
+    let reason = match first_open {
+        Ok(file) if attributes.len() == 0 => match encrypt_staged(file, dst) {
+            Ok(file) => return Ok(Ok(file)),
+            Err(reason) => reason,
+        },
+        Ok(_) => "the file there is not empty".to_string(),
+        Err(_) => "an unencrypted partial copy from an earlier try is there".to_string(),
+    };
+    Err(Failure::new(
+        format!(
+            "The destination would store an encrypted file as plaintext: {reason}. It was not written there. Choose an encrypted destination, such as a folder on an NTFS drive of this PC [{}]",
+            src.display()
+        ),
+        false,
+    ))
+}
+
+/// Encrypts the empty staging file `file` is open on, at `dst`, and opens it
+/// again: the same file, empty and encrypted, with the access it was made
+/// with.
+#[cfg(windows)]
+fn encrypt_staged(file: fs::File, dst: &Path) -> Result<fs::File, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{EncryptFileW, FILE_ATTRIBUTE_ENCRYPTED};
+    const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const DELETE: u32 = 0x0001_0000;
+    let id = sumafile_transfer::staging::file_id_from_handle(&file)
+        .ok_or("its file ID could not be read")?;
+    let partial = dst
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".sumafile-partial"));
+    drop(file);
+    let wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    const TRIES: u32 = 5;
+    for attempt in 1..=TRIES {
+        crash_point(Op::Set, dst);
+        if unsafe { EncryptFileW(wide.as_ptr()) } != 0 {
+            break;
+        }
+        let error = std::io::Error::last_os_error();
+        // Another program (an antivirus) may open the file once it is closed.
+        if error.raw_os_error() == Some(32) && attempt < TRIES {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        return Err(format!("it cannot encrypt files ({error})"));
+    }
+    count(Op::Open, dst);
+    let mut options = fs::OpenOptions::new();
+    options.custom_flags(FILE_FLAG_SEQUENTIAL_SCAN);
+    if partial {
+        // The lease's access: the partial file gets its name through it.
+        options.access_mode(GENERIC_WRITE | DELETE);
+    } else {
+        options.write(true);
+    }
+    let reopened = options
+        .open(dst)
+        .map_err(|e| format!("it could not be opened again after it was encrypted ({e})"))?;
+    if sumafile_transfer::staging::file_id_from_handle(&reopened) != Some(id) {
+        return Err("another file took its place while it was encrypted".to_string());
+    }
+    let meta = reopened.metadata().map_err(|e| e.to_string())?;
+    if meta.len() != 0 || meta.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED == 0 {
+        return Err("it was not encrypted".to_string());
+    }
+    Ok(reopened)
 }
 
 /// Gives the copy the source's alternate data streams (the mark Windows puts

@@ -621,58 +621,395 @@ mod links {
     }
 }
 
-/// EFS is optional on the runner. When it can create a genuine encrypted
-/// source, the entire cross-volume move must preserve protection through commit.
+/// EFS: an encrypted file is copied encrypted, and only it fails where the
+/// destination cannot encrypt it.
 #[cfg(windows)]
-#[test]
-fn efs_move_preserves_encryption_or_retains_the_only_protected_copy() {
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::{EncryptFileW, FILE_ATTRIBUTE_ENCRYPTED};
-    let encrypt = |p: &Path| {
-        let name: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
-        unsafe { EncryptFileW(name.as_ptr()) != 0 }
-    };
-    let encrypted =
-        |p: &Path| fs::metadata(p).unwrap().file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0;
-    let root = unique_root("efs");
-    let source = root.join("protected");
-    let target = root.join("destination");
-    fs::create_dir_all(&source).unwrap();
-    fs::create_dir_all(&target).unwrap();
-    if !encrypt(&source) {
-        println!(
-            "EFS fixture unavailable on this host: {}",
+mod efs {
+    use super::{transfer_with, unique_root, without_retries};
+    use std::fs;
+    use std::path::Path;
+
+    pub(super) fn encrypt(path: &Path) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe { windows_sys::Win32::Storage::FileSystem::EncryptFileW(name.as_ptr()) != 0 }
+    }
+
+    pub(super) fn encrypted(path: &Path) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        fs::metadata(path).unwrap().file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED
+            != 0
+    }
+
+    /// Whether to run an EFS test. The first encryption makes a certificate
+    /// for the user and Windows offers to back up its key, so a developer's
+    /// `cargo test` leaves EFS alone; CI asks for the tests with
+    /// SUMAFILE_EFS=required, and a host that cannot encrypt then fails them
+    /// rather than letting them pass untested.
+    pub(super) fn efs_tested(probe: &Path) -> bool {
+        if std::env::var("SUMAFILE_EFS").as_deref() != Ok("required") {
+            println!(
+                "EFS not tested: SUMAFILE_EFS=required runs the EFS tests; it makes an EFS certificate for this user"
+            );
+            return false;
+        }
+        fs::create_dir_all(probe).unwrap();
+        assert!(
+            encrypt(probe),
+            "SUMAFILE_EFS=required, and this host cannot encrypt {}: {}",
+            probe.display(),
             std::io::Error::last_os_error()
         );
-        fs::remove_dir_all(&root).unwrap();
-        return;
+        true
     }
-    let file = source.join("payload");
-    fs::write(&file, b"protected payload").unwrap();
-    assert!(encrypted(&file));
-    super::crash::declare_other_volume(&target);
 
-    // A merge cannot change the protection of an unrelated existing folder.
-    let final_dir = target.join("protected");
-    fs::create_dir(&final_dir).unwrap();
-    if !encrypted(&final_dir) {
-        assert!(transfer_with("move", &source, &target, "replace", Default::default()).is_err());
-        assert_eq!(fs::read(&file).unwrap(), b"protected payload");
-        assert!(!final_dir.join("payload").exists());
+    /// An encrypted source in `root/src`: `secret.txt` itself encrypted.
+    fn encrypted_file(root: &Path) -> std::path::PathBuf {
+        let source = root.join("src");
+        fs::create_dir_all(&source).unwrap();
+        let secret = source.join("secret.txt");
+        fs::write(&secret, b"secret bytes").unwrap();
+        assert!(encrypt(&secret), "{}", std::io::Error::last_os_error());
+        assert!(encrypted(&secret));
+        secret
     }
-    // The same job can finish when the destination actually supports EFS.
-    assert!(encrypt(&final_dir));
-    transfer_with("move", &source, &target, "replace", Default::default()).unwrap();
-    assert!(!source.exists());
-    assert!(encrypted(&final_dir));
-    assert!(encrypted(&final_dir.join("payload")));
-    assert_eq!(
-        fs::read(final_dir.join("payload")).unwrap(),
-        b"protected payload"
-    );
-    println!("EFS cross-volume move verified on this host");
-    fs::remove_dir_all(&root).unwrap();
+
+    #[test]
+    fn an_encrypted_file_copied_into_a_plain_folder_is_encrypted_there() {
+        let root = unique_root("efs_copy");
+        if !efs_tested(&root.join("probe")) {
+            return;
+        }
+        let secret = encrypted_file(&root);
+        let plain = root.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        transfer_with("copy", &secret, &plain, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert!(encrypted(&plain.join("secret.txt")));
+        assert_eq!(fs::read(plain.join("secret.txt")).unwrap(), b"secret bytes");
+        assert_eq!(fs::read(&secret).unwrap(), b"secret bytes");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_encrypted_file_moved_to_another_volume_is_encrypted_there() {
+        let root = unique_root("efs_move");
+        if !efs_tested(&root.join("probe")) {
+            return;
+        }
+        let secret = encrypted_file(&root);
+        let plain = root.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        super::super::crash::declare_other_volume(&plain);
+        transfer_with("move", &secret, &plain, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert!(encrypted(&plain.join("secret.txt")));
+        assert_eq!(fs::read(plain.join("secret.txt")).unwrap(), b"secret bytes");
+        assert!(!secret.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `root/protected`, an encrypted folder whose `payload` is encrypted
+    /// with it, and `root/target`, a plain folder on "another volume".
+    fn encrypted_folder(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let source = root.join("protected");
+        fs::create_dir_all(&source).unwrap();
+        assert!(encrypt(&source), "{}", std::io::Error::last_os_error());
+        fs::write(source.join("payload"), b"protected payload").unwrap();
+        assert!(encrypted(&source.join("payload")));
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        super::super::crash::declare_other_volume(&target);
+        (source, target)
+    }
+
+    #[test]
+    fn an_encrypted_folder_moved_into_a_new_folder_is_encrypted_there() {
+        let root = unique_root("efs_folder_new");
+        if !efs_tested(&root.join("probe")) {
+            return;
+        }
+        let (source, target) = encrypted_folder(&root);
+        transfer_with("move", &source, &target, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        let moved = target.join("protected");
+        assert!(encrypted(&moved));
+        assert!(encrypted(&moved.join("payload")));
+        assert_eq!(
+            fs::read(moved.join("payload")).unwrap(),
+            b"protected payload"
+        );
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A folder that was there keeps its own: here, no encryption. The files
+    /// moved into it are encrypted one by one.
+    #[test]
+    fn an_encrypted_folder_merged_into_a_plain_folder_moves_with_each_file_encrypted() {
+        let root = unique_root("efs_folder_plain");
+        if !efs_tested(&root.join("probe")) {
+            return;
+        }
+        let (source, target) = encrypted_folder(&root);
+        let there = target.join("protected");
+        fs::create_dir(&there).unwrap();
+        transfer_with("move", &source, &target, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert!(encrypted(&there.join("payload")));
+        assert_eq!(
+            fs::read(there.join("payload")).unwrap(),
+            b"protected payload"
+        );
+        assert!(
+            !encrypted(&there),
+            "the folder that was there keeps its own"
+        );
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_encrypted_folder_merged_into_an_encrypted_folder_moves_whole() {
+        let root = unique_root("efs_folder_encrypted");
+        if !efs_tested(&root.join("probe")) {
+            return;
+        }
+        let (source, target) = encrypted_folder(&root);
+        let there = target.join("protected");
+        fs::create_dir(&there).unwrap();
+        assert!(encrypt(&there));
+        transfer_with("move", &source, &target, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert!(encrypted(&there.join("payload")));
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// A folder's own named streams: given to a folder the transfer makes, as far
+/// as the destination holds them; a folder that was there keeps its own.
+#[cfg(windows)]
+mod folder_metadata {
+    use super::{transfer_with, unique_root, without_retries};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn tag(folder: &Path) -> PathBuf {
+        let mut path = folder.as_os_str().to_os_string();
+        path.push(":tag");
+        path.into()
+    }
+
+    /// `root/source/album`, with its own stream and a file in it.
+    fn album(root: &Path, stream: &[u8]) -> PathBuf {
+        let album = root.join("source").join("album");
+        fs::create_dir_all(&album).unwrap();
+        fs::write(tag(&album), stream).unwrap();
+        fs::write(album.join("a.txt"), b"a file").unwrap();
+        album
+    }
+
+    #[test]
+    fn a_copy_into_a_folder_that_was_there_copies_everything_and_leaves_its_stream() {
+        let root = unique_root("folder_there_copy");
+        let album = album(&root, b"new");
+        let there = root.join("out").join("album");
+        fs::create_dir_all(&there).unwrap();
+        fs::write(tag(&there), b"old").unwrap();
+        transfer_with(
+            "copy",
+            &album,
+            &root.join("out"),
+            "error",
+            without_retries(),
+        )
+        .unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(fs::read(there.join("a.txt")).unwrap(), b"a file");
+        assert_eq!(fs::read(tag(&there)).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_move_into_a_folder_that_was_there_moves_everything_and_retires_the_source_folder() {
+        let root = unique_root("folder_there_move");
+        let album = album(&root, b"new");
+        let out = root.join("out");
+        let there = out.join("album");
+        fs::create_dir_all(&there).unwrap();
+        super::super::crash::declare_other_volume(&out);
+        transfer_with("move", &album, &out, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(fs::read(there.join("a.txt")).unwrap(), b"a file");
+        assert!(!album.exists(), "the source folder is retired");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_moved_folder_takes_its_stream_to_the_folder_it_makes() {
+        let root = unique_root("folder_new_move");
+        let album = album(&root, b"folder stream");
+        let out = root.join("out");
+        fs::create_dir_all(&out).unwrap();
+        super::super::crash::declare_other_volume(&out);
+        transfer_with("move", &album, &out, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        let moved = out.join("album");
+        assert_eq!(fs::read(tag(&moved)).unwrap(), b"folder stream");
+        assert_eq!(fs::read(moved.join("a.txt")).unwrap(), b"a file");
+        assert!(!album.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// On the FAT32 and exFAT disks CI makes (SUMAFILE_TEST_ROOT), or else on
+/// this PC's temporary folder: the source is always on NTFS, the destination
+/// on the disk under test.
+#[cfg(windows)]
+mod on_the_test_drive {
+    use super::efs::{efs_tested, encrypt, encrypted};
+    use super::{transfer_with, unique_root, without_retries};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    const FILE_SUPPORTS_ENCRYPTION: u32 = 0x0002_0000;
+    const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
+
+    fn volume_flags(folder: &Path) -> u32 {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetVolumeInformationByHandleW, FILE_FLAG_BACKUP_SEMANTICS,
+        };
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(folder)
+            .unwrap();
+        let mut flags = 0u32;
+        let answered = unsafe {
+            GetVolumeInformationByHandleW(
+                handle.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut flags,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0;
+        assert!(answered, "{}", std::io::Error::last_os_error());
+        flags
+    }
+
+    fn tag(folder: &Path) -> PathBuf {
+        let mut path = folder.as_os_str().to_os_string();
+        path.push(":tag");
+        path.into()
+    }
+
+    #[test]
+    fn a_folder_with_a_stream_goes_whole_to_the_drive() {
+        let root = unique_root("folder_to_drive");
+        let album = root.join("album");
+        fs::create_dir_all(&album).unwrap();
+        fs::write(tag(&album), b"folder stream").unwrap();
+        fs::write(album.join("a.txt"), b"a file").unwrap();
+        let drive = super::super::crash::test_root("folder_to_drive");
+        fs::create_dir_all(&drive).unwrap();
+        let holds_streams = volume_flags(&drive) & FILE_NAMED_STREAMS != 0;
+
+        let copies = drive.join("copies");
+        fs::create_dir_all(&copies).unwrap();
+        transfer_with("copy", &album, &copies, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(
+            fs::read(copies.join("album").join("a.txt")).unwrap(),
+            b"a file"
+        );
+        assert_eq!(fs::read(tag(&copies.join("album"))).is_ok(), holds_streams);
+
+        let moves = drive.join("moves");
+        fs::create_dir_all(&moves).unwrap();
+        super::super::crash::declare_other_volume(&moves);
+        transfer_with("move", &album, &moves, "error", without_retries())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(
+            fs::read(moves.join("album").join("a.txt")).unwrap(),
+            b"a file"
+        );
+        assert!(!album.exists());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&drive);
+    }
+
+    /// Where the drive cannot encrypt, each encrypted file fails, and only it:
+    /// its folder and the plain files go.
+    #[test]
+    fn encrypted_files_go_encrypted_or_fail_one_by_one() {
+        let root = unique_root("efs_to_drive");
+        if !efs_tested(&root.join("probe")) {
+            return;
+        }
+        let mixed = root.join("mixed");
+        let vault = mixed.join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(mixed.join("plain.txt"), b"plain").unwrap();
+        fs::write(mixed.join("secret.txt"), b"secret").unwrap();
+        assert!(encrypt(&mixed.join("secret.txt")));
+        assert!(encrypt(&vault));
+        fs::write(vault.join("inner.txt"), b"inner").unwrap();
+        assert!(encrypted(&vault.join("inner.txt")));
+        let drive = super::super::crash::test_root("efs_to_drive");
+        fs::create_dir_all(&drive).unwrap();
+        super::super::crash::declare_other_volume(&drive);
+        let can_encrypt = volume_flags(&drive) & FILE_SUPPORTS_ENCRYPTION != 0;
+
+        let result = transfer_with("move", &mixed, &drive, "error", without_retries());
+
+        let moved = drive.join("mixed");
+        if can_encrypt {
+            result.unwrap_or_else(|e| panic!("{}", e.message));
+            assert!(encrypted(&moved.join("secret.txt")));
+            assert!(encrypted(&moved.join("vault").join("inner.txt")));
+        } else {
+            let error = result.expect_err("the encrypted files fail");
+            let mut failed: Vec<String> = error
+                .outcome
+                .failed
+                .iter()
+                .map(|failure| {
+                    assert!(
+                        failure
+                            .error
+                            .contains("would store an encrypted file as plaintext"),
+                        "{}",
+                        failure.error
+                    );
+                    assert!(
+                        !failure.error.contains("folder's encryption"),
+                        "{}",
+                        failure.error
+                    );
+                    Path::new(&failure.source)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            failed.sort();
+            assert_eq!(failed, ["inner.txt", "secret.txt"]);
+            assert_eq!(fs::read(moved.join("plain.txt")).unwrap(), b"plain");
+            assert!(moved.join("vault").is_dir());
+            assert_eq!(fs::read(mixed.join("secret.txt")).unwrap(), b"secret");
+            assert_eq!(fs::read(vault.join("inner.txt")).unwrap(), b"inner");
+        }
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&drive);
+    }
 }
 
 #[cfg(windows)]

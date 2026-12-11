@@ -1130,26 +1130,44 @@ fn transfer_with_policy_blocking(
                 None if interrupted => {}
                 None => {
                     if is_move {
+                        let folder_metadata = std::mem::take(&mut outcome.folder_metadata);
                         if let Err(error) =
                             crate::transfer_staging::delete_verified_tree_with_destination(
                                 &root.source,
                                 &outcome.manifest,
                                 &failed_paths,
                                 |path, source| {
+                                    // What retiring a source folder needs follows
+                                    // from what became of its own metadata.
                                     #[cfg(windows)]
                                     {
+                                        use simplefile_core::file_ops::{
+                                            folder_retirement, FolderRetirement,
+                                        };
                                         let relative = path
                                             .strip_prefix(&root.source)
                                             .map_err(|e| e.to_string())?;
-                                        simplefile_core::file_ops::guard_folder_metadata(
-                                            source,
-                                            path,
-                                            &root.destination.join(relative),
-                                        )
+                                        let destination = root.destination.join(relative);
+                                        match folder_retirement(folder_metadata.get(path)) {
+                                            FolderRetirement::OnceTheDestinationIsAFolder => {
+                                                simplefile_core::file_ops::pin_destination_folder(
+                                                    &destination,
+                                                )
+                                                .map(Some)
+                                            }
+                                            FolderRetirement::OnceTheCopyStillMatches => {
+                                                simplefile_core::file_ops::guard_folder_metadata(
+                                                    source,
+                                                    path,
+                                                    &destination,
+                                                )
+                                            }
+                                            FolderRetirement::Keep(reason) => Err(reason),
+                                        }
                                     }
                                     #[cfg(not(windows))]
                                     {
-                                        let _ = (path, source);
+                                        let _ = (path, source, &folder_metadata);
                                         Ok(None)
                                     }
                                 },
