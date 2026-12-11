@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 // file service compares a small album with a folder that holds part of it, and the window's own result dialog is
 // closed, and then used to copy what is missing.
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const read = relative => readFileSync(path.join(root, relative), 'utf8');
+// Windows checks text files out with CRLF line endings; the patterns below are written with \n.
+const read = relative => readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/gu, '\n');
 
 test('the UI smoke compares with the real file service and drives the real dialog', () => {
   const smoke = read('src-winui/SimpleFile.App/MainWindow.UiSmoke.cs');
