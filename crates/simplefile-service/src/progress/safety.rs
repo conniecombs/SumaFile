@@ -23,6 +23,52 @@ fn one_at_a_time() -> Policy {
     }
 }
 
+/// With Checksum mode, a copy's named streams are read back from the drive
+/// too, like its bytes: a read through the handle that wrote them is answered
+/// from memory.
+#[cfg(windows)]
+#[test]
+fn a_verified_copy_reads_its_named_streams_back_from_the_drive() {
+    let root = unique_root("stream_read_back");
+    let source = root.join("album");
+    let destination = root.join("out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    fs::write(source.join("setup.exe"), b"MZ").unwrap();
+    let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+    fs::write(source.join("setup.exe:Zone.Identifier"), mark).unwrap();
+
+    let verified = Policy {
+        check_mode: CheckMode::Checksum,
+        ..one_at_a_time()
+    };
+    super::bench::transfer(
+        "copy",
+        vec![source.clone()],
+        &destination,
+        "error",
+        verified,
+    )
+    .unwrap();
+
+    let copied = destination.join("album");
+    let read_back = crate::transfer_staging::read_back_log();
+    assert!(
+        read_back
+            .iter()
+            .any(|path| path.parent() == Some(copied.as_path())
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with(":Zone.Identifier"))),
+        "the stream was not read back from the drive: {read_back:?}"
+    );
+    assert_eq!(
+        fs::read(copied.join("setup.exe:Zone.Identifier")).unwrap(),
+        mark
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// Checksum mode reads each copy back to see that it arrived. The read-back
 /// is the one that bypasses the Windows cache: a read through the cache is
 /// answered from memory, whatever the drive took.

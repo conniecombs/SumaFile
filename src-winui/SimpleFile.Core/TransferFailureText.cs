@@ -3,36 +3,56 @@ namespace SimpleFile.Core;
 /// <summary>Turns a transfer failure kind or raw error into one plain sentence plus the raw details.</summary>
 public static class TransferFailureText
 {
-    public static (string Summary, string Details) Describe(string? kind, string? rawError, string? path)
+    private const string EncryptionMove = "The original was kept. Choose a destination that supports encryption.";
+    private const string EncryptionCopy = "Choose a destination that supports encryption.";
+    private const string BinBusy = "Replacement stopped because the existing file is open in another program. Close it, then retry.";
+    private const string BinRefused =
+        "Replacement stopped because the old file could not be kept recoverable. To replace it without the Recycle Bin, turn off \"Send files that are replaced to the Recycle Bin\" in Settings > Transfers.";
+    private const string MetadataMove = "The original was kept because its Windows file metadata could not be preserved.";
+    private const string MetadataCopy = "Its Windows file metadata could not be preserved.";
+    private const string SourceKept = "The original was kept. Check the destination before retrying.";
+
+    /// <summary>
+    /// One plain sentence for a failure, and its raw details. <paramref name="move"/> says whether the transfer was
+    /// a move: a copy keeps its source whatever happens, so only a move's summary says that the original was kept.
+    /// </summary>
+    public static (string Summary, string Details) Describe(string? kind, string? rawError, string? path, bool move = false)
     {
         var details = rawError ?? "";
         var name = string.IsNullOrWhiteSpace(path) ? "this file" : FileNameOf(path);
         var haystack = $"{kind} {rawError}".ToLowerInvariant();
 
         string summary;
-        if (ContainsAny(haystack, "would store an encrypted file as plaintext", "is not encrypted"))
+        // A full drive first: it can stop any step, the metadata and the Recycle Bin ones too. The codes are those
+        // the engine takes for a full drive (Failure::storage_full).
+        if (ContainsAny(haystack, "disk full", "disk_full", "no space", "not enough space", "(os error 39)", "(os error 112)", "(os error 1295)"))
         {
-            summary = "The original was kept. Choose a destination that supports encryption.";
+            summary = "The destination drive is full.";
+        }
+        else if (ContainsAny(haystack, "would store an encrypted file as plaintext", "choose an encrypted destination", "is unencrypted"))
+        {
+            summary = move ? EncryptionMove : EncryptionCopy;
+        }
+        else if (haystack.Contains("existing file to the recycle bin", StringComparison.Ordinal)
+            && ContainsAny(haystack, "(os error 32)", "(os error 33)", "being used by another process", "another process has locked"))
+        {
+            summary = BinBusy;
+        }
+        else if (ContainsAny(haystack, "existing file to the recycle bin", "record the recoverable replacement"))
+        {
+            summary = BinRefused;
         }
         else if (ContainsAny(haystack, "alternate data streams", "folder stream", "extended attributes", "folder metadata could not be matched"))
         {
-            summary = "The original was kept because its Windows file metadata could not be preserved.";
+            summary = move ? MetadataMove : MetadataCopy;
         }
-        else if (ContainsAny(haystack, "could not send the existing file to the recycle bin", "could not record the recoverable replacement"))
+        else if (move && ContainsAny(haystack, "source retained", "source was kept", "failed to delete source", "source changed before move completion"))
         {
-            summary = "Replacement stopped because the old file could not be kept recoverable.";
-        }
-        else if (ContainsAny(haystack, "source retained", "source was kept", "failed to delete source", "source changed before move completion"))
-        {
-            summary = "The original was kept. Check the destination before retrying.";
+            summary = SourceKept;
         }
         else if (ContainsAny(haystack, "access denied", "access_denied", "access is denied", "denied", "permission"))
         {
             summary = $"Can't write to {name}. Access was denied.";
-        }
-        else if (ContainsAny(haystack, "disk full", "disk_full", "no space", "not enough space"))
-        {
-            summary = "The destination drive is full.";
         }
         else if (ContainsAny(haystack, "connection", "timed out", "timeout", "no such host", "host not found", "host unreachable"))
         {
@@ -53,6 +73,10 @@ public static class TransferFailureText
 
         return (summary, details);
     }
+
+    /// <summary>Whether a summary's way forward is in the raw details, so a retry row shows them under it.</summary>
+    public static bool ShowsDetailsInRow(string summary) => summary is
+        EncryptionMove or EncryptionCopy or BinBusy or BinRefused or MetadataMove or MetadataCopy or SourceKept;
 
     private static bool ContainsAny(string haystack, params string[] needles)
     {

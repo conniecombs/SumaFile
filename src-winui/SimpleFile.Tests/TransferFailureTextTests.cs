@@ -6,9 +6,7 @@ namespace SimpleFile.Tests;
 public class TransferFailureTextTests
 {
     [Theory]
-    [InlineData("error", "The destination cannot preserve alternate data streams; source retained", "The original was kept because its Windows file metadata could not be preserved.")]
-    [InlineData("error", "The destination would store an encrypted file as plaintext.", "The original was kept. Choose a destination that supports encryption.")]
-    [InlineData("error", "Could not send the existing file to the Recycle Bin", "Replacement stopped because the old file could not be kept recoverable.")]
+    [InlineData("error", "Could not send the existing file to the Recycle Bin", BinSummary)]
     [InlineData("access_denied", null, "Can't write to report.txt. Access was denied.")]
     [InlineData(null, "Access to the path is DENIED", "Can't write to report.txt. Access was denied.")]
     [InlineData(null, "Permission error", "Can't write to report.txt. Access was denied.")]
@@ -29,6 +27,62 @@ public class TransferFailureTextTests
         var (summary, _) = TransferFailureText.Describe(kind, raw, @"C:\Docs\report.txt");
 
         Assert.Equal(expected, summary);
+    }
+
+    private const string BinSummary =
+        "Replacement stopped because the old file could not be kept recoverable. To replace it without the Recycle Bin, turn off \"Send files that are replaced to the Recycle Bin\" in Settings > Transfers.";
+
+    // A copy keeps its source whatever happens to it, so only a move says that the original was kept.
+    [Theory]
+    [InlineData(@"Copy the alternate data streams of [C:\Docs\report.txt]: Failed to copy data streams (Zone.Identifier: The process cannot access the file. (os error 32))", true, "The original was kept because its Windows file metadata could not be preserved.")]
+    [InlineData(@"Verify the alternate data streams of [C:\Docs\report.txt]: Data streams read back from the destination differ from the source (Zone.Identifier)", false, "Its Windows file metadata could not be preserved.")]
+    [InlineData(@"The destination would store an encrypted file as plaintext. Choose an encrypted destination. Source retained [C:\Docs\report.txt]", false, "Choose a destination that supports encryption.")]
+    [InlineData(@"The destination would store an encrypted file as plaintext. Choose an encrypted destination. Source retained [C:\Docs\report.txt]", true, "The original was kept. Choose a destination that supports encryption.")]
+    [InlineData("The existing destination is unencrypted; source retained", true, "The original was kept. Choose a destination that supports encryption.")]
+    [InlineData(@"The destination cannot preserve the folder's encryption. Choose an encrypted destination. Source retained [C:\Docs]", true, "The original was kept. Choose a destination that supports encryption.")]
+    [InlineData("Copied but failed to delete source: x", true, "The original was kept. Check the destination before retrying.")]
+    [InlineData("Copied but failed to delete source: x", false, "Couldn't finish report.txt.")]
+    public void Describe_SaysTheOriginalWasKeptOnlyForAMove(string raw, bool move, string expected)
+    {
+        Assert.Equal(expected, TransferFailureText.Describe("error", raw, @"C:\Docs\report.txt", move).Summary);
+    }
+
+    // A full drive is said as such, whichever step it stopped.
+    [Theory]
+    [InlineData(@"Copy the alternate data streams of [C:\Docs\report.txt]: Failed to copy data streams (notes: There is not enough space on the disk. (os error 112))")]
+    [InlineData(@"Could not record the recoverable replacement [C:\Docs\report.txt]: There is not enough space on the disk. (os error 112)")]
+    [InlineData(@"Write destination [C:\Docs\report.txt]: The disk is full. (os error 39)")]
+    public void Describe_PutsAFullDriveFirst(string raw)
+    {
+        Assert.Equal("The destination drive is full.", TransferFailureText.Describe("error", raw, @"C:\Docs\report.txt", true).Summary);
+    }
+
+    [Fact]
+    public void Describe_NamesTheWayForwardWhenTheBinStopsAReplace()
+    {
+        Assert.Equal(
+            "Replacement stopped because the existing file is open in another program. Close it, then retry.",
+            TransferFailureText.Describe("busy", @"Send existing file to the Recycle Bin [C:\Docs\report.txt]: The process cannot access the file because it is being used by another process. (os error 32)", @"C:\Docs\report.txt").Summary);
+        Assert.Equal(
+            BinSummary,
+            TransferFailureText.Describe("error", @"Could not send the existing file to the Recycle Bin [C:\Docs\report.txt]: C:\Docs\report.txt: the Recycle Bin did not take the file", @"C:\Docs\report.txt").Summary);
+    }
+
+    [Fact]
+    public void ShowsDetailsInRow_OnlyForSummariesWhoseWayForwardIsInTheDetails()
+    {
+        string Summary(string raw, bool move) => TransferFailureText.Describe("error", raw, @"C:\Docs\report.txt", move).Summary;
+        foreach (var move in new[] { false, true })
+        {
+            Assert.True(TransferFailureText.ShowsDetailsInRow(Summary("Copy the alternate data streams of [x]: y", move)));
+            Assert.True(TransferFailureText.ShowsDetailsInRow(Summary("would store an encrypted file as plaintext", move)));
+        }
+        Assert.True(TransferFailureText.ShowsDetailsInRow(BinSummary));
+        Assert.True(TransferFailureText.ShowsDetailsInRow("Replacement stopped because the existing file is open in another program. Close it, then retry."));
+        Assert.True(TransferFailureText.ShowsDetailsInRow("The original was kept. Check the destination before retrying."));
+        Assert.False(TransferFailureText.ShowsDetailsInRow("Couldn't finish report.txt."));
+        Assert.False(TransferFailureText.ShowsDetailsInRow("The destination drive is full."));
+        Assert.False(TransferFailureText.ShowsDetailsInRow("Can't write to report.txt. Access was denied."));
     }
 
     [Fact]

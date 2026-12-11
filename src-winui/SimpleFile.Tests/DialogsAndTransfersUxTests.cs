@@ -489,9 +489,25 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("if (TransferRetryPlan.NotStartedLine(notStarted, move) is { } left)", prompt);
 
         Assert.Contains("var stopped = TransferRetryPlan.StopReason(failures);", transfer);
-        Assert.Contains("TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source);", transfer);
+        Assert.Contains("TransferFailureText.Describe(stopped.Kind, stopped.Error, stopped.Source, move);", transfer);
         Assert.Contains("operation.SetErrorMessage(reason);", transfer);
         Assert.DoesNotContain("failures[0].Kind", transfer);
+    }
+
+    /// <summary>
+    /// A copy keeps its source whatever happens, so the summaries are told whether the transfer is a move: only a
+    /// move says that the original was kept. A retry row shows the raw details under the summaries whose way
+    /// forward is in them.
+    /// </summary>
+    [Fact]
+    public void FailureSummariesAreToldWhetherTheTransferIsAMove()
+    {
+        var transfer = Read("MainWindow.Transfer.cs").ReplaceLineEndings("\n");
+        Assert.Contains("TransferFailureText.Describe(null, exception.Message, null, move);", transfer);
+        Assert.Contains("TransferFailureText.Describe(failure.Kind, failure.Error, failure.Source, move);", transfer);
+        var prompt = Slice(transfer, "private async Task<bool?> PromptRetryFailedTransfersAsync(", "\n    }\n");
+        Assert.Contains("TransferFailureText.ShowsDetailsInRow(summary)", prompt);
+        Assert.DoesNotContain("summary.StartsWith(\"The original was kept\"", prompt);
     }
 
     /// <summary>

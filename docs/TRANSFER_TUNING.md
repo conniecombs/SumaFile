@@ -349,7 +349,7 @@ is on, every file is copied in these steps:
    to disk before finishing each file" is on, and always in a move and in
    verified copies. With verification enabled, it then reads the partial file back and
    compares it with what was read from the source. Before the flush it
-   copies the source's alternate data streams to the partial file. Last, it
+   copies the source's extended attributes and alternate data streams to the partial file. Last, it
    gives the file the source's created, accessed and modified times and its
    read-only, hidden, system and not-indexed attributes, which clears the
    Hidden attribute of the partial file unless the source is hidden.
@@ -426,6 +426,8 @@ A copy takes from its source:
 
 * the content and the alternate data streams, among them the mark Windows
   puts on a downloaded file, which makes Windows ask before the file is run;
+* its extended attributes, except Windows' own (`$KERNEL.…`), which only the
+  system sets;
 * the created, accessed and modified times;
 * the read-only, hidden, system and not-indexed attributes.
 
@@ -437,7 +439,16 @@ and read-only when its source is; `service.log` says what it lacks. A file
 whose attributes are refused altogether keeps the Hidden attribute of its
 partial file.
 
-The service copies NT extended attributes and named data streams before staged publication. An unsupported destination raises a visible failure when the source actually carries metadata it cannot preserve. A transient stream error is eligible for retry. Moves keep the source when required metadata or protection cannot be established.
+A destination that cannot hold alternate data streams or extended attributes
+(FAT32, exFAT, some shares) gets the file without them, and `service.log` says
+so, in a copy and in a move, as Explorer brings a downloaded file to a memory
+stick without its mark. So does a source whose extended attributes cannot be
+read. Any other failure to copy a stream or an extended attribute (another
+program holds it, the disk is full) fails a move and keeps its source, which
+would otherwise be deleted with them; the file is tried again like any other.
+A copy keeps its source, and only logs it. With verification on, each stream
+is read back from the drive like the file's bytes, and one that differs fails
+the file.
 
 A file that a move renames (see [Moves](#moves)) is the same object and keeps
 everything.

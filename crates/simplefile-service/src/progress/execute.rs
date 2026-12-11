@@ -1454,6 +1454,7 @@ pub(crate) fn copy_file_attempt_versioned(
         dst,
         must_sync || verify_checksum,
         verify_checksum,
+        ctx.progress.operation_type == "move",
     )?;
     // A file that went on from a checkpoint is verified by its blocks: each
     // is read back from the drive and compared with the fingerprint taken
@@ -1609,11 +1610,16 @@ pub(crate) fn copy_file_attempt_versioned(
     Ok((copied, version, dst_file))
 }
 
-/// Gives the copy the source's alternate data streams: the mark Windows puts
+/// Gives the copy the source's alternate data streams (the mark Windows puts
 /// on a downloaded file, which makes Windows ask before the file is run, and
-/// whatever else programs keep beside a file's bytes.
-///
-/// Refusal is reported before publication so a move retains the source and its streams.
+/// whatever else programs keep beside a file's bytes) and its extended
+/// attributes, before the copy is published. A destination that cannot hold them (FAT32,
+/// exFAT, some shares) gets the file without them, and the service log says
+/// so, where Explorer would ask. Any other failure (a stream another program
+/// holds, a full disk) fails a move, so that its source, which would be
+/// deleted with its streams, is kept; the failure is retried. A copy keeps its
+/// source and only logs it. With `verify`, each stream is read back from the
+/// drive; one that differs fails the file, in a copy and in a move.
 #[cfg(windows)]
 fn copy_alternate_streams(
     source: &fs::File,
@@ -1622,8 +1628,8 @@ fn copy_alternate_streams(
     dst: &Path,
     sync: bool,
     verify: bool,
+    moving: bool,
 ) -> Result<(), Failure> {
-    use simplefile_core::file_ops::StreamsNotCopied;
     count(Op::Query, src); // NT extended attributes
     count(Op::Query, src); // named data streams
     match simplefile_core::file_ops::copy_alternate_streams_checked(
@@ -1651,16 +1657,41 @@ fn copy_alternate_streams(
             }
             Ok(())
         }
-        Err(StreamsNotCopied::Unsupported) => Err(Failure::new(
-            format!(
-                "The destination cannot preserve alternate data streams; source retained [{}]",
-                src.display()
-            ),
-            false,
+        Err(outcome) => {
+            metadata_not_copied(src, outcome, moving).map(|warning| log::warn!("{warning}"))
+        }
+    }
+}
+
+/// What the copy of `src` does when not all of its alternate data streams and
+/// extended attributes were copied: `Ok` goes on, with the warning for the
+/// service log; `Err` fails the file. See `copy_alternate_streams`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn metadata_not_copied(
+    src: &Path,
+    outcome: simplefile_core::file_ops::StreamsNotCopied,
+    moving: bool,
+) -> Result<String, Failure> {
+    use simplefile_core::file_ops::StreamsNotCopied;
+    match outcome {
+        StreamsNotCopied::Unsupported => Ok(format!(
+            "{} was copied without its alternate data streams: the destination cannot hold them",
+            src.display()
         )),
-        Err(StreamsNotCopied::Failed(error)) => Err(Failure::new(
+        StreamsNotCopied::Failed(error) if moving => Err(Failure::new(
             format!(
                 "Copy the alternate data streams of [{}]: {error}",
+                src.display()
+            ),
+            true,
+        )),
+        StreamsNotCopied::Failed(error) => Ok(format!(
+            "{} was copied without some of its alternate data streams: {error}",
+            src.display()
+        )),
+        StreamsNotCopied::Differs(error) => Err(Failure::new(
+            format!(
+                "Verify the alternate data streams of [{}]: {error}",
                 src.display()
             ),
             true,
@@ -3816,7 +3847,7 @@ pub(super) fn finish_reused_move(
                 false,
             ));
         }
-        copy_alternate_streams(&source, src, destination, dst, true, true)?;
+        copy_alternate_streams(&source, src, destination, dst, true, true, true)?;
     }
     #[cfg(not(windows))]
     let _ = src;

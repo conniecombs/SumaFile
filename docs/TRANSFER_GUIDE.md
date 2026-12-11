@@ -566,10 +566,13 @@ PC for something else.
 - **FAT32.** A file holds at most 4 GiB less one byte. exFAT and NTFS have no
   such limit.
 - **Permissions are not copied.** As in Explorer, a copy gets the permissions
-  of the folder it lands in. Content, alternate data streams, times and the
-  read-only, hidden and system attributes are copied. A failure to preserve
-  named stream data, extended attributes or EFS encryption is reported.
-  A move keeps its source when the required data or protection cannot be preserved.
+  of the folder it lands in. Content, alternate data streams, extended
+  attributes, times and the read-only, hidden and system attributes are
+  copied. A drive that cannot hold streams or extended attributes (FAT32,
+  exFAT, some shares) gets the file without them, and `service.log` says so;
+  any other failure to copy them fails a move, which keeps its source, and a
+  copy only logs it. An EFS-encrypted file is never copied unencrypted: a
+  destination that cannot encrypt it fails that file.
 - **Links.** A symbolic link is made again as a symbolic link and a junction as
   a junction, with its reparse type and target kept, a dangling target
   included; what they point to is not copied. No junction is made on a network

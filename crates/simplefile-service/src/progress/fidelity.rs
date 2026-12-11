@@ -375,6 +375,83 @@ fn a_move_whose_streams_cannot_be_copied_fails_and_keeps_its_source() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A copy whose download mark another program holds is made without it, as
+/// before the rebuild: the copy keeps its source, so only the log says so.
+#[cfg(windows)]
+#[test]
+fn a_copy_whose_stream_cannot_be_read_is_made_without_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = unique_root("held_stream_copy");
+    let source = root.join("source");
+    fs::create_dir_all(&source).unwrap();
+    let file = source.join("setup.exe");
+    fs::write(&file, b"MZ").unwrap();
+    let mark = source.join("setup.exe:Zone.Identifier");
+    fs::write(&mark, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+    let destination = root.join("destination");
+    fs::create_dir_all(&destination).unwrap();
+    super::crash::declare_other_volume(&destination);
+    let holder = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&mark)
+        .unwrap();
+
+    let result = transfer_with("copy", &file, &destination, "error", without_retries());
+
+    drop(holder);
+    result.expect("the copy is made");
+    assert_eq!(fs::read(destination.join("setup.exe")).unwrap(), b"MZ");
+    assert_eq!(fs::read(&file).unwrap(), b"MZ", "the source is untouched");
+    assert!(fs::read(&mark).unwrap().starts_with(b"[ZoneTransfer]"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// On the FAT32 and exFAT disks CI makes (SUMAFILE_TEST_ROOT), a downloaded
+/// file copied or moved from this PC's NTFS temporary folder arrives without
+/// its mark, as Explorer would bring it: the drive cannot hold it.
+#[cfg(windows)]
+#[test]
+fn a_download_copied_or_moved_to_a_drive_without_streams_or_eas_arrives_without_them() {
+    let Some(test_root) = std::env::var_os("SUMAFILE_TEST_ROOT").map(PathBuf::from) else {
+        eprintln!("SUMAFILE_TEST_ROOT is not set: no FAT32 or exFAT disk to copy to");
+        return;
+    };
+    let target = test_root.join(format!(
+        "sumafile_fidelity_to_fat_{}",
+        super::generate_transfer_operation_id()
+    ));
+    fs::create_dir_all(&target).unwrap();
+    if fs::write(target.join("probe.txt:probe"), b"x").is_ok() {
+        eprintln!("{} holds named streams: nothing to test", target.display());
+        let _ = fs::remove_dir_all(&target);
+        return;
+    }
+    let root = unique_root("download_to_fat");
+    for operation in ["copy", "move"] {
+        let source = root.join(operation);
+        fs::create_dir_all(&source).unwrap();
+        let file = source.join("setup.exe");
+        fs::write(&file, b"MZ").unwrap();
+        fs::write(
+            source.join("setup.exe:Zone.Identifier"),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
+        let destination = target.join(operation);
+        fs::create_dir_all(&destination).unwrap();
+
+        transfer_with(operation, &file, &destination, "error", without_retries())
+            .unwrap_or_else(|e| panic!("the {operation} fails: {}", e.message));
+
+        assert_eq!(fs::read(destination.join("setup.exe")).unwrap(), b"MZ");
+        assert_eq!(file.exists(), operation == "copy", "{operation}");
+    }
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&target);
+}
+
 /// A move that takes two paths for one volume when they are not (a folder
 /// where another volume is mounted) has its rename refused, and copies the
 /// item instead. With Replace and a destination that existed, the refusal
@@ -647,4 +724,58 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
         if (!(Rules 'moves' | Where-Object { !$_.IsInherited -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAttributes) })) { throw 'The rename lost the explicit source rule' }
     "#);
     fs::remove_dir_all(root).unwrap();
+}
+
+/// Streams or extended attributes a destination did not take: a drive
+/// without them gets the file without them, in a copy and in a move (the log
+/// says so); any other failure fails only a move, whose source would be
+/// deleted with them; a stream read back different fails either.
+#[test]
+fn what_a_copy_and_a_move_do_with_streams_the_destination_did_not_take() {
+    use simplefile_core::file_ops::StreamsNotCopied;
+    use sumafile_transfer::reliability::FailureKind;
+    let src = Path::new("C:/d/setup.exe");
+    for moving in [false, true] {
+        let warning =
+            super::execute::metadata_not_copied(src, StreamsNotCopied::Unsupported, moving)
+                .unwrap();
+        assert!(
+            warning.contains(
+                "was copied without its alternate data streams: the destination cannot hold them"
+            ),
+            "{warning}"
+        );
+        let differs = super::execute::metadata_not_copied(
+            src,
+            StreamsNotCopied::Differs("y".to_string()),
+            moving,
+        )
+        .unwrap_err();
+        assert_eq!(differs.kind, FailureKind::Retryable);
+        assert!(
+            differs
+                .message
+                .contains("Verify the alternate data streams of"),
+            "{}",
+            differs.message
+        );
+    }
+    let copied =
+        super::execute::metadata_not_copied(src, StreamsNotCopied::Failed("x".to_string()), false)
+            .unwrap();
+    assert!(
+        copied.contains("without some of its alternate data streams: x"),
+        "{copied}"
+    );
+    let moved =
+        super::execute::metadata_not_copied(src, StreamsNotCopied::Failed("x".to_string()), true)
+            .unwrap_err();
+    assert_eq!(moved.kind, FailureKind::Retryable);
+    assert!(
+        moved
+            .message
+            .starts_with("Copy the alternate data streams of ["),
+        "{}",
+        moved.message
+    );
 }

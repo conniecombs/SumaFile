@@ -78,8 +78,9 @@ Recovery tells files by their IDs, and FAT and exFAT give a file a new ID when i
 therefore run the recovery and crash tests with their folders on another file system:
 `scripts/test-on-filesystem.ps1 -FileSystem exfat` and `-FileSystem fat32` make a 512 MB virtual disk with
 `diskpart`, format it, run `cargo test --locked --all-features --no-fail-fast -- journal crash interrupted::
-open_list::` with `SUMAFILE_TEST_ROOT` set to the disk, and detach it again: the record tests, the crash tests, and
-those of recovery at start and of the lists it reads. A detach is tried whenever the disk file is there, also after
+open_list:: drive_without_streams_or_eas` with `SUMAFILE_TEST_ROOT` set to the disk, and detach it again: the record
+tests, the crash tests, those of recovery at start and of the lists it reads, and the copies of a file with named
+streams and extended attributes to a drive that holds neither, which arrive without them. A detach is tried whenever the disk file is there, also after
 `diskpart` stopped half-way. That is the test step's own command with the test names added, so nothing is built a
 second time. A disk that cannot be made and a failing test both fail the step; the
 outcome is also in the run summary. The script needs an administrator, which the runners are, and can be run on a

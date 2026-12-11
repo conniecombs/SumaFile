@@ -58,7 +58,8 @@ test('the tests on the disk are the build of the test step before, with the name
   const before = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? '')).run.trim();
   const script = read('scripts/test-on-filesystem.ps1');
   const onDisk = /&\s+(cargo test [^\n]*)/u.exec(script)?.[1].trim();
-  assert.equal(onDisk, `${before} -- journal crash interrupted:: open_list::`);
+  // With the copies to a drive without named streams or extended attributes, which only such a disk can test.
+  assert.equal(onDisk, `${before} -- journal crash interrupted:: open_list:: drive_without_streams_or_eas`);
 });
 
 test('the recovery and crash tests take their folders from SUMAFILE_TEST_ROOT when it is set', () => {
