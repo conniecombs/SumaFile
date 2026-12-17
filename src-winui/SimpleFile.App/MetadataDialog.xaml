@@ -1,0 +1,77 @@
+<ContentDialog
+    x:Class="SimpleFile.App.MetadataDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SimpleFile.App"
+    Title="Edit dates and attributes" PrimaryButtonText="Apply changes" IsPrimaryButtonEnabled="False"
+    CloseButtonText="Cancel" DefaultButton="None">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">900</x:Double>
+    </ContentDialog.Resources>
+    <ScrollViewer x:Name="Body" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="13" Padding="0,0,14,4">
+            <TextBlock x:Name="Scope" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap"/>
+            <Grid RowSpacing="8" ColumnSpacing="12">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="85"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <TextBlock Text="Created" VerticalAlignment="Center"/>
+                <ComboBox x:Name="CreatedMode" Grid.Column="1" SelectionChanged="Choice" HorizontalAlignment="Stretch"
+                          AutomationProperties.Name="Change creation time"/>
+                <TextBox x:Name="CreatedInput" Grid.Column="2" TextChanging="Typing" MaxLength="32" IsSpellCheckEnabled="False"
+                         AutomationProperties.Name="New creation date or time shift" Visibility="Collapsed"/>
+                <TextBlock x:Name="CreatedHint" Grid.Column="2" VerticalAlignment="Center" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap"/>
+                <TextBlock Text="Modified" Grid.Row="1" VerticalAlignment="Center"/>
+                <ComboBox x:Name="ModifiedMode" Grid.Column="1" Grid.Row="1" SelectionChanged="Choice" HorizontalAlignment="Stretch"
+                          AutomationProperties.Name="Change modification time"/>
+                <TextBox x:Name="ModifiedInput" Grid.Column="2" Grid.Row="1" TextChanging="Typing" MaxLength="32" IsSpellCheckEnabled="False"
+                         AutomationProperties.Name="New modification date or time shift" Visibility="Collapsed"/>
+                <TextBlock x:Name="ModifiedHint" Grid.Column="2" Grid.Row="1" VerticalAlignment="Center" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap"/>
+            </Grid>
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <ComboBox x:Name="ReadOnlyFlag" Header="Read-only" SelectionChanged="Choice" HorizontalAlignment="Stretch"/>
+                <ComboBox x:Name="HiddenFlag" Header="Hidden" Grid.Column="1" SelectionChanged="Choice" HorizontalAlignment="Stretch"/>
+                <ComboBox x:Name="ArchiveFlag" Header="Archive" Grid.Column="2" SelectionChanged="Choice" HorizontalAlignment="Stretch"/>
+            </Grid>
+            <TextBlock x:Name="Help" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource SfTextMutedBrush}"/>
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="Summary" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="Reset" Grid.Column="1" Content="Reset" Click="ResetClick"/>
+            </Grid>
+            <Border BorderThickness="1" BorderBrush="{ThemeResource SfBorderBrush}" CornerRadius="7">
+                <Grid x:Name="Preview" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+                    <ListView x:Name="Items" Height="204" SelectionMode="Single" SelectionChanged="Selection"
+                              AutomationProperties.Name="Review selected items" HorizontalContentAlignment="Stretch">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:MetadataPreviewItem">
+                                <TextBlock Text="{x:Bind Label}" ToolTipService.ToolTip="{x:Bind Path}" TextTrimming="CharacterEllipsis"/>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <Grid x:Name="Detail" Grid.Column="1" RowSpacing="10" ColumnSpacing="8" Padding="4,11,12,11">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="ItemPath" Grid.ColumnSpan="3" FontSize="12" Foreground="{ThemeResource SfTextMutedBrush}" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="Current" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Row="1" Grid.Column="2" Text="Proposed" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Row="2" Text="Created" FontSize="13"/>
+                        <TextBlock x:Name="CurrentCreated" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" FontSize="13"/>
+                        <TextBlock x:Name="NextCreated" Grid.Row="2" Grid.Column="2" TextWrapping="Wrap" FontSize="13"/>
+                        <TextBlock Grid.Row="3" Text="Modified" FontSize="13"/>
+                        <TextBlock x:Name="CurrentModified" Grid.Row="3" Grid.Column="1" TextWrapping="Wrap" FontSize="13"/>
+                        <TextBlock x:Name="NextModified" Grid.Row="3" Grid.Column="2" TextWrapping="Wrap" FontSize="13"/>
+                        <TextBlock Grid.Row="4" Text="Attributes" FontSize="13"/>
+                        <TextBlock x:Name="CurrentFlags" Grid.Row="4" Grid.Column="1" TextWrapping="Wrap" FontSize="13"/>
+                        <TextBlock x:Name="NextFlags" Grid.Row="4" Grid.Column="2" TextWrapping="Wrap" FontSize="13"/>
+                    </Grid>
+                </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

@@ -1,0 +1,51 @@
+# Changelog
+
+## [Unreleased]
+
+## [0.8.0] — Public Beta
+
+This is the first release in this repository. See the [release notes](RELEASE_0.8.0.md)
+for Windows requirements, downloads and known limitations.
+
+- **Compare and sync folders.** Preview copies and deletions, compare file
+  contents with SHA-256 and inspect conflicts side by side.
+- **Track transfers.** Copy a selection to multiple destinations, review
+  individual results and check unfinished jobs after restarting.
+- **Work across folders.** Link two panes, save a workspace and reuse
+  filters or selection rules.
+- **Inspect files.** Search large logs line by line, view text or hex
+  and review duplicate files before removing them.
+- **Recover settings.** Use **Backup & reset** to export a profile or
+  **Undo last import** to reverse a change. **Reset this page** affects
+  only the current page. To investigate a problem, start with
+  `--no-plugins` or choose **Save diagnostic report**.
+- **Sort filenames naturally.** With natural sorting enabled,
+  `file2` appears before `file10`.
+
+### Transfer safeguards
+
+- **Transfer options on two pages.** Speed and conflict settings are on
+  the first page. Open **Advanced options** to tune the engine.
+- **Verifying copies is its own setting.** Select **Verify copied contents before finishing**
+  to compare the contents before completing the operation.
+- **Write directly to the destination is chosen per task.** Only copy
+  tasks offer this option. Review the risk of partial files before using it.
+- **A Recycle Bin that refuses a file stops the replace.** This applies
+  when **Send files that are replaced to the Recycle Bin** is enabled.
+- **Moves keep their source until the copy is proven.** If a cross-volume
+  copy fails verification, the source remains in place.
+- **Large files are continued instead of copied again.** Eligible interrupted
+  copies can resume from a verified checkpoint on the same destination.
+- **Extended attributes are copied.** See the [transfer reference](TRANSFER_TUNING.md)
+  for filesystem limitations, including `$KERNEL` attributes and `service.log`.
+- **Encrypted files stay encrypted.** A destination that cannot preserve
+  EFS encryption causes that file to fail.
+
+## Legacy
+
+SumaFile 1.x belongs to the original project. Its updater cannot switch to
+the Public Beta. Back up your profile and plugin data, keep a copy of your
+installer and download the beta manually.
+
+[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.0

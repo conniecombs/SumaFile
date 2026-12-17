@@ -1,0 +1,66 @@
+<ContentDialog
+    x:Class="SimpleFile.App.SelectionRuleDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Select by rule" PrimaryButtonText="Preview" DefaultButton="Primary" CloseButtonText="Cancel"
+    PrimaryButtonClick="OnPrimary">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">800</x:Double>
+    </ContentDialog.Resources>
+    <Grid x:Name="Body" RowSpacing="12">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock x:Name="ScopeText" TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}"/>
+        <ScrollViewer Grid.Row="1" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="12" Padding="0,0,12,4">
+                <StackPanel x:Name="Editor" Spacing="12">
+                    <Grid ColumnSpacing="10" RowSpacing="10">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <ComboBox x:Name="Templates" Header="Start with" PlaceholderText="Saved rules and examples"
+                                  HorizontalAlignment="Stretch" SelectionChanged="OnExample"/>
+                        <ComboBox x:Name="Mode" Header="Selection" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnMode"/>
+                        <TextBox x:Name="IncludeMask" Grid.Row="1" Header="Include" MaxLength="1024" Text="*"
+                                 TextChanging="OnEdit" IsSpellCheckEnabled="False"/>
+                        <TextBox x:Name="ExcludeMask" Grid.Row="1" Grid.Column="1" Header="Exclude" PlaceholderText="Draft*;*.tmp"
+                                 MaxLength="1024" TextChanging="OnEdit" IsSpellCheckEnabled="False"/>
+                    </Grid>
+                    <TextBox x:Name="Condition" Header="Only when (optional)" FontFamily="Consolas" TextWrapping="Wrap" MaxLength="2048"
+                             PlaceholderText="!isFolder &amp;&amp; size &gt; 10MiB" TextChanging="OnEdit" IsSpellCheckEnabled="False"/>
+                    <Expander x:Name="RuleLibrary" Header="Save or manage rules" HorizontalAlignment="Stretch"
+                              HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="9">
+                            <TextBlock x:Name="LibraryHint" TextWrapping="Wrap" FontSize="12"
+                                       Foreground="{ThemeResource SfTextMutedBrush}"
+                                       Text="Save these criteria for any folder. Find a saved rule in Start with or the command palette."/>
+                            <TextBox x:Name="PresetName" Header="Rule name" MaxLength="80" PlaceholderText="Project photos"
+                                     TextChanging="OnPresetNameChanging" IsSpellCheckEnabled="False"/>
+                            <StackPanel x:Name="LibraryButtons" Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="SaveNewRule" Content="Save as new" Click="OnSaveNewRule"/>
+                                <Button x:Name="UpdateRule" Content="Update" Click="OnUpdateRule"/>
+                                <Button x:Name="DeleteRule" Content="Delete" Click="OnDeleteRule"/>
+                            </StackPanel>
+                            <StackPanel x:Name="ConfirmPanel" Spacing="8" Visibility="Collapsed">
+                                <TextBlock x:Name="Question" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="ConfirmRule" Content="Confirm" Click="OnConfirmRule"/>
+                                    <Button Content="Cancel" Click="OnCancelRule"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Expander>
+                    <TextBlock x:Name="Guide" Foreground="{ThemeResource SfTextMutedBrush}" FontSize="12" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Border x:Name="PreviewBox" Visibility="Collapsed" BorderBrush="{ThemeResource SfBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="Summary" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBox x:Name="Names" FontFamily="Consolas" FontSize="13" AutomationProperties.Name="Preview of the resulting selection"
+                                 IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" MaxHeight="156"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+        <ProgressBar x:Name="Bar" AutomationProperties.Name="Selection scan progress" Grid.Row="2" Visibility="Collapsed"/>
+        <TextBlock x:Name="Status" Grid.Row="3" TextWrapping="Wrap" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
+    </Grid>
+</ContentDialog>

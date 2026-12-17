@@ -1,0 +1,39 @@
+{
+  "id": "com.sumafile.textinspector",
+  "name": "Text inspector",
+  "description": "See the encoding, line endings, line count and trailing whitespace in a selected text file up to 16 MiB.",
+  "version": "1.0.0",
+  "publisher": {
+    "name": "SumaFile Team"
+  },
+  "sdkVersion": "1.1.0",
+  "ui": {
+    "assembly": "SumaFile.TextInspector.dll",
+    "entryType": "SumaFile.TextInspector.Plugin",
+    "loadFromMemory": true
+  },
+  "permissions": [
+    "read-selected-files"
+  ],
+  "contributions": {
+    "commands": [
+      {
+        "id": "inspect",
+        "label": "Inspect text format",
+        "group": "Text inspector"
+      }
+    ],
+    "contextMenu": [
+      {
+        "group": "Inspect",
+        "items": [
+          {
+            "command": "inspect",
+            "label": "Inspect text format",
+            "when": "selectionCount == 1"
+          }
+        ]
+      }
+    ]
+  }
+}

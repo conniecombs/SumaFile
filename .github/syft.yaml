@@ -1,0 +1,14 @@
+# What the software bill of materials of a release lists (.github/actions/make-sbom): the packages the shipped program
+# is built from, read from the lock files of the source tree. Left out is what does not ship: the build and test
+# tooling, the tests, the plugin template, an evaluation tool, and what a build or a release step wrote.
+exclude:
+  - ./node_modules/**
+  - ./package-lock.json
+  - ./target/**
+  - ./dist/**
+  - ./release-assets/**
+  - ./src-winui/SimpleFile.Tests/**
+  - ./templates/**
+  - ./tools/**
+  - '**/bin/**'
+  - '**/obj/**'

@@ -1,0 +1,120 @@
+# Transfer Engine Validation
+
+[Workflow](../../.github/workflows/transfer-validation.yml) · [Runner](../../scripts/transfer-validation/run.mjs) · [Existing hardware benchmark kit](../TRANSFER_TUNING.md)
+
+Use **Actions → Transfer Engine Validation → Run workflow** to choose a profile or specific modules. Select the branch to check. A push runs the quick profile independently of the normal CI workflow. GitHub exposes manual dispatch and schedules once the workflow is on the default branch.
+
+## When checks run
+
+| Profile | Trigger | Modules | Generated operations | Crash sweeps | Paired trials per dataset | Endurance |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Quick | Push to `main` | 6 | 100 | — | — | — |
+| Standard | PR targeting `main` or manual default | 15 | 1,000 | 1 | 3 small | — |
+| Comprehensive | Monday through Saturday at 04:43 UTC when `main` changes | 16 | 10,000 | 3 | 5 standard | 30 min |
+| Extreme | Every Sunday at 04:43 UTC on `main` | 16 | 100,000 | 5 | 5 standard | 2 h |
+| Release | Called by the release workflow before packaging | 16 | 10,000 | 3 | 5 standard | 15 min |
+
+Quick runs integrity, operations, regressions, faults, concurrency and randomized tests. Standard adds everything except endurance. A successful scheduled run records the exact commit on `main` for 14 days. On other nights a matching marker skips that commit. A failed lookup runs the suite. Sunday always runs. The release workflow waits for validation and the existing quality checks. New branch protection rules are outside this workflow.
+
+**First release from the root commit.** With no parent to measure, the default release plan runs 15 modules. It omits only `performance-regression`. The benchmark still runs all ten datasets five times, verifies every copy and records timings for the new baseline. The plan explains why no percentage comparison is available. A later commit automatically restores paired trials, even when the planning job uses a shallow checkout.
+
+The plan pins one commit for every job. Core, Windows storage, host, performance and endurance run independently on GitHub-hosted Windows 2025 machines. A failure in one group leaves the other groups running. Report collection rejects a missing group, a different commit, a different profile or seed, foreign runner evidence, missing module coverage and individual failures. Group artifacts are retained for 14 days and the combined report for 30.
+
+## Running locally
+
+Use a Windows test machine with the [development prerequisites](../../README.md#development), an NTFS temporary directory, PowerShell 7 and Windows PowerShell. Run commands at the repository root. Plan mode and the maintenance tests also run on Linux with Node and the repository's npm dependencies.
+
+```powershell
+npm ci --ignore-scripts
+npm run validate:transfers -- --profile release --plan
+npm run validate:transfers -- --profile quick
+npm run validate:transfers -- --modules operations,crash,faults --sweeps 3
+npm run validate:transfers -- --modules randomized --cases 10000 --seed 4031
+npm run validate:transfers -- --modules performance-regression --size small --runs 5
+npm run validate:transfers -- --profile release --group performance --working-tree
+npm run validate:transfers -- --modules filesystem --filesystem exfat
+npm run validate:transfers -- --modules endurance --seconds 1800
+```
+
+For IPC and WinUI integration, prepare the real host dependencies as CI does. The first UI run builds the Debug app, media and video helpers. It needs an interactive desktop and Media Foundation. The second run reuses those binaries with plugins disabled.
+
+```powershell
+cargo build -p simplefile-service --locked --release
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
+npm run validate:transfers -- --modules ipc,ui
+```
+
+Use a disposable Windows VM for the filesystem and network modules. The FAT tests attach a temporary VHD, NTFS fidelity enables EFS checks which can create a user certificate, and the SMB tests temporarily create a local share. These require an administrator, available drive letters, EFS support and the Windows Server service. A missing required capability fails its test. The named share, VHDs and local test fixtures are generated for the run. The runner never asks for a production destination or NAS credentials.
+
+### Controls
+
+| Input | Meaning |
+| --- | --- |
+| `profile` | Preset above. Local default is quick. |
+| `modules` | `profile`, `all` or comma-separated IDs below. Selecting performance-regression automatically includes benchmark. |
+| `filesystem` | `all` runs NTFS, FAT32 and exFAT. Select `ntfs`, `fat32`, `exfat` or `smb` to focus the filesystem module. Network always includes SMB, with duplicate work suppressed. |
+| `size` | `small`, `standard` or `extended`. Changes the benchmark corpus only. |
+| `seed` | Unsigned 32-bit integer. GitHub defaults to the first eight hex digits of the commit. Local default is 42. |
+| `cases`, `sweeps` | 1–100,000 generated operations and 1–25 crash sweeps per scenario. |
+| `runs`, `seconds` | 1–15 measurements, at least three for comparisons. Endurance accepts 1–14,400 seconds with at least 45 cycles and six samples. |
+| `baseline` | First parent by default, or a full SHA available in the checkout. A strict comparison on the root commit requires an explicit baseline. Both commits must implement `progress::bench::paired_hardware_copy`. Fetch missing history before comparing locally in a shallow clone. |
+| `strict` | Fail a consistent severe throughput regression. Correctness, coverage and retained-resource failures always fail the run. |
+
+The CLI uses these names with `--`. Local-only options include `--plan`, `--group`, `--out` for a new report directory, `--keep-failed` to stop and retain the generated fixture on failure, `--replay` and `--driver` for a trusted prebuilt service test binary. The workflow accepts no executable, input directory or runner label from dispatch. The default local report directory is `test-results/transfer-validation/<timestamp>`.
+
+## Coverage and evidence
+
+| # | Module ID | What a passing check establishes |
+| ---: | --- | --- |
+| 1 | `integrity` | An independent Node reader enumerates the complete tree, hashes every regular file with SHA-256 and compares copy bytes in chunks. Moves must empty the source and match the original manifest. Windows adds creation and write times, attributes and two named streams. |
+| 2 | `operations` | Real copies and moves cover skip, replace, keep both, replace older, replace different, merge, empty and nested folders, Unicode, zero-byte and buffer-boundary files. |
+| 3 | `crash` | Existing child processes terminate at filesystem mutation boundaries. Recovery is checked twice, including a model that discards unflushed bytes, damaged checkpoints, resumed work and journal parsing. Actual machine power loss remains a hardware test. |
+| 4 | `faults` | Read, write, cancellation and transient faults at 64 KiB during replacement check original preservation and retry. Service tests cover full disks, locks, failed verification and rollback. Mid-file cancellation waits for worker acknowledgement. |
+| 5 | `filesystem` | NTFS fidelity checks exercise EFS, streams, permissions, junctions and long names. Fresh FAT32 and exFAT virtual disks exercise recovery where file identity and metadata differ. |
+| 6 | `benchmark` | Release builds exercise ten reproducible datasets. Timings exclude independent verification. Every result must pass the manifest and byte checks before entering the comparison. |
+| 7 | `performance-regression` | Candidate and baseline alternate first position on the same worker against the same generated source. Each measurement uses a separate settings DB. Missing samples fail. |
+| 8 | `concurrency` | Two separate service test processes race for one unowned name. Exactly one must commit, both sources must survive, and the destination must match the winner. Additional tests cover scheduler overlap, cancellation and write races. |
+| 9 | `policy` | Deterministic pairwise generation covers every pair of sampled values across the 24 policy fields. Each row executes an actual copy and checks normalized policy, applicable limits, counters and output. A separately timed transfer checks bandwidth. Pair coverage does not exhaust higher-order combinations. |
+| 10 | `resources` | The same live process is sampled after warmup. The last three sample medians may grow over the first three by at most 64 MiB private memory, 32 handles and eight threads. |
+| 11 | `randomized` | A separate in-memory model predicts both trees after every generated copy, move, edit and collision. Each 100-step epoch has its own replay seed. |
+| 12 | `endurance` | Repeated verified work, moves, cancellations, transient retries and resource samples run for the selected duration. Pause, resume and continuation tests follow. |
+| 13 | `ui` | Debug WinUI exercises every policy editor in the real copy form and checks saved defaults, task isolation and reopening. The visible smoke walk verifies live overrides, conflicts, 10,000-file copy, waiting, pause, cancellation, retry, plugin loss, reconnect and layout with and without plugins. |
+| 14 | `ipc` | .NET tests exercise framing, disconnects, retries and progress. New cases interleave 32 transfer requests with reverse-order replies and send stale or duplicate progress through 100 passes. The TRX must include the required test classes and pass every selected case. |
+| 15 | `network` | Local SMB checks actual server copy behavior. Loopback FTP covers binary content and a truncated reply. SFTP and provider tests exercise failure and recovery. Hosted timings do not measure NAS performance. |
+| 16 | `regressions` | Permanent cases guard equal-length edits with identical times, recursive moves, unapproved replacement, file/folder conflicts, skipped move sources, retry collisions and changed input identity. Add each reproduced defect here or in its owning Rust or .NET test group. |
+
+The Rust driver is a test-only, ignored libtest entry point. It calls the real service transfer implementation, accepts only fixture-relative paths under a marked private root and reuses one process across jobs. The independent reader checks names and empty directories as well as contents. A complete file under the wrong name or an unexpected temporary file fails comparison. No test protocol is included in the shipping service. The additional form walk is Debug-only.
+
+## Interpreting performance
+
+The small corpus uses up to 512 entries per small-file case and an 80 MiB large file. Standard uses 10,000 entries and a 1 GiB large file. Extended reaches 250,000 empty files and 8 GiB for one file. Other cases cover 1 KiB, 4 KiB, 64 KiB, 1 MiB, 10 MiB, nested trees, mixed sizes and directory merges. Extended needs at least 17 GiB free after compilation. The runner checks free space before each dataset and may hit the hosted time limit on slow storage. Run the performance group separately for large manual trials.
+
+For a local comparison before committing, add `--working-tree` to a paired run. This compares your current build with a fresh archive of HEAD, compiles the baseline into a private Cargo target and labels the candidate with a digest of the measured executable. Replaying it requires the same local changes. Git, tar, Rust and the Windows desktop tools must be available. Leave the machine idle during measurements.
+
+For equal work, percentage throughput loss is `100 × (1 − baseline seconds / candidate seconds)`. A median loss of 5% produces a warning. Strict mode fails at a median loss of 15% or more when at least 75% of pairs also lose at least 15%. Hosted timings are advisory by default, including for releases. Negative values mean the candidate was faster. UI p95 heartbeat gaps over 120 ms or a maximum over one second produce a warning. Peak process samples can miss very short transfers.
+
+## Reading and reproducing a failure
+
+Download **transfer-validation-report**. Start with `Summary.md` or open `Report.html` locally to search and filter failures. `Report.json` contains case details, hashes, timings, machine information, warnings and failures. `JUnit.xml` lists validation cases. A grouped case includes its underlying test counts in the JSON. `IntegrityReport.json`, `Performance.json`, `ResourceUsage.csv` and `PerformanceHistory.csv` isolate the relevant measurements. Performance history retains up to 3,000 rows across successful non-PR benchmark runs. Historical rows are descriptive only.
+
+The **transfer-evidence-…** artifacts contain individual job reports, failed command logs, IPC TRX and the WinUI reports and screenshots from passing sessions. If setup fails before a report is available, the combined report flags the missing group and the Actions job log contains the build error.
+
+Check out the recorded candidate SHA, prepare the same host dependencies, and run the replay file from the extracted artifact.
+
+```powershell
+npm run validate:transfers -- --replay C:\validation\FailureReproduction.json
+npm run validate:transfers -- --replay C:\validation\FailureReproduction.json --modules randomized --keep-failed
+```
+
+Replay repeats the selected work with the original inputs. A randomized failure also carries the failing epoch's seed, step count and sequence. Pass that seed and count to `--modules randomized` for a shorter reproduction. Timing and process scheduling can vary. A manifest mismatch records expected and observed entries. Retained fixtures are local only and may be large.
+
+## Adding Option C later
+
+Keep the hosted gate and add a separately authorized hardware workflow for physical drives and a NAS. Run it only on trusted revisions. Provision dedicated disposable roots, capacity limits, credentials and cleanup on that runner. The existing [benchmark kit](../../.github/workflows/transfer-benchmark.yml) can supply the Windows binaries.
+
+1. Reuse `settings` and `matrix` in [options.mjs](../../scripts/transfer-validation/options.mjs). Add a fixture provider that allocates fresh children on the approved volumes. Preserve the owned-root checks when extending the test driver's path model to multiple volumes.
+2. Implement the measurement interface in [platform.mjs](../../scripts/transfer-validation/platform.mjs). It receives the side, source, destination, optional merge tree and isolated DB. Return the benchmark text and process counters. Keep generation, hash verification, trial order and thresholds in [performance.mjs](../../scripts/transfer-validation/performance.mjs).
+3. Emit the same versioned group report with a distinct provider and storage topology. Pass the expected provider to `combine` in [report.mjs](../../scripts/transfer-validation/report.mjs). The collector rejects hardware evidence in a hosted gate. Store separate histories for each topology.
+
+The current workflow uses GitHub-hosted machines only. No self-hosted runner, NAS access or physical-device fault operation is enabled.

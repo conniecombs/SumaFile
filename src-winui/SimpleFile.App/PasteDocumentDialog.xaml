@@ -1,0 +1,55 @@
+<ContentDialog
+    x:Class="SimpleFile.App.PasteDocumentDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Paste as file" PrimaryButtonText="Save" CloseButtonText="Cancel"
+    DefaultButton="Primary" IsPrimaryButtonEnabled="False" PrimaryButtonClick="Save">
+    <ScrollViewer x:Name="Body" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+    <StackPanel x:Name="Form" Spacing="12" Padding="0,0,8,1">
+        <StackPanel Spacing="3">
+            <TextBlock Text="Save in" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+            <TextBlock x:Name="Destination" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                       Foreground="{ThemeResource SfTextMutedBrush}"/>
+        </StackPanel>
+        <TextBox x:Name="FileName" Header="File name" MaxLength="255" TextChanged="Changed"
+                 IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"/>
+        <Grid x:Name="Options" ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <ComboBox x:Name="FormatChoice" Header="Encoding" HorizontalAlignment="Stretch" SelectionChanged="Changed">
+                <x:String>UTF-8</x:String>
+                <x:String>UTF-8 with BOM</x:String>
+                <x:String>UTF-16 LE</x:String>
+            </ComboBox>
+            <ComboBox x:Name="Endings" Header="Line endings" Grid.Column="1"
+                      HorizontalAlignment="Stretch" SelectionChanged="Changed">
+                <x:String>Keep original</x:String>
+                <x:String>Windows (CRLF)</x:String>
+                <x:String>Unix (LF)</x:String>
+            </ComboBox>
+        </Grid>
+        <StackPanel Spacing="6">
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="Heading" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                <TextBlock x:Name="Size" Grid.Column="1" HorizontalAlignment="Right" TextWrapping="Wrap"
+                           Foreground="{ThemeResource SfTextMutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+            </Grid>
+            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    CornerRadius="6" Padding="12,9">
+                <Grid>
+                    <Image x:Name="Picture" Stretch="Uniform" MaxHeight="212"
+                           Visibility="Collapsed" AutomationProperties.Name="Clipboard image preview"/>
+                    <ScrollViewer x:Name="Snippet" MaxHeight="148" VerticalScrollBarVisibility="Auto">
+                        <TextBlock x:Name="Sample" FontFamily="Consolas" TextWrapping="Wrap"
+                                   Padding="0,0,10,0" AutomationProperties.Name="Text preview"/>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </StackPanel>
+        <TextBlock x:Name="Hint" TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}"/>
+        <TextBlock x:Name="Problem" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
+    </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

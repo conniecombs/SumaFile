@@ -1,0 +1,94 @@
+<ContentDialog
+    x:Class="SimpleFile.App.SearchEverywhereDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:core="using:SimpleFile.Core"
+    Title="Search everywhere" PrimaryButtonText="Show in folder"
+    SecondaryButtonText="Open" CloseButtonText="Close" IsPrimaryButtonEnabled="False" IsSecondaryButtonEnabled="False">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">860</x:Double>
+    </ContentDialog.Resources>
+    <Grid x:Name="Body" Width="780" RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBox x:Name="Query" PlaceholderText="Search by filename" MaxLength="1024" AutomationProperties.Name="Filename" TextChanged="OnQuery" KeyDown="OnQueryKey"/>
+            <ToggleButton x:Name="FilterToggle" Grid.Column="1" Checked="OnFilters" Unchecked="OnFilters" AutomationProperties.Name="Filename filters">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE71C;" FontSize="13"/><TextBlock x:Name="FiltersLabel" Text="Filters"/>
+                </StackPanel>
+            </ToggleButton>
+            <ToggleButton x:Name="WindowsToggle" Grid.Column="2" Content="Windows index" IsChecked="True" Click="OnSourceChanged"
+                ToolTipService.ToolTip="Include locations indexed by Windows"/>
+        </Grid>
+        <ScrollViewer x:Name="FilterRow" Grid.Row="1" Visibility="Collapsed" HorizontalScrollMode="Auto"
+                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="8" Padding="2,3,4,10">
+                <StackPanel Spacing="10" Orientation="Horizontal">
+                    <ComboBox x:Name="Kind" Header="Look for" SelectedIndex="0" SelectionChanged="OnFilterSelection" Width="158">
+                        <ComboBoxItem Content="All items"/><ComboBoxItem Content="Files"/><ComboBoxItem Content="Folders"/>
+                    </ComboBox>
+                    <TextBox x:Name="Extension" Header="Extension" PlaceholderText="jpg" Width="90" MaxLength="40" />
+                    <TextBox x:Name="AtLeast" Header="Min MB" PlaceholderText="Any" Width="100" MaxLength="16" />
+                    <TextBox x:Name="AtMost" Header="Max MB" PlaceholderText="Any" Width="100" MaxLength="16" />
+                    <CheckBox x:Name="HiddenItems" MinWidth="0" VerticalAlignment="Bottom" Content="Include hidden" Click="OnSourceChanged"/>
+                </StackPanel>
+                <StackPanel Spacing="10" Orientation="Horizontal">
+                    <CalendarDatePicker x:Name="From" Header="Modified from" PlaceholderText="Any date" DateChanged="OnDate" Width="196"/>
+                    <CalendarDatePicker x:Name="Through" Header="Through" PlaceholderText="Any date" DateChanged="OnDate" Width="196"/>
+                    <Button Content="Clear filters" Click="OnClear" VerticalAlignment="Bottom"/>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+        <TextBlock x:Name="Summary" Grid.Row="2" TextWrapping="Wrap" FontSize="13" Foreground="{ThemeResource SfTextMutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+        <ListView x:Name="Results" Grid.Row="3" SelectionChanged="OnSelected" DoubleTapped="OnOpen" AutomationProperties.Name="Matching filenames">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="core:FileNameHit">
+                    <Grid ColumnSpacing="12" Padding="4,6" ToolTipService.ToolTip="{x:Bind Path}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="76"/>
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="{x:Bind Icon}" Foreground="{ThemeResource SfAccentBrush}" FontSize="19" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Style="{StaticResource SfMutedCaptionStyle}" TextTrimming="CharacterEllipsis"
+                                       DataContextChanged="OnPathChanged" SizeChanged="OnPathSize" AutomationProperties.Name="{x:Bind Location}"/>
+                        </StackPanel>
+                        <TextBlock Grid.Column="2" Text="{x:Bind Details}" VerticalAlignment="Center" FontSize="12"/>
+                        <TextBlock Grid.Column="3" Text="{x:Bind Provider}" VerticalAlignment="Center" HorizontalAlignment="Right" FontSize="12" Foreground="{ThemeResource SfTextMutedBrush}"/>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <Expander x:Name="Sources" Grid.Row="4" Header="Indexed locations" Expanding="OnExpanding" Collapsed="OnCollapsed"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <ScrollViewer x:Name="LocationScroll" MaxHeight="310" VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="6" Padding="0,0,10,4">
+                    <TextBlock x:Name="ScopeHint" TextWrapping="Wrap" FontSize="13"/>
+                    <ComboBox x:Name="Locations" HorizontalAlignment="Stretch" PlaceholderText="No saved locations" AutomationProperties.Name="Indexed locations" SelectionChanged="OnLocation"/>
+                    <CheckBox x:Name="Live" Content="Keep this location updated while SumaFile is open" Click="OnLive"/>
+                    <TextBox x:Name="Exclusions" Header="Skip patterns" PlaceholderText="*.tmp; Cache\; *.bak" MaxLength="4096"
+                             AutomationProperties.Name="Skip patterns, separated by semicolons" ToolTipService.ToolTip="Apply these patterns on Add location or Refresh"/>
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto" VerticalScrollBarVisibility="Disabled">
+                        <StackPanel Orientation="Horizontal" Spacing="8" Padding="0,2,0,4">
+                            <Button x:Name="Add" Content="Add location…" Click="OnAdd"/>
+                            <Button x:Name="RefreshIndex" Content="Refresh" Click="OnRefresh"/>
+                            <Button x:Name="Remove" Content="Remove" Click="OnRemove"/>
+                            <Button x:Name="Stop" Content="Stop" Visibility="Collapsed" Click="OnStop"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <TextBlock x:Name="IndexStatus" TextWrapping="Wrap" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+            </ScrollViewer>
+        </Expander>
+    </Grid>
+</ContentDialog>

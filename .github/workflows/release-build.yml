@@ -1,0 +1,154 @@
+name: Release build
+
+# Builds release-quality Windows artifacts on demand without publishing a
+# GitHub Release. Use this for release candidates, tester drops, and build
+# verification. The signed updater publishing path stays in release.yml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_smoke:
+        description: 'Run release executable, MSI, and NSIS smoke tests'
+        required: true
+        default: true
+        type: boolean
+      full_installer_smoke:
+        description: 'Run the full NSIS install, launch, and uninstall smoke test'
+        required: true
+        default: true
+        type: boolean
+      clean:
+        description: 'Clean previous release output before building'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-release-build:
+    name: Windows release build
+    runs-on: windows-2025
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          key: release-build-x86_64-pc-windows-msvc
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Set up WiX and NSIS
+        uses: ./.github/actions/setup-installer-tools
+
+      - name: Build WinUI release artifacts
+        shell: pwsh
+        env:
+          CLEAN_OUTPUT: ${{ inputs.clean }}
+        run: |
+          # "Clean previous release output before building": passed on only when it is chosen.
+          $clean = @()
+          if ($env:CLEAN_OUTPUT -eq 'true') { $clean += '-Clean' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller @clean
+
+      - name: Smoke WinUI packaged file operations
+        if: inputs.run_smoke
+        run: npm run smoke:winui-file-ops
+
+      - name: Smoke WinUI NSIS install, launch, and uninstall
+        if: inputs.full_installer_smoke
+        run: npm run smoke:winui-installer
+
+      - name: Smoke WinUI NSIS upgrade from latest published release
+        if: inputs.full_installer_smoke
+        run: npm run smoke:winui-upgrade
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Smoke WinUI MSI install, upgrade, and uninstall
+        if: inputs.full_installer_smoke
+        run: npm run smoke:winui-msi-lifecycle
+
+      - name: Smoke WinUI NSIS upgrade from the v0.8.0 Public Beta tag
+        if: inputs.full_installer_smoke
+        run: npm run smoke:winui-upgrade-from-ref
+
+      # As a release makes it, so that the list can be tried without a release.
+      - name: Make the software bill of materials
+        uses: ./.github/actions/make-sbom
+        with:
+          output-file: dist/winui/SumaFile-sbom.spdx.json
+
+      - name: Summarize artifacts
+        if: always()
+        shell: pwsh
+        run: |
+          $patterns = @(
+            'dist\winui\SumaFile_*_x64-winui-*',
+            'dist\winui\latest-winui.json',
+            'dist\winui\SumaFile-sbom.spdx.json'
+          )
+
+          $files = foreach ($pattern in $patterns) {
+            Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue
+          }
+
+          if (-not $files) {
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value 'No release artifacts were produced.'
+            exit 0
+          }
+
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '## Release artifacts'
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ''
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '| File | Size |'
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '| --- | ---: |'
+
+          foreach ($file in ($files | Sort-Object FullName -Unique)) {
+            $relative = Resolve-Path -LiteralPath $file.FullName -Relative
+            $sizeMb = [Math]::Round($file.Length / 1MB, 2)
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "| ``$relative`` | $sizeMb MB |"
+          }
+
+      - name: Upload release artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sumafile-release-build-${{ github.ref_name }}-${{ github.run_number }}
+          path: |
+            dist/winui/SumaFile_*_x64-winui-portable.zip
+            dist/winui/SumaFile_*_x64-winui-setup.exe
+            dist/winui/SumaFile_*_x64-winui.msi
+            dist/winui/latest-winui.json
+            dist/winui/*.sig
+            dist/winui/SumaFile-sbom.spdx.json
+          if-no-files-found: error
+          retention-days: 30

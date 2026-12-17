@@ -1,0 +1,108 @@
+name: Installer smoke
+
+# Builds unsigned WinUI NSIS/MSI packages and runs the WinUI smoke scripts.
+# Also required by CI for dependency and maintenance proposals before automerge.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    # 06:00 UTC daily
+    - cron: '0 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-installer-smoke:
+    name: Windows NSIS and MSI smoke
+    runs-on: windows-2025
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          key: installer-smoke-x86_64-pc-windows-msvc
+
+      # This runner is Windows Server, which has no Media Foundation until it is installed. The UI smoke's
+      # video scenario runs the video program (sumafile-video), which cannot start without it.
+      - name: Install Media Foundation
+        uses: ./.github/actions/setup-media-foundation
+
+      - name: Set up WiX and NSIS
+        uses: ./.github/actions/setup-installer-tools
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build WinUI installers
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -SkipSmoke -RequireInstaller
+
+      - name: Smoke WinUI payload startup
+        run: npm run smoke:winui
+
+      - name: Smoke WinUI packaged file operations
+        run: npm run smoke:winui-file-ops
+
+      - name: Smoke WinUI large-folder rendering and layout
+        run: npm run smoke:winui-ui
+
+      - name: Smoke WinUI MSI extract and launch
+        run: npm run smoke:winui-msi
+
+      - name: Smoke WinUI NSIS install, launch, and uninstall
+        run: npm run smoke:winui-installer
+
+      - name: Smoke WinUI MSI install, upgrade, and uninstall
+        run: npm run smoke:winui-msi-lifecycle
+
+      - name: Smoke WinUI NSIS upgrade from latest published release
+        run: npm run smoke:winui-upgrade
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Smoke WinUI NSIS upgrade from the v0.8.0 Public Beta tag
+        run: npm run smoke:winui-upgrade-from-ref
+
+      - name: Upload installer artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sumafile-windows-installers
+          path: |
+            dist/winui/SumaFile_*_x64-winui-portable.zip
+            dist/winui/SumaFile_*_x64-winui-setup.exe
+            dist/winui/SumaFile_*_x64-winui.msi
+            dist/winui/latest-winui.json
+            test-results/ui-smoke/last-passed-report.json
+            test-results/ui-smoke/last-passed/*.png
+            test-results/ui-smoke/**/report.json
+            test-results/ui-smoke/**/progress.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,266 @@
+Unicode True
+!include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
+!include "Sections.nsh"
+!include "InstalledProcesses.nsh"
+
+!ifndef PAYLOAD
+  !error "PAYLOAD must be defined (staged WinUI payload directory)."
+!endif
+!ifndef SETUP_PLUGINS
+  !error "SETUP_PLUGINS must be defined (verified marketplace contents)."
+!endif
+!ifndef VERSION
+  !error "VERSION must be defined."
+!endif
+!ifndef NUMERIC_VERSION
+  !define NUMERIC_VERSION "0.8.0"
+!endif
+!ifndef OUTFILE
+  !error "OUTFILE must be defined."
+!endif
+!ifndef ICON
+  !define ICON "icon.ico"
+!endif
+
+Name "SumaFile"
+OutFile "${OUTFILE}"
+InstallDir "$LOCALAPPDATA\Programs\SumaFile-WinUI"
+; A reinstall or upgrade without /D= goes to the folder the last install recorded below, so the user's plugins, plugin
+; data, plugin-approvals.json and plugins.log in that folder are kept.
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "InstallLocation"
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+Icon "${ICON}"
+UninstallIcon "${ICON}"
+BrandingText "SumaFile ${VERSION}"
+
+!define MUI_ABORTWARNING
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
+
+!define MUI_PAGE_HEADER_TEXT "Choose plugins"
+!define MUI_PAGE_HEADER_SUBTEXT "Select the tools you want to use in SumaFile."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Choose any combination of plugins. Run setup again to change your selection. Your saved plugin data is kept."
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+VIProductVersion "${NUMERIC_VERSION}.0"
+VIAddVersionKey /LANG=1033 "ProductName" "SumaFile"
+VIAddVersionKey /LANG=1033 "FileDescription" "SumaFile WinUI host"
+VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=1033 "CompanyName" "SumaFile Team"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "SumaFile Team"
+
+; Deletes a shortcut, trying for five seconds. A shortcut the shell or a virus scanner still has open cannot be
+; deleted, and Delete says nothing: it stayed on the desktop, pointing at a folder that is gone.
+!macro DeleteShortcut PATH
+  StrCpy $1 0
+  ${Do}
+    Delete "${PATH}"
+    ${IfNot} ${FileExists} "${PATH}"
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 >= 10
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+!macroend
+
+Var WasRunning
+!insertmacro DefineStopInstalledProcesses ""
+!insertmacro DefineStopInstalledProcesses "un."
+
+; The in-app update runs this setup silently, and the setup ends the app that started it. Without this the update
+; finished with nothing on the screen: SumaFile closed and stayed closed. A setup with pages leaves the choice to
+; the user, and a silent install over no running copy (a first deployment, the installer smokes) opens nothing.
+Function .onInstSuccess
+  ${If} ${Silent}
+  ${AndIf} $WasRunning == "1"
+  ${AndIf} ${FileExists} "$INSTDIR\SumaFile.exe"
+    Exec '"$INSTDIR\SumaFile.exe"'
+  ${EndIf}
+FunctionEnd
+
+Section "SumaFile (required)" CoreSection
+  SectionIn RO
+  ; The uninstaller removes $INSTDIR whole, with the user's plugins and their data in it. That is only right for a
+  ; folder that is SumaFile's alone, so SumaFile is never installed into a folder that already holds files and is
+  ; not an install of SumaFile: a folder typed on the directory page or given with /D= can be the user's own.
+  ${DirState} "$INSTDIR" $0
+  ${If} $0 == 1
+    ; A portable copy or a similarly named file does not make this an NSIS installation.
+    ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+    ${OrIfNot} ${FileExists} "$INSTDIR\simplefile-service.exe"
+      Goto foreign
+    ${EndIf}
+    ${IfNot} ${FileExists} "$INSTDIR\SumaFile.exe"
+    ${AndIfNot} ${FileExists} "$INSTDIR\SimpleFile.exe"
+      foreign:
+      MessageBox MB_OK|MB_ICONSTOP "Choose an empty folder or an existing SumaFile setup installation. Uninstalling removes the entire installation folder." /SD IDOK
+      SetErrorLevel 2
+      Abort "SumaFile was not installed: $INSTDIR holds other files."
+    ${EndIf}
+    Call StopInstalledProcesses
+  ${EndIf}
+
+  ; 1.0.4 shipped 7-Zip in tools\7zip; it now ships as the bundled plugin. Replace each bundled plugin folder
+  ; whole so no file from an older plugin stays behind. Only those folders: the user's plugins in $INSTDIR\plugins,
+  ; $INSTDIR\plugins-data, plugin-approvals.json and plugins.log are the app's own files and survive a reinstall or
+  ; upgrade. Uninstall removes them with the rest of $INSTDIR.
+  RMDir /r "$INSTDIR\tools\7zip"
+  RMDir "$INSTDIR\tools"
+  RMDir /r "$INSTDIR\plugins\com.sumafile.sevenzip"
+  RMDir /r "$INSTDIR\plugins\com.sumafile.remote"
+  RMDir /r "$INSTDIR\plugins\com.sumafile.git"
+  RMDir /r "$INSTDIR\plugins\.sumafile-setup\com.sumafile.textinspector"
+  RMDir /r "$INSTDIR\plugins\.sumafile-setup\com.sumafile.filemix"
+
+  SetOutPath "$INSTDIR"
+  File /r /x plugins "${PAYLOAD}\*.*"
+  SetOutPath "$INSTDIR\plugins"
+  File "${PAYLOAD}\plugins\bundled.json"
+  SetOutPath "$INSTDIR\plugins\.sumafile-setup"
+  File "${SETUP_PLUGINS}\bundled.json"
+SectionEnd
+
+Section "7-Zip archives" SevenZip
+  SetOutPath "$INSTDIR\plugins\com.sumafile.sevenzip"
+  File /r "${PAYLOAD}\plugins\com.sumafile.sevenzip\*.*"
+SectionEnd
+
+Section "Remote connections (FTP, FTPS, SFTP)" Remote
+  SetOutPath "$INSTDIR\plugins\com.sumafile.remote"
+  File /r "${PAYLOAD}\plugins\com.sumafile.remote\*.*"
+SectionEnd
+
+Section "Git integration" Git
+  SetOutPath "$INSTDIR\plugins\com.sumafile.git"
+  File /r "${PAYLOAD}\plugins\com.sumafile.git\*.*"
+SectionEnd
+
+Section /o "Text Inspector" TextInspector
+  SetOutPath "$INSTDIR\plugins\.sumafile-setup\com.sumafile.textinspector"
+  File /r "${SETUP_PLUGINS}\com.sumafile.textinspector\*.*"
+SectionEnd
+
+Section /o "File Mix" FileMix
+  SetOutPath "$INSTDIR\plugins\.sumafile-setup\com.sumafile.filemix"
+  File /r "${SETUP_PLUGINS}\com.sumafile.filemix\*.*"
+SectionEnd
+
+!define PluginKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
+
+; On a silent update, restore what the user installed. An explicit switch
+; overrides just that component, e.g. /Git=0 /TextInspector=1.
+!macro LoadPlugin NAME
+  StrCpy $R2 ""
+  ${If} $R1 == $INSTDIR
+    ReadRegDWORD $R2 HKCU "${PluginKey}" "Plugin${NAME}"
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/${NAME}=" $R3
+  ${IfNot} ${Errors}
+    ${If} $R3 != "0"
+    ${AndIf} $R3 != "1"
+      MessageBox MB_OK|MB_ICONSTOP "Use /${NAME}=1 to include the plugin or /${NAME}=0 to leave it out." /SD IDOK
+      SetErrorLevel 4
+      Abort
+    ${EndIf}
+    StrCpy $R2 $R3
+  ${EndIf}
+  ${If} $R2 == "1"
+    !insertmacro SelectSection ${${NAME}}
+  ${ElseIf} $R2 == "0"
+    !insertmacro UnselectSection ${${NAME}}
+  ${EndIf}
+!macroend
+
+Function .onInit
+  ${GetParameters} $R0
+  ReadRegStr $R1 HKCU "${PluginKey}" "InstallLocation"
+  !insertmacro LoadPlugin SevenZip
+  !insertmacro LoadPlugin Remote
+  !insertmacro LoadPlugin Git
+  !insertmacro LoadPlugin TextInspector
+  !insertmacro LoadPlugin FileMix
+  ClearErrors
+FunctionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${CoreSection} "The SumaFile dual-pane file manager and file service."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SevenZip} "Open and extract 7-Zip archives. ZIP support is built in."
+  !insertmacro MUI_DESCRIPTION_TEXT ${Remote} "Browse and transfer files over FTP, FTPS and SFTP."
+  !insertmacro MUI_DESCRIPTION_TEXT ${Git} "Show repository status and Git commands. Requires Git for Windows."
+  !insertmacro MUI_DESCRIPTION_TEXT ${TextInspector} "Inspect encoding, line endings, line counts and trailing whitespace."
+  !insertmacro MUI_DESCRIPTION_TEXT ${FileMix} "Summarize a selection or folder by file extension and size."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+!macro SavePlugin NAME
+  SectionGetFlags ${${NAME}} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  WriteRegDWORD HKCU "${PluginKey}" "Plugin${NAME}" $0
+!macroend
+
+Section -Register
+  SetOutPath "$INSTDIR"
+  !insertmacro SavePlugin SevenZip
+  !insertmacro SavePlugin Remote
+  !insertmacro SavePlugin Git
+  !insertmacro SavePlugin TextInspector
+  !insertmacro SavePlugin FileMix
+
+  CreateDirectory "$SMPROGRAMS"
+  Delete "$SMPROGRAMS\SimpleFile (WinUI).lnk"
+  Delete "$DESKTOP\SimpleFile (WinUI).lnk"
+  CreateShortCut "$SMPROGRAMS\SumaFile.lnk" "$INSTDIR\SumaFile.exe" "" "$INSTDIR\SumaFile.exe" 0
+  CreateShortCut "$DESKTOP\SumaFile.lnk" "$INSTDIR\SumaFile.exe" "" "$INSTDIR\SumaFile.exe" 0
+
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "DisplayName" "SumaFile"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "Publisher" "SumaFile Team"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "DisplayIcon" "$INSTDIR\SumaFile.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "NoModify" 1
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "NoRepair" 1
+
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  IntFmt $0 "0x%08X" $0
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "EstimatedSize" "$0"
+SectionEnd
+
+Section "Uninstall"
+  ReadRegStr $0 HKCU "${PluginKey}" "InstallLocation"
+  ${If} $0 != $INSTDIR
+    MessageBox MB_OK|MB_ICONSTOP "This folder is not the registered SumaFile installation. No files were removed." /SD IDOK
+    SetErrorLevel 2
+    Abort "Unrecognized installation folder."
+  ${EndIf}
+  Call un.StopInstalledProcesses
+
+  !insertmacro DeleteShortcut "$SMPROGRAMS\SumaFile.lnk"
+  !insertmacro DeleteShortcut "$DESKTOP\SumaFile.lnk"
+  Delete "$SMPROGRAMS\SimpleFile (WinUI).lnk"
+  Delete "$DESKTOP\SimpleFile (WinUI).lnk"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir /r "$INSTDIR"
+  ; A user plugin's backend can still be exiting after SumaFile's kill-on-close job closed, with its exe or a file in
+  ; plugins-data open: try once more after it has had time to go.
+  ${If} ${FileExists} "$INSTDIR\*.*"
+    Sleep 1500
+    RMDir /r "$INSTDIR"
+  ${EndIf}
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
+SectionEnd

@@ -1,0 +1,44 @@
+<ContentDialog
+    x:Class="SimpleFile.App.TagPickerDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SimpleFile.App"
+    Title="Edit labels" CloseButtonText="Cancel" PrimaryButtonText="Apply"
+    SecondaryButtonText="Manage…" IsPrimaryButtonEnabled="False" DefaultButton="None">
+    <Grid x:Name="Body" RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock x:Name="Scope" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis"/>
+        <ComboBox x:Name="Action" Grid.Row="1" AutomationProperties.Name="How to change labels" HorizontalAlignment="Stretch"
+                  SelectionChanged="ChangeMode">
+            <x:String>Add labels</x:String>
+            <x:String>Remove selected labels</x:String>
+            <x:String>Replace all labels</x:String>
+            <x:String>Clear all labels</x:String>
+        </ComboBox>
+        <TextBlock Grid.Row="2" x:Name="Help" TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}"/>
+        <ListView x:Name="TagsList" Grid.Row="3" SelectionMode="Multiple" SelectionChanged="ChangeSelection"
+                  AutomationProperties.Name="Labels on selected items" HorizontalContentAlignment="Stretch">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="local:LabelItem">
+                    <Grid ColumnSpacing="12" Padding="0,4,4,4" AutomationProperties.Name="{x:Bind Accessible}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse Width="14" Height="14" Fill="{x:Bind Brush}" Stroke="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
+                        <TextBlock Text="{x:Bind Name}" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Text="{x:Bind Usage}" Grid.Column="2" VerticalAlignment="Center" Foreground="{ThemeResource SfTextMutedBrush}"/>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <TextBlock Grid.Row="4" x:Name="Summary" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    </Grid>
+</ContentDialog>

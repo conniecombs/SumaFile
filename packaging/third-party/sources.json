@@ -1,0 +1,184 @@
+{
+  "Cargo/alloc-stdlib/0.2.4": {
+    "license": "BSD-3-Clause",
+    "files": [
+      {
+        "file": "alloc-stdlib.txt",
+        "source": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/ae42d22078b98549e987d2f03d12df7b984fde47/LICENSE",
+        "sha256": "6c91ec82929f91ffa341a9928e5c98b44767c6a1bb8d7789edad88d3fa5681af"
+      }
+    ]
+  },
+  "Cargo/bcdec_rs/0.2.1": {
+    "license": "MIT",
+    "files": [
+      {
+        "file": "image-dds.txt",
+        "source": "https://github.com/ScanMountGoat/image_dds/blob/5e1ef829f8c44980e21bdcda2e1ffb574b81b57b/LICENSE",
+        "sha256": "84345248a0e5ff741210640bd4c5edd05490e1acacd743c28db9e57ada9c809a"
+      }
+    ]
+  },
+  "Cargo/delegate/0.13.5": {
+    "license": "MIT OR Apache-2.0",
+    "files": [
+      {
+        "file": "delegate-mit.txt",
+        "source": "https://github.com/Kobzol/rust-delegate/blob/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-MIT",
+        "sha256": "36607c5cb2f10860a2726033fc8622de81e4c3043c5a4b31f0e238011a65fa0d"
+      },
+      {
+        "file": "delegate-apache.txt",
+        "source": "https://github.com/Kobzol/rust-delegate/blob/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-APACHE",
+        "sha256": "c5accbbd8546e94c34aed24afe689a617627d18eed5a6c48277e48db57c23851"
+      }
+    ]
+  },
+  "Cargo/image_dds/0.7.2": {
+    "license": "MIT",
+    "files": [
+      {
+        "file": "image-dds.txt",
+        "source": "https://github.com/ScanMountGoat/image_dds/blob/cfa8c076517845cd59e2d07e80c4c2953a64c98e/LICENSE",
+        "sha256": "84345248a0e5ff741210640bd4c5edd05490e1acacd743c28db9e57ada9c809a"
+      }
+    ]
+  },
+  "Cargo/lazy-regex-proc_macros/3.6.1": {
+    "license": "MIT",
+    "files": [
+      {
+        "file": "lazy-regex.txt",
+        "source": "https://github.com/Canop/lazy-regex/blob/39a459c01e1ba2488075be50a821e2d72e466241/LICENSE",
+        "sha256": "066d92922c31de7d11ea955a6e76357520c34d8f0ee565220c8ecabfac9463ad"
+      }
+    ]
+  },
+  "Cargo/lofty/0.25.5": {
+    "license": "MIT OR Apache-2.0",
+    "files": [
+      {
+        "file": "lofty-mit.txt",
+        "source": "https://github.com/Serial-ATA/lofty-rs/blob/59a3f5ad28f982102fdfaf8f458efd9eafb38747/LICENSE-MIT",
+        "sha256": "589772796927d7f42344848c710d06fdf6ef33a8f26a36972e96a9062f644e07"
+      },
+      {
+        "file": "lofty-apache.txt",
+        "source": "https://github.com/Serial-ATA/lofty-rs/blob/59a3f5ad28f982102fdfaf8f458efd9eafb38747/LICENSE-APACHE",
+        "sha256": "ddd41b8c1e1a056e61577f3deb5ea8ee13d5c39ea40272c9586f05ba7cba4f9d"
+      }
+    ]
+  },
+  "Cargo/lofty_attr/0.13.0": {
+    "license": "MIT OR Apache-2.0",
+    "files": [
+      {
+        "file": "lofty-mit.txt",
+        "source": "https://github.com/Serial-ATA/lofty-rs/blob/5affdd9aea68e7b06d5e1a651bec7814882f44c7/LICENSE-MIT",
+        "sha256": "589772796927d7f42344848c710d06fdf6ef33a8f26a36972e96a9062f644e07"
+      },
+      {
+        "file": "lofty-apache.txt",
+        "source": "https://github.com/Serial-ATA/lofty-rs/blob/5affdd9aea68e7b06d5e1a651bec7814882f44c7/LICENSE-APACHE",
+        "sha256": "ddd41b8c1e1a056e61577f3deb5ea8ee13d5c39ea40272c9586f05ba7cba4f9d"
+      }
+    ]
+  },
+  "Cargo/ogg_pager/0.8.0": {
+    "license": "MIT OR Apache-2.0",
+    "files": [
+      {
+        "file": "lofty-mit.txt",
+        "source": "https://github.com/Serial-ATA/lofty-rs/blob/0c9c8222fb78d870b3b7068645197cc16c63560d/LICENSE-MIT",
+        "sha256": "589772796927d7f42344848c710d06fdf6ef33a8f26a36972e96a9062f644e07"
+      },
+      {
+        "file": "lofty-apache.txt",
+        "source": "https://github.com/Serial-ATA/lofty-rs/blob/0c9c8222fb78d870b3b7068645197cc16c63560d/LICENSE-APACHE",
+        "sha256": "ddd41b8c1e1a056e61577f3deb5ea8ee13d5c39ea40272c9586f05ba7cba4f9d"
+      }
+    ]
+  },
+  "Cargo/pageant/0.2.3": {
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "file": "russh.txt",
+        "source": "https://github.com/Eugeny/russh/blob/8a51a0dca4f6fbdcc3ce98c627254026b25b3252/LICENSE.txt",
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+      }
+    ]
+  },
+  "Cargo/russh/0.65.4": {
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "file": "russh.txt",
+        "source": "https://github.com/Eugeny/russh/blob/4977b1afba8802137ac93f3e2c8bf916c35f437c/LICENSE.txt",
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+      }
+    ]
+  },
+  "Cargo/russh-cryptovec/0.62.0": {
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "file": "russh.txt",
+        "source": "https://github.com/Eugeny/russh/blob/907c732562c5732aad6c140dba958eafddc41ba0/LICENSE.txt",
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
+      }
+    ]
+  },
+  "Cargo/russh-util/0.52.0": {
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "file": "russh.txt",
+        "source": "https://github.com/Eugeny/russh/blob/4977b1afba8802137ac93f3e2c8bf916c35f437c/LICENSE.txt",
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+        "shared": "Apache-2.0"
+      }
+    ]
+  },
+  "Cargo/suppaftp/13.1.0": {
+    "license": "MIT OR Apache-2.0",
+    "files": [
+      {
+        "file": "suppaftp-mit.txt",
+        "source": "https://github.com/veeso/suppaftp/blob/6238c84db44921b3c76b19bfe81345ba315434cf/LICENSE-MIT",
+        "sha256": "b1c19dbf4da12b7b35ff9f39a99f438ab00bf6ad6ee66a3e473a179282278c9d"
+      },
+      {
+        "file": "suppaftp-apache.txt",
+        "source": "https://github.com/veeso/suppaftp/blob/6238c84db44921b3c76b19bfe81345ba315434cf/LICENSE-APACHE",
+        "sha256": "c5accbbd8546e94c34aed24afe689a617627d18eed5a6c48277e48db57c23851"
+      }
+    ]
+  },
+  "Cargo/zune-inflate/0.2.54": {
+    "license": "MIT OR Apache-2.0 OR Zlib",
+    "files": [
+      {
+        "file": "zune-image.txt",
+        "source": "https://github.com/etemesi254/zune-image/blob/69502ce83fdfecdd0beefd677e2abb3781b29d98/LICENSE.md",
+        "sha256": "e870d7fd7819a9f0453c62798cb52ae95d148a8c91dc2de1d983f997143c72de"
+      },
+      {
+        "file": "russh.txt",
+        "source": "https://github.com/Eugeny/russh/blob/4977b1afba8802137ac93f3e2c8bf916c35f437c/LICENSE.txt",
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+        "shared": "Apache-2.0"
+      }
+    ]
+  },
+  "NuGet/Markdig/1.6.0": {
+    "license": "BSD-2-Clause",
+    "files": [
+      {
+        "file": "markdig.txt",
+        "source": "https://github.com/xoofx/markdig/blob/8b4ffd59be3c5d7e80b5c097ec384e7c583ceb0f/license.txt",
+        "sha256": "1ba1a1b17c24e5151f8990345b863c9fec7d4233eac15d611aca8276561b8a48"
+      }
+    ]
+  }
+}

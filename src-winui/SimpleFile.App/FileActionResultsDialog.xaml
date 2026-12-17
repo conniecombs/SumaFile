@@ -1,0 +1,86 @@
+<ContentDialog
+    x:Class="SimpleFile.App.FileActionResultsDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:core="using:SimpleFile.Core"
+    Title="File results" CloseButtonText="Close" DefaultButton="None">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">832</x:Double>
+    </ContentDialog.Resources>
+    <Grid x:Name="Body" RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="Summary" TextWrapping="Wrap" VerticalAlignment="Center" FontWeight="SemiBold"/>
+            <ComboBox x:Name="Pass" Grid.Column="1" Visibility="Collapsed" MinWidth="112"
+                      AutomationProperties.Name="Transfer pass" SelectionChanged="ScopeChanged"/>
+        </Grid>
+        <Grid Grid.Row="1" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition/>
+            </Grid.ColumnDefinitions>
+            <ComboBox x:Name="Scope" SelectedIndex="0" MinWidth="164"
+                      AutomationProperties.Name="Results to show" SelectionChanged="ScopeChanged">
+                <ComboBoxItem Content="Needs attention"/>
+                <ComboBoxItem Content="Completed"/>
+                <ComboBoxItem Content="All items"/>
+            </ComboBox>
+            <TextBox x:Name="Search" Grid.Column="1" MaxLength="2048" IsSpellCheckEnabled="False"
+                     PlaceholderText="Search paths and reasons" AutomationProperties.Name="Search paths and reasons"
+                     TextChanging="SearchChanged"/>
+        </Grid>
+        <Border Grid.Row="2" BorderBrush="{ThemeResource SfBorderBrush}" BorderThickness="1" CornerRadius="6">
+            <Grid>
+                <TextBlock x:Name="Empty" Visibility="Collapsed" Text="No matching files"
+                           Foreground="{ThemeResource SfTextMutedBrush}" HorizontalAlignment="Center"
+                           VerticalAlignment="Center"/>
+                <ListView x:Name="Files" HorizontalContentAlignment="Stretch" SelectionMode="Single"
+                          AutomationProperties.Name="File results" SelectionChanged="FileSelected">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="core:FileActionRow">
+                            <Grid Padding="0,6" RowSpacing="2" ColumnSpacing="10">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="1" Text="{x:Bind Status}" FontSize="13"/>
+                                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{x:Bind Detail}"
+                                           Foreground="{ThemeResource SfTextMutedBrush}" FontSize="13"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Grid>
+        </Border>
+        <ScrollViewer x:Name="Inspection" Grid.Row="3" MaxHeight="104" MinHeight="52"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="4">
+                <TextBlock x:Name="SelectedPath" IsTextSelectionEnabled="True" TextWrapping="Wrap" FontSize="13"/>
+                <TextBlock x:Name="Reason" IsTextSelectionEnabled="True" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" FontSize="13"/>
+            </StackPanel>
+        </ScrollViewer>
+        <Grid Grid.Row="4" ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="Count" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13"
+                       Foreground="{ThemeResource SfTextMutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                <StackPanel x:Name="Pager" Visibility="Collapsed" Orientation="Horizontal" Spacing="4">
+                    <Button x:Name="Previous" Click="PreviousClicked" Content="Previous"
+                            AutomationProperties.Name="Previous page of results"/>
+                    <Button x:Name="Next" Click="NextClicked" Content="Next"
+                            AutomationProperties.Name="Next page of results"/>
+                </StackPanel>
+                <Button x:Name="CopyPaths" Content="Copy listed paths" Click="CopyClicked"
+                    ToolTipService.ToolTip="Copy the full paths of all rows matching the current filter"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</ContentDialog>

@@ -1,0 +1,53 @@
+name: Validated maintenance automerge
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  # A CI run the workflow token dispatched (maintenance proposals) raises no workflow_run event, so its last job
+  # dispatches this gate with the run id. The gate re-reads that run and applies the same policy.
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Completed or finishing CI run to assess'
+        required: true
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+  checks: read
+concurrency:
+  group: dependency-merge-${{ github.event.workflow_run.head_branch || inputs.run_id }}
+  cancel-in-progress: false
+jobs:
+  automerge:
+    runs-on: ubuntu-22.04
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'workflow_dispatch'))
+    steps:
+      - name: Checkout trusted policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Install trusted policy dependencies
+        run: npm ci --ignore-scripts
+      - name: Setup pinned formatter for repair verification
+        uses: ./.github/actions/setup-rust
+      - name: Install cargo-audit for security repair verification
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-audit
+      - name: Setup the pinned .NET SDK for lock-file repair verification
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Verify the current PR and merge eligible dependencies
+        run: node scripts/automerge-dependencies.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}

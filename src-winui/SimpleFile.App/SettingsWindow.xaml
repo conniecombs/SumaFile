@@ -1,0 +1,967 @@
+<Window
+    x:Class="SimpleFile.App.SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SimpleFile.App"
+    Title="Settings">
+
+    <Grid
+        MinWidth="920"
+        MinHeight="640"
+        Background="{ThemeResource SfBgPrimaryBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid
+            Padding="24,18,24,12"
+            BorderBrush="{ThemeResource SfBorderBrush}"
+            BorderThickness="0,0,0,1">
+            <TextBlock
+                Text="Settings"
+                FontSize="22"
+                FontWeight="SemiBold" />
+        </Grid>
+
+        <NavigationView
+            x:Name="SettingsNavigation"
+            Grid.Row="1"
+            CompactPaneLength="52"
+            IsBackButtonVisible="Collapsed"
+            IsSettingsVisible="False"
+            OpenPaneLength="230"
+            PaneDisplayMode="Left"
+            SelectionChanged="OnCategorySelectionChanged">
+            <NavigationView.PaneHeader>
+                <TextBox
+                    x:Name="SearchBox"
+                    Margin="12,12,12,8"
+                    AutomationProperties.Name="Search settings"
+                    KeyDown="OnSearchBoxKeyDown"
+                    PlaceholderText="Search settings..."
+                    TextChanged="OnSearchTextChanged" />
+            </NavigationView.PaneHeader>
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="Appearance" Tag="Appearance" />
+                <NavigationViewItem Content="Navigation" Tag="Navigation" />
+                <NavigationViewItem Content="Behavior" Tag="Behavior" />
+                <NavigationViewItem Content="Transfers" Tag="Transfers" />
+                <NavigationViewItem Content="Storage &amp; cache" Tag="Storage &amp; Cache" />
+                <NavigationViewItem Content="Shortcuts" Tag="Shortcuts" />
+                <NavigationViewItem Content="Toolbar" Tag="Toolbar" />
+                <NavigationViewItem Content="Context menus" Tag="Context menus" />
+                <NavigationViewItem Content="Tools" Tag="Tools" />
+                <!-- One child item per plugin, added in SettingsWindow.Plugins.cs; the item itself shows the overview. -->
+                <NavigationViewItem x:Name="PluginsNavItem" Content="Plugins" Tag="Plugins" />
+                <NavigationViewItem Content="Backup &amp; reset" Tag="Backup" />
+                <NavigationViewItem Content="Diagnostics" Tag="Diagnostics" />
+                <NavigationViewItem Content="Updates" Tag="Updates" />
+                <NavigationViewItem Content="About" Tag="About" />
+            </NavigationView.MenuItems>
+
+            <ScrollViewer
+                Padding="24,18,28,24"
+                HorizontalScrollBarVisibility="Disabled"
+                HorizontalScrollMode="Disabled"
+                VerticalScrollBarVisibility="Auto"
+                VerticalScrollMode="Auto">
+                <Grid x:Name="SettingsContentGrid" HorizontalAlignment="Stretch">
+                
+                <StackPanel x:Name="AppearancePanel" Spacing="16" Visibility="Visible">
+                    <TextBlock Text="Appearance" FontSize="18" FontWeight="SemiBold" />
+                    <ComboBox x:Name="ThemeComboBox" Header="Theme" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Windows default" Tag="System" />
+                        <ComboBoxItem Content="Dark" Tag="Dark" />
+                        <ComboBoxItem Content="Light" Tag="Light" />
+                    </ComboBox>
+                    <ComboBox x:Name="DefaultViewComboBox" Header="Default display style" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Details" Tag="details" />
+                        <ComboBoxItem Content="List" Tag="list" />
+                        <ComboBoxItem Content="Tiles" Tag="tiles" />
+                        <ComboBoxItem Content="Content" Tag="content" />
+                    </ComboBox>
+                    <StackPanel Spacing="6">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Default icon size" />
+                            <TextBlock
+                                x:Name="DefaultIconSizeValueText"
+                                Grid.Column="1"
+                                Foreground="{ThemeResource SfTextMutedBrush}" />
+                        </Grid>
+                        <Slider
+                            x:Name="DefaultIconSizeSlider"
+                            HorizontalAlignment="Stretch"
+                            LargeChange="16"
+                            Maximum="256"
+                            Minimum="16"
+                            SmallChange="8"
+                            StepFrequency="8"
+                            ValueChanged="OnDefaultIconSizeSliderChanged" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                FontSize="11"
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                Text="16 px" />
+                            <TextBlock
+                                Grid.Column="1"
+                                FontSize="11"
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                Text="256 px" />
+                        </Grid>
+                    </StackPanel>
+                    <ComboBox x:Name="ColumnPresetComboBox" Header="Default file list columns" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Basic" Tag="default" />
+                        <ComboBoxItem Content="Full details" Tag="details" />
+                        <ComboBoxItem Content="Media" Tag="media" />
+                        <ComboBoxItem Content="Developer" Tag="developer" />
+                        <ComboBoxItem Content="Photo" Tag="photo" />
+                        <ComboBoxItem Content="Ratings and notes" Tag="review" />
+                    </ComboBox>
+                    <ToggleSwitch x:Name="ShowHiddenSwitch" Header="Show hidden files" />
+                    <ComboBox x:Name="SizeFormatComboBox" Header="Write sizes" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="As Windows shows them (1 KB = 1,024 bytes)" Tag="binary" />
+                        <ComboBoxItem Content="Decimal, as drives are sold (1 kB = 1,000 bytes)" Tag="decimal" />
+                        <ComboBoxItem Content="Exact bytes" Tag="bytes" />
+                    </ComboBox>
+                    <ComboBox x:Name="DateFormatComboBox" Header="Write dates" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="As Windows is set" Tag="system" />
+                        <ComboBoxItem Content="Year first (2026-12-09 14:30)" Tag="iso" />
+                    </ComboBox>
+                </StackPanel>
+                
+                <StackPanel x:Name="NavigationPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Navigation" FontSize="18" FontWeight="SemiBold" />
+                    <ComboBox x:Name="StartLocationComboBox" Header="Start location" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Home folder" Tag="Home" />
+                        <ComboBoxItem Content="Restore last session (tabs and panes)" Tag="Last" />
+                        <ComboBoxItem Content="Custom folder…" Tag="Custom" />
+                    </ComboBox>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="CustomPathBox" Header="Custom path" />
+                        <Button Grid.Column="1" Content="Browse..." VerticalAlignment="Bottom" Click="OnBrowseCustomPath" />
+                    </Grid>
+                    <TextBlock x:Name="CustomPathStatusText" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                    <ToggleSwitch x:Name="OpenInNewTabSwitch" Header="Open folders in new tab" />
+                    <Expander Header="Mouse actions" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="Apply actions to the pane under the pointer. Middle-clicking a tab still closes it."
+                                       TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}"/>
+                            <Grid ColumnSpacing="12" RowSpacing="10">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <ComboBox x:Name="FirstSideButton" Header="Mouse button 4" HorizontalAlignment="Stretch"/>
+                                <ComboBox x:Name="SecondSideButton" Header="Mouse button 5" HorizontalAlignment="Stretch" Grid.Column="1"/>
+                                <ComboBox x:Name="MiddleButtonFolder" Header="Middle-click a folder" HorizontalAlignment="Stretch" Grid.Row="1"/>
+                                <ComboBox x:Name="BlankDoubleClick" Header="Double-click empty space" HorizontalAlignment="Stretch" Grid.Row="1" Grid.Column="1"/>
+                            </Grid>
+                        </StackPanel>
+                    </Expander>
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Sidebar" FontWeight="SemiBold" />
+                        <ToggleSwitch x:Name="ShowSideMenuSwitch" Header="Show sidebar" />
+                        <ToggleSwitch x:Name="ShowQuickAccessSwitch" Header="Show Quick access" />
+                        <ToggleSwitch x:Name="ShowFolderTreeSwitch" Header="Show folder tree" />
+                        <ToggleSwitch x:Name="ShowBookmarksSwitch" Header="Show bookmarks" />
+                        <ToggleSwitch x:Name="ShowRecentSwitch" Header="Show recent locations" />
+                        <ToggleSwitch x:Name="ShowSmartFoldersSwitch" Header="Show smart folders and collections" />
+                        <ToggleSwitch x:Name="ShowTagsSwitch" Header="Show labels" />
+                        <Button
+                            x:Name="ClearRecentHistoryButton"
+                            HorizontalAlignment="Left"
+                            Click="OnClearRecentHistoryClicked">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE74D;" />
+                                <TextBlock Text="Clear recent history" />
+                            </StackPanel>
+                        </Button>
+                        <TextBlock
+                            x:Name="RecentHistoryStatusText"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+                    </StackPanel>
+                </StackPanel>
+                
+                <StackPanel x:Name="BehaviorPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Behavior" FontSize="18" FontWeight="SemiBold" />
+                    <ToggleSwitch x:Name="ConfirmDeleteSwitch" Header="Ask before moving to Recycle Bin" />
+                    <ToggleSwitch x:Name="KeepFoldersOnTopSwitch" Header="Keep folders on top when sorting" />
+                    <ToggleSwitch x:Name="ShowFolderSizesSwitch" Header="Show folder sizes in file lists" />
+                    <ToggleSwitch x:Name="PreviewRenderHtmlSwitch" Header="Show rendered view for Markdown and data files" />
+                    <ToggleSwitch x:Name="PreviewVideoPlaybackSwitch" Header="Play videos in the preview" />
+                    <ToggleSwitch x:Name="PreviewAutoCollapseSwitch" Header="Collapse the preview when panes are cramped" />
+
+                    <StackPanel x:Name="FileListSettingsGroup" Spacing="16">
+                        <TextBlock Text="File lists" FontWeight="SemiBold" />
+                        <StackPanel Spacing="2">
+                            <ToggleSwitch x:Name="SingleClickOpenSwitch" Header="Open files and folders with one click" />
+                            <TextBlock
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                Text="Off, a click selects and a double click opens. On, a click with Ctrl or Shift held still only selects."
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Spacing="2">
+                            <ToggleSwitch x:Name="NaturalSortSwitch" Header="Order numbers in names by their value" />
+                            <TextBlock
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                Text="On, file2 comes before file10, as in Windows Explorer. Off, names are ordered character by character."
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="TransfersPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Transfers" FontSize="18" FontWeight="SemiBold" />
+                    <TextBlock
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        Text="The defaults for copies and moves: speed, bandwidth limit, verification and retries. They are saved with Save, like the other pages. The same settings open from the Transfers window as Transfer defaults."
+                        TextWrapping="Wrap" />
+                    <!-- The transfer options form (TransferOptionsForm), built in SettingsWindow.Transfers.cs. -->
+                    <StackPanel x:Name="TransferOptionsHost" HorizontalAlignment="Left" />
+                    <TextBlock
+                        x:Name="TransferOptionsStatusText"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
+                </StackPanel>
+
+                <StackPanel x:Name="BackupPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Backup &amp; reset" FontSize="18" FontWeight="SemiBold" />
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="All settings as one file" FontWeight="SemiBold" />
+                        <TextBlock
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="Includes preferences, shortcuts, saved workflows, presets, folder pairs and bookmarks. Check for personal paths before sharing. Plugin settings, recent folders and open tabs stay on this PC."
+                            TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="ExportSettingsButton" Content="Export settings…" Click="OnExportSettingsClicked" />
+                            <Button x:Name="ImportSettingsButton" Content="Import settings…" Click="OnImportSettingsClicked" />
+                            <Button x:Name="UndoImportButton" Content="Undo last import" Click="OnUndoImportClicked" IsEnabled="False" />
+                        </StackPanel>
+                        <TextBlock
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="Review each change before applying it. Undo restores only the imported settings. If applying or undoing an import would discard unsaved edits, you are asked first."
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="SettingsFileStatusText"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+                    </StackPanel>
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="Defaults" FontWeight="SemiBold" />
+                        <TextBlock
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="Reset this page, at the bottom of the window, puts the settings of the page you are on back to their defaults. Restore defaults does it for every page. Neither is kept until you choose Save."
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="DiagnosticsPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Diagnostics" FontSize="18" FontWeight="SemiBold" />
+                    <StackPanel Spacing="2">
+                        <ComboBox x:Name="LogLevelComboBox" Header="What the file service writes to its log" HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="Problems only" Tag="warn" />
+                            <ComboBoxItem Content="Problems and what was done" Tag="info" />
+                            <ComboBoxItem Content="Everything, one line or more per file" Tag="debug" />
+                        </ComboBox>
+                        <TextBlock
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="Takes effect when you choose Save, without a restart. Everything makes large logs during a big copy: set it back when you have what you need."
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="Report" FontWeight="SemiBold" />
+                        <TextBlock
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="Review the app version, Windows version, plugins and settings in an editable report. You can remove details before saving it on your PC."
+                            TextWrapping="Wrap" />
+                        <CheckBox x:Name="IncludeDiagnosticLogs" IsChecked="False" Content="Include recent logs and plugin errors"/>
+                        <TextBlock Foreground="{ThemeResource SfTextMutedBrush}" FontSize="12" TextWrapping="Wrap"
+                            Text="Logs may contain file paths, server names or other personal information."/>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="SaveDiagnosticReportButton" Content="Save diagnostic report…" Click="OnSaveDiagnosticReportClicked" />
+                            <Button x:Name="OpenLogFolderButton" Content="Open log folder" Click="OnOpenLogFolderClicked" />
+                        </StackPanel>
+                        <TextBlock
+                            x:Name="DiagnosticsStatusText"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+                    </StackPanel>
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="Plugins" FontWeight="SemiBold" />
+                        <TextBlock
+                            x:Name="WithoutPluginsText"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            Text="To find out whether a plugin is behind a problem, start SumaFile without any. No plugin is read or run, and nothing about your plugins is changed. The same start is the command line option --no-plugins."
+                            TextWrapping="Wrap" />
+                        <Button x:Name="RestartWithoutPluginsButton" Content="Restart without plugins" HorizontalAlignment="Left" Click="OnRestartWithoutPluginsClicked" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="StoragePanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Storage &amp; cache" FontSize="18" FontWeight="SemiBold" />
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Filename index" FontWeight="SemiBold"/>
+                        <TextBlock Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap"
+                            Text="Choose folders for Search everywhere. Review disk usage, exclude files, or turn off live updates."/>
+                        <Button x:Name="ManageIndexButton" Content="Manage indexed locations…" Click="OnManageIndex"/>
+                    </StackPanel>
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Session memory" FontWeight="SemiBold"/>
+                        <TextBlock Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap"
+                            Text="Limit memory for revisiting folders, inspect cache usage or release reusable data."/>
+                        <Button x:Name="ManageMemoryButton" Content="Memory and performance…" Click="OnManageMemory"/>
+                    </StackPanel>
+                    <TextBlock Text="Thumbnails" FontWeight="SemiBold"/>
+                    <TextBlock
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        TextWrapping="Wrap"
+                        Text="Configure disk caching for file thumbnails to improve navigation speed. When enabled, thumbnails are loaded instantly from disk on repeat visits." />
+                    
+                    <ToggleSwitch
+                        x:Name="EnableThumbnailCacheSwitch"
+                        Header="Enable thumbnail cache"
+                        Toggled="OnEnableThumbnailCacheToggled" />
+
+                    <StackPanel x:Name="CacheOptionsPanel" Spacing="16">
+                        <StackPanel Spacing="6">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Maximum cache size" />
+                                <TextBlock
+                                    x:Name="CacheSizeValueText"
+                                    Grid.Column="1"
+                                    Foreground="{ThemeResource SfTextMutedBrush}" />
+                            </Grid>
+                            <Slider
+                                x:Name="CacheSizeSlider"
+                                HorizontalAlignment="Stretch"
+                                LargeChange="250"
+                                Maximum="5000"
+                                Minimum="50"
+                                SmallChange="50"
+                                StepFrequency="50"
+                                ValueChanged="OnCacheSizeSliderChanged" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    FontSize="11"
+                                    Foreground="{ThemeResource SfTextMutedBrush}"
+                                    Text="50 MB" />
+                                <TextBlock
+                                    Grid.Column="1"
+                                    FontSize="11"
+                                    Foreground="{ThemeResource SfTextMutedBrush}"
+                                    Text="5000 MB (5 GB)" />
+                            </Grid>
+                        </StackPanel>
+
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox
+                                x:Name="ThumbnailCachePathBox"
+                                Header="Cache location"
+                                PlaceholderText="Default: %LOCALAPPDATA%\SumaFile\thumbnail-cache" />
+                            <Button
+                                Grid.Column="1"
+                                Content="Browse..."
+                                VerticalAlignment="Bottom"
+                                Click="OnBrowseThumbnailCachePath" />
+                        </Grid>
+                        <TextBlock
+                            x:Name="ThumbnailCachePathStatusText"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+
+                        <Button
+                            x:Name="ResetCachePathButton"
+                            HorizontalAlignment="Left"
+                            Content="Reset to default location"
+                            Click="OnResetCachePathClicked" />
+                    </StackPanel>
+
+                    <TextBlock
+                        Margin="0,12,0,0"
+                        FontWeight="SemiBold"
+                        Text="Cloud folders" />
+                    <ToggleSwitch
+                        x:Name="ReadOnlineOnlyFilesSwitch"
+                        Header="Download online-only files for previews, thumbnails, columns and content search" />
+                    <TextBlock
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        Text="Off, a file that OneDrive or Dropbox keeps online only is not downloaded until you open or copy it."
+                        TextWrapping="Wrap" />
+
+                    <TextBlock
+                        Margin="0,12,0,0"
+                        FontWeight="SemiBold"
+                        Text="Video thumbnails" />
+                    <ToggleSwitch
+                        x:Name="VideoThumbnailsGpuSwitch"
+                        Header="Use the graphics card for video thumbnails" />
+                    <TextBlock
+                        x:Name="VideoThumbnailsCountsText"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        TextWrapping="Wrap" />
+                    <TextBlock
+                        x:Name="VideoThumbnailsReasonText"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
+                </StackPanel>
+
+                <StackPanel x:Name="ShortcutsPanel" Spacing="12" Visibility="Collapsed">
+                    <TextBlock Text="Shortcuts" FontSize="18" FontWeight="SemiBold" />
+                    <TextBox
+                        x:Name="ShortcutSearchBox"
+                        Header="Search"
+                        PlaceholderText="Command or shortcut"
+                        TextChanging="OnShortcutSearchTextChanging" />
+                    <Grid ColumnSpacing="12" MinWidth="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="300" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ListView
+                            x:Name="ShortcutsList"
+                            MaxHeight="340"
+                            SelectionChanged="OnShortcutSelectionChanged"
+                            SelectionMode="Single">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:ShortcutEditorRow">
+                                    <Grid Padding="0,6" ToolTipService.ToolTip="{x:Bind Label}">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock
+                                                FontWeight="SemiBold"
+                                                Text="{x:Bind Label, Mode=OneWay}"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <TextBlock
+                                                Grid.Column="1"
+                                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                                Text="{x:Bind Group, Mode=OneWay}" />
+                                        </Grid>
+                                        <TextBlock
+                                            Grid.Row="1"
+                                            FontFamily="Consolas"
+                                            Foreground="{ThemeResource SfTextMutedBrush}"
+                                            Text="{x:Bind ShortcutText, Mode=OneWay}"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <TextBlock
+                                            Grid.Row="2"
+                                            Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                            Text="{x:Bind IssueText, Mode=OneWay}"
+                                            TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <StackPanel Grid.Column="1" Spacing="10" MinWidth="0">
+                            <TextBlock
+                                x:Name="SelectedShortcutTitle"
+                                TextWrapping="Wrap"
+                                FontSize="16"
+                                FontWeight="SemiBold"
+                                Text="Select a command" />
+                            <TextBlock
+                                x:Name="SelectedShortcutDefaultText"
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                TextWrapping="Wrap" />
+                            <ListView
+                                x:Name="SelectedShortcutList"
+                                MaxHeight="100"
+                                SelectionMode="Single">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid ColumnSpacing="8" Padding="0,3">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock
+                                                FontFamily="Consolas"
+                                                Text="{Binding}" />
+                                            <Button
+                                                Grid.Column="1"
+                                                Click="OnRemoveShortcutClicked"
+                                                Content="Remove"
+                                                Tag="{Binding}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox
+                                    x:Name="ShortcutRecorderBox"
+                                    Header="Shortcut"
+                                    KeyDown="OnShortcutRecorderKeyDown"
+                                    PlaceholderText="Press keys"
+                                    TextChanging="OnShortcutRecorderTextChanging" />
+                                <Button
+                                    x:Name="ShortcutAddButton"
+                                    MinWidth="96"
+                                    Grid.Column="1"
+                                    VerticalAlignment="Bottom"
+                                    Click="OnAddShortcutClicked"
+                                    Content="Add" />
+                            </Grid>
+                            <TextBlock
+                                x:Name="ShortcutRecorderStatusText"
+                                AutomationProperties.LiveSetting="Polite"
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                TextWrapping="Wrap" />
+                            <TextBlock
+                                x:Name="ShortcutIssueText"
+                                AutomationProperties.LiveSetting="Polite"
+                                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button
+                                    x:Name="ShortcutResetButton"
+                                    Click="OnResetShortcutClicked"
+                                    Content="Reset" ToolTipService.ToolTip="Reset this command" />
+                                <Button
+                                    x:Name="ShortcutClearButton"
+                                    Click="OnClearShortcutClicked"
+                                    Content="Clear" ToolTipService.ToolTip="Clear all keys for this command" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            x:Name="ShortcutSummaryText"
+                            VerticalAlignment="Center"
+                            Foreground="{ThemeResource SfTextMutedBrush}"
+                            TextWrapping="Wrap" />
+                        <Button
+                            x:Name="ShortcutResetAllButton"
+                            Grid.Column="1"
+                            Click="OnResetAllShortcutsClicked"
+                            Content="Reset all" />
+                        <Button
+                            x:Name="ShortcutImportButton"
+                            Grid.Column="2"
+                            Click="OnImportShortcutsClicked"
+                            Content="Import" />
+                        <Button
+                            x:Name="ShortcutExportButton"
+                            Grid.Column="3"
+                            Click="OnExportShortcutsClicked"
+                            Content="Export" />
+                    </Grid>
+                </StackPanel>
+
+                <StackPanel x:Name="ToolbarPanel" Spacing="12" Visibility="Collapsed">
+                    <TextBlock Text="Toolbar" FontSize="18" FontWeight="SemiBold" />
+                    <ComboBox
+                        x:Name="ToolbarDisplayModeComboBox"
+                        Header="Button labels"
+                        HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Icons only" Tag="icons" />
+                        <ComboBoxItem Content="Icons and labels" Tag="labels" />
+                    </ComboBox>
+                    <ListView
+                        x:Name="ToolbarLayoutList"
+                        MinHeight="250"
+                        SelectionMode="Single">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:ToolbarEditorRow">
+                                <Grid Padding="0,4" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="32" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon
+                                        FontFamily="{StaticResource SfIconFont}"
+                                        FontSize="14"
+                                        Glyph="{x:Bind IconGlyph}" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{x:Bind Label}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock
+                                            FontSize="11"
+                                            Foreground="{ThemeResource SfTextMutedBrush}"
+                                            Text="{x:Bind Detail}"
+                                            TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <Button
+                                        Grid.Column="2"
+                                        Width="30"
+                                        Height="30"
+                                        MinWidth="30"
+                                        Padding="0"
+                                        AutomationProperties.Name="Move toolbar action up"
+                                        Click="OnToolbarMoveUpClicked"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Move up">
+                                        <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE70E;" />
+                                    </Button>
+                                    <Button
+                                        Grid.Column="3"
+                                        Width="30"
+                                        Height="30"
+                                        MinWidth="30"
+                                        Padding="0"
+                                        AutomationProperties.Name="Move toolbar action down"
+                                        Click="OnToolbarMoveDownClicked"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Move down">
+                                        <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE70D;" />
+                                    </Button>
+                                    <Button
+                                        Grid.Column="4"
+                                        Width="30"
+                                        Height="30"
+                                        MinWidth="30"
+                                        Padding="0"
+                                        AutomationProperties.Name="Remove toolbar action"
+                                        Click="OnToolbarRemoveClicked"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Remove">
+                                        <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE711;" />
+                                    </Button>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox
+                            x:Name="ToolbarAvailableCommandsComboBox"
+                            Header="Add command"
+                            DisplayMemberPath="DisplayText"
+                            HorizontalAlignment="Stretch" />
+                        <Button
+                            x:Name="ToolbarAddCommandButton"
+                            Grid.Column="1"
+                            VerticalAlignment="Bottom"
+                            Content="Add"
+                            Click="OnToolbarAddCommandClicked" />
+                        <Button
+                            Grid.Column="2"
+                            VerticalAlignment="Bottom"
+                            Content="Separator"
+                            Click="OnToolbarAddSeparatorClicked" />
+                        <Button
+                            Grid.Column="3"
+                            VerticalAlignment="Bottom"
+                            Content="Reset"
+                            Click="OnToolbarResetClicked" />
+                    </Grid>
+                </StackPanel>
+                
+                <StackPanel x:Name="ContextMenusPanel" Spacing="12" Visibility="Collapsed">
+                    <TextBlock Text="Context menus" FontSize="18" FontWeight="SemiBold" />
+                    <TextBlock
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        Text="Arrange the menu a right-click opens. An item you remove here still works from the toolbar, the command palette and its shortcut, and an item still hides or greys out where it cannot be used."
+                        TextWrapping="Wrap" />
+                    <ComboBox
+                        x:Name="ContextMenuPickerComboBox"
+                        Header="Menu"
+                        HorizontalAlignment="Stretch"
+                        SelectionChanged="OnContextMenuPickerChanged">
+                        <ComboBoxItem Content="One file" Tag="file" />
+                        <ComboBoxItem Content="One folder" Tag="folder" />
+                        <ComboBoxItem Content="Several items" Tag="several" />
+                        <ComboBoxItem Content="Empty space" Tag="background" />
+                        <ComboBoxItem Content="Recycle Bin" Tag="recycle-bin" />
+                    </ComboBox>
+                    <TextBlock
+                        x:Name="ContextMenuDefaultNote"
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        Text="This menu is the default one."
+                        TextWrapping="Wrap" />
+                    <ListView
+                        x:Name="ContextMenuLayoutList"
+                        MinHeight="250"
+                        KeyDown="OnContextMenuListKeyDown"
+                        SelectionChanged="OnContextMenuSelectionChanged"
+                        SelectionMode="Single">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:ContextMenuRowView">
+                                <Grid Padding="0,4" ColumnSpacing="8" Margin="{x:Bind IndentMargin}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="32" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon
+                                        FontFamily="{StaticResource SfIconFont}"
+                                        FontSize="14"
+                                        Glyph="{x:Bind IconGlyph}" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{x:Bind Label}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock
+                                            FontSize="11"
+                                            Foreground="{ThemeResource SfTextMutedBrush}"
+                                            Text="{x:Bind Detail}"
+                                            TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <Button
+                                        Grid.Column="2"
+                                        Width="30"
+                                        Height="30"
+                                        MinWidth="30"
+                                        Padding="0"
+                                        AutomationProperties.Name="Move menu item up"
+                                        Click="OnContextMenuMoveUpClicked"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Move up (Alt+Up)">
+                                        <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE70E;" />
+                                    </Button>
+                                    <Button
+                                        Grid.Column="3"
+                                        Width="30"
+                                        Height="30"
+                                        MinWidth="30"
+                                        Padding="0"
+                                        AutomationProperties.Name="Move menu item down"
+                                        Click="OnContextMenuMoveDownClicked"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Move down (Alt+Down)">
+                                        <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE70D;" />
+                                    </Button>
+                                    <Button
+                                        Grid.Column="4"
+                                        Width="30"
+                                        Height="30"
+                                        MinWidth="30"
+                                        Padding="0"
+                                        AutomationProperties.Name="Move menu item into the submenu above"
+                                        Click="OnContextMenuMoveInClicked"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Into the submenu above (Alt+Right)">
+                                        <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE76C;" />
+                                    </Button>
+                                    <Button
+                                        Grid.Column="5"
+                                        Width="30"
+                                        Height="30"
+                                        MinWidth="30"
+                                        Padding="0"
+                                        AutomationProperties.Name="Move menu item out of its submenu"
+                                        Click="OnContextMenuMoveOutClicked"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Out of its submenu (Alt+Left)">
+                                        <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE76B;" />
+                                    </Button>
+                                    <Button
+                                        Grid.Column="6"
+                                        Width="30"
+                                        Height="30"
+                                        MinWidth="30"
+                                        Padding="0"
+                                        AutomationProperties.Name="Remove menu item"
+                                        Click="OnContextMenuRemoveClicked"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Remove (Delete)">
+                                        <FontIcon FontFamily="{StaticResource SfIconFont}" FontSize="12" Glyph="&#xE711;" />
+                                    </Button>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox
+                            x:Name="ContextMenuAvailableComboBox"
+                            Header="Add command"
+                            DisplayMemberPath="DisplayText"
+                            HorizontalAlignment="Stretch" />
+                        <Button
+                            x:Name="ContextMenuAddCommandButton"
+                            Grid.Column="1"
+                            VerticalAlignment="Bottom"
+                            Content="Add"
+                            Click="OnContextMenuAddCommandClicked" />
+                        <Button
+                            Grid.Column="2"
+                            VerticalAlignment="Bottom"
+                            Content="Separator"
+                            Click="OnContextMenuAddSeparatorClicked" />
+                        <Button
+                            Grid.Column="3"
+                            VerticalAlignment="Bottom"
+                            Content="Reset this menu"
+                            Click="OnContextMenuResetClicked" />
+                    </Grid>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox
+                            x:Name="ContextMenuSubmenuNameBox"
+                            Header="Submenu name"
+                            MaxLength="60"
+                            HorizontalAlignment="Stretch" />
+                        <Button
+                            Grid.Column="1"
+                            VerticalAlignment="Bottom"
+                            Content="Add submenu"
+                            Click="OnContextMenuAddSubmenuClicked" />
+                        <Button
+                            x:Name="ContextMenuRenameButton"
+                            Grid.Column="2"
+                            VerticalAlignment="Bottom"
+                            Content="Rename submenu"
+                            Click="OnContextMenuRenameClicked" />
+                    </Grid>
+                    <TextBlock
+                        Foreground="{ThemeResource SfTextMutedBrush}"
+                        Text="New items go below the selected line, or into it when it is a submenu. A submenu is kept once it holds an item."
+                        TextWrapping="Wrap" />
+                    <TextBlock x:Name="ContextMenuPreviewCaption" Margin="0,12,0,0" FontWeight="SemiBold" />
+                    <Border Padding="12" Background="{ThemeResource SfBgSecondaryBrush}" CornerRadius="4">
+                        <TextBlock x:Name="ContextMenuPreviewText" IsTextSelectionEnabled="True" />
+                    </Border>
+                </StackPanel>
+
+                <StackPanel x:Name="ToolsPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Tools" FontSize="18" FontWeight="SemiBold" />
+                    <StackPanel Spacing="8" Background="{ThemeResource SfBgSecondaryBrush}" Padding="12" CornerRadius="4">
+                        <TextBlock Text="Archive support" FontWeight="SemiBold" />
+                        <TextBlock Text="ZIP, TAR and TAR.GZ are built in. RAR archives can be listed and extracted but not created." Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="ArchivePluginFormatsText" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                    </StackPanel>
+                </StackPanel>
+                
+                <StackPanel x:Name="PluginsPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Plugins" FontSize="18" FontWeight="SemiBold" />
+                    <!-- The overview: shown for the Plugins item itself. -->
+                    <StackPanel x:Name="PluginsOverview" Spacing="16">
+                        <TextBlock Text="Plugins add commands, menus and settings. Each plugin has its own page under Plugins; plugin settings save as soon as you change them." TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="MarketplaceButton" Content="Marketplace…" Click="OnMarketplace" />
+                            <Button x:Name="InstallPluginButton" Content="Install from file…" Click="OnInstallPluginClicked" />
+                            <Button x:Name="RescanPluginsButton" Content="Rescan" Click="OnRescanPluginsClicked" />
+                            <Button Content="Open plugins folder" Click="OnOpenPluginsFolderClicked" />
+                        </StackPanel>
+                        <TextBlock x:Name="PluginsStatusText" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        <StackPanel x:Name="PluginsOverviewList" Spacing="8" />
+                    </StackPanel>
+                    <!-- One page per plugin; only the page of the selected plugin's item is visible. -->
+                    <StackPanel x:Name="PluginsList" Spacing="12" />
+                </StackPanel>
+
+                <StackPanel x:Name="UpdatesPanel" Spacing="16" Visibility="Collapsed">
+                    <TextBlock Text="Updates" FontSize="18" FontWeight="SemiBold" />
+                    <TextBlock x:Name="CurrentVersionText" Text="Version" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="SumaFile can download and install signed updates. Other releases open the download page." TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}" />
+                    <Button x:Name="CheckUpdatesButton" Content="Check for updates" Click="OnCheckUpdatesClicked" />
+                    <Button x:Name="InstallUpdateButton" Content="Open download page" Visibility="Collapsed" Click="OnInstallUpdateClicked" />
+                    <TextBlock x:Name="UpdateStatusText" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="LastUpdateCheckText" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                </StackPanel>
+                
+                <StackPanel x:Name="AboutPanel" Spacing="16" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Image Width="64" Height="64" HorizontalAlignment="Center" AutomationProperties.Name="SumaFile" Source="ms-appx:///SumaFile.png" />
+                    <TextBlock Text="SumaFile" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="AboutVersionText" Text="Version info" HorizontalAlignment="Center" TextAlignment="Center"
+                               FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" TextWrapping="Wrap" />
+                    <HyperlinkButton x:Name="NoticesButton" Content="Third-party notices" HorizontalAlignment="Center"
+                                     Visibility="Collapsed" Click="OnNoticesClicked" />
+                    <HyperlinkButton Content="View on GitHub" Click="OnGitHubClicked" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="AboutStatusText" Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                </StackPanel>
+                
+                </Grid>
+            </ScrollViewer>
+        </NavigationView>
+
+        <Grid
+            Grid.Row="2"
+            Padding="24,14,24,20"
+            BorderBrush="{ThemeResource SfBorderBrush}"
+            BorderThickness="0,1,0,0"
+            ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" HorizontalAlignment="Left" Orientation="Horizontal" Spacing="8">
+                <Button
+                    x:Name="RestoreDefaultsButton"
+                    Content="Restore defaults"
+                    Click="OnRestoreDefaultsClicked" />
+                <Button
+                    x:Name="ResetPageButton"
+                    Content="Reset this page"
+                    Click="OnResetPageClicked" />
+            </StackPanel>
+            <Button
+                x:Name="SaveButton"
+                Grid.Column="1"
+                MinWidth="120"
+                Content="Save"
+                Click="OnSaveClicked" />
+            <Button
+                x:Name="CancelButton"
+                Grid.Column="2"
+                MinWidth="120"
+                Content="Cancel"
+                Click="OnCancelClicked" />
+        </Grid>
+    </Grid>
+</Window>
