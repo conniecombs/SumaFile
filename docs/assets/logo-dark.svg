@@ -1,0 +1,36 @@
+<svg viewBox="0 0 420 96" width="420" height="96" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="d-sp1" x1="16" y1="16" x2="104" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD"/>
+      <stop offset="45%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="d-sp2" x1="24" y1="66" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="50%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="d-spa" x1="34" y1="56" x2="94" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDBA74"/>
+      <stop offset="48%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#C2410C"/>
+    </linearGradient>
+    <linearGradient id="d-word-acc" x1="0" y1="24" x2="0" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDBA74"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+    <filter id="d-sh" x="-14%" y="-12%" width="128%" height="132%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <g transform="translate(8, 8) scale(0.625)" filter="url(#d-sh)">
+    <path d="M38 16H95C102.18 16 108 21.82 108 29V37C108 44.18 102.18 50 95 50H46C41.58 50 38 53.58 38 58C38 59.1 37.1 60 36 60H22C17.58 60 14 56.42 14 52V40C14 26.75 24.75 16 38 16Z" fill="url(#d-sp1)"/>
+    <path d="M90 112H33C25.82 112 20 106.18 20 99V91C20 83.82 25.82 78 33 78H82C86.42 78 90 74.42 90 70C90 68.9 90.9 68 92 68H106C110.42 68 114 71.58 114 76V88C114 101.25 103.25 112 90 112Z" fill="url(#d-sp2)"/>
+    <rect x="34" y="56" width="60" height="16" rx="8" fill="url(#d-spa)"/>
+  </g>
+  <text x="100" y="62" font-family="'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="46" font-weight="700" letter-spacing="-1.4">
+    <tspan fill="#F8FAFC">Suma</tspan><tspan fill="url(#d-word-acc)">File</tspan>
+  </text>
+  <rect x="312" y="37" width="92" height="24" rx="6" fill="#1E293B" stroke="#334155" stroke-width="1.2"/>
+  <text x="358" y="53" text-anchor="middle" font-family="'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif" font-size="11.5" font-weight="600" letter-spacing="0.4" fill="#94A3B8">WinUI · Rust</text>
+</svg>

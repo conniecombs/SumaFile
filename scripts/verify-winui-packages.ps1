@@ -1,0 +1,170 @@
+#requires -Version 7.2
+# Compare all three local delivery formats without installing them.
+# -TestLauncher also tries the portable files in a disposable local workspace.
+[CmdletBinding()]
+# -TestCommands uses Windows UI Automation with that copy and disposable folders.
+param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher, [switch]$TestCommands)
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot\..").Path
+$dist = "$root\dist\winui"
+$payload = "$dist\payload"
+$metadata = Get-Content -LiteralPath "$dist\latest-winui.json" -Raw | ConvertFrom-Json
+if ($metadata.version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9._-]+)?$') { throw 'Invalid local release version.' }
+$stem = "SumaFile_$($metadata.version)_x64-winui"
+$archive = "$dist\$stem-portable.zip"
+$setup = "$dist\$stem-setup.exe"
+$msi = "$dist\$stem.msi"
+$program = (Get-Command -Name $SevenZip -CommandType Application | Select-Object -First 1).Source
+$updater = $metadata.platforms.'windows-x86_64'
+
+function Get-PackageDigest([string]$Path) {
+    $file = [IO.File]::OpenRead($Path)
+    try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($file)).ToLowerInvariant() }
+    finally { $file.Dispose() }
+}
+
+function Read-Payload([string]$Path, [switch]$Nsis) {
+    $result = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in Get-ChildItem -LiteralPath $Path -File -Force -Recurse) {
+        $name = [IO.Path]::GetRelativePath($Path, $file.FullName)
+        # 7-Zip also exposes the installer's own runtime and generated uninstaller.
+        if ($Nsis -and ($name -like '$PLUGINSDIR\*' -or $name -eq 'uninstall.exe')) { continue }
+        $result.Add($name, (Get-PackageDigest $file.FullName))
+    }
+    return $result
+}
+
+function Assert-PayloadMatches([string]$Label, [string]$Path, [switch]$Nsis) {
+    $actual = Read-Payload -Path $Path -Nsis:$Nsis
+    foreach ($file in $expected.Keys) {
+        if (-not $actual.ContainsKey($file)) { throw "$Label is missing $file" }
+        if ($actual[$file] -cne $expected[$file]) { throw "$Label has a different SHA-256 for $file" }
+    }
+    if ($expected.Count -ne $actual.Count) {
+        $extra = $actual.Keys | Where-Object { -not $expected.ContainsKey($_) }
+        throw "$Label includes extra files $($extra -join ', ')"
+    }
+    Write-Host "$Label matches all $($actual.Count) payload files."
+}
+
+function Test-LocalLauncher([string]$Project) {
+    . "$PSScriptRoot\lib\smoke-processes.ps1"
+    Copy-Item -LiteralPath "$root\Run SumaFile.cmd" -Destination $Project
+    $folder = "$Project\dist\winui\payload"
+    $exe = "$folder\SumaFile.exe"
+    $data = "$Project\.sumafile-local"
+    $profile = "$data\profile"
+    $app = $null
+    try {
+        # No profile overrides here. The launcher must set all its own paths.
+        $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c "Run SumaFile.cmd"')
+        $info.WorkingDirectory = $Project
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        foreach ($name in @($info.Environment.Keys)) {
+            if ($name -match '^(SUMAFILE|SIMPLEFILE)_') { [void]$info.Environment.Remove($name) }
+        }
+        $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+        $info.Environment['GIT_CONFIG_GLOBAL'] = 'NUL'
+        $child = [Diagnostics.Process]::Start($info)
+        try {
+            if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'The local launcher stalled.' }
+            if ($child.ExitCode -ne 0) { throw "The launcher returned $($child.ExitCode)." }
+        } finally { $child.Dispose() }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            if (!$app) {
+                $app = Get-Process -Name SumaFile -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Path -eq $exe } | Select-Object -First 1
+            }
+            if ($app -and $app.HasExited) { throw 'The local copy exited before it was ready.' }
+            if ($app -and $app.MainWindowHandle -and
+                (Test-Path -LiteralPath "$profile\metadata.db") -and
+                (Test-Path -LiteralPath "$data\plugins.log") -and
+                (Test-Path -LiteralPath "$profile\startup-timing.log") -and
+                (Select-String -LiteralPath "$profile\startup-timing.log" -SimpleMatch 'MainWindow.Connect.ready' -Quiet)) { break }
+            if ($timer.Elapsed.TotalSeconds -gt 25) { throw 'Local profile startup did not finish.' }
+            if ($app) { $app.Refresh() }
+            Start-Sleep -Milliseconds 100
+        }
+        if (!(Test-Path -LiteralPath "$data\plugins" -PathType Container) -or
+            !(Select-String -LiteralPath "$data\plugins.log" -SimpleMatch "SUMAFILE_PLUGIN_PACKAGE_ROOT sets the optional plugin folder: $data\plugins" -Quiet)) {
+            throw 'The launcher did not isolate optional packages from the rebuilt application.'
+        }
+        Write-Host 'Project launcher opened the portable app with local settings, optional plugins and log.'
+        if ($TestCommands) {
+            . "$PSScriptRoot\lib\smoke-release-commands.ps1"
+            Test-SumaFileCommands -Application $app -Project $Project
+        }
+    } finally {
+        if ($app -and -not $app.HasExited) {
+            $helpers = @(Get-SumaFileSmokeChildren -Parent $app -Root $folder)
+            try {
+                [void]$app.CloseMainWindow()
+                if (-not $app.WaitForExit(8000)) {
+                    $app.Kill()
+                    [void]$app.WaitForExit(5000)
+                    throw 'The local copy did not close cleanly.'
+                }
+            } finally { Stop-SumaFileSmokeChildren -Children $helpers }
+        }
+    }
+    Assert-PayloadMatches 'Portable files after closing' $folder
+}
+
+$expected = Read-Payload $payload
+if (-not $expected.ContainsKey('SumaFile.exe') -or -not $expected.ContainsKey('simplefile-service.exe')) {
+    throw 'Build the WinUI payload first.'
+}
+$notices = Get-Content -LiteralPath "$payload\THIRD-PARTY.json" -Raw | ConvertFrom-Json
+if ($notices.schema -ne 1 -or (Get-PackageDigest "$payload\THIRD-PARTY-NOTICES.txt") -cne $notices.noticesSha256 -or
+    -not $expected.ContainsKey('LICENSE.txt') -or -not ($notices.packages.ecosystem -contains 'Cargo') -or
+    -not ($notices.packages.ecosystem -contains 'NuGet')) {
+    throw 'The release inventory is missing, incomplete or does not match the notice text.'
+}
+Write-Host "Verified notices for $($notices.packages.Count) resolved dependencies."
+if ((Get-PackageDigest $setup) -cne $updater.sha256 -or (Get-Item -LiteralPath $setup).Length -ne $updater.size) {
+    throw 'The local updater manifest does not identify this setup file.'
+}
+$temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+$work = Join-Path $temp ('sumafile-packages-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+try {
+    $project = "$work\Local files & folders"
+    $portable = "$project\dist\winui\payload"
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive, $portable)
+    Assert-PayloadMatches 'Portable ZIP' $portable
+    if ($TestLauncher -or $TestCommands) { Test-LocalLauncher $project }
+    # Rebuild the installer-only plugin files from the verified portable
+    # marketplace packages so both installers have an independent reference.
+    . "$PSScriptRoot\lib\plugin-staging.ps1"
+    $extraPlugins = "$work\setup-plugins"
+    New-SetupPluginStage -Marketplace "$portable\marketplace" -Destination $extraPlugins
+    $extraFiles = Read-Payload $extraPlugins
+    foreach ($file in $extraFiles.Keys) {
+        $expected.Add("plugins\$script:SetupPluginFolder\$file", $extraFiles[$file])
+    }
+    & $program x -y "-o$work\setup" $setup | Out-Null
+    if ($LASTEXITCODE) { throw "7-Zip failed to extract the installer with code $LASTEXITCODE." }
+    Assert-PayloadMatches 'NSIS setup' "$work\setup" -Nsis
+    $arguments = @('/a', ('"' + $msi + '"'), '/qn', ('TARGETDIR="' + $work + '\image"'))
+    $unpack = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+    if ($unpack.ExitCode) { throw "MSI extraction failed with code $($unpack.ExitCode)." }
+    $hostFiles = @(Get-ChildItem -LiteralPath "$work\image" -Filter 'SumaFile.exe' -File -Recurse)
+    if ($hostFiles.Count -ne 1) { throw 'Expected exactly one app in the administrative MSI image.' }
+    Assert-PayloadMatches 'MSI' $hostFiles[0].DirectoryName
+    $checksums = foreach ($file in @($archive, $setup, $msi)) {
+        "$(Get-PackageDigest $file)  $([IO.Path]::GetFileName($file))"
+    }
+    $checksums
+    if ($WriteHashes) { $checksums | Set-Content -LiteralPath "$dist\SHA256SUMS.txt" -Encoding ascii }
+} finally {
+    $verified = (Resolve-Path -LiteralPath $work).Path
+    if ($verified -ne $work -or -not $verified.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase) -or
+        [IO.Path]::GetFileName($verified) -notmatch '^sumafile-packages-[a-f0-9]{32}$') {
+        throw "Unexpected package verification folder $verified"
+    }
+    Remove-Item -LiteralPath $verified -Recurse -Force
+}

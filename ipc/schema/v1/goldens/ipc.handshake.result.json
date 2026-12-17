@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": 1,
+    "appVersion": "BETA",
+    "identifier": "com.simplefile.desktop",
+    "methodCount": 86,
+    "binaryHotFrames": true,
+    "binaryFrameVersion": 4,
+    "transferRequestFrames": true
+  }
+}

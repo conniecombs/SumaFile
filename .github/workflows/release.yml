@@ -1,0 +1,297 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional expected version; blank uses the checked-out manifests'
+        required: false
+        type: string
+      draft:
+        description: 'Create the GitHub release as a draft'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate:
+    name: Validate release version
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      title: ${{ steps.version.outputs.title }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      draft: ${{ steps.version.outputs.draft }}
+      notes: ${{ steps.version.outputs.notes }}
+      published_count: ${{ steps.previous.outputs.count }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Resolve version
+        id: version
+        run: node scripts/release-version.mjs --resolve
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRAFT: ${{ inputs.draft }}
+          SUMAFILE_RELEASE_REPOSITORY: ${{ github.repository }}
+
+      # The files of a published release are what people installed and what the updater verifies: never replace them.
+      - name: Refuse a tag that is already published
+        run: node scripts/release-version.mjs --require-unpublished
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+
+      # Only a published, non-prerelease installer qualifies. An API failure stops the run.
+      - name: Look for a previous public release
+        id: previous
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq 'length')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Release quality gates
+    needs: validate
+    runs-on: windows-2025
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          key: release-quality
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      # This runner is Windows Server, which has no Media Foundation until it is installed. The video program
+      # (sumafile-video) cannot start without it.
+      - name: Install Media Foundation
+        uses: ./.github/actions/setup-media-foundation
+
+      - name: Run Rust tests
+        run: cargo test --locked --all-features
+
+      - name: Install repo tooling
+        run: npm ci --ignore-scripts
+
+      - name: Run repo checks
+        run: npm run check
+
+      - name: Test maintenance and release policy
+        run: npm run test:maintenance
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-audit
+
+      - name: Audit Rust dependencies
+        run: node scripts/cargo-audit-release.mjs
+
+  transfer-validation:
+    needs: validate
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/transfer-validation.yml
+    with:
+      profile: release
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: [validate, checks, transfer-validation]
+    runs-on: ${{ matrix.os }}
+    # Contents to upload the release assets; id-token and attestations for the attestation of where they were built.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          key: ${{ matrix.target }}-release
+
+      - name: Set up WiX and NSIS
+        uses: ./.github/actions/setup-installer-tools
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build WinUI host, Rust IPC service, and installers
+        shell: pwsh
+        env:
+          SIMPLEFILE_SIGNING_PRIVATE_KEY: ${{ secrets.SIMPLEFILE_SIGNING_PRIVATE_KEY }}
+          SIMPLEFILE_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.SIMPLEFILE_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SIMPLEFILE_UPDATER_PUBLIC_KEY: ${{ vars.SIMPLEFILE_UPDATER_PUBLIC_KEY }}
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller -RequireUpdaterSignature
+
+      - name: Verify the signed setup with the updater before staging
+        env:
+          SIMPLEFILE_UPDATER_PUBLIC_KEY: ${{ vars.SIMPLEFILE_UPDATER_PUBLIC_KEY }}
+        run: cargo test --locked --release -p simplefile-core --lib updater::tests::signed_setup_passes_the_installed_updater -- --exact --ignored
+
+      - name: Smoke WinUI packaged file operations
+        run: npm run smoke:winui-file-ops
+
+      - name: Smoke WinUI NSIS install, launch, and uninstall
+        run: npm run smoke:winui-installer
+
+      # Only the first Public Beta can lack a predecessor. A missing or broken download still fails the release.
+      - name: Smoke WinUI NSIS upgrade from latest published release
+        if: needs.validate.outputs.version != 'v0.8.0' || needs.validate.outputs.published_count != '0'
+        run: npm run smoke:winui-upgrade:required
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Smoke WinUI MSI install, upgrade, and uninstall
+        run: npm run smoke:winui-msi-lifecycle
+
+      - name: Stage WinUI release assets
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          $assetsDir = Join-Path $root 'release-assets'
+          $winuiDir = Join-Path $root 'dist\winui'
+          New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+
+          $required = @(
+            'SumaFile_*_x64-winui-portable.zip',
+            'SumaFile_*_x64-winui-setup.exe',
+            'SumaFile_*_x64-winui.msi',
+            'SumaFile_*_x64-winui-setup.exe.sig',
+            'latest-winui.json'
+          )
+          foreach ($pattern in $required) {
+            $files = Get-ChildItem -Path (Join-Path $winuiDir $pattern) -File -ErrorAction SilentlyContinue
+            if (-not $files) {
+              throw "Missing WinUI artifact $pattern under $winuiDir"
+            }
+            foreach ($file in $files) {
+              Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $assetsDir $file.Name) -Force
+            }
+          }
+
+          $assets = Get-ChildItem -LiteralPath $assetsDir -File
+          if (-not ($assets | Where-Object { $_.Name -eq 'latest-winui.json' })) {
+            throw 'latest-winui.json was not staged.'
+          }
+
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '## Release assets'
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ''
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '| File | Size |'
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '| --- | ---: |'
+          foreach ($asset in ($assets | Sort-Object Name)) {
+            $sizeMb = [Math]::Round($asset.Length / 1MB, 2)
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "| ``$($asset.Name)`` | $sizeMb MB |"
+          }
+
+      # The packages the release is built from, as a release asset beside the installers.
+      - name: Make the software bill of materials
+        uses: ./.github/actions/make-sbom
+        with:
+          output-file: release-assets/SumaFile-sbom.spdx.json
+
+      # A signed statement, kept by GitHub, that these files were built by this workflow from this commit. Anyone can
+      # check a downloaded file against it: gh attestation verify <file> --repo conniecombs/SumaFile
+      - name: Attest where the release assets were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ needs.validate.outputs.version }}
+          name: ${{ needs.validate.outputs.title }}
+          body_path: ${{ needs.validate.outputs.notes }}
+          draft: true
+          prerelease: ${{ needs.validate.outputs.prerelease }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    name: Publish release
+    needs: [validate, build]
+    if: needs.validate.outputs.draft == 'false'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ needs.validate.outputs.version }}
+          draft: false
+          prerelease: ${{ needs.validate.outputs.prerelease }}
+          # Publish the Public Beta as the primary download. Keep prereleases off the update feed.
+          make_latest: ${{ needs.validate.outputs.prerelease == 'true' && 'false' || 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

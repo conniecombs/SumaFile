@@ -1,0 +1,202 @@
+name: Transfer Engine Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '43 4 * * 1-6'
+    - cron: '43 4 * * 0'
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        default: release
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Validation profile
+        type: choice
+        options: [quick, standard, comprehensive, extreme, release]
+        default: standard
+      modules:
+        description: Comma-separated module IDs, all, or profile
+        type: string
+        default: profile
+      size:
+        description: Benchmark datasets (extended needs at least 17 GiB free)
+        type: choice
+        options: [profile, small, standard, extended]
+        default: profile
+      filesystem:
+        description: Target for the filesystem module
+        type: choice
+        options: [all, ntfs, exfat, fat32, smb]
+        default: all
+      seed:
+        description: Unsigned 32-bit seed, blank derives it from the commit
+        type: string
+      cases:
+        description: Generated operations (1 to 100000)
+        type: string
+      sweeps:
+        description: Crash sweeps per scenario (1 to 25)
+        type: string
+      runs:
+        description: Benchmark repetitions (3 to 15 for paired comparison)
+        type: string
+      seconds:
+        description: Endurance seconds (1 to 14400)
+        type: string
+      strict:
+        description: Fail for consistent severe throughput loss
+        type: boolean
+        default: false
+      baseline:
+        description: Full Git SHA for comparison, blank uses the first parent when available
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: transfers-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.profile || 'automatic' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      options: ${{ steps.plan.outputs.options }}
+      skip: ${{ steps.plan.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'main' || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Select workloads and pin the commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SF_PROFILE: ${{ inputs.profile || (github.event_name == 'pull_request' && 'standard') || (github.event.schedule == '43 4 * * 0' && 'extreme') || (github.event_name == 'schedule' && 'comprehensive') || 'quick' }}
+          SF_MODULES: ${{ inputs.modules }}
+          SF_SIZE: ${{ inputs.size }}
+          SF_FILESYSTEM: ${{ inputs.filesystem }}
+          SF_SEED: ${{ inputs.seed }}
+          SF_CASES: ${{ inputs.cases }}
+          SF_SWEEPS: ${{ inputs.sweeps }}
+          SF_RUNS: ${{ inputs.runs }}
+          SF_SECONDS: ${{ inputs.seconds }}
+          SF_STRICT: ${{ inputs.strict || false }}
+          SF_BASELINE: ${{ inputs.baseline }}
+        run: node scripts/transfer-validation/ci.mjs plan
+
+  validate:
+    needs: plan
+    if: ${{ needs.plan.outputs.skip == 'false' }}
+    name: Windows / ${{ matrix.group }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: windows-2025
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: ${{ matrix.group == 'performance' && '0' || '1' }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          key: transfer-${{ matrix.group }}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.group == 'host'
+        with:
+          global-json-file: global.json
+      - uses: ./.github/actions/setup-media-foundation
+        if: matrix.group == 'host' || matrix.group == 'windows'
+      - name: Build the service, fixture and bundled plugins for integration tests
+        if: matrix.group == 'host'
+        shell: powershell
+        run: |
+          cargo build -p simplefile-service --locked --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./scripts/build-fixture-plugin.ps1
+          & ./scripts/build-plugins.ps1
+      - name: Build the debug WinUI host
+        if: contains(matrix.modules, 'ui')
+        run: npm run build:winui
+      - name: Validate the selected modules
+        env:
+          SF_VALIDATION_OPTIONS: ${{ needs.plan.outputs.options }}
+          SF_GROUP: ${{ matrix.group }}
+        run: node scripts/transfer-validation/run.mjs --group $env:SF_GROUP --out test-results/transfer-validation
+      - name: Retain module evidence even on failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: transfer-evidence-${{ matrix.group }}
+          path: test-results/transfer-validation/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  report:
+    needs: [plan, validate]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip == 'false' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Check coverage and publish the summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SF_VALIDATION_OPTIONS: ${{ needs.plan.outputs.options }}
+          SF_MATRIX_RESULT: ${{ needs.validate.result }}
+        run: node scripts/transfer-validation/ci.mjs combine
+      - name: Publish report and replay settings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: transfer-validation-report
+          path: combined/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - name: Retain successful benchmark history
+        if: ${{ success() && github.event_name != 'pull_request' && contains(fromJSON(needs.plan.outputs.options).modules, 'benchmark') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: transfer-validation-history
+          path: combined/PerformanceHistory.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - name: Record fully validated main commit
+        if: ${{ success() && github.event_name == 'schedule' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: transfer-validation-nightly-${{ needs.plan.outputs.sha }}
+          path: combined/Summary.md
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

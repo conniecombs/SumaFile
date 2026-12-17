@@ -1,0 +1,90 @@
+<ContentDialog
+    x:Class="SimpleFile.App.MarketplaceDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:store="using:SimpleFile.PluginHost.Install"
+    Title="Plugin marketplace" CloseButtonText="Close" DefaultButton="Close" PrimaryButtonText="Install"
+    IsPrimaryButtonEnabled="False" PrimaryButtonClick="OnPrimary" CloseButtonClick="OnClose">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">1080</x:Double>
+        <Style x:Key="Note" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource SfTextMutedBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+    </ContentDialog.Resources>
+    <Grid x:Name="Body" RowSpacing="11">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid RowSpacing="6" ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBox x:Name="Query" PlaceholderText="Search plugins, publishers and commands" TextChanged="OnQuery"
+                AutomationProperties.Name="Search plugins"/>
+            <ComboBox Grid.Column="1" x:Name="Filter" MinWidth="148" AutomationProperties.Name="Filter plugins"
+                SelectionChanged="OnFilter">
+                <x:String>All plugins</x:String><x:String>Available</x:String><x:String>Installed</x:String>
+                <x:String>Updates</x:String><x:String>Unavailable</x:String>
+            </ComboBox>
+        </Grid>
+        <Grid Grid.Row="1" ColumnSpacing="8" RowSpacing="4" x:Name="Sources">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock x:Name="SourceLabel" VerticalAlignment="Center" MaxLines="2" TextTrimming="CharacterEllipsis"
+                Style="{StaticResource Note}" IsTextSelectionEnabled="True"/>
+            <StackPanel x:Name="Buttons" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                <Button Content="Choose folder…" Click="OnChoose"/>
+                <Button x:Name="Reset" Content="Default" Click="OnDefault"/>
+                <Button Content="Refresh" Click="OnReload"/>
+            </StackPanel>
+        </Grid>
+        <Grid Grid.Row="2" ColumnSpacing="14" RowSpacing="10" x:Name="Panels">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="0.78*"/><ColumnDefinition x:Name="Right"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="0" x:Name="Lower"/></Grid.RowDefinitions>
+            <Border CornerRadius="8" BorderBrush="{ThemeResource SfBorderBrush}" BorderThickness="1">
+                <Grid>
+                    <ListView x:Name="Catalog" SelectionChanged="OnSelection" AutomationProperties.Name="Plugin results">
+                        <ListView.ItemContainerStyle><Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        </Style></ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate><DataTemplate x:DataType="store:MarketplaceItem">
+                            <StackPanel Spacing="2" Padding="4,7">
+                                <TextBlock Text="{x:Bind Name}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{x:Bind Byline}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                    Foreground="{ThemeResource SfTextMutedBrush}"/>
+                                <TextBlock Text="{x:Bind Badge}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                            </StackPanel>
+                        </DataTemplate></ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="Empty" Visibility="Collapsed" Text="No matching plugins" Margin="16" TextWrapping="Wrap"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Grid>
+            </Border>
+            <Border x:Name="DetailBox" Grid.Column="1" Background="{ThemeResource SfBgSecondaryBrush}" CornerRadius="8" Padding="16,12,8,12">
+                <ScrollViewer x:Name="Scroll" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="10" Padding="0,0,10,6">
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="21" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                            <TextBlock x:Name="VersionLine" Style="{StaticResource Note}" IsTextSelectionEnabled="True"/>
+                        </StackPanel>
+                        <TextBlock x:Name="DescriptionLine" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                        <TextBlock x:Name="Advisory" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <StackPanel x:Name="Declaration" Spacing="6">
+                            <TextBlock Text="Commands" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="Commands" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                            <TextBlock Text="Access" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                            <TextBlock x:Name="Access" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                            <TextBlock x:Name="Trust" TextWrapping="Wrap" Style="{StaticResource Note}"/>
+                        </StackPanel>
+                        <TextBlock x:Name="Origin" Style="{StaticResource Note}" IsTextSelectionEnabled="True"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+        <ProgressBar Grid.Row="3" x:Name="Busy" AutomationProperties.Name="Reading plugin packages" IsIndeterminate="True" Visibility="Collapsed"/>
+        <TextBlock Grid.Row="4" x:Name="Status" MaxLines="3" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+            AutomationProperties.LiveSetting="Polite" IsTextSelectionEnabled="True"/>
+    </Grid>
+</ContentDialog>

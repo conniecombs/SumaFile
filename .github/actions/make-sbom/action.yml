@@ -1,0 +1,39 @@
+name: Make the software bill of materials
+description: >-
+  Lists the packages a release is built from, in SPDX JSON: the Rust crates of Cargo.lock and the NuGet packages of the
+  shipped projects' lock files, read by Syft with .github/syft.yaml. Fails when either kind is missing from the list.
+inputs:
+  output-file:
+    description: Where the list is written.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: List the packages
+      uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      with:
+        path: .
+        config: .github/syft.yaml
+        format: spdx-json
+        output-file: ${{ inputs.output-file }}
+        upload-artifact: false
+        upload-release-assets: false
+
+    - name: Check that the list has both kinds of package
+      shell: pwsh
+      env:
+        SBOM: ${{ inputs.output-file }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if (-not (Test-Path -LiteralPath $env:SBOM)) { throw "No software bill of materials was written to $env:SBOM." }
+        $packages = @((Get-Content -LiteralPath $env:SBOM -Raw | ConvertFrom-Json).packages)
+        $kinds = $packages | ForEach-Object { $_.externalRefs } | Where-Object { $_.referenceType -eq 'purl' } |
+          ForEach-Object { ($_.referenceLocator -split '[:/]')[1] } | Group-Object | Sort-Object Name
+        Write-Host "Packages listed: $($packages.Count)"
+        foreach ($kind in $kinds) { Write-Host "  $($kind.Name): $($kind.Count)" }
+        # A crate and a NuGet package that ship: a list without them missed a lock file, or a kind of one.
+        foreach ($name in @('serde', 'CommunityToolkit.Mvvm')) {
+          if (-not ($packages | Where-Object { $_.name -eq $name })) {
+            throw "The software bill of materials does not list $name; it is incomplete."
+          }
+        }

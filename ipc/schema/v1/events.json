@@ -1,0 +1,59 @@
+{
+  "protocolVersion": 1,
+  "emitted": {
+    "transfer-changes": {
+      "params": "TransferChangeChunk",
+      "source": "crates/simplefile-service/src/session/jobs.rs",
+      "notes": "Reliable ordered merge Undo receipt chunks preceding the terminal transfer response. result_index indexes result or error.data.committed."
+    },
+    "transfer-results": {
+      "params": "TransferResultChunk",
+      "source": "crates/simplefile-service/src/session/jobs.rs",
+      "notes": "Ordered transfer receipts before the terminal reply. For streamed partial outcomes, error.data.stream_counts declares the exact row count for each of committed, skipped, failed, pending and kept_files. Reject missing, repeated or out-of-order rows before Retry or Undo."
+    },
+    "transfer-tuning": {
+      "params": "TuningUpdate",
+      "source": "crates/simplefile-service/src/progress/parallel.rs"
+    },
+    "file-change": {
+      "params": "FileChangeEvent",
+      "source": "crates/simplefile-service/src/watcher.rs",
+      "kindValues": ["create", "modify", "remove", "rename", "gone"],
+      "notes": "Batched: told 150 ms after the last change of a batch, 500 ms after its first at the latest. A rename is told for the new name and then for the old one. gone and a folder-level modify carry the watched folder's own path.",
+      "binaryFrameTag": 6
+    },
+    "operation-progress": {
+      "params": "ProgressUpdate",
+      "source": ["crates/simplefile-service/src/progress.rs", "crates/simplefile-service/src/session/jobs.rs"],
+      "statusValues": ["running", "finalizing", "paused", "waiting", "completed", "error", "cancelled"],
+      "binaryFrameTag": 5
+    },
+    "search-results-batch": {
+      "params": "SearchResultsBatchEvent",
+      "source": "crates/simplefile-service/src/search.rs",
+      "binaryFrameTag": 3
+    },
+    "search-complete": {
+      "params": "SearchCompleteEvent",
+      "source": "crates/simplefile-service/src/search.rs",
+      "notes": "Emitted for WinUI clients subscribed during search_files."
+    },
+    "update-chunk": {
+      "params": { "type": "tuple", "items": ["number", "number|null"] },
+      "source": "crates/simplefile-service/src/session.rs",
+      "notes": "Positional array [bytesDownloaded, totalBytes|null] matching UpdateChunkPayload."
+    },
+    "listing-view-changed": {
+      "params": "ListingViewDelta",
+      "source": "crates/simplefile-service/src/listing_views.rs",
+      "notes": "A watched folder changed: the rows that moved in every open view of it, or reset=true."
+    },
+    "entry-facts": { "params": "EntryFactsBatch", "source": "crates/simplefile-service/src/session/fact_jobs.rs", "notes": "A batch of lazy column values for one get_entry_facts request, flushed every 16 facts or 50 ms." },
+    "list_directory.chunk": {
+      "params": "DirectoryListingChunkNotification",
+      "source": "crates/simplefile-service/src/session/listing_jobs.rs",
+      "chunkSizes": { "first": 96, "later": 256 },
+      "binaryFrameTag": 1
+    }
+  }
+}

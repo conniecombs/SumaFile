@@ -1,0 +1,88 @@
+<Window
+    x:Class="SimpleFile.App.FilePartsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Split or join files">
+    <Grid x:Name="Body" Padding="24,20" RowSpacing="16" Background="{ThemeResource SfBgPrimaryBrush}">
+        <Grid.Resources>
+            <Style x:Key="Hint" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Foreground" Value="{ThemeResource SfTextMutedBrush}"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid ColumnSpacing="18">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Spacing="4">
+                <TextBlock Text="Split or join files" FontSize="21" FontWeight="SemiBold"/>
+                <TextBlock Text="Zero-padded parts  ·  SHA-256 checks  ·  Originals retained" Style="{StaticResource Hint}"/>
+            </StackPanel>
+            <ComboBox Grid.Column="1" Width="155" x:Name="Mode" SelectedIndex="0" VerticalAlignment="Center"
+                AutomationProperties.Name="Operation" SelectionChanged="ChangeMode">
+                <x:String>Split a file</x:String>
+                <x:String>Join parts</x:String>
+                <x:String>Check parts</x:String>
+            </ComboBox>
+        </Grid>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+            <StackPanel Spacing="14" Padding="0,0,12,2">
+                <StackPanel x:Name="Inputs" Spacing="12">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBox x:Name="SourcePath" Header="File to split" PlaceholderText="Choose a file" TextChanged="SourceChanged"/>
+                        <Button Grid.Column="1" Content="Browse…" x:Name="SourcePicker" Click="BrowseSource"
+                            VerticalAlignment="Bottom" AutomationProperties.Name="Choose source file"/>
+                    </Grid>
+                    <Grid x:Name="SplitOptions" ColumnSpacing="10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="125"/><ColumnDefinition Width="92"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <TextBox x:Name="PartSize" Text="100" Header="Part size" TextChanged="Edited" MaxLength="12"/>
+                        <ComboBox x:Name="Unit" Width="92" Grid.Column="1" VerticalAlignment="Bottom" SelectedIndex="1"
+                            SelectionChanged="UnitChanged" AutomationProperties.Name="Size unit">
+                            <x:String>KiB</x:String><x:String>MiB</x:String><x:String>GiB</x:String>
+                        </ComboBox>
+                        <TextBlock Grid.Column="2" Text="Each part holds file data only. Keep the .sfparts.json manifest with the numbered files."
+                            Style="{StaticResource Hint}" VerticalAlignment="Bottom" Margin="4,0,0,2"/>
+                    </Grid>
+                    <TextBox x:Name="Expected" Header="Original SHA-256 (optional)" PlaceholderText="Compare with a hash from the sender"
+                        TextChanged="Edited" Visibility="Collapsed" FontFamily="Consolas"/>
+                    <StackPanel x:Name="Destination" Spacing="12">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBox x:Name="Folder" Header="Save in" TextChanged="Edited"/>
+                            <Button Grid.Column="1" Content="Browse…" x:Name="FolderPickerButton" Click="BrowseFolder" VerticalAlignment="Bottom"
+                                AutomationProperties.Name="Choose output folder"/>
+                        </Grid>
+                        <TextBox x:Name="OutputName" Header="New folder name" TextChanged="Edited" MaxLength="255"/>
+                    </StackPanel>
+                </StackPanel>
+                <Border BorderBrush="{ThemeResource SfBorderBrush}" BorderThickness="1" Background="{ThemeResource SfBgSecondaryBrush}"
+                    CornerRadius="6" Padding="15,12">
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="Summary" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock x:Name="Details" Style="{StaticResource Hint}" IsTextSelectionEnabled="True"/>
+                        <TextBlock x:Name="Digest" FontFamily="Consolas" FontSize="13" TextWrapping="Wrap"
+                            IsTextSelectionEnabled="True" Visibility="Collapsed" AutomationProperties.Name="Combined SHA-256"/>
+                        <CheckBox x:Name="Accept" Content="I checked the number of parts" Visibility="Collapsed" Click="Confirmed"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+        <StackPanel Grid.Row="2" Spacing="10">
+            <ProgressBar x:Name="Meter" Visibility="Collapsed" Minimum="0" Maximum="100" AutomationProperties.Name="File progress"/>
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="Status" Style="{StaticResource Hint}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                <Button Grid.Column="1" x:Name="Retry" Content="Refresh" Click="RefreshPreview"/>
+                <Button Grid.Column="2" x:Name="Run" Content="Split" MinWidth="94" Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="RunClicked"/>
+                <Button Grid.Column="2" x:Name="Reveal" Content="Open folder" Visibility="Collapsed"
+                    Style="{StaticResource AccentButtonStyle}" Click="ShowOutput"/>
+                <Button Grid.Column="3" x:Name="Dismiss" Content="Close" MinWidth="80" Click="DismissClicked"/>
+            </Grid>
+        </StackPanel>
+    </Grid>
+</Window>

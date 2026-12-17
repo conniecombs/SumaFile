@@ -1,0 +1,413 @@
+<Window
+    x:Class="SimpleFile.App.TransferProgressWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SimpleFile.App"
+    xmlns:core="using:SimpleFile.Core"
+    Title="Transfers">
+    <Grid
+        x:Name="Root"
+        MinWidth="640"
+        MinHeight="360"
+        Padding="16"
+        Background="{ThemeResource SfBgSecondaryBrush}"
+        RowSpacing="12">
+        <Grid.Resources>
+            <Style x:Key="TransferPathButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="MinHeight" Value="22"/>
+                <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="Padding" Value="2,1"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="AutomationProperties.HelpText" Value="Open the path menu or press Ctrl+C to copy the full path"/>
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Spacing="10">
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button Grid.Column="1" VerticalAlignment="Center" Click="OnUnfinished"
+                Content="Unfinished…" ToolTipService.ToolTip="Review transfers saved across restarts" />
+            <StackPanel Spacing="3">
+                <TextBlock
+                    FontSize="18"
+                    FontWeight="SemiBold"
+                    Foreground="{ThemeResource SfTextPrimaryBrush}"
+                    Text="Transfers" />
+                <TextBlock
+                    FontSize="12"
+                    Foreground="{ThemeResource SfTextMutedBrush}"
+                    Text="{Binding HeaderText}" />
+            </StackPanel>
+        </Grid>
+        <Border x:Name="ActivityPanel" CornerRadius="8" Padding="12,8"
+                Background="{ThemeResource SfBgPrimaryBrush}" BorderThickness="1" BorderBrush="{ThemeResource SfBorderBrush}">
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="186" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="4">
+                    <ComboBox x:Name="ActivityDrive" AutomationProperties.Name="Transfer activity by drive"
+                        HorizontalAlignment="Stretch" SelectionChanged="OnActivityDriveChanged" />
+                    <TextBlock x:Name="DriveCounts" FontSize="11" TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}" />
+                </StackPanel>
+                <Grid Grid.Column="1" RowSpacing="4">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ActivityRate" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="ActivityPeak" Grid.Column="1" FontSize="11" Margin="8,0,0,0" HorizontalAlignment="Right" Foreground="{ThemeResource SfTextMutedBrush}" />
+                    </Grid>
+                    <Canvas x:Name="RateChart" Grid.Row="1" Height="35" SizeChanged="OnChartSizeChanged"
+                        Background="{ThemeResource SfBgTertiaryBrush}" ToolTipService.ToolTip="Transfer speed over the last 60 seconds, including copies, moves, sync and remote transfers on the selected drive">
+                        <Polygon x:Name="RateArea" Fill="{ThemeResource SfAccentSoftBrush}" />
+                        <Polyline x:Name="RateLine" Stroke="{ThemeResource SfAccentBrush}" StrokeThickness="2" StrokeLineJoin="Round" />
+                    </Canvas>
+                </Grid>
+            </Grid>
+        </Border>
+        </StackPanel>
+
+        <ListView
+            x:Name="TransferList"
+            Grid.Row="1"
+            BorderThickness="0"
+            ContainerContentChanging="OnTransferContainerContentChanging"
+            IsItemClickEnabled="False"
+            SelectionMode="None"
+            SizeChanged="OnTransferListSizeChanged">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="Margin" Value="0,0,0,8" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="core:TransferOperationViewModel">
+                    <Border
+                        Padding="12"
+                        Background="{ThemeResource SfBgPrimaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        SizeChanged="OnTransferCardSizeChanged">
+                        <Grid RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel MinWidth="0" Spacing="3">
+                                    <TextBlock
+                                        FontSize="14"
+                                        FontWeight="SemiBold"
+                                        Foreground="{ThemeResource SfTextPrimaryBrush}"
+                                        Text="{Binding Title}"
+                                        TextTrimming="CharacterEllipsis" />
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="{ThemeResource SfTextMutedBrush}"
+                                        MaxLines="1"
+                                        Text="{Binding RouteText}"
+                                        TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <TextBlock
+                                    Grid.Column="1"
+                                    MinWidth="76"
+                                    HorizontalAlignment="Right"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource SfTextPrimaryBrush}"
+                                    Text="{Binding StatusLabel}" />
+                            </Grid>
+                            <Grid Grid.Row="1">
+                                <ProgressBar AutomationProperties.Name="Transfer progress"
+                                    Height="4"
+                                    Minimum="0"
+                                    Maximum="100"
+                                    Background="{ThemeResource SfBorderBrush}"
+                                    Foreground="{ThemeResource SfAccentBrush}"
+                                    IsIndeterminate="{Binding IsIndeterminate}"
+                                    Value="{Binding ProgressPercent}" />
+                                <TextBlock
+                                    HorizontalAlignment="Right"
+                                    Margin="0,-18,0,0"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource SfTextPrimaryBrush}"
+                                    Text="{Binding PercentText}" />
+                            </Grid>
+
+                            <Grid Grid.Row="2" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel MinWidth="0" Spacing="3">
+                                    <!-- One file by name; with several at once, "name and 7 more files". A long
+                                         name is shortened and the count stays whole. -->
+                                    <local:FittedText
+                                        FontSize="13"
+                                        Foreground="{ThemeResource SfTextPrimaryBrush}"
+                                        Kind="FileName"
+                                        Suffix="{Binding CurrentItemSuffix}"
+                                        Text="{Binding CurrentItemText}"
+                                        ToolTipService.ToolTip="{Binding CurrentItemLine}" />
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="{ThemeResource SfTextMutedBrush}"
+                                        Text="{Binding StatusDetailText}"
+                                        TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <StackPanel
+                                    Grid.Column="1"
+                                    VerticalAlignment="Center"
+                                    Orientation="Horizontal"
+                                    Spacing="6">
+                                    <!-- Each row's buttons say which transfer they act on: a screen reader would
+                                         otherwise read "Cancel" once for every row. -->
+                                    <!-- Hold waiting transfers locally. A running service pass can pause after its first report. -->
+                                    <Button
+                                        MinWidth="92"
+                                        AutomationProperties.Name="{Binding PauseAutomationName}"
+                                        Click="OnPauseOperationClicked"
+                                        IsEnabled="{Binding CanPause}"
+                                        Style="{StaticResource SfGhostButtonStyle}"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Pause this transfer, or let it go on">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon
+                                                FontFamily="{StaticResource SfIconFont}"
+                                                FontSize="11"
+                                                Glyph="{Binding PauseGlyph}" />
+                                            <TextBlock Text="{Binding PauseLabel}" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        MinWidth="88"
+                                        AutomationProperties.Name="{Binding CancelLabel}"
+                                        Click="OnCancelOperationClicked"
+                                        IsEnabled="{Binding CanCancel}"
+                                        Style="{StaticResource SfGhostButtonStyle}"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Cancel transfer">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon
+                                                FontFamily="{StaticResource SfIconFont}"
+                                                FontSize="11"
+                                                Glyph="&#xE711;" />
+                                            <TextBlock Text="Cancel" />
+                                        </StackPanel>
+                                    </Button>
+                                    <!-- Retry starts what is left of a task that failed or was stopped, or that
+                                         finished while large files of it are kept: those go on where they stopped. -->
+                                    <Button
+                                        MinWidth="84"
+                                        Visibility="{x:Bind RequiresReview, Mode=OneWay}"
+                                        AutomationProperties.Name="{Binding ReviewHoldLabel}"
+                                        Click="OnRetryOperationClicked"
+                                        IsEnabled="{Binding CanReviewHold}"
+                                        Style="{StaticResource SfGhostButtonStyle}"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Check the destination before releasing the hold"
+                                        Content="Review" />
+                                    <Button
+                                        MinWidth="84"
+                                        Visibility="{x:Bind ShowRetry, Mode=OneWay}"
+                                        AutomationProperties.Name="{Binding RetryLabel}"
+                                        Click="OnRetryOperationClicked"
+                                        IsEnabled="{Binding CanRetry}"
+                                        Style="{StaticResource SfGhostButtonStyle}"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="Start what is left of this transfer; large files go on where they stopped">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon
+                                                FontFamily="{StaticResource SfIconFont}"
+                                                FontSize="11"
+                                                Glyph="&#xE72C;" />
+                                            <TextBlock Text="Retry" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        AutomationProperties.Name="{Binding RemoveLabel}"
+                                        Click="OnRemoveOperationClicked"
+                                        IsEnabled="{Binding CanRemove}"
+                                        Style="{StaticResource SfGhostButtonStyle}"
+                                        Tag="{Binding}"
+                                        ToolTipService.ToolTip="{Binding RemoveTip}">
+                                        <FontIcon
+                                            FontFamily="{StaticResource SfIconFont}"
+                                            FontSize="11"
+                                            Glyph="&#xE74D;" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Declared after the row above it, though it is drawn below: Tab goes through a row in
+                                 the order it reads, to Cancel before Details and its Options. -->
+                            <Expander
+                                Grid.Row="3"
+                                Header="Details"
+                                IsExpanded="False"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                VerticalAlignment="Stretch"
+                                VerticalContentAlignment="Stretch"
+                                Collapsed="OnDetailsExpanderCollapsed"
+                                Expanding="OnDetailsExpanderExpanding"
+                                SizeChanged="OnDetailsExpanderSizeChanged">
+                            <Grid RowSpacing="8">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding TuningText}" TextWrapping="Wrap" FontSize="12"
+                                               VerticalAlignment="Center"
+                                               Foreground="{ThemeResource SfTextMutedBrush}" />
+                                    <Button Grid.Column="1" Content="Save report…" Click="OnSaveTransferReport" Tag="{Binding}"
+                                        IsEnabled="{Binding CanExportReport}" Style="{StaticResource SfGhostButtonStyle}"
+                                        ToolTipService.ToolTip="Save a JSON report with full paths and results after this transfer ends. For sync, choose a folder outside both locations." />
+                                    <Button Grid.Column="2" Content="Options" Click="OnTaskOptionsClicked" Tag="{Binding}"
+                                            Visibility="{x:Bind ShowTaskOptions, Mode=OneWay}"
+                                            AutomationProperties.Name="{Binding OptionsLabel}"
+                                            IsEnabled="{Binding CanChangeOptions}" Style="{StaticResource SfGhostButtonStyle}" />
+                                    <Button Grid.Column="2" Content="Review results…" Click="OnReviewTransferResults" Tag="{Binding}"
+                                            Visibility="{x:Bind CanReviewResults, Mode=OneWay}"
+                                            AutomationProperties.Name="Review results"
+                                            ToolTipService.ToolTip="Search paths and reasons across the results of this operation"
+                                            Style="{StaticResource SfGhostButtonStyle}" />
+                                </Grid>
+                                <!-- The files being copied now, under the folder each comes from. Each line is one
+                                     row high: a folder or a name too long for it is shortened by FittedText, and
+                                     the progress column has a fixed width so the figures line up. -->
+                                <ScrollViewer
+                                    Grid.Row="1"
+                                    MinHeight="96"
+                                    VerticalAlignment="Stretch"
+                                    HorizontalScrollBarVisibility="Disabled"
+                                    VerticalScrollBarVisibility="Auto">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding StreamWarning}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                        <ItemsControl Margin="0,0,14,0" ItemsSource="{Binding ActiveFolders}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Margin="0,0,0,6">
+                                                        <Button Style="{StaticResource TransferPathButton}" Tag="{Binding Folder}"
+                                                                AutomationProperties.Name="{Binding Folder}"
+                                                                ContextRequested="OnActivePathContext" Click="OnActivePathClick" KeyDown="OnActivePathKeyDown">
+                                                            <local:FittedText
+                                                                FontSize="12"
+                                                                FontWeight="SemiBold"
+                                                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                                                Kind="FolderPath"
+                                                                Text="{Binding Folder}"
+                                                                ToolTipService.ToolTip="{Binding Folder}" />
+                                                        </Button>
+                                                        <ItemsControl ItemsSource="{Binding Files}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Button Margin="16,2,0,0" Style="{StaticResource TransferPathButton}" Tag="{Binding Path}"
+                                                                            AutomationProperties.Name="{Binding Path}"
+                                                                            ContextRequested="OnActivePathContext" Click="OnActivePathClick" KeyDown="OnActivePathKeyDown">
+                                                                        <Grid ColumnSpacing="12">
+                                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="160" /></Grid.ColumnDefinitions>
+                                                                            <local:FittedText
+                                                                                FontSize="12"
+                                                                                Foreground="{ThemeResource SfTextPrimaryBrush}"
+                                                                                Kind="FileName"
+                                                                                Text="{Binding Name}"
+                                                                                ToolTipService.ToolTip="{Binding Path}" />
+                                                                            <TextBlock
+                                                                                Grid.Column="1"
+                                                                                HorizontalAlignment="Right"
+                                                                                FontSize="12"
+                                                                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                                                                Text="{Binding Progress}"
+                                                                                TextTrimming="CharacterEllipsis" />
+                                                                        </Grid>
+                                                                    </Button>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Grid>
+                            </Expander>
+                        </Grid>
+                    </Border>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <StackPanel Grid.Row="2" Spacing="8">
+            <!-- What Transfer defaults or a task's Options could not do: a question that waits in another window, or
+                 settings that could not be read or saved. Said here and not in a dialog, which would wait behind
+                 that question too. Collapsed while it is closed, so that it takes no room. -->
+            <InfoBar
+                x:Name="NoticeBar"
+                Closed="OnNoticeClosed"
+                IsClosable="True"
+                IsOpen="False"
+                Severity="Informational"
+                Visibility="Collapsed" />
+            <StackPanel
+                HorizontalAlignment="Right"
+                Orientation="Horizontal"
+                Spacing="8">
+                <Button Content="Transfer defaults" Click="OnDefaultsClicked" Style="{StaticResource SfGhostButtonStyle}" />
+                <Button
+                    x:Name="ClearCompletedButton"
+                    Click="OnClearCompletedClicked"
+                    IsEnabled="{Binding HasTerminalOperations}"
+                    Style="{StaticResource SfGhostButtonStyle}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon
+                            FontFamily="{StaticResource SfIconFont}"
+                            FontSize="11"
+                            Glyph="&#xE74D;" />
+                        <TextBlock Text="Clear completed" />
+                    </StackPanel>
+                </Button>
+                <Button
+                    Click="OnCloseClicked"
+                    Style="{StaticResource SfGhostButtonStyle}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon
+                            FontFamily="{StaticResource SfIconFont}"
+                            FontSize="11"
+                            Glyph="&#xE8BB;" />
+                        <TextBlock Text="Close" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</Window>

@@ -1,0 +1,373 @@
+SimpleFile.PluginSdk.ICommandHandler: <type>
+SimpleFile.PluginSdk.ICommandHandler: System.Threading.Tasks.Task ExecuteAsync(SimpleFile.PluginSdk.PluginCommandContext, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPanelProvider: <type>
+SimpleFile.PluginSdk.IPanelProvider: System.Object CreatePanel(SimpleFile.PluginSdk.PluginPanelRequest)
+SimpleFile.PluginSdk.IPlugin: <type>
+SimpleFile.PluginSdk.IPlugin: System.Threading.Tasks.Task ActivateAsync(SimpleFile.PluginSdk.IPluginHost, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPlugin: System.Threading.Tasks.Task DeactivateAsync()
+SimpleFile.PluginSdk.IPluginDecorations: <type>
+SimpleFile.PluginSdk.IPluginDecorations: Void Invalidate()
+SimpleFile.PluginSdk.IPluginDialogs: <type>
+SimpleFile.PluginSdk.IPluginDialogs: System.Threading.Tasks.Task ShowMessageAsync(System.String, System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginDialogs: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.PluginDialogResult] ShowDialogAsync(System.Object, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginDialogs: System.Threading.Tasks.Task`1[System.Boolean] ConfirmAsync(System.String, System.String, System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginDialogs: System.Threading.Tasks.Task`1[System.String] PickFolderAsync(System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginDialogs: Void Notify(System.String, Boolean)
+SimpleFile.PluginSdk.IPluginFilePanes: <type>
+SimpleFile.PluginSdk.IPluginFilePanes: System.Threading.Tasks.Task OpenFilePaneAsync(SimpleFile.PluginSdk.IPluginFileSession, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginFileSession: <type>
+SimpleFile.PluginSdk.IPluginFileSession: Boolean Insecure
+SimpleFile.PluginSdk.IPluginFileSession: Boolean get_Insecure()
+SimpleFile.PluginSdk.IPluginFileSession: System.String Name
+SimpleFile.PluginSdk.IPluginFileSession: System.String Protocol
+SimpleFile.PluginSdk.IPluginFileSession: System.String StartPath
+SimpleFile.PluginSdk.IPluginFileSession: System.String get_Name()
+SimpleFile.PluginSdk.IPluginFileSession: System.String get_Protocol()
+SimpleFile.PluginSdk.IPluginFileSession: System.String get_StartPath()
+SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task CreateFolderAsync(System.String, System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task DeleteAsync(System.Collections.Generic.IReadOnlyList`1[System.String], System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task RenameAsync(System.String, System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.PluginFileResult] TransferAsync(SimpleFile.PluginSdk.PluginFileTransfer, System.IProgress`1[SimpleFile.PluginSdk.PluginFileProgress], System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.PluginFolder] ListAsync(System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginHost: <type>
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginDecorations Decorations
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginDecorations get_Decorations()
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginDialogs Dialogs
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginDialogs get_Dialogs()
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginLogger Logger
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginLogger get_Logger()
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginPanels Panels
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginPanels get_Panels()
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginProgress Progress
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginProgress get_Progress()
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginSettings Settings
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginSettings get_Settings()
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginWindows Windows
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginWindows get_Windows()
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginWorkspace Workspace
+SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginWorkspace get_Workspace()
+SimpleFile.PluginSdk.IPluginHost: System.IDisposable OnBackendEvent[T](System.String, System.Action`1[T])
+SimpleFile.PluginSdk.IPluginHost: System.String PluginId
+SimpleFile.PluginSdk.IPluginHost: System.String get_PluginId()
+SimpleFile.PluginSdk.IPluginHost: System.Threading.Tasks.Task`1[T] InvokeBackendAsync[T](System.String, System.Object, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginLogger: <type>
+SimpleFile.PluginSdk.IPluginLogger: Void Error(System.String, System.Exception)
+SimpleFile.PluginSdk.IPluginLogger: Void Info(System.String)
+SimpleFile.PluginSdk.IPluginLogger: Void Warn(System.String)
+SimpleFile.PluginSdk.IPluginOperation: <type>
+SimpleFile.PluginSdk.IPluginOperation: System.Threading.CancellationToken CancellationToken
+SimpleFile.PluginSdk.IPluginOperation: System.Threading.CancellationToken get_CancellationToken()
+SimpleFile.PluginSdk.IPluginOperation: Void Complete()
+SimpleFile.PluginSdk.IPluginOperation: Void Fail(System.String)
+SimpleFile.PluginSdk.IPluginOperation: Void Report(Int64, Int64, System.String)
+SimpleFile.PluginSdk.IPluginPanels: <type>
+SimpleFile.PluginSdk.IPluginPanels: Boolean IsVisible(System.String)
+SimpleFile.PluginSdk.IPluginPanels: System.Threading.Tasks.Task ShowAsync(System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginPanels: Void Hide(System.String)
+SimpleFile.PluginSdk.IPluginProgress: <type>
+SimpleFile.PluginSdk.IPluginProgress: SimpleFile.PluginSdk.IPluginOperation Begin(System.String)
+SimpleFile.PluginSdk.IPluginSettings: <type>
+SimpleFile.PluginSdk.IPluginSettings: System.Threading.Tasks.Task SetAsync(System.String, System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginSettings: System.Threading.Tasks.Task`1[System.String] GetAsync(System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginWindows: <type>
+SimpleFile.PluginSdk.IPluginWindows: Void Attach(System.Object, SimpleFile.PluginSdk.PluginWindowOptions)
+SimpleFile.PluginSdk.IPluginWorkspace: <type>
+SimpleFile.PluginSdk.IPluginWorkspace: System.Collections.Generic.IReadOnlyList`1[System.String] SelectedPaths
+SimpleFile.PluginSdk.IPluginWorkspace: System.Collections.Generic.IReadOnlyList`1[System.String] get_SelectedPaths()
+SimpleFile.PluginSdk.IPluginWorkspace: System.EventHandler Changed
+SimpleFile.PluginSdk.IPluginWorkspace: System.String ActivePath
+SimpleFile.PluginSdk.IPluginWorkspace: System.String get_ActivePath()
+SimpleFile.PluginSdk.IPluginWorkspace: System.Threading.Tasks.Task NavigateAsync(System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginWorkspace: System.Threading.Tasks.Task RefreshAsync(System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginWorkspace: Void add_Changed(System.EventHandler)
+SimpleFile.PluginSdk.IPluginWorkspace: Void remove_Changed(System.EventHandler)
+SimpleFile.PluginSdk.IRowDecorationProvider: <type>
+SimpleFile.PluginSdk.IRowDecorationProvider: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.PluginFolderDecorations] GetDecorationsAsync(SimpleFile.PluginSdk.PluginDecorationRequest, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.ISettingsPageProvider: <type>
+SimpleFile.PluginSdk.ISettingsPageProvider: System.Object CreateSettingsPage(SimpleFile.PluginSdk.PluginSettingsPageRequest)
+SimpleFile.PluginSdk.ISidebarSectionProvider: <type>
+SimpleFile.PluginSdk.ISidebarSectionProvider: System.Object CreateSidebarSection(SimpleFile.PluginSdk.PluginSidebarSectionRequest)
+SimpleFile.PluginSdk.PluginCommandContext: <type>
+SimpleFile.PluginSdk.PluginCommandContext: Boolean Equals(SimpleFile.PluginSdk.PluginCommandContext)
+SimpleFile.PluginSdk.PluginCommandContext: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginCommandContext: Boolean op_Equality(SimpleFile.PluginSdk.PluginCommandContext, SimpleFile.PluginSdk.PluginCommandContext)
+SimpleFile.PluginSdk.PluginCommandContext: Boolean op_Inequality(SimpleFile.PluginSdk.PluginCommandContext, SimpleFile.PluginSdk.PluginCommandContext)
+SimpleFile.PluginSdk.PluginCommandContext: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginCommandContext: SimpleFile.PluginSdk.PluginCommandContext <Clone>$()
+SimpleFile.PluginSdk.PluginCommandContext: System.Collections.Generic.IReadOnlyList`1[System.String] SelectedPaths
+SimpleFile.PluginSdk.PluginCommandContext: System.Collections.Generic.IReadOnlyList`1[System.String] get_SelectedPaths()
+SimpleFile.PluginSdk.PluginCommandContext: System.String ActivePath
+SimpleFile.PluginSdk.PluginCommandContext: System.String CommandId
+SimpleFile.PluginSdk.PluginCommandContext: System.String ToString()
+SimpleFile.PluginSdk.PluginCommandContext: System.String get_ActivePath()
+SimpleFile.PluginSdk.PluginCommandContext: System.String get_CommandId()
+SimpleFile.PluginSdk.PluginCommandContext: Void .ctor(System.String, System.String, System.Collections.Generic.IReadOnlyList`1[System.String])
+SimpleFile.PluginSdk.PluginCommandContext: Void Deconstruct(System.String ByRef, System.String ByRef, System.Collections.Generic.IReadOnlyList`1[System.String] ByRef)
+SimpleFile.PluginSdk.PluginCommandContext: Void set_ActivePath(System.String)
+SimpleFile.PluginSdk.PluginCommandContext: Void set_CommandId(System.String)
+SimpleFile.PluginSdk.PluginCommandContext: Void set_SelectedPaths(System.Collections.Generic.IReadOnlyList`1[System.String])
+SimpleFile.PluginSdk.PluginDecorationRequest: <type>
+SimpleFile.PluginSdk.PluginDecorationRequest: Boolean Equals(SimpleFile.PluginSdk.PluginDecorationRequest)
+SimpleFile.PluginSdk.PluginDecorationRequest: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginDecorationRequest: Boolean op_Equality(SimpleFile.PluginSdk.PluginDecorationRequest, SimpleFile.PluginSdk.PluginDecorationRequest)
+SimpleFile.PluginSdk.PluginDecorationRequest: Boolean op_Inequality(SimpleFile.PluginSdk.PluginDecorationRequest, SimpleFile.PluginSdk.PluginDecorationRequest)
+SimpleFile.PluginSdk.PluginDecorationRequest: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginDecorationRequest: SimpleFile.PluginSdk.PluginDecorationRequest <Clone>$()
+SimpleFile.PluginSdk.PluginDecorationRequest: System.Collections.Generic.IReadOnlyList`1[System.String] Paths
+SimpleFile.PluginSdk.PluginDecorationRequest: System.Collections.Generic.IReadOnlyList`1[System.String] get_Paths()
+SimpleFile.PluginSdk.PluginDecorationRequest: System.String FolderPath
+SimpleFile.PluginSdk.PluginDecorationRequest: System.String Provider
+SimpleFile.PluginSdk.PluginDecorationRequest: System.String ToString()
+SimpleFile.PluginSdk.PluginDecorationRequest: System.String get_FolderPath()
+SimpleFile.PluginSdk.PluginDecorationRequest: System.String get_Provider()
+SimpleFile.PluginSdk.PluginDecorationRequest: Void .ctor(System.String, System.String, System.Collections.Generic.IReadOnlyList`1[System.String])
+SimpleFile.PluginSdk.PluginDecorationRequest: Void Deconstruct(System.String ByRef, System.String ByRef, System.Collections.Generic.IReadOnlyList`1[System.String] ByRef)
+SimpleFile.PluginSdk.PluginDecorationRequest: Void set_FolderPath(System.String)
+SimpleFile.PluginSdk.PluginDecorationRequest: Void set_Paths(System.Collections.Generic.IReadOnlyList`1[System.String])
+SimpleFile.PluginSdk.PluginDecorationRequest: Void set_Provider(System.String)
+SimpleFile.PluginSdk.PluginDialogResult: <type>
+SimpleFile.PluginSdk.PluginDialogResult: Int32 value__
+SimpleFile.PluginSdk.PluginDialogResult: SimpleFile.PluginSdk.PluginDialogResult None
+SimpleFile.PluginSdk.PluginDialogResult: SimpleFile.PluginSdk.PluginDialogResult Primary
+SimpleFile.PluginSdk.PluginDialogResult: SimpleFile.PluginSdk.PluginDialogResult Secondary
+SimpleFile.PluginSdk.PluginFileConflict: <type>
+SimpleFile.PluginSdk.PluginFileConflict: Int32 value__
+SimpleFile.PluginSdk.PluginFileConflict: SimpleFile.PluginSdk.PluginFileConflict Error
+SimpleFile.PluginSdk.PluginFileConflict: SimpleFile.PluginSdk.PluginFileConflict KeepBoth
+SimpleFile.PluginSdk.PluginFileConflict: SimpleFile.PluginSdk.PluginFileConflict Replace
+SimpleFile.PluginSdk.PluginFileConflict: SimpleFile.PluginSdk.PluginFileConflict Skip
+SimpleFile.PluginSdk.PluginFileItem: <type>
+SimpleFile.PluginSdk.PluginFileItem: Boolean Directory
+SimpleFile.PluginSdk.PluginFileItem: Boolean Equals(SimpleFile.PluginSdk.PluginFileItem)
+SimpleFile.PluginSdk.PluginFileItem: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginFileItem: Boolean Hidden
+SimpleFile.PluginSdk.PluginFileItem: Boolean Link
+SimpleFile.PluginSdk.PluginFileItem: Boolean get_Directory()
+SimpleFile.PluginSdk.PluginFileItem: Boolean get_Hidden()
+SimpleFile.PluginSdk.PluginFileItem: Boolean get_Link()
+SimpleFile.PluginSdk.PluginFileItem: Boolean op_Equality(SimpleFile.PluginSdk.PluginFileItem, SimpleFile.PluginSdk.PluginFileItem)
+SimpleFile.PluginSdk.PluginFileItem: Boolean op_Inequality(SimpleFile.PluginSdk.PluginFileItem, SimpleFile.PluginSdk.PluginFileItem)
+SimpleFile.PluginSdk.PluginFileItem: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginFileItem: SimpleFile.PluginSdk.PluginFileItem <Clone>$()
+SimpleFile.PluginSdk.PluginFileItem: System.String Modified
+SimpleFile.PluginSdk.PluginFileItem: System.String Name
+SimpleFile.PluginSdk.PluginFileItem: System.String Path
+SimpleFile.PluginSdk.PluginFileItem: System.String ToString()
+SimpleFile.PluginSdk.PluginFileItem: System.String get_Modified()
+SimpleFile.PluginSdk.PluginFileItem: System.String get_Name()
+SimpleFile.PluginSdk.PluginFileItem: System.String get_Path()
+SimpleFile.PluginSdk.PluginFileItem: UInt64 Size
+SimpleFile.PluginSdk.PluginFileItem: UInt64 get_Size()
+SimpleFile.PluginSdk.PluginFileItem: Void .ctor(System.String, System.String, Boolean, UInt64, System.String, Boolean, Boolean)
+SimpleFile.PluginSdk.PluginFileItem: Void Deconstruct(System.String ByRef, System.String ByRef, Boolean ByRef, UInt64 ByRef, System.String ByRef, Boolean ByRef, Boolean ByRef)
+SimpleFile.PluginSdk.PluginFileItem: Void set_Directory(Boolean)
+SimpleFile.PluginSdk.PluginFileItem: Void set_Hidden(Boolean)
+SimpleFile.PluginSdk.PluginFileItem: Void set_Link(Boolean)
+SimpleFile.PluginSdk.PluginFileItem: Void set_Modified(System.String)
+SimpleFile.PluginSdk.PluginFileItem: Void set_Name(System.String)
+SimpleFile.PluginSdk.PluginFileItem: Void set_Path(System.String)
+SimpleFile.PluginSdk.PluginFileItem: Void set_Size(UInt64)
+SimpleFile.PluginSdk.PluginFileProgress: <type>
+SimpleFile.PluginSdk.PluginFileProgress: Boolean Equals(SimpleFile.PluginSdk.PluginFileProgress)
+SimpleFile.PluginSdk.PluginFileProgress: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginFileProgress: Boolean op_Equality(SimpleFile.PluginSdk.PluginFileProgress, SimpleFile.PluginSdk.PluginFileProgress)
+SimpleFile.PluginSdk.PluginFileProgress: Boolean op_Inequality(SimpleFile.PluginSdk.PluginFileProgress, SimpleFile.PluginSdk.PluginFileProgress)
+SimpleFile.PluginSdk.PluginFileProgress: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginFileProgress: SimpleFile.PluginSdk.PluginFileProgress <Clone>$()
+SimpleFile.PluginSdk.PluginFileProgress: System.Nullable`1[System.UInt64] Transferred
+SimpleFile.PluginSdk.PluginFileProgress: System.Nullable`1[System.UInt64] get_Transferred()
+SimpleFile.PluginSdk.PluginFileProgress: System.String Item
+SimpleFile.PluginSdk.PluginFileProgress: System.String ToString()
+SimpleFile.PluginSdk.PluginFileProgress: System.String get_Item()
+SimpleFile.PluginSdk.PluginFileProgress: UInt64 Bytes
+SimpleFile.PluginSdk.PluginFileProgress: UInt64 Files
+SimpleFile.PluginSdk.PluginFileProgress: UInt64 Total
+SimpleFile.PluginSdk.PluginFileProgress: UInt64 get_Bytes()
+SimpleFile.PluginSdk.PluginFileProgress: UInt64 get_Files()
+SimpleFile.PluginSdk.PluginFileProgress: UInt64 get_Total()
+SimpleFile.PluginSdk.PluginFileProgress: Void .ctor(UInt64, UInt64, UInt64, System.String)
+SimpleFile.PluginSdk.PluginFileProgress: Void Deconstruct(UInt64 ByRef, UInt64 ByRef, UInt64 ByRef, System.String ByRef)
+SimpleFile.PluginSdk.PluginFileProgress: Void set_Bytes(UInt64)
+SimpleFile.PluginSdk.PluginFileProgress: Void set_Files(UInt64)
+SimpleFile.PluginSdk.PluginFileProgress: Void set_Item(System.String)
+SimpleFile.PluginSdk.PluginFileProgress: Void set_Total(UInt64)
+SimpleFile.PluginSdk.PluginFileProgress: Void set_Transferred(System.Nullable`1[System.UInt64])
+SimpleFile.PluginSdk.PluginFileResult: <type>
+SimpleFile.PluginSdk.PluginFileResult: Boolean CanRetry
+SimpleFile.PluginSdk.PluginFileResult: Boolean Cancelled
+SimpleFile.PluginSdk.PluginFileResult: Boolean Equals(SimpleFile.PluginSdk.PluginFileResult)
+SimpleFile.PluginSdk.PluginFileResult: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginFileResult: Boolean get_CanRetry()
+SimpleFile.PluginSdk.PluginFileResult: Boolean get_Cancelled()
+SimpleFile.PluginSdk.PluginFileResult: Boolean op_Equality(SimpleFile.PluginSdk.PluginFileResult, SimpleFile.PluginSdk.PluginFileResult)
+SimpleFile.PluginSdk.PluginFileResult: Boolean op_Inequality(SimpleFile.PluginSdk.PluginFileResult, SimpleFile.PluginSdk.PluginFileResult)
+SimpleFile.PluginSdk.PluginFileResult: Int32 Completed
+SimpleFile.PluginSdk.PluginFileResult: Int32 Failed
+SimpleFile.PluginSdk.PluginFileResult: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginFileResult: Int32 Skipped
+SimpleFile.PluginSdk.PluginFileResult: Int32 get_Completed()
+SimpleFile.PluginSdk.PluginFileResult: Int32 get_Failed()
+SimpleFile.PluginSdk.PluginFileResult: Int32 get_Skipped()
+SimpleFile.PluginSdk.PluginFileResult: SimpleFile.PluginSdk.PluginFileResult <Clone>$()
+SimpleFile.PluginSdk.PluginFileResult: System.String Problem
+SimpleFile.PluginSdk.PluginFileResult: System.String ToString()
+SimpleFile.PluginSdk.PluginFileResult: System.String get_Problem()
+SimpleFile.PluginSdk.PluginFileResult: Void .ctor(Int32, Int32, Int32, Boolean, Boolean, System.String)
+SimpleFile.PluginSdk.PluginFileResult: Void Deconstruct(Int32 ByRef, Int32 ByRef, Int32 ByRef, Boolean ByRef, Boolean ByRef, System.String ByRef)
+SimpleFile.PluginSdk.PluginFileResult: Void set_CanRetry(Boolean)
+SimpleFile.PluginSdk.PluginFileResult: Void set_Cancelled(Boolean)
+SimpleFile.PluginSdk.PluginFileResult: Void set_Completed(Int32)
+SimpleFile.PluginSdk.PluginFileResult: Void set_Failed(Int32)
+SimpleFile.PluginSdk.PluginFileResult: Void set_Problem(System.String)
+SimpleFile.PluginSdk.PluginFileResult: Void set_Skipped(Int32)
+SimpleFile.PluginSdk.PluginFileTransfer: <type>
+SimpleFile.PluginSdk.PluginFileTransfer: Boolean Equals(SimpleFile.PluginSdk.PluginFileTransfer)
+SimpleFile.PluginSdk.PluginFileTransfer: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginFileTransfer: Boolean Retry
+SimpleFile.PluginSdk.PluginFileTransfer: Boolean Upload
+SimpleFile.PluginSdk.PluginFileTransfer: Boolean get_Retry()
+SimpleFile.PluginSdk.PluginFileTransfer: Boolean get_Upload()
+SimpleFile.PluginSdk.PluginFileTransfer: Boolean op_Equality(SimpleFile.PluginSdk.PluginFileTransfer, SimpleFile.PluginSdk.PluginFileTransfer)
+SimpleFile.PluginSdk.PluginFileTransfer: Boolean op_Inequality(SimpleFile.PluginSdk.PluginFileTransfer, SimpleFile.PluginSdk.PluginFileTransfer)
+SimpleFile.PluginSdk.PluginFileTransfer: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginFileTransfer: SimpleFile.PluginSdk.PluginFileConflict Conflict
+SimpleFile.PluginSdk.PluginFileTransfer: SimpleFile.PluginSdk.PluginFileConflict get_Conflict()
+SimpleFile.PluginSdk.PluginFileTransfer: SimpleFile.PluginSdk.PluginFileTransfer <Clone>$()
+SimpleFile.PluginSdk.PluginFileTransfer: System.Collections.Generic.IReadOnlyList`1[System.String] Sources
+SimpleFile.PluginSdk.PluginFileTransfer: System.Collections.Generic.IReadOnlyList`1[System.String] get_Sources()
+SimpleFile.PluginSdk.PluginFileTransfer: System.String Destination
+SimpleFile.PluginSdk.PluginFileTransfer: System.String ToString()
+SimpleFile.PluginSdk.PluginFileTransfer: System.String get_Destination()
+SimpleFile.PluginSdk.PluginFileTransfer: Void .ctor(Boolean, System.Collections.Generic.IReadOnlyList`1[System.String], System.String, SimpleFile.PluginSdk.PluginFileConflict, Boolean)
+SimpleFile.PluginSdk.PluginFileTransfer: Void Deconstruct(Boolean ByRef, System.Collections.Generic.IReadOnlyList`1[System.String] ByRef, System.String ByRef, SimpleFile.PluginSdk.PluginFileConflict ByRef, Boolean ByRef)
+SimpleFile.PluginSdk.PluginFileTransfer: Void set_Conflict(SimpleFile.PluginSdk.PluginFileConflict)
+SimpleFile.PluginSdk.PluginFileTransfer: Void set_Destination(System.String)
+SimpleFile.PluginSdk.PluginFileTransfer: Void set_Retry(Boolean)
+SimpleFile.PluginSdk.PluginFileTransfer: Void set_Sources(System.Collections.Generic.IReadOnlyList`1[System.String])
+SimpleFile.PluginSdk.PluginFileTransfer: Void set_Upload(Boolean)
+SimpleFile.PluginSdk.PluginFolder: <type>
+SimpleFile.PluginSdk.PluginFolder: Boolean Equals(SimpleFile.PluginSdk.PluginFolder)
+SimpleFile.PluginSdk.PluginFolder: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginFolder: Boolean op_Equality(SimpleFile.PluginSdk.PluginFolder, SimpleFile.PluginSdk.PluginFolder)
+SimpleFile.PluginSdk.PluginFolder: Boolean op_Inequality(SimpleFile.PluginSdk.PluginFolder, SimpleFile.PluginSdk.PluginFolder)
+SimpleFile.PluginSdk.PluginFolder: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginFolder: SimpleFile.PluginSdk.PluginFolder <Clone>$()
+SimpleFile.PluginSdk.PluginFolder: System.Collections.Generic.IReadOnlyList`1[SimpleFile.PluginSdk.PluginFileItem] Items
+SimpleFile.PluginSdk.PluginFolder: System.Collections.Generic.IReadOnlyList`1[SimpleFile.PluginSdk.PluginFileItem] get_Items()
+SimpleFile.PluginSdk.PluginFolder: System.String Parent
+SimpleFile.PluginSdk.PluginFolder: System.String Path
+SimpleFile.PluginSdk.PluginFolder: System.String ToString()
+SimpleFile.PluginSdk.PluginFolder: System.String get_Parent()
+SimpleFile.PluginSdk.PluginFolder: System.String get_Path()
+SimpleFile.PluginSdk.PluginFolder: Void .ctor(System.String, System.String, System.Collections.Generic.IReadOnlyList`1[SimpleFile.PluginSdk.PluginFileItem])
+SimpleFile.PluginSdk.PluginFolder: Void Deconstruct(System.String ByRef, System.String ByRef, System.Collections.Generic.IReadOnlyList`1[SimpleFile.PluginSdk.PluginFileItem] ByRef)
+SimpleFile.PluginSdk.PluginFolder: Void set_Items(System.Collections.Generic.IReadOnlyList`1[SimpleFile.PluginSdk.PluginFileItem])
+SimpleFile.PluginSdk.PluginFolder: Void set_Parent(System.String)
+SimpleFile.PluginSdk.PluginFolder: Void set_Path(System.String)
+SimpleFile.PluginSdk.PluginFolderDecorations: <type>
+SimpleFile.PluginSdk.PluginFolderDecorations: Boolean Equals(SimpleFile.PluginSdk.PluginFolderDecorations)
+SimpleFile.PluginSdk.PluginFolderDecorations: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginFolderDecorations: Boolean op_Equality(SimpleFile.PluginSdk.PluginFolderDecorations, SimpleFile.PluginSdk.PluginFolderDecorations)
+SimpleFile.PluginSdk.PluginFolderDecorations: Boolean op_Inequality(SimpleFile.PluginSdk.PluginFolderDecorations, SimpleFile.PluginSdk.PluginFolderDecorations)
+SimpleFile.PluginSdk.PluginFolderDecorations: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginFolderDecorations: SimpleFile.PluginSdk.PluginFolderDecorations <Clone>$()
+SimpleFile.PluginSdk.PluginFolderDecorations: SimpleFile.PluginSdk.PluginFolderDecorations Empty
+SimpleFile.PluginSdk.PluginFolderDecorations: SimpleFile.PluginSdk.PluginFolderDecorations get_Empty()
+SimpleFile.PluginSdk.PluginFolderDecorations: System.Collections.Generic.IReadOnlyDictionary`2[System.String,SimpleFile.PluginSdk.RowDecoration] Rows
+SimpleFile.PluginSdk.PluginFolderDecorations: System.Collections.Generic.IReadOnlyDictionary`2[System.String,SimpleFile.PluginSdk.RowDecoration] get_Rows()
+SimpleFile.PluginSdk.PluginFolderDecorations: System.Collections.Generic.IReadOnlyList`1[System.String] FolderFlags
+SimpleFile.PluginSdk.PluginFolderDecorations: System.Collections.Generic.IReadOnlyList`1[System.String] get_FolderFlags()
+SimpleFile.PluginSdk.PluginFolderDecorations: System.String ToString()
+SimpleFile.PluginSdk.PluginFolderDecorations: Void .ctor(System.Collections.Generic.IReadOnlyDictionary`2[System.String,SimpleFile.PluginSdk.RowDecoration], System.Collections.Generic.IReadOnlyList`1[System.String])
+SimpleFile.PluginSdk.PluginFolderDecorations: Void Deconstruct(System.Collections.Generic.IReadOnlyDictionary`2[System.String,SimpleFile.PluginSdk.RowDecoration] ByRef, System.Collections.Generic.IReadOnlyList`1[System.String] ByRef)
+SimpleFile.PluginSdk.PluginFolderDecorations: Void set_FolderFlags(System.Collections.Generic.IReadOnlyList`1[System.String])
+SimpleFile.PluginSdk.PluginFolderDecorations: Void set_Rows(System.Collections.Generic.IReadOnlyDictionary`2[System.String,SimpleFile.PluginSdk.RowDecoration])
+SimpleFile.PluginSdk.PluginPanelRequest: <type>
+SimpleFile.PluginSdk.PluginPanelRequest: Boolean Detached
+SimpleFile.PluginSdk.PluginPanelRequest: Boolean Equals(SimpleFile.PluginSdk.PluginPanelRequest)
+SimpleFile.PluginSdk.PluginPanelRequest: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginPanelRequest: Boolean get_Detached()
+SimpleFile.PluginSdk.PluginPanelRequest: Boolean op_Equality(SimpleFile.PluginSdk.PluginPanelRequest, SimpleFile.PluginSdk.PluginPanelRequest)
+SimpleFile.PluginSdk.PluginPanelRequest: Boolean op_Inequality(SimpleFile.PluginSdk.PluginPanelRequest, SimpleFile.PluginSdk.PluginPanelRequest)
+SimpleFile.PluginSdk.PluginPanelRequest: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginPanelRequest: SimpleFile.PluginSdk.PluginPanelRequest <Clone>$()
+SimpleFile.PluginSdk.PluginPanelRequest: System.String PanelId
+SimpleFile.PluginSdk.PluginPanelRequest: System.String Provider
+SimpleFile.PluginSdk.PluginPanelRequest: System.String ToString()
+SimpleFile.PluginSdk.PluginPanelRequest: System.String get_PanelId()
+SimpleFile.PluginSdk.PluginPanelRequest: System.String get_Provider()
+SimpleFile.PluginSdk.PluginPanelRequest: Void .ctor(System.String, System.String, Boolean)
+SimpleFile.PluginSdk.PluginPanelRequest: Void Deconstruct(System.String ByRef, System.String ByRef, Boolean ByRef)
+SimpleFile.PluginSdk.PluginPanelRequest: Void set_Detached(Boolean)
+SimpleFile.PluginSdk.PluginPanelRequest: Void set_PanelId(System.String)
+SimpleFile.PluginSdk.PluginPanelRequest: Void set_Provider(System.String)
+SimpleFile.PluginSdk.PluginSdk: <type>
+SimpleFile.PluginSdk.PluginSdk: Int32 Major
+SimpleFile.PluginSdk.PluginSdk: System.String Version
+SimpleFile.PluginSdk.PluginSettingsPageRequest: <type>
+SimpleFile.PluginSdk.PluginSettingsPageRequest: Boolean Equals(SimpleFile.PluginSdk.PluginSettingsPageRequest)
+SimpleFile.PluginSdk.PluginSettingsPageRequest: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginSettingsPageRequest: Boolean op_Equality(SimpleFile.PluginSdk.PluginSettingsPageRequest, SimpleFile.PluginSdk.PluginSettingsPageRequest)
+SimpleFile.PluginSdk.PluginSettingsPageRequest: Boolean op_Inequality(SimpleFile.PluginSdk.PluginSettingsPageRequest, SimpleFile.PluginSdk.PluginSettingsPageRequest)
+SimpleFile.PluginSdk.PluginSettingsPageRequest: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginSettingsPageRequest: SimpleFile.PluginSdk.PluginSettingsPageRequest <Clone>$()
+SimpleFile.PluginSdk.PluginSettingsPageRequest: System.String Provider
+SimpleFile.PluginSdk.PluginSettingsPageRequest: System.String ToString()
+SimpleFile.PluginSdk.PluginSettingsPageRequest: System.String get_Provider()
+SimpleFile.PluginSdk.PluginSettingsPageRequest: Void .ctor(System.String)
+SimpleFile.PluginSdk.PluginSettingsPageRequest: Void Deconstruct(System.String ByRef)
+SimpleFile.PluginSdk.PluginSettingsPageRequest: Void set_Provider(System.String)
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: <type>
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Boolean Equals(SimpleFile.PluginSdk.PluginSidebarSectionRequest)
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Boolean op_Equality(SimpleFile.PluginSdk.PluginSidebarSectionRequest, SimpleFile.PluginSdk.PluginSidebarSectionRequest)
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Boolean op_Inequality(SimpleFile.PluginSdk.PluginSidebarSectionRequest, SimpleFile.PluginSdk.PluginSidebarSectionRequest)
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: SimpleFile.PluginSdk.PluginSidebarSectionRequest <Clone>$()
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: System.String Provider
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: System.String SectionId
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: System.String ToString()
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: System.String get_Provider()
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: System.String get_SectionId()
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Void .ctor(System.String, System.String)
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Void Deconstruct(System.String ByRef, System.String ByRef)
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Void set_Provider(System.String)
+SimpleFile.PluginSdk.PluginSidebarSectionRequest: Void set_SectionId(System.String)
+SimpleFile.PluginSdk.PluginWindowOptions: <type>
+SimpleFile.PluginSdk.PluginWindowOptions: Boolean Equals(SimpleFile.PluginSdk.PluginWindowOptions)
+SimpleFile.PluginSdk.PluginWindowOptions: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginWindowOptions: Boolean op_Equality(SimpleFile.PluginSdk.PluginWindowOptions, SimpleFile.PluginSdk.PluginWindowOptions)
+SimpleFile.PluginSdk.PluginWindowOptions: Boolean op_Inequality(SimpleFile.PluginSdk.PluginWindowOptions, SimpleFile.PluginSdk.PluginWindowOptions)
+SimpleFile.PluginSdk.PluginWindowOptions: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginWindowOptions: Int32 Height
+SimpleFile.PluginSdk.PluginWindowOptions: Int32 Width
+SimpleFile.PluginSdk.PluginWindowOptions: Int32 get_Height()
+SimpleFile.PluginSdk.PluginWindowOptions: Int32 get_Width()
+SimpleFile.PluginSdk.PluginWindowOptions: SimpleFile.PluginSdk.PluginWindowOptions <Clone>$()
+SimpleFile.PluginSdk.PluginWindowOptions: System.String Title
+SimpleFile.PluginSdk.PluginWindowOptions: System.String ToString()
+SimpleFile.PluginSdk.PluginWindowOptions: System.String get_Title()
+SimpleFile.PluginSdk.PluginWindowOptions: Void .ctor(System.String, Int32, Int32)
+SimpleFile.PluginSdk.PluginWindowOptions: Void Deconstruct(System.String ByRef, Int32 ByRef, Int32 ByRef)
+SimpleFile.PluginSdk.PluginWindowOptions: Void set_Height(Int32)
+SimpleFile.PluginSdk.PluginWindowOptions: Void set_Title(System.String)
+SimpleFile.PluginSdk.PluginWindowOptions: Void set_Width(Int32)
+SimpleFile.PluginSdk.RowDecoration: <type>
+SimpleFile.PluginSdk.RowDecoration: Boolean Equals(SimpleFile.PluginSdk.RowDecoration)
+SimpleFile.PluginSdk.RowDecoration: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.RowDecoration: Boolean op_Equality(SimpleFile.PluginSdk.RowDecoration, SimpleFile.PluginSdk.RowDecoration)
+SimpleFile.PluginSdk.RowDecoration: Boolean op_Inequality(SimpleFile.PluginSdk.RowDecoration, SimpleFile.PluginSdk.RowDecoration)
+SimpleFile.PluginSdk.RowDecoration: Int32 GetHashCode()
+SimpleFile.PluginSdk.RowDecoration: SimpleFile.PluginSdk.RowDecoration <Clone>$()
+SimpleFile.PluginSdk.RowDecoration: System.String BrushKey
+SimpleFile.PluginSdk.RowDecoration: System.String Text
+SimpleFile.PluginSdk.RowDecoration: System.String ToString()
+SimpleFile.PluginSdk.RowDecoration: System.String Tooltip
+SimpleFile.PluginSdk.RowDecoration: System.String get_BrushKey()
+SimpleFile.PluginSdk.RowDecoration: System.String get_Text()
+SimpleFile.PluginSdk.RowDecoration: System.String get_Tooltip()
+SimpleFile.PluginSdk.RowDecoration: Void .ctor(System.String, System.String, System.String)
+SimpleFile.PluginSdk.RowDecoration: Void Deconstruct(System.String ByRef, System.String ByRef, System.String ByRef)
+SimpleFile.PluginSdk.RowDecoration: Void set_BrushKey(System.String)
+SimpleFile.PluginSdk.RowDecoration: Void set_Text(System.String)
+SimpleFile.PluginSdk.RowDecoration: Void set_Tooltip(System.String)

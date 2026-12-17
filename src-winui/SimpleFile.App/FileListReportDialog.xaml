@@ -1,0 +1,82 @@
+<ContentDialog
+    x:Class="SimpleFile.App.FileListReportDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Export file list" PrimaryButtonText="Save" SecondaryButtonText="Copy table" CloseButtonText="Cancel"
+    PrimaryButtonClick="Save" SecondaryButtonClick="Copy" IsPrimaryButtonEnabled="False" IsSecondaryButtonEnabled="False">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">920</x:Double>
+    </ContentDialog.Resources>
+    <StackPanel x:Name="Body" Spacing="6">
+        <ScrollViewer x:Name="Viewport" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="12" Padding="0,0,12,1">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <ComboBox x:Name="Scope" Header="Rows" HorizontalAlignment="Stretch" SelectionChanged="Changed"/>
+                <ComboBox x:Name="Format" Grid.Column="1" Header="Save format" HorizontalAlignment="Stretch" SelectionChanged="ChangeFormat">
+                    <x:String>CSV for spreadsheets</x:String>
+                    <x:String>Tab separated</x:String>
+                    <x:String>JSON</x:String>
+                    <x:String>Printable HTML</x:String>
+                </ComboBox>
+                <ComboBox x:Name="Preset" Grid.Column="2" Header="Columns" SelectionChanged="LoadPreset" HorizontalAlignment="Stretch"
+                          PlaceholderText="Custom">
+                    <x:String>Inventory</x:String>
+                    <x:String>Current view</x:String>
+                    <x:String>Full paths</x:String>
+                    <x:String>Review sheet</x:String>
+                </ComboBox>
+            </Grid>
+            <Grid ColumnSpacing="10" RowSpacing="5">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="144"/></Grid.RowDefinitions>
+                <TextBlock Text="Available" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                <TextBlock Grid.Column="2" Text="In the report" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                <ListView x:Name="Choices" Grid.Row="1" SelectionChanged="Selection" DoubleTapped="AddColumn"
+                          AutomationProperties.Name="Available columns" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                          BorderThickness="1" CornerRadius="5"/>
+                <StackPanel Grid.Column="1" Grid.Row="1" VerticalAlignment="Center" Spacing="6">
+                    <Button x:Name="Add" Content="Add →" MinWidth="78" Click="AddColumn" AutomationProperties.Name="Add column"/>
+                    <Button x:Name="Remove" Content="Remove" MinWidth="78" Click="RemoveColumn" AutomationProperties.Name="Remove column"/>
+                </StackPanel>
+                <ListView x:Name="Included" Grid.Column="2" Grid.Row="1" SelectionChanged="Selection" DoubleTapped="RemoveColumn"
+                          AutomationProperties.Name="Columns in the report" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                          BorderThickness="1" CornerRadius="5"/>
+                <StackPanel Grid.Column="3" Grid.Row="1" VerticalAlignment="Center" Spacing="6">
+                    <Button x:Name="Up" MinWidth="36" Click="Move" ToolTipService.ToolTip="Move up" AutomationProperties.Name="Move column up">
+                        <FontIcon Glyph="&#xE74A;" FontSize="15"/>
+                    </Button>
+                    <Button x:Name="Down" MinWidth="36" Click="Move" ToolTipService.ToolTip="Move down" AutomationProperties.Name="Move column down">
+                        <FontIcon Glyph="&#xE74B;" FontSize="15"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+            <StackPanel Spacing="5">
+                <Grid>
+                    <TextBlock Text="Preview" VerticalAlignment="Center" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                    <CheckBox x:Name="Headers" Content="Include headings" IsChecked="True" Click="Changed"
+                              HorizontalAlignment="Right" MinWidth="0"/>
+                </Grid>
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="10,7"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
+                    <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                                  VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" MaxHeight="163" MinHeight="52">
+                        <Grid x:Name="Sample" RowSpacing="4" ColumnSpacing="18" Padding="0,0,5,7"/>
+                    </ScrollViewer>
+                </Border>
+                <TextBlock x:Name="Hint" TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}"/>
+            </StackPanel>
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBox x:Name="FileName" Header="File name" IsSpellCheckEnabled="False" TextChanged="NameChanged" MaxLength="255"/>
+                <TextBox x:Name="Folder" Grid.Column="1" Header="Save in" IsReadOnly="True" PlaceholderText="Choose a folder"/>
+                <Button x:Name="Browse" Grid.Column="2" VerticalAlignment="Bottom" Click="ChooseFolder" Content="Browse…"/>
+            </Grid>
+        </StackPanel>
+        </ScrollViewer>
+        <ProgressBar x:Name="Progress" Visibility="Collapsed" AutomationProperties.Name="Export progress"/>
+        <TextBlock x:Name="Status" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+    </StackPanel>
+</ContentDialog>

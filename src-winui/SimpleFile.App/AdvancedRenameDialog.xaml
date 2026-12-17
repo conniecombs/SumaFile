@@ -1,0 +1,730 @@
+<Window
+    x:Class="SimpleFile.App.AdvancedRenameDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SimpleFile.App"
+    Title="Advanced Rename">
+
+    <Grid
+        x:Name="DialogRoot"
+        MinWidth="760"
+        MinHeight="500"
+        Padding="24"
+        Background="{ThemeResource SfBgPrimaryBrush}"
+        Loaded="OnLoaded"
+        SizeChanged="OnRootSizeChanged">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Margin="0,0,0,14" Spacing="4">
+            <Grid ColumnSpacing="8" Margin="0,0,0,3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition/><ColumnDefinition Width="0.9*"/>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock FontSize="20" FontWeight="SemiBold" Text="Advanced Rename" VerticalAlignment="Center"/>
+                <ComboBox x:Name="Presets" Grid.Column="1" PlaceholderText="Choose a preset" AutomationProperties.Name="Rename preset"
+                          HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectionChanged="OnPresetChanged"/>
+                <Button x:Name="SavePreset" Grid.Column="2" Content="Save preset…" Click="OnSavePreset" IsEnabled="False"/>
+                <Button x:Name="DeletePreset" Grid.Column="3" Content="Delete preset" Click="OnDeletePreset" IsEnabled="False"/>
+            </Grid>
+            <TextBlock
+                x:Name="SummaryText"
+                Foreground="{ThemeResource SfTextMutedBrush}"
+                Text="Building preview..."
+                TextWrapping="Wrap" />
+        </StackPanel>
+
+        <Grid
+            x:Name="PaneGrid"
+            Grid.Row="1"
+            MinHeight="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="OptionsPaneColumn" Width="470" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition x:Name="PreviewPaneColumn" Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <ScrollViewer
+                x:Name="OptionsScroll"
+                Grid.Column="0"
+                Padding="0,0,8,0"
+                VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="8">
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <StackPanel Spacing="0">
+                                <CheckBox
+                                    x:Name="ScopeRecursiveCheck"
+                                    Checked="OnPlanChanged"
+                                    Content="Include files inside selected folders"
+                                    Unchecked="OnPlanChanged" />
+                                <CheckBox
+                                    x:Name="ScopeHiddenCheck"
+                                    Checked="OnPlanChanged"
+                                    Content="Include hidden items and dotfiles"
+                                    Unchecked="OnPlanChanged" />
+                            </StackPanel>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <ComboBox Header="Apply to"
+                                    x:Name="ApplyPartCombo"
+                                    HorizontalAlignment="Stretch"
+                                    SelectionChanged="OnSelectionChanged">
+                                    <ComboBoxItem Content="Full name" Tag="full" />
+                                    <ComboBoxItem Content="Name without extension" Tag="base" />
+                                    <ComboBoxItem Content="Extension only" Tag="extension" />
+                                </ComboBox>
+                                <ComboBox x:Name="OrderCombo" Grid.Column="1" Header="Order" SelectedIndex="0"
+                                          HorizontalAlignment="Stretch" SelectionChanged="OnSelectionChanged">
+                                    <ComboBoxItem Content="Selection order" Tag="selection"/>
+                                    <ComboBoxItem Content="Name A–Z" Tag="name"/>
+                                    <ComboBoxItem Content="Name Z–A" Tag="descending"/>
+                                    <ComboBoxItem Content="Folder and name" Tag="folder"/>
+                                    <ComboBoxItem Content="Oldest modified" Tag="oldest"/>
+                                    <ComboBoxItem Content="Newest modified" Tag="newest"/>
+                                    <ComboBoxItem Content="Largest first" Tag="largest"/>
+                                    <ComboBoxItem Content="Smallest first" Tag="smallest"/>
+                                </ComboBox>
+                            </Grid>
+                            <TextBox x:Name="WhenBox" Header="Condition (optional)" PlaceholderText="!isFolder &amp;&amp; size &gt; 1MiB"
+                                     MaxLength="2048" TextChanged="OnTextChanged"
+                                     ToolTipService.ToolTip="Use name, ext, modified, created, size, index, isFolder or isHidden. Conditions limit which items are renamed."/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="FilterEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Filter Targets"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="FilterBody" Spacing="8">
+                                <TextBox
+                                    x:Name="FilterTextBox"
+                                    Header="Name"
+                                    PlaceholderText="Only names matching"
+                                    TextChanged="OnTextChanged" />
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <CheckBox
+                                        x:Name="FilterRegexCheck"
+                                        Checked="OnPlanChanged"
+                                        Content="Regex"
+                                        Unchecked="OnPlanChanged" />
+                                    <CheckBox
+                                        x:Name="FilterCaseCheck"
+                                        Checked="OnPlanChanged"
+                                        Content="Case sensitive"
+                                        Unchecked="OnPlanChanged" />
+                                    <CheckBox
+                                        x:Name="FilterInvertCheck"
+                                        Checked="OnPlanChanged"
+                                        Content="Invert"
+                                        Unchecked="OnPlanChanged" />
+                                </StackPanel>
+                                <TextBox
+                                    x:Name="FilterExtensionsBox"
+                                    Header="Extensions"
+                                    PlaceholderText="jpg, png, md"
+                                    TextChanged="OnTextChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="TemplateEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Template"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="TemplateBody" Spacing="8">
+                                <TextBox
+                                    x:Name="TemplatePatternBox"
+                                    Header="Pattern" MaxLength="4096"
+                                    PlaceholderText="{}{base}_{n}"
+                                    TextChanged="OnTextChanged" />
+                                <CheckBox
+                                    x:Name="TemplateKeepExtCheck"
+                                    Checked="OnPlanChanged"
+                                    Content="Keep extension"
+                                    IsChecked="True"
+                                    Unchecked="OnPlanChanged" />
+                                <Button
+                                    x:Name="TemplateTokensButton"
+                                    Padding="8,2"
+                                    AutomationProperties.Name="Template tokens"
+                                    Content="Tokens"
+                                    FontSize="12"
+                                    ToolTipService.ToolTip="Show the tokens a pattern can use">
+                                    <Button.Flyout>
+                                        <Flyout Placement="BottomEdgeAlignedLeft">
+                                            <StackPanel Spacing="8">
+                                                <TextBlock FontWeight="SemiBold" Text="Pattern tokens" />
+                                                <TextBlock Text="{}{modified}  {created}  {bytes}" FontFamily="Consolas"/>
+                                                <TextBlock Text="{}{=upper(stem)}_{=date(modified, 'yyyy-MM')}" FontFamily="Consolas"/>
+                                                <TextBlock Text="Double a brace to write it literally." FontSize="12"/>
+                                                <Grid ColumnSpacing="16" RowSpacing="4">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                        <RowDefinition Height="Auto" />
+                                                    </Grid.RowDefinitions>
+                                                    <TextBlock Grid.Row="0" FontFamily="Consolas" Text="{}{base}" />
+                                                    <TextBlock Grid.Row="0" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="report" />
+                                                    <TextBlock Grid.Row="1" FontFamily="Consolas" Text="{}{ext}" />
+                                                    <TextBlock Grid.Row="1" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="txt" />
+                                                    <TextBlock Grid.Row="2" FontFamily="Consolas" Text="{}{name}" />
+                                                    <TextBlock Grid.Row="2" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="report.txt" />
+                                                    <TextBlock Grid.Row="3" FontFamily="Consolas" Text="{}{parent}" />
+                                                    <TextBlock Grid.Row="3" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="folder name" />
+                                                    <TextBlock Grid.Row="4" FontFamily="Consolas" Text="{}{n}" />
+                                                    <TextBlock Grid.Row="4" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="001" />
+                                                    <TextBlock Grid.Row="5" FontFamily="Consolas" Text="{}{yyyy}" />
+                                                    <TextBlock Grid.Row="5" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="2026" />
+                                                    <TextBlock Grid.Row="6" FontFamily="Consolas" Text="{}{mm}" />
+                                                    <TextBlock Grid.Row="6" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="11" />
+                                                    <TextBlock Grid.Row="7" FontFamily="Consolas" Text="{}{dd}" />
+                                                    <TextBlock Grid.Row="7" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="06" />
+                                                    <TextBlock Grid.Row="8" FontFamily="Consolas" Text="{}{hh}" />
+                                                    <TextBlock Grid.Row="8" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="14" />
+                                                    <TextBlock Grid.Row="9" FontFamily="Consolas" Text="{}{min}" />
+                                                    <TextBlock Grid.Row="9" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="05" />
+                                                    <TextBlock Grid.Row="10" FontFamily="Consolas" Text="{}{ss}" />
+                                                    <TextBlock Grid.Row="10" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="09" />
+                                                    <TextBlock Grid.Row="11" FontFamily="Consolas" Text="{}{date}" />
+                                                    <TextBlock Grid.Row="11" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="2026-11-06" />
+                                                    <TextBlock Grid.Row="12" FontFamily="Consolas" Text="{}{time}" />
+                                                    <TextBlock Grid.Row="12" Grid.Column="1" Foreground="{ThemeResource SfTextMutedBrush}" Text="140509" />
+                                                </Grid>
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="RemoveEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Remove String"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="RemoveBody" Spacing="8">
+                                <TextBox
+                                    x:Name="RemoveStringBox"
+                                    Header="Remove"
+                                    PlaceholderText="Text to remove"
+                                    TextChanged="OnTextChanged" />
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <CheckBox
+                                        x:Name="RemoveRegexCheck"
+                                        Checked="OnPlanChanged"
+                                        Content="Regex"
+                                        Unchecked="OnPlanChanged" />
+                                    <CheckBox
+                                        x:Name="RemoveCaseCheck"
+                                        Checked="OnPlanChanged"
+                                        Content="Case sensitive"
+                                        Unchecked="OnPlanChanged" />
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="ReplaceEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Replace String"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="ReplaceBody" Spacing="8">
+                                <TextBox
+                                    x:Name="ReplaceFindBox"
+                                    Header="Find"
+                                    PlaceholderText="Find text"
+                                    TextChanged="OnTextChanged" />
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <CheckBox
+                                        x:Name="ReplaceRegexCheck"
+                                        Checked="OnPlanChanged"
+                                        Content="Regex"
+                                        Unchecked="OnPlanChanged" />
+                                    <CheckBox
+                                        x:Name="ReplaceCaseCheck"
+                                        Checked="OnPlanChanged"
+                                        Content="Case sensitive"
+                                        Unchecked="OnPlanChanged" />
+                                </StackPanel>
+                                <TextBox
+                                    x:Name="ReplaceWithBox"
+                                    Header="Replace"
+                                    PlaceholderText="Replace with"
+                                    TextChanged="OnTextChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="TrimEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Trim Whitespace"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="TrimBody" Spacing="8">
+                                <ComboBox
+                                    x:Name="TrimModeCombo"
+                                    Header="Mode"
+                                    HorizontalAlignment="Stretch"
+                                    SelectionChanged="OnSelectionChanged">
+                                    <ComboBoxItem Content="Start and end" Tag="both" />
+                                    <ComboBoxItem Content="Start only" Tag="start" />
+                                    <ComboBoxItem Content="End only" Tag="end" />
+                                </ComboBox>
+                                <CheckBox
+                                    x:Name="TrimCollapseCheck"
+                                    Checked="OnPlanChanged"
+                                    Content="Collapse spaces"
+                                    Unchecked="OnPlanChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="AddEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Add String"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="AddBody" Spacing="8">
+                                <TextBox
+                                    x:Name="AddStringBox"
+                                    Header="Insert"
+                                    PlaceholderText="Text to add"
+                                    TextChanged="OnTextChanged" />
+                                <ComboBox
+                                    x:Name="AddPositionCombo"
+                                    Header="Position"
+                                    HorizontalAlignment="Stretch"
+                                    SelectionChanged="OnSelectionChanged">
+                                    <ComboBoxItem Content="Before name" Tag="prefix" />
+                                    <ComboBoxItem Content="After name" Tag="suffix" />
+                                    <ComboBoxItem Content="Before extension" Tag="before-ext" />
+                                    <ComboBoxItem Content="At character" Tag="index" />
+                                </ComboBox>
+                                <NumberBox
+                                    x:Name="AddIndexBox"
+                                    Header="Index"
+                                    Minimum="0"
+                                    SpinButtonPlacementMode="Compact"
+                                    Value="1"
+                                    ValueChanged="OnNumberChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="CapitalizeEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Capitalize"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="CapitalizeBody" Spacing="8">
+                                <ComboBox
+                                    x:Name="CapitalizeModeCombo"
+                                    Header="Mode"
+                                    HorizontalAlignment="Stretch"
+                                    SelectionChanged="OnSelectionChanged">
+                                    <ComboBoxItem Content="Capitalize first letter" Tag="first" />
+                                    <ComboBoxItem Content="Capitalize each word" Tag="words" />
+                                    <ComboBoxItem Content="Title Case" Tag="title" />
+                                    <ComboBoxItem Content="Sentence case" Tag="sentence" />
+                                    <ComboBoxItem Content="UPPERCASE" Tag="upper" />
+                                    <ComboBoxItem Content="lowercase" Tag="lower" />
+                                </ComboBox>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="SeparatorEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Separators"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="SeparatorBody" Spacing="8">
+                                <ComboBox
+                                    x:Name="SeparatorModeCombo"
+                                    Header="Convert"
+                                    HorizontalAlignment="Stretch"
+                                    SelectionChanged="OnSelectionChanged">
+                                    <ComboBoxItem Content="Spaces to dashes" Tag="spaces-to-dashes" />
+                                    <ComboBoxItem Content="Spaces to underscores" Tag="spaces-to-underscores" />
+                                    <ComboBoxItem Content="Underscores to spaces" Tag="underscores-to-spaces" />
+                                    <ComboBoxItem Content="Dashes to spaces" Tag="dashes-to-spaces" />
+                                    <ComboBoxItem Content="Dots to spaces" Tag="dots-to-spaces" />
+                                </ComboBox>
+                                <CheckBox
+                                    x:Name="SeparatorCollapseCheck"
+                                    Checked="OnPlanChanged"
+                                    Content="Collapse repeats"
+                                    IsChecked="True"
+                                    Unchecked="OnPlanChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="NumberEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Sequential Numbering"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="CounterBody" Spacing="5">
+                                <CheckBox x:Name="MatchesOnlyCheck" Content="Number matching items only" Checked="OnPlanChanged" Unchecked="OnPlanChanged"/>
+                                <CheckBox x:Name="EachFolderCheck" Content="Restart numbering in each folder" Checked="OnPlanChanged" Unchecked="OnPlanChanged"/>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <NumberBox
+                                        x:Name="NumberStartBox"
+                                        Header="Start"
+                                        Minimum="0"
+                                        SpinButtonPlacementMode="Compact"
+                                        Value="1"
+                                        ValueChanged="OnNumberChanged" />
+                                    <NumberBox
+                                        x:Name="NumberStepBox"
+                                        Grid.Column="1"
+                                        Header="Step"
+                                        Minimum="1"
+                                        SpinButtonPlacementMode="Compact"
+                                        Value="1"
+                                        ValueChanged="OnNumberChanged" />
+                                    <NumberBox
+                                        x:Name="NumberPadBox"
+                                        Grid.Column="2"
+                                        Header="Digits"
+                                        Maximum="10"
+                                        Minimum="1"
+                                        SpinButtonPlacementMode="Compact"
+                                        Value="3"
+                                        ValueChanged="OnNumberChanged" />
+                                </Grid>
+                            </StackPanel>
+                            <StackPanel x:Name="NumberBody" Spacing="8">
+                                <ComboBox
+                                    x:Name="NumberPositionCombo"
+                                    Header="Position"
+                                    HorizontalAlignment="Stretch"
+                                    SelectionChanged="OnSelectionChanged">
+                                    <ComboBoxItem Content="Before name" Tag="prefix" />
+                                    <ComboBoxItem Content="After name" Tag="suffix" />
+                                    <ComboBoxItem Content="Before extension" Tag="before-ext" />
+                                    <ComboBoxItem Content="Replace name" Tag="replace" />
+                                </ComboBox>
+                                <TextBox
+                                    x:Name="NumberSeparatorBox"
+                                    Header="Separator"
+                                    MaxLength="8"
+                                    PlaceholderText="_"
+                                    Text="_"
+                                    TextChanged="OnTextChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="ExtensionEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Extension"
+                                FontWeight="SemiBold"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="ExtensionBody" Spacing="8">
+                                <ComboBox
+                                    x:Name="ExtensionModeCombo"
+                                    Header="Mode"
+                                    HorizontalAlignment="Stretch"
+                                    SelectionChanged="OnSelectionChanged">
+                                    <ComboBoxItem Content="lowercase" Tag="lower" />
+                                    <ComboBoxItem Content="UPPERCASE" Tag="upper" />
+                                    <ComboBoxItem Content="Set to" Tag="set" />
+                                    <ComboBoxItem Content="Remove" Tag="remove" />
+                                </ComboBox>
+                                <TextBox
+                                    x:Name="ExtensionCustomBox"
+                                    Header="Value"
+                                    PlaceholderText="txt"
+                                    TextChanged="OnTextChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        Padding="10"
+                        Background="{ThemeResource SfBgSecondaryBrush}"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <StackPanel Spacing="8">
+                            <CheckBox
+                                x:Name="SanitizeEnabledCheck"
+                                Checked="OnPlanChanged"
+                                Content="Sanitize Invalid Characters"
+                                FontWeight="SemiBold"
+                                IsChecked="True"
+                                Unchecked="OnPlanChanged" />
+                            <StackPanel x:Name="SanitizeBody" Spacing="8">
+                                <TextBox
+                                    x:Name="SanitizeReplacementBox"
+                                    Header="Replace with"
+                                    MaxLength="8"
+                                    Text="_"
+                                    TextChanged="OnTextChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <local:PaneResizeGrip
+                x:Name="RenamePaneDivider"
+                Grid.Column="1"
+                AutomationProperties.Name="Resize advanced rename panes"
+                DoubleTapped="OnPaneDividerDoubleTapped"
+                PointerMoved="OnPaneDividerMoved"
+                PointerPressed="OnPaneDividerPressed"
+                PointerReleased="OnPaneDividerReleased">
+                <Rectangle
+                    Width="1"
+                    HorizontalAlignment="Center"
+                    Fill="{ThemeResource SfBorderBrush}" />
+            </local:PaneResizeGrip>
+
+            <Border
+                Grid.Column="2"
+                Margin="8,0,0,0"
+                Background="{ThemeResource SfBgSecondaryBrush}"
+                BorderBrush="{ThemeResource SfBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="6">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border
+                        Padding="10,8"
+                        BorderBrush="{ThemeResource SfBorderBrush}"
+                        BorderThickness="0,0,0,1">
+                        <StackPanel Spacing="6">
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBox x:Name="SearchNames" AutomationProperties.Name="Find in rename preview"
+                                         PlaceholderText="Find in preview" TextChanged="OnSearchPreview"/>
+                                <ComboBox x:Name="ReviewFilter" Grid.Column="1" SelectedIndex="0" MinWidth="112"
+                                          AutomationProperties.Name="Preview rows" SelectionChanged="OnFilterPreview">
+                                    <x:String>All rows</x:String><x:String>Changes</x:String><x:String>Conflicts</x:String><x:String>Unchanged</x:String>
+                                </ComboBox>
+                            </Grid>
+                            <Grid>
+                                <TextBlock x:Name="PreviewCountText" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource SfTextMutedBrush}"/>
+                                <StackPanel x:Name="Pager" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="4" Visibility="Collapsed">
+                                    <Button x:Name="PreviousPage" Content="Previous" Padding="8,3" Click="OnPrevious"/>
+                                    <Button x:Name="NextPage" Content="Next" Padding="8,3" Click="OnNext"/>
+                                </StackPanel>
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="BeforeHeaderText" FontWeight="SemiBold" Text="Before" />
+                                <TextBlock x:Name="AfterHeaderText" Grid.Column="2" FontWeight="SemiBold" Text="After" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                    <ListView
+                        x:Name="PreviewList"
+                        Grid.Row="1"
+                        Padding="0"
+                        SelectionMode="None">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="Margin" Value="0" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Padding="10,6" RowSpacing="3">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="16" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <local:RenamePreviewName
+                                            Foreground="{ThemeResource SfTextMutedBrush}"
+                                            Before="{Binding OldName}"
+                                            After="{Binding NewName}" />
+                                        <TextBlock
+                                            Grid.Column="1"
+                                            Foreground="{ThemeResource SfTextMutedBrush}"
+                                            Text="→" />
+                                        <local:RenamePreviewName
+                                            Grid.Column="2"
+                                            Before="{Binding OldName}"
+                                            After="{Binding NewName}"
+                                            ShowAfter="True" />
+                                    </Grid>
+                                    <TextBlock
+                                        Grid.Row="1"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource SfTextMutedBrush}"
+                                        Text="{Binding DetailText}"
+                                        ToolTipService.ToolTip="{Binding FullDetail}"
+                                        IsTextSelectionEnabled="True"
+                                        TextWrapping="Wrap" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <Grid
+            Grid.Row="2"
+            Margin="0,16,0,0"
+            ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Refresh" Click="OnPreviewRefresh" ToolTipService.ToolTip="Read the selected items and check the output names again"/>
+                <Button x:Name="ExportPreview" Content="Export…" Click="OnExportPreview" IsEnabled="False" ToolTipService.ToolTip="Save all rows as a JSON report"/>
+                <CheckBox x:Name="NumberConflictsCheck" Content="Number conflicts" Checked="OnPlanChanged" Unchecked="OnPlanChanged"
+                          ToolTipService.ToolTip="Add a numbered suffix to keep both names. Check the preview before applying."/>
+            </StackPanel>
+            <Button
+                x:Name="CancelButton"
+                Grid.Column="1"
+                MinWidth="120"
+                Click="OnCancelClicked"
+                Content="Cancel" />
+            <Button
+                x:Name="RenameButton"
+                Grid.Column="2"
+                MinWidth="160"
+                Background="{ThemeResource SfAccentBrush}"
+                BorderBrush="{ThemeResource SfAccentBrush}"
+                Click="OnRenameClicked"
+                Content="Rename"
+                Style="{StaticResource AccentButtonStyle}" />
+        </Grid>
+    </Grid>
+</Window>

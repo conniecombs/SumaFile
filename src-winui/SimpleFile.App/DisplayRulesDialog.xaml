@@ -1,0 +1,75 @@
+<ContentDialog
+    x:Class="SimpleFile.App.DisplayRulesDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Columns and highlights" PrimaryButtonText="Apply" CloseButtonText="Cancel" DefaultButton="Primary" PrimaryButtonClick="OnApply">
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">980</x:Double>
+        <Style x:Key="Note" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="{ThemeResource SfTextMutedBrush}"/>
+        </Style>
+    </ContentDialog.Resources>
+    <Grid x:Name="Body" RowSpacing="12">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <ComboBox x:Name="Examples" Header="Start with" HorizontalAlignment="Stretch"/>
+            <Button x:Name="Add" Grid.Column="1" Content="Add" VerticalAlignment="Bottom" Click="OnAdd"/>
+            <ComboBox x:Name="Density" Grid.Column="2" Header="Details rows" MinWidth="125" SelectionChanged="OnSpacing"/>
+        </Grid>
+        <ScrollViewer x:Name="Scroller" Grid.Row="1" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+            <Grid x:Name="Surface" ColumnSpacing="18" RowSpacing="12" Padding="0,0,12,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="0.39*"/><ColumnDefinition x:Name="RightColumn" Width="0.61*"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <StackPanel Spacing="8">
+                    <Grid>
+                        <TextBlock Text="Display rules" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="CountText" HorizontalAlignment="Right" Style="{StaticResource Note}"/>
+                    </Grid>
+                    <Grid>
+                        <ListView x:Name="Library" AutomationProperties.Name="Display rules" SelectionChanged="OnSelected"
+                            MinHeight="128" Height="262" BorderThickness="1" CornerRadius="6" BorderBrush="{ThemeResource SfBorderBrush}"/>
+                        <TextBlock x:Name="Empty" Text="Choose an example above and select Add to get started."
+                            Style="{StaticResource Note}" Margin="20" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button x:Name="MoveUp" Content="Up" Click="OnMove"/>
+                        <Button x:Name="MoveDown" Content="Down" Click="OnMove"/>
+                        <Button x:Name="Remove" Content="Remove" Click="OnRemove"/>
+                    </StackPanel>
+                    <TextBlock Text="The first matching highlight wins. Show, hide or reorder calculated columns in each pane from its column headers."
+                        Style="{StaticResource Note}"/>
+                </StackPanel>
+                <StackPanel x:Name="Inspector" Grid.Column="1" Spacing="10">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBox x:Name="RuleName" Header="Name" MaxLength="48" TextChanging="OnEdit" PlaceholderText="Rule name"/>
+                        <ComboBox x:Name="Effect" Grid.Column="1" Header="Display as" MinWidth="142" SelectionChanged="OnEffect"/>
+                    </Grid>
+                    <TextBox x:Name="Formula" Header="Formula" MaxLength="512" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="75"
+                        FontFamily="Consolas" FontSize="14" IsSpellCheckEnabled="False" TextChanging="OnEdit"/>
+                    <TextBlock x:Name="HintText" Style="{StaticResource Note}"/>
+                    <Border CornerRadius="8" BorderBrush="{ThemeResource SfBorderBrush}" BorderThickness="1" Padding="12">
+                        <StackPanel Spacing="6">
+                            <TextBlock x:Name="PreviewTitle" Text="Preview" FontWeight="SemiBold"/>
+                            <StackPanel x:Name="Samples" Spacing="5"/>
+                        </StackPanel>
+                    </Border>
+                    <Expander Header="Formula reference" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Use name, stem, ext, suffix, path, folder, parent, size, age, modified, created, today, isFolder, isHidden or isLink."
+                                Style="{StaticResource Note}"/>
+                            <TextBlock Text="Size uses bytes. Compare it with 512KiB or 2GiB. Age counts calendar days since modification. Combine tests with &amp;&amp;, || or !."
+                                Style="{StaticResource Note}"/>
+                            <TextBlock Text="Try upper(ext), human(bytes), date(modified, &quot;yyyy-MM&quot;), glob(name, &quot;*.pdf&quot;) or if(isFolder, &quot;Folder&quot;, ext)."
+                                Style="{StaticResource Note}"/>
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+        <TextBlock x:Name="Status" Grid.Row="2" TextWrapping="Wrap" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
+    </Grid>
+</ContentDialog>

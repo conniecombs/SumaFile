@@ -1,0 +1,41 @@
+<ContentDialog
+    x:Class="SimpleFile.App.TabSearchDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:SimpleFile.App"
+    Title="Find open tab" PrimaryButtonText="Switch" CloseButtonText="Cancel" DefaultButton="Primary">
+    <Grid x:Name="Body" RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBox x:Name="Query" PlaceholderText="Filter by name, path, pane or color" MaxLength="256"
+                 AutomationProperties.Name="Find a tab" TextChanged="SearchChanged" KeyDown="NavigateResults"
+                 IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" />
+        <ListView Grid.Row="1" x:Name="Matches" AutomationProperties.Name="Open tabs"
+                  SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Choose">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="local:OpenTabRow">
+                    <Grid ColumnSpacing="10" Padding="0,6,8,6" AutomationProperties.Name="{x:Bind Accessible}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Ellipse Width="10" Height="10" Fill="{x:Bind Swatch}" Stroke="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
+                        <TextBlock Grid.Column="1" Text="{x:Bind Caption}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock Grid.Column="2" Text="{x:Bind Description}" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{ThemeResource SfTextMutedBrush}"/>
+                        <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Grid.Row="1" Text="{x:Bind Path}" FontSize="12"
+                                   ToolTipService.ToolTip="{x:Bind Path}" TextTrimming="CharacterEllipsis"
+                                   Foreground="{ThemeResource SfTextMutedBrush}"/>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <TextBlock x:Name="Summary" Grid.Row="2" TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}"/>
+    </Grid>
+</ContentDialog>

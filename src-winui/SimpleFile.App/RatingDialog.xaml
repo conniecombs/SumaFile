@@ -1,0 +1,33 @@
+<ContentDialog
+    x:Class="SimpleFile.App.RatingDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Edit rating and note" PrimaryButtonText="Apply" CloseButtonText="Cancel"
+    IsPrimaryButtonEnabled="False">
+    <ScrollViewer x:Name="Body" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
+    <StackPanel Spacing="13" Padding="0,0,8,2">
+        <TextBlock x:Name="Selection" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+        <StackPanel Spacing="4">
+            <TextBlock x:Name="RatingSummary" AutomationProperties.LiveSetting="Polite"/>
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <RatingControl x:Name="Stars" AutomationProperties.Name="Rating out of five"
+                               HorizontalAlignment="Left" VerticalAlignment="Center" IsClearEnabled="False"/>
+                <Button x:Name="NoRating" Content="Clear" Grid.Column="1" Click="ClearRating" AutomationProperties.Name="Clear rating"/>
+                <Button x:Name="ResetRating" Content="Reset" Grid.Column="2" Click="KeepRating" AutomationProperties.Name="Keep original ratings"/>
+            </Grid>
+        </StackPanel>
+        <StackPanel Spacing="4">
+            <CheckBox x:Name="Replace" Content="Replace different notes on all selected items" Click="Changed" />
+            <TextBox x:Name="Note" Header="Note" PlaceholderText="Add a note…" MinHeight="112" MaxHeight="220"
+                     MaxLength="2048" AcceptsReturn="True" TextWrapping="Wrap" TextChanged="Changed" />
+            <TextBlock x:Name="Counter" HorizontalAlignment="Right" Style="{ThemeResource CaptionTextBlockStyle}" />
+        </StackPanel>
+        <CheckBox x:Name="ShowColumns" Content="Show Rating and Note in this Details view"/>
+        <TextBlock Text="Saved on this PC without changing file contents. Use the star next to Labels to find your rated files."
+                   Foreground="{ThemeResource SfTextMutedBrush}" TextWrapping="Wrap" />
+    </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

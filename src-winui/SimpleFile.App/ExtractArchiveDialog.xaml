@@ -1,0 +1,36 @@
+<ContentDialog
+    x:Class="SimpleFile.App.ExtractArchiveDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Extract archive"
+    PrimaryButtonText="Extract"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary">
+
+    <StackPanel Spacing="16" x:Name="Body" Width="430">
+        <!-- Summary Info -->
+        <StackPanel Spacing="4">
+            <TextBlock Text="Archive" FontWeight="SemiBold" />
+            <TextBlock x:Name="ArchiveNameText" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+
+        <StackPanel Spacing="4">
+            <TextBlock Text="Contents" FontWeight="SemiBold" />
+            <TextBlock x:Name="ContentsText" Foreground="{ThemeResource SfTextMutedBrush}" />
+        </StackPanel>
+
+        <InfoBar x:Name="WarningBar" Severity="Warning" IsOpen="False" IsClosable="False" />
+
+        <StackPanel Spacing="8">
+            <TextBlock Text="Destination" FontWeight="SemiBold" />
+            <RadioButton GroupName="ExtractionDestination" x:Name="RadioHere" Content="Extract here" Tag="here" IsChecked="True" Checked="OnRadioChecked" />
+            <RadioButton GroupName="ExtractionDestination" x:Name="RadioSubfolder" Content="Extract to folder" Tag="subfolder" Checked="OnRadioChecked" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <RadioButton GroupName="ExtractionDestination" x:Name="RadioCustom" Content="Choose a folder" Tag="custom" Checked="OnRadioChecked" VerticalAlignment="Center" />
+                <Button x:Name="BrowseButton" Content="Browse" IsEnabled="False" Click="OnBrowseClicked" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock Text="Existing files are kept. Conflicting names get a numbered suffix." FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}" />
+            <TextBlock x:Name="DestinationText" IsTextSelectionEnabled="True" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SfTextMutedBrush}" Margin="24,0,0,0" />
+        </StackPanel>
+    </StackPanel>
+</ContentDialog>

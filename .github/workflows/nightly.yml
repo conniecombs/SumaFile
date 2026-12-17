@@ -1,0 +1,180 @@
+name: Nightly
+
+# Builds the development branch on each night it changed, and publishes the installers as one prerelease, tagged
+# "nightly", whose files are replaced every time. The README links to those files by names that never change.
+#
+# A schedule runs only from the default branch, so this file lives there and checks the development branch out.
+# The plan, gate and publish jobs run the tools of the commit this workflow is at (scripts/nightly.mjs); only the
+# build job runs the development branch's code, and it cannot write to the repository.
+#
+# docs/development/CI_MAINTENANCE.md, "Nightly builds", has the rules.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch to build'
+        required: true
+        default: main
+        type: string
+      force:
+        description: 'Build even when the branch has not changed since the last nightly'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  NIGHTLY_REF: ${{ inputs.ref || 'main' }}
+
+jobs:
+  plan:
+    name: Plan the nightly
+    runs-on: ubuntu-22.04
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      previous: ${{ steps.plan.outputs.previous }}
+    steps:
+      - name: Checkout the nightly tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      # Nothing is built on a night the branch did not change: the tag of the last nightly is at its commit.
+      - name: Decide whether there is anything new to build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_FORCE: ${{ inputs.force }}
+        run: node scripts/nightly.mjs plan
+
+  # The branch says how it is tested: the gate is the branch's own CI workflow, run for exactly this commit with
+  # the installer verification. A run that already passed is taken; otherwise one is started and waited for.
+  gate:
+    name: CI passed for this commit
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout the nightly tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Wait for CI on this commit, starting it when it has not run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_SHA: ${{ needs.plan.outputs.sha }}
+        run: node scripts/nightly.mjs gate
+
+  build:
+    name: Build the installers
+    needs: [plan, gate]
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Checkout the commit to build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+          key: x86_64-pc-windows-msvc-nightly
+
+      - name: Set up WiX and NSIS
+        uses: ./.github/actions/setup-installer-tools
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # The branch's own release tool writes the version into every file that carries it. Nothing is committed.
+      - name: Stamp the nightly version
+        shell: pwsh
+        env:
+          NIGHTLY_VERSION: ${{ needs.plan.outputs.version }}
+        run: node scripts/release-version.mjs "$env:NIGHTLY_VERSION" --write
+
+      # The script's own smokes run too: the stamped build starts, does file operations, and its MSI unpacks.
+      # The updater's public key is compiled in, so a nightly can verify and install a stable release. A nightly
+      # itself is not signed with the updater's key: it is never an update.
+      - name: Build WinUI host, Rust IPC service, and installers
+        shell: pwsh
+        env:
+          SIMPLEFILE_UPDATER_PUBLIC_KEY: ${{ vars.SIMPLEFILE_UPDATER_PUBLIC_KEY }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller
+
+      - name: Keep the installers for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sumafile-nightly
+          path: |
+            dist/winui/SumaFile_*_x64-winui-setup.exe
+            dist/winui/SumaFile_*_x64-winui.msi
+            dist/winui/SumaFile_*_x64-winui-portable.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish the Nightly prerelease
+    needs: [plan, gate, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Checkout the nightly tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name sumafile-nightly --dir nightly-assets
+
+      - name: Replace the Nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_SHA: ${{ needs.plan.outputs.sha }}
+          NIGHTLY_VERSION: ${{ needs.plan.outputs.version }}
+          NIGHTLY_PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: node scripts/nightly.mjs publish nightly-assets

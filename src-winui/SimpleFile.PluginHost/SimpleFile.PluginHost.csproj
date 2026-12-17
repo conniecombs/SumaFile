@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Description>Plugin discovery, manifest reading and hosting for SimpleFile</Description>
+    <RootNamespace>SimpleFile.PluginHost</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SimpleFile.PluginSdk\SimpleFile.PluginSdk.csproj" />
+    <ProjectReference Include="..\SimpleFile.Ipc\SimpleFile.Ipc.csproj" />
+    <ProjectReference Include="..\SimpleFile.Core\SimpleFile.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SimpleFile.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <PackageReference Include="Markdig" Version="1.6.0" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <PackageReference Include="System.Data.OleDb" Version="9.0.23" />
+  </ItemGroup>
+</Project>
