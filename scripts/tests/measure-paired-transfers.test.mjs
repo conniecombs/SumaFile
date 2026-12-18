@@ -97,8 +97,9 @@ test('the hosted checks say what they ran and what they did not', () => {
   assert.match(doc, /one NTFS volume/u);
   assert.match(doc, /`declare_other_volume`/u);
   assert.match(doc, /did not run the move to another drive/u);
-  assert.match(doc, /actions\/runs\/48647156412/u);
-  assert.match(doc, /actions\/runs\/48627176255/u);
+  // The runs are named as runs of the legacy 1.x line, whose history the 0.8.0 relaunch left behind.
+  assert.match(doc, /legacy run 48647156412/u);
+  assert.match(doc, /legacy run 48627176255/u);
 });
 
 test('paired report v2 separates completed progress, dispatch and publication for individual files', () => {

@@ -290,8 +290,10 @@ test('the nightly passes the repository\'s workflow policy with the other workfl
 
 test('the README offers the nightly beside the stable release, by links that never change', () => {
   const readme = readFileSync(resolve(root, 'README.md'), 'utf8');
-  const base = 'https://github.com/example/SumaFile/releases';
-  assert.ok(readme.includes(`${base}/latest`), 'the stable release');
+  // The repository the README's stable release link names; every other link goes to the same one.
+  const stable = /(https:\/\/github\.com\/[\w.-]+\/SumaFile\/releases)\/latest/u.exec(readme);
+  assert.ok(stable, 'the stable release');
+  const base = stable[1];
   assert.ok(readme.includes(`${base}/tag/nightly`), 'the nightly page');
   for (const name of ['SumaFile_nightly_x64-winui-setup.exe', 'SumaFile_nightly_x64-winui.msi', 'SumaFile_nightly_x64-winui-portable.zip']) {
     assert.ok(readme.includes(`${base}/download/nightly/${name}`), name);
