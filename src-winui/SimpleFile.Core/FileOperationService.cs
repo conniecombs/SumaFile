@@ -15,10 +15,8 @@ public sealed class TransferOperationException : Exception
 
     public string[] RemainingSources(IEnumerable<string> requested)
     {
-        var completed = Outcome.Committed.Concat(Outcome.Skipped)
-            .Select(result => result.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return requested.Where(source => !completed.Contains(source))
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var seen = new PathSet(Outcome.Committed.Concat(Outcome.Skipped).Select(result => result.Source));
+        return requested.Where(seen.Add).ToArray();
     }
 }
 
@@ -290,7 +288,6 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
         var ipc = _ipc;
         var operationId = GenerateOperationId();
         _journal?.Started(operationType, operationId, sources, destination);
-        operationStarted?.Invoke(operationId);
         // For the journal line that ends the pass: how long it took and how far the readout got.
         var started = System.Diagnostics.Stopwatch.StartNew();
         ProgressUpdate? lastProgress = null;
@@ -347,7 +344,11 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
             // Running from here until the clean-up below, so the task's own settings, saved now
             // or from the Transfers window later, are kept for as long as it runs.
             TransferPolicyStore.MarkRunning(operationId);
-            if (policy is not null) await TransferPolicyStore.SetOverrideAsync(this, operationId, policy, ct).ConfigureAwait(false);
+            // Notify the row on the caller's context only when setup is complete. Losing the
+            // settings connection before dispatch leaves no transfer to reconcile.
+            if (policy is not null) await TransferPolicyStore.SetOverrideAsync(this, operationId, policy, ct);
+            ct.ThrowIfCancellationRequested();
+            operationStarted?.Invoke(operationId);
             ct.ThrowIfCancellationRequested();
             // Keep awaiting the backend result after cancellation so all workers
             // have joined and staging cleanup is finished before the UI is terminal.
@@ -371,7 +372,7 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
         }
         catch (OperationCanceledException exception)
         {
-            if (ct.IsCancellationRequested)
+            if (dispatched && ct.IsCancellationRequested)
             {
                 await RequestBackendCancellationAsync().ConfigureAwait(false);
             }
@@ -389,9 +390,14 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
             if (exception is TransferCanceledException) throw;
             throw new TransferCanceledException(operationId, [], [.. sources], ct);
         }
-        catch (IpcException exception) when (TryGetTransferOutcome(exception, out var outcome))
+        catch (IpcException exception) when (dispatched && TryGetTransferOutcome(exception, out var outcome))
         {
-            receipts.Complete(outcome);
+            try { receipts.Complete(outcome); }
+            catch (IOException invalid)
+            {
+                _journal?.Failed(operationType, operationId, invalid, Summary(committed: null));
+                throw;
+            }
             if (string.Equals(outcome.Status, "cancelled", StringComparison.Ordinal)
                 && !TransferHoldReview.Required(exception.Message, outcome))
             {

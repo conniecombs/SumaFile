@@ -44,40 +44,6 @@ public static class TransferKeptFiles
     }
 
     /// <summary>
-    /// Retry only failures with exact paths, never a pending parent folder, a
-    /// confirmed success or an ambiguous move. Always ask afresh on conflicts.
-    /// </summary>
-    internal static TransferItemRequest[] FailedFiles(TransferOperationViewModel row, TransferBatchOutcome outcome)
-    {
-        var excluded = new PathSet();
-        if (row.Move)
-        {
-            foreach (var failure in outcome.Failed.Where(TransferHoldReview.Unconfirmed))
-            {
-                if (string.IsNullOrWhiteSpace(failure.Source)) return [];
-                // An ambiguous source must not be included via a failed parent folder.
-                var path = PathRules.NormalizeComparablePath(failure.Source);
-                for (var end = path.Length; end > 0; end = path.LastIndexOf('/', end - 1))
-                    excluded.Add(path[..end]);
-            }
-        }
-
-        var kept = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var file in row.KeptFiles)
-            kept[PathRules.NormalizeComparablePath(file.Source)] = file.Destination;
-        var items = new List<TransferItemRequest>();
-        foreach (var failure in outcome.Failed)
-        {
-            if (failure.Kind == "cancelled" || string.IsNullOrWhiteSpace(failure.Source)
-                || string.IsNullOrWhiteSpace(failure.Destination) || !excluded.Add(failure.Source)) continue;
-            var target = kept.GetValueOrDefault(PathRules.NormalizeComparablePath(failure.Source), failure.Destination);
-            if (!PathRules.PathContains(row.Destination, target) || PathRules.PathsEqual(row.Destination, target)) continue;
-            items.Add(new() { Source = failure.Source, Destination = target, Action = "error" });
-        }
-        return items.ToArray();
-    }
-
-    /// <summary>
     /// What Retry on a row starts: the files the task kept, the files that failed, and the selected items it
     /// never started, each as an exact item with the action "error". The file service then goes on with a kept
     /// file where it stopped, recognizes what was already transferred, and asks about the rest. A kept file

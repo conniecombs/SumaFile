@@ -78,13 +78,15 @@ public sealed class TransferQueueStoreTests : IDisposable
             var journal = new TransferQueueJournal(Task.FromResult<TransferTicket?>(ticket), false,
                 write => write, warnings.Add);
             var continuePass = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var row = new TransferManagerViewModel().Enqueue(sources, destination, false, async (operation, _) =>
+            var manager = new TransferManagerViewModel();
+            var row = manager.Enqueue(sources, destination, false, async (operation, _) =>
             {
                 if (!immediate)
                 {
                     await journal.StartingAsync(operation);
                     await continuePass.Task;
                 }
+                operation.NoteKept([new() { Source = sources[0], Destination = Path.Combine(destination, "file"), Bytes = 7 }]);
                 operation.FinishWithErrors("Unconfirmed", true, []);
                 return TransferOperationStatus.Failed;
             });
@@ -97,25 +99,90 @@ public sealed class TransferQueueStoreTests : IDisposable
             Assert.False(row.CanRetry);
             Assert.True(row.CanRemove);
             Assert.True(row.HasUnconfirmedResults);
+
+            // Leave the unconfirmed report open while an independent job uses the same folder.
+            var next = manager.Enqueue([Path.Combine(_root, "other")], destination, false,
+                (_, _) => Task.FromResult(TransferOperationStatus.Completed));
+            await next.CompletionTask.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal(TransferOperationStatus.Completed, next.Status);
+            Assert.Single(row.KeptFiles);
+            Assert.True(manager.Remove(row, out var disposable));
+            Assert.Empty(disposable);
+            Assert.Empty(Store.Available());
             Assert.False(Directory.Exists(destination));
         });
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void LegacyMovesAndSyncPlansCanBeForgottenWithoutReplayingOrDeletingFiles(bool sync)
+    public Task OnlyWindowClosureKeepsAnActiveJobForSafeResume(bool closing) => FakeUiThread.Run(async () =>
     {
+        var source = Path.Combine(_root, "photo.jpg");
+        var destination = Path.Combine(_root, "out");
+        var target = Path.Combine(destination, "photo (2).jpg");
+        TransferItemRequest[] exact = [new() { Source = source, Destination = target, Action = "replace", AllowStreamLoss = true }];
+        using var ticket = Store.Reserve([source], destination, false, exact);
+        var warnings = new List<string>();
+        var journal = new TransferQueueJournal(Task.FromResult<TransferTicket?>(ticket), false, write => write, warnings.Add);
+        var manager = new TransferManagerViewModel();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var row = manager.Enqueue([source], destination, false, async (operation, token) =>
+        {
+            await journal.StartingAsync(operation);
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return TransferOperationStatus.Completed;
+        });
+        var tracking = journal.TrackAsync(row, exact);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        if (closing) manager.Reset();
+        else manager.Cancel(row);
+        await tracking.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(TransferOperationStatus.Cancelled, row.Status);
+        Assert.Empty(warnings);
+
+        if (!closing)
+        {
+            Assert.Empty(Store.Available());
+            return;
+        }
+
+        // Opening a saved job to inspect it must never consume or broaden it.
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var saved = Assert.Single(Store.Available());
+            Assert.Equal(ticket.Header.Id, saved.Id);
+            Assert.Equal(SavedTransferState.Running, saved.State);
+            using var resumed = Store.Claim(saved.Id, saved);
+            var item = Assert.Single(resumed.ReadResumeItems());
+            Assert.Equal(source, item.Source);
+            Assert.Equal(target, item.Destination);
+            Assert.Equal("error", item.Action);
+            Assert.False(item.AllowStreamLoss);
+        }
+        Assert.False(Directory.Exists(destination));
+    });
+
+    [Theory]
+    [InlineData(SavedTransferState.Review)]
+    [InlineData(SavedTransferState.Reviewed)]
+    [InlineData(SavedTransferState.SyncReview)]
+    public void LegacyMovesAndSyncPlansCanBeForgottenWithoutReplayingOrDeletingFiles(SavedTransferState state)
+    {
+        var sync = state == SavedTransferState.SyncReview;
         var source = Path.Combine(_root, "source");
         var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
         var destination = Path.Combine(folder, "source");
         File.WriteAllText(source, "original");
         File.WriteAllText(destination, "existing");
-        using (var ticket = Store.Reserve([source], folder, !sync,
-            [new() { Source = source, Destination = destination }], chosen: null, syncReview: sync))
-            if (!sync) ticket.Mark(SavedTransferState.Review);
+        TransferItemRequest[] items = [new() { Source = source, Destination = destination }];
+        using (var ticket = Store.Reserve([source], folder, !sync, items, chosen: null, syncReview: sync))
+            if (!sync) ticket.Mark(state);
 
         var saved = Assert.Single(Store.Available());
         Assert.False(saved.CanResume);
+        var recovery = new InterruptedTransferContinuation(!sync, folder, [source], items);
+        Assert.Null(Store.Match(recovery, Store.Available()));
         using (var ticket = Store.Claim(saved.Id, saved))
         {
             Assert.Throws<IOException>(() => ticket.Mark(SavedTransferState.Running));
@@ -126,6 +193,36 @@ public sealed class TransferQueueStoreTests : IDisposable
         Assert.Empty(Store.Available());
         Assert.Equal("original", File.ReadAllText(source));
         Assert.Equal("existing", File.ReadAllText(destination));
+    }
+
+    [Theory]
+    [InlineData("PRAGMA user_version=4")]
+    [InlineData("UPDATE job SET state=1")]
+    [InlineData("PRAGMA user_version=1; UPDATE job SET state=1")]
+    [InlineData("ALTER TABLE job RENAME COLUMN checksum TO unused")]
+    public void DamagedSyncRecordsNeverBecomeRunnableCopiesOnRepeatedRecovery(string damage)
+    {
+        var folder = Path.Combine(_root, "out");
+        var source = Path.Combine(_root, "source");
+        TransferItemRequest[] items = [new() { Source = source, Destination = Path.Combine(folder, "source") }];
+        Guid id;
+        using (var sync = Store.Reserve([source], folder, false, items, chosen: null, syncReview: true))
+            id = sync.Header.Id;
+        var path = Path.Combine(_root, "transfer-queue", $"{id:N}.queue");
+        using (var db = new LocalDatabase(path)) db.Execute(damage);
+
+        Guid unrelated;
+        using (var next = Store.Reserve([Path.Combine(_root, "next")], folder, false))
+            unrelated = next.Header.Id;
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var snapshot = Store.Inspect();
+            Assert.Equal(1, snapshot.Unreadable);
+            Assert.Equal(unrelated, Assert.Single(snapshot.Jobs).Id);
+            Assert.Throws<InvalidDataException>(() => Store.Claim(id));
+            Assert.True(File.Exists(path));
+            Assert.False(Directory.Exists(folder));
+        }
     }
 
     [Theory]

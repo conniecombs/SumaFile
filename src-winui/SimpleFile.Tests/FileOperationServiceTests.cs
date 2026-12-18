@@ -218,7 +218,11 @@ public class FileOperationServiceTests
                 ipc.Emit(Protocol.TransferResultsEvent, new TransferResultChunk
                 {
                     OperationId = operation,
-                    Results = [.. sources.Select(source => new TransferResult { Source = source, Destination = "dst/" + source })],
+                    Results = [.. sources.Select(source => new TransferResult
+                    {
+                        Source = source, Destination = "dst/" + source,
+                        Changes = source == "b" ? new() { StreamedPaths = 1 } : null,
+                    })],
                 });
             Piece("another-copy", "unrelated");
             Piece(id!, "a", "b");
@@ -234,6 +238,7 @@ public class FileOperationServiceTests
         var copied = await new FileOperationService(ipc).CopyAsync(["a", "b", "c"], "dst", "error");
 
         Assert.Equal(["a", "b", "c"], copied.Select(result => result.Source));
+        Assert.Equal(["inner"], copied[1].Changes!.Files);
         Assert.Equal(0, ipc.SubscriptionCount(Protocol.TransferResultsEvent));
     }
 
@@ -357,8 +362,8 @@ public class FileOperationServiceTests
             Chunk(id!, 1, "directory_revisions", "verified");
             Chunk(id!, 0, "files", "b");
             return Task.FromResult(new TransferResult[] {
-                new() { Changes = new() { StreamedPaths = 2 } },
-                new() { Changes = new() { StreamedPaths = 2 } },
+                new() { Source = "first", Destination = "dst/first", Changes = new() { StreamedPaths = 2 } },
+                new() { Source = "second", Destination = "dst/second", Changes = new() { StreamedPaths = 2 } },
             });
         };
         var copied = await new FileOperationService(ipc).CopyAsync(["first", "second"], "dst", "error");
@@ -635,14 +640,17 @@ public class FileOperationServiceTests
     {
         var outcome = new TransferBatchOutcome
         {
-            OperationId = "backend_cancel", Status = "cancelled",
+            Status = "cancelled",
             Committed = [new TransferResult { Source = @"C:\a", Destination = @"C:\dest\a" }],
             Skipped = [], Failed = [], Pending = [@"C:\b"],
         };
         var stub = new ConfigurableIpc
         {
-            CopyWithProgressHandler = (_, _, _, _, _) => throw new IpcException(
-                Protocol.ErrApplication, "Operation cancelled", JsonSerializer.SerializeToElement(outcome)),
+            CopyWithProgressHandler = (_, _, id, _, _) =>
+            {
+                outcome.OperationId = id!;
+                throw new IpcException(Protocol.ErrApplication, "Operation cancelled", JsonSerializer.SerializeToElement(outcome));
+            },
         };
         var service = new FileOperationService(stub);
         var error = await Assert.ThrowsAsync<TransferCanceledException>(() =>
@@ -665,15 +673,15 @@ public class FileOperationServiceTests
         var error = new TransferOperationException("CONFLICT: destination exists", outcome,
             new IpcException(Protocol.ErrApplication, "CONFLICT: destination exists"));
         Assert.True(FileOperationService.IsConflict(error));
-        Assert.Equal(new[] { @"C:\b" }, error.RemainingSources([@"c:\A", @"C:\b", @"C:\skip"]));
+        Assert.Equal(new[] { @"C:\b" }, error.RemainingSources(["c:/A", @"C:\b", "c:/B", @"C:\skip\"]));
     }
 
     [Fact]
     public async Task CopyAsync_IpcPartialFailure_ThrowsTransferOperationException()
     {
-        var outcome = new
+        static object Outcome(string? operationId) => new
         {
-            operation_id = "op_partial",
+            operation_id = operationId,
             status = "failed",
             committed = new[]
             {
@@ -686,11 +694,13 @@ public class FileOperationServiceTests
             },
             pending = new[] { @"C:\c.txt" },
         };
+        string? requestedId = null;
         var stub = new ConfigurableIpc
         {
             CopyWithProgressHandler = (sources, destination, operationId, conflictAction, ct) =>
             {
-                var data = JsonSerializer.SerializeToElement(outcome);
+                requestedId = operationId;
+                var data = JsonSerializer.SerializeToElement(Outcome(operationId));
                 throw new IpcException(Protocol.ErrApplication, "copy failed", data);
             },
         };
@@ -700,7 +710,7 @@ public class FileOperationServiceTests
             service.CopyAsync([@"C:\a.txt", @"C:\b.txt", @"C:\c.txt"], @"C:\dest", "skip"));
 
         Assert.Equal("copy failed", error.Message);
-        Assert.Equal("op_partial", error.Outcome.OperationId);
+        Assert.Equal(requestedId, error.Outcome.OperationId);
         Assert.Equal(@"C:\dest\a.txt", error.Outcome.Committed.Single().Destination);
         Assert.Equal(@"C:\b.txt", error.Outcome.Failed.Single().Source);
         Assert.Equal(@"C:\c.txt", error.Outcome.Pending.Single());
@@ -709,9 +719,9 @@ public class FileOperationServiceTests
     [Fact]
     public async Task CopyAsync_FailuresCarryDestinationAndKind_AndConflictsAreRecognisedByKind()
     {
-        var outcome = new
+        static object Outcome(string? operationId) => new
         {
-            operation_id = "op_kinds",
+            operation_id = operationId,
             status = "failed",
             committed = new[] { new { source = @"C:\src\ok.txt", destination = @"C:\dest\ok.txt" } },
             skipped = Array.Empty<object>(),
@@ -730,7 +740,7 @@ public class FileOperationServiceTests
         var stub = new ConfigurableIpc
         {
             CopyWithProgressHandler = (sources, destination, operationId, conflictAction, ct) =>
-                throw new IpcException(Protocol.ErrApplication, "copy failed", JsonSerializer.SerializeToElement(outcome)),
+                throw new IpcException(Protocol.ErrApplication, "copy failed", JsonSerializer.SerializeToElement(Outcome(operationId))),
         };
         var service = new FileOperationService(stub);
 

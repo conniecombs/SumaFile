@@ -137,6 +137,7 @@ export async function policy(c) {
     ...(windows ? ['progress::parallel::tests::overlapped_and_multistream'] : []),
     'progress::parallel::tests::a_file_is_queued',
     'progress::rules::',
+    'progress::execute::conflict_guard_tests::',
     'progress::kept::a_copy_is_flushed',
     'progress::safety::a_replaced_file_goes_to_the_bin',
     'progress::safety::without_the_setting',

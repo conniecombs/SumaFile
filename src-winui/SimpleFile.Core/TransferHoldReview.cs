@@ -21,5 +21,8 @@ internal static class TransferHoldReview
         // A well-formed batch has already become a TransferOperationException.
         // A malformed one cannot be treated as a simple conflict rejection.
         error is IpcException { ErrorData: { ValueKind: System.Text.Json.JsonValueKind.Object } data }
-            && data.TryGetProperty("operation_id", out _);
+            && (data.TryGetProperty("operation_id", out _) || data.TryGetProperty("stream_counts", out _)
+                || data.TryGetProperty("committed", out _) || data.TryGetProperty("failed", out _)
+                || data.TryGetProperty("pending", out _) || data.TryGetProperty("skipped", out _)
+                || data.TryGetProperty("kept_files", out _));
 }

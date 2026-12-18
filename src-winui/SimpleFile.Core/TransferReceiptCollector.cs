@@ -71,21 +71,26 @@ internal sealed class TransferReceiptCollector(string operationId)
 
     public void Complete(TransferBatchOutcome outcome)
     {
-        if (outcome.Committed is null || outcome.Skipped is null || outcome.Failed is null ||
-            outcome.Pending is null || outcome.KeptFiles is null ||
-            Array.Exists(outcome.Skipped, row => row is null) ||
-            Array.Exists(outcome.Failed, row => row?.Error is null) ||
-            Array.Exists(outcome.Pending, row => row is null) ||
-            Array.Exists(outcome.KeptFiles, row => row is null))
+        if (outcome.OperationId != operationId || outcome.Status is not ("failed" or "cancelled")
+            || outcome.Committed is null || outcome.Skipped is null || outcome.Failed is null
+            || outcome.Pending is null || outcome.KeptFiles is null)
             throw Incomplete();
-        if (outcome.StreamCounts is not { } counts)
-        {
-            outcome.Committed = Complete(outcome.Committed);
-            return;
-        }
 
-        if (_invalid || _legacy || _failed.Exists(row => row.Error is null)
-            || outcome.OperationId != operationId || counts.Count != 5
+        if (outcome.StreamCounts is { } counts) CompleteStreamed(outcome, counts);
+        else outcome.Committed = Complete(outcome.Committed);
+
+        // Both wire formats feed the same path comparisons, retry prompts and evidence.
+        if (Array.Exists(outcome.Skipped, row => string.IsNullOrWhiteSpace(row?.Source))
+            || Array.Exists(outcome.Failed, row => row?.Error is null || row.Source is null || row.Destination is null)
+            || Array.Exists(outcome.Pending, string.IsNullOrWhiteSpace)
+            || Array.Exists(outcome.KeptFiles, row => string.IsNullOrWhiteSpace(row?.Source)
+                || string.IsNullOrWhiteSpace(row.Destination)))
+            throw Incomplete();
+    }
+
+    private void CompleteStreamed(TransferBatchOutcome outcome, Dictionary<string, int> counts)
+    {
+        if (_invalid || _legacy || counts.Count != 5
             || counts.GetValueOrDefault("committed", -1) != _committed.Count
             || counts.GetValueOrDefault("skipped", -1) != _skipped.Count
             || counts.GetValueOrDefault("failed", -1) != _failed.Count
@@ -111,15 +116,26 @@ internal sealed class TransferReceiptCollector(string operationId)
 
     private TransferResult[] MergeChanges(TransferResult[] results)
     {
+        // An orphaned change chunk must never turn into a legacy whole-item Undo.
+        foreach (var key in _changes.Keys)
+            if (key.Index >= results.Length || results[key.Index]?.Changes is not { StreamedPaths: > 0 })
+                throw Incomplete();
+
         for (var i = 0; i < results.Length; i++)
         {
-            if (results[i] is null) throw Incomplete();
+            if (string.IsNullOrWhiteSpace(results[i]?.Source) || string.IsNullOrWhiteSpace(results[i].Destination))
+                throw Incomplete();
             if (results[i].Changes is not { } changes) continue;
             if (changes.StreamedPaths == 0)
             {
                 ValidateVersions(changes);
                 continue;
             }
+            // The service clears each inline list after sending its chunks.
+            if (changes.Files is not { Length: 0 } || changes.Revisions is not { Length: 0 }
+                || changes.CreatedDirectories is not { Length: 0 } || changes.DirectoryRevisions is not { Length: 0 }
+                || changes.RemovedSourceDirectories is not { Length: 0 })
+                throw Incomplete();
             changes.Revisions = _changes.GetValueOrDefault((i, "revisions"))?.ToArray() ?? [];
             changes.Files = _changes.GetValueOrDefault((i, "files"))?.ToArray() ?? [];
             changes.DirectoryRevisions = _changes.GetValueOrDefault((i, "directory_revisions"))?.ToArray() ?? [];

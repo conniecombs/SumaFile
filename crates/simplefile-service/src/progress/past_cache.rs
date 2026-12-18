@@ -22,6 +22,12 @@ impl Album {
     /// on every system the tests run on, and where a file is large from
     /// [`LARGE`] bytes.
     fn new(name: &str) -> Self {
+        let album = Self::with_production_threshold(name);
+        test_faults::past_the_cache_from(&album.root, LARGE);
+        album
+    }
+
+    fn with_production_threshold(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "sumafile_past_cache_{name}_{}",
             super::generate_transfer_operation_id()
@@ -30,7 +36,6 @@ impl Album {
         fs::create_dir_all(&source).unwrap();
         fs::create_dir_all(&destination).unwrap();
         seam::allow_under(&root);
-        test_faults::past_the_cache_from(&root, LARGE);
         Self {
             root,
             source,
@@ -58,7 +63,7 @@ impl Album {
         self.destination.join("album").join(name)
     }
 
-    /// Whether the copy of `name` was written past the cache: under its
+    /// Whether the copy of `name` was opened for writing past the cache: under its
     /// partial name, before it got its own.
     fn went_past_the_cache(&self, name: &str) -> bool {
         let copy = self.copy_of(name);
@@ -91,6 +96,61 @@ fn bypassing() -> Policy {
         mode: Mode::Manual,
         manual_concurrency: 1,
         ..Policy::default()
+    }
+}
+
+/// Use the production cut-off. A distinct first byte in every MiB also
+/// checks the last, single byte copied through the ordinary handle.
+#[test]
+fn cache_bypass_starts_at_64_mib_and_leaves_staging_enabled() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    const MIB: usize = 1024 * 1024;
+    const LIMIT: usize = 64 * MIB;
+    let mut expected: Vec<_> = (0..MIB).map(|i| (i % 251) as u8).collect();
+    let mut actual = vec![0; MIB];
+    for (length, bypass) in [(LIMIT - 1, false), (LIMIT, true), (LIMIT + 1, true)] {
+        let album = Album::with_production_threshold("boundary");
+        let source = album.source.join("boundary.bin");
+        let copy = album.copy_of("boundary.bin");
+        let mut file = fs::File::create(&source).unwrap();
+        for start in (0..length).step_by(MIB) {
+            expected[0] = (start / MIB + 1) as u8;
+            file.write_all(&expected[..MIB.min(length - start)])
+                .unwrap();
+        }
+        drop(file);
+
+        // Observe a successful unbuffered write as well as the open.
+        let wrote = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&wrote);
+        seam::after_writes_under(&album.destination, 1, move || {
+            observed.store(true, Ordering::Relaxed);
+        });
+        album.transfer(
+            "copy",
+            Policy {
+                buffer_size_kib: 1024,
+                server_side_copy: false,
+                ..bypassing()
+            },
+        );
+
+        assert_eq!(wrote.load(Ordering::Relaxed), bypass, "{length} bytes");
+        assert_eq!(album.went_past_the_cache("boundary.bin"), bypass);
+        assert!(!seam::written_log().contains(&copy));
+        for path in [source, copy] {
+            let mut file = fs::File::open(&path).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), length as u64);
+            for start in (0..length).step_by(MIB) {
+                let count = MIB.min(length - start);
+                expected[0] = (start / MIB + 1) as u8;
+                file.read_exact(&mut actual[..count]).unwrap();
+                assert!(actual[..count] == expected[..count], "{path:?} at {start}");
+            }
+        }
     }
 }
 
@@ -192,7 +252,10 @@ fn a_file_that_went_past_the_cache_is_verified() {
 /// begun on the way past the cache would show.
 #[test]
 fn a_drive_that_refuses_gets_the_ordinary_copy() {
-    for refuse in [seam::refuse_under, seam::refuse_writes_under] {
+    for (refuse, opened) in [
+        (seam::refuse_under as fn(&Path), false),
+        (seam::refuse_writes_under, true),
+    ] {
         let album = Album::new("refused");
         refuse(&album.root);
         album.file("large.bin", 300_001);
@@ -205,6 +268,7 @@ fn a_drive_that_refuses_gets_the_ordinary_copy() {
             },
         );
 
+        assert_eq!(album.went_past_the_cache("large.bin"), opened);
         assert_eq!(
             fs::read(album.copy_of("large.bin")).unwrap(),
             fs::read(album.source.join("large.bin")).unwrap()

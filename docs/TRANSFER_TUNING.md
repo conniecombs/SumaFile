@@ -112,7 +112,7 @@ Transfer speed, its optional bandwidth limit, and recovery are on the opening pa
 | Decide a file is already up to date by | Size and modification time | Size and modification time, Size only, Contents, read in full | See [Check modes](#check-modes). |
 | Write directly to the destination instead of a temporary file | Off | | Only in Task transfer options of a copy. See [Write directly to the destination](#write-directly-to-the-destination). |
 | Pre-allocate disk space | On | | Reserves a file's size at the destination before writing it. See [Pre-allocation](#pre-allocation). |
-| Flush to disk before finishing each file | Off | | Off, a copy gives each file its final name as soon as Windows has taken its data and does not wait for the drive, as Windows Explorer does. That is faster, but after a power loss straight after a copy a file can be under its name and not be complete. On, Windows is asked to write the file's data to the disk before the file gets its final name, so a copy waits for the drive at the end of every file. A move always does this, whatever the setting, because it deletes the source afterwards. Verification also requires a flush before read-back. A copy keeps a [saved scan](#going-on-with-a-copy) only with it on, or with verification on. It used to be on by default; [Where settings and learned values are stored](#where-settings-and-learned-values-are-stored) says how settings saved then are read. |
+| Flush to disk before finishing each file | Off | | Off, a staged copy gives each file its final name as soon as Windows has taken its data and does not wait for the drive, as Windows Explorer does. That is faster, but after a power loss straight after a copy a file can be under its name and not be complete. On, the copy waits for a flush before completion. For staged files the flush precedes the final rename. A move always does this, whatever the setting, because it deletes the source afterwards. Verification also requires a flush before read-back. A copy keeps a [saved scan](#going-on-with-a-copy) only with it on, or with verification on. It used to be on by default; [Where settings and learned values are stored](#where-settings-and-learned-values-are-stored) says how settings saved then are read. |
 | Bypass the Windows cache for large files | Off | | A file of 64 MiB or more is read and written without the Windows cache. See [Large files past the Windows cache](#large-files-past-the-windows-cache). |
 | Retry a failing file up to | 10 | 1–50 | Tries one file gets in one round, the first included. |
 | Retry rounds for the whole task | 3 | 1–20 | Rounds one failing file gets, the first included. The count is kept per file, not per task. |
@@ -1022,7 +1022,9 @@ server's disks.
 ### Write directly to the destination
 
 The option is chosen for one copy task at a time, in its Task transfer
-options; a move never writes directly.
+options. A move never writes directly. [Bypassing the Windows
+cache](#large-files-past-the-windows-cache) changes how data is read and
+written. It does not make the final name visible sooner.
 
 With "Write directly to the destination instead of a temporary file" on, a
 **new** file is created and written under its final name, and is not hidden.
@@ -1041,11 +1043,12 @@ finishing a file needs no free space.
 * An existing destination for which no answer was given is reported as a
   conflict before anything is written. Skip and Keep both work as they do
   without this option.
-* If the copy of a new file fails or is cancelled, the service deletes the
-  file it was writing. The source is not touched.
-* If the service stops while such a file is being written, the half-written
-  file stays under its final name with its record, and the next transfer into
-  that folder deletes it (see [Recovery](#recovery)).
+* If copying fails or is cancelled, cleanup removes the unfinished file
+  only while SumaFile can establish its identity. The source stays intact.
+* After an abrupt stop, the incomplete file may remain under its final
+  name with its record. [Recovery](#recovery) checks ownership before
+  deleting it. Keep any files with unclear ownership for inspection.
+
 Folders are created under their final names with or without this option.
 
 ## Large files are continued
@@ -1152,7 +1155,7 @@ at intervals: a flush that took seconds says so, and for how many bytes.
 | SumaFile was closed, you signed out, Windows restarted | Kept as its last checkpoint has it. Closing does not wait for a flush |
 | SumaFile or the PC stopped without warning (a crash, a kill, a power loss) | Kept as its last checkpoint has it |
 | A drive dropped out and came back | Goes on from its last checkpoint |
-| You pressed **Cancel** | Deleted, as every partial file of a cancelled task is. One that cannot be deleted at that moment, because another program has it open, is no longer a kept file: it is deleted the next time SumaFile comes to its folder |
+| You pressed **Cancel** | Cleanup removes identifiable, disposable partial files. A busy file may need later cleanup. Unconfirmed files and recovery evidence can remain. See [Cancel](#cancel). |
 | A Replace stopped after it had moved the old file aside | Not kept. The old file is put back under its name the next time SumaFile comes to the folder, as after any interrupted Replace, and the new file is copied again |
 | The source has another length or modified time than when the file was begun | Deleted, and copied again from its first byte |
 | The file is under 64 MiB, or stopped before its first checkpoint | Deleted, as before |
@@ -1219,12 +1222,12 @@ how many were in use and how many could not be removed.
 * **Retry** resumes eligible work such as a task with kept files.
   **Retry failed files** targets specific failures. See
   [Retrying failed files](#retrying-failed-files) for exclusions.
-* **Remove** on such a row deletes what its task kept; the button's name says
-  so. "Clear completed" leaves rows with kept files in the list.
-* Closing SumaFile stops its transfers; it does not cancel them. Files with
-  checkpoints are kept, and the message at the next start offers each
-  transfer that was running to be continued, with everything that was
-  selected for it.
+* **Remove** can discard resumable files when the tooltip says so.
+  Removing an unconfirmed report keeps recovery data. **Clear completed**
+  leaves rows with kept files in the list.
+* Closing SumaFile preserves interrupted jobs and eligible checkpoints.
+  Check the paths before continuing a saved copy. Compare both folders
+  before starting a new move or sync with an uncertain outcome.
 * The message at the next start names what transfers kept ("The copy into
   E:\Backup left 2 files that can be continued (3 GB kept). Kept files are
   deleted after 7 days.") and has two buttons: **Continue** and **Delete
@@ -1432,19 +1435,20 @@ transfer named. Nothing is shown when there was nothing to say.
 
 #### Continuing an interrupted transfer
 
-A transfer that was cut short (SumaFile was closed while it ran, crashed or
-was killed, or the PC lost power) can be continued. When recovery at start
-has cleaned up after such a transfer, the message says so ("The copy into
-E:\Backup was cut short and can be continued") and has a **Continue** button.
+For an eligible interrupted transfer, recovery can offer **Continue**.
+Check both folders and the original selection before using it. An uncertain
+move or sync from an older job cannot resume through that action. Compare
+the folders before a fresh move or a new sync preview.
 
-Continue starts the transfer again through the queue, as a new task, for the
-selected items whose sources are still there:
+Continue queues eligible items whose sources still exist. A saved request
+with exact destinations must retain those names.
 
 * It runs like a [retry](#how-a-retried-item-recognizes-what-is-already-there):
   folders are walked from their top and merged, a file that is already at the
   destination and matches its source by the check mode counts as copied, and a
-  missing file is copied. A move removes the source of a file that is already
-  there only after it compared the two in full.
+  missing file is copied. An eligible move retry must verify both files, protect the destination
+  and flush it before deleting a source. A matching hash after a lost rename
+  reply cannot by itself authorize this step.
 * A file that is at the destination and does not match is a conflict, and you
   are asked, as in any transfer. That is also how a file the interrupted
   transfer had replaced, skipped or kept under another name shows up again:
@@ -1668,32 +1672,24 @@ used up. The task waits for the drive:
   does not answer, which can be many seconds.
 * The service looks at the drive every two seconds, for as long as it takes.
   There is no time limit.
-* When the drive answers again, each file that was being copied is copied
-  again from its first byte: its partial file is removed first, because what
-  the drive held of it when it dropped out cannot be trusted. A file of
-  64 MiB or more goes on from its last checkpoint, which was flushed to the
-  drive before it dropped out. Files that already had their final names are
-  not copied again.
+* When the original drive returns, an eligible file can continue from
+  a validated checkpoint. Without usable evidence it starts at byte zero.
+  A missing rename reply follows the [uncertain result rules](#when-the-final-file-is-uncertain).
 
-**Another drive under the same name.** When the task starts, the service
-notes the volume serial number of each drive it uses. If a drive comes back
-with another serial number (a different stick in the same socket, a different
-disk under the same letter), the task stops. For example, if a different
-drive takes the letter `E:\`, SumaFile reports
-`The drive at E:\ was replaced by another drive; nothing more is written to it`.
-Check the drive and paths before starting another transfer. A drive that
-gives no serial number is taken for the one that left.
+**Another drive under the same name.** If SumaFile detects a different
+volume under the original drive letter, it stops further work there.
+Reconnect the original drive and check both folders before continuing.
 
-The serial number is compared whenever a file fails, before the file is tried
-again, and every two seconds while the task runs. So a stick that is swapped
-while files are being written gets none of them. A swap that fails no file
-at all (between two files, with nothing open on the stick) is noticed within
-two seconds; files that were begun in between are on the other stick.
+For tracked removable or hot-plug drives that supplied a serial number
+at the start, SumaFile checks the volume again before file operations
+and before removing a move source. If the tracked serial can no longer
+be read, the check fails. A device with no initial serial cannot get this
+protection. Other drives and network shares rely on the information Windows
+supplies at startup, after a failure and during periodic checks. Polling
+cannot detect every swap immediately. Do not change media during a transfer.
 
-What the first drive held of the interrupted files stays on it: partial files
-and their records, which [recovery](#recovery) removes the next time SumaFile
-starts with that drive attached, or when something is copied into those
-folders.
+Keep the original drive and its recovery records together. Cleanup must
+preserve a partial file that may be the only remaining copy of a moved file.
 
 **Limits.** Only the copy of a file waits. A folder of the selection that
 cannot be read because its drive is gone fails as before, with its files, and
@@ -1705,22 +1701,19 @@ noticed at all: the copy just goes on.
 
 ## Cancel
 
-Cancel on a queued task ends it at once; nothing has been written. Cancel on
-a running task shows **Cancelling** until the service has stopped every worker
-and finished its clean-up, and only then **Cancelled**.
+A queued task stops before it writes. On a running task, **Cancelling**
+means workers are stopping and cleaning up. A completed file stays in place.
+Cancellation is different from closing the window and saving pending work.
 
-* Files in the middle of being copied are abandoned. Their partial files and
-  records are deleted; with write-directly on, the half-written files
-  themselves are deleted. So are the large files the task had [kept to be
-  continued](#large-files-are-continued): after a cancel nothing of the task
-  is left under a temporary name.
-* Files that already have their final names stay at the destination. So do
-  the folders created so far, which can be empty or incomplete.
-* A cancelled copy does not touch its sources. In a move, every file that got
-  its final name before the cancel has already lost its source (or was
-  renamed), so it exists at the destination only. Source folders are not
-  removed.
-* Files that had not started are left alone.
+* The service discards unfinished copies and their checkpoints when it can
+  verify ownership and safely remove them. This includes incomplete direct
+  writes. A busy file can require later cleanup.
+* A cancelled copy leaves its sources intact. A move can finish publishing
+  a destination before it removes its source. Check both folders.
+* An unclear rename, a replacement by another writer or a possible last
+  copy requires caution. Preserve partial files, backups and recovery
+  records. Dismissing the transfer report does not delete this evidence.
+* Work that never started remains untouched.
 
 Cancel is seen between reads and writes and during every retry wait. A read or
 write that is blocked inside a driver (a cloud mount fetching a file, a

@@ -203,7 +203,7 @@ scenarios: `large-folder` and `navigate-during-loading` for each folder size,
 `pane-filter-search-controls`, `preview-collapse-expand-pin`,
 `conflict-comparison-dialog`, `rename-before-after-preview`,
 `transfer-cancellation`, `adaptive-transfer-ui`, `storage-pressure-recovery`,
-`transfer-pause`, `transfer-kept-files`, `adaptive-bulk-copy`,
+`transfer-pause`, `transfer-drive-wait`, `transfer-kept-files`, `adaptive-bulk-copy`,
 `transfer-guide`, `duplicate-checker`, `settings-pages` and, last,
 `dialog-visibility`.
 
@@ -320,6 +320,10 @@ run folder by hand.
   its percentage stands still for a second and a half and no further file
   arrives. After Resume the copy completes, and each of its six files has the
   bytes of its source.
+- `transfer-drive-wait` sends controlled running, waiting and resumed
+  progress to a real Transfers row in both plugin modes. Check the visible
+  drive name and badge, then the restored file name. The Rust service
+  tests independently simulate disconnects, swaps, pause and cancellation.
 - A row whose task failed and kept a large file to be continued says so
   ("1 file can be continued (3 GB kept)"), and its Retry button is on, found
   by the name a screen reader reads (the `transfer-kept-files` scenario).

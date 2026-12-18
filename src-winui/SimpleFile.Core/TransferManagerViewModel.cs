@@ -1672,7 +1672,7 @@ public sealed class TransferManagerViewModel : ObservableObject
     /// <item>A plugin's row (an FTP or SFTP transfer, a Git operation) and a comparison do not run in the file
     /// service that died. They go on, and are not cancelled.</item>
     /// <item>A transfer of the file service that was running ends by itself: its request fails when the
-    /// connection goes. The coordinator preserves its saved job and requires review before another pass.</item>
+    /// connection goes. An incomplete result stays unconfirmed. The coordinator does not replay the batch.</item>
     /// <item>A transfer of the file service that was waiting is ended as failed here, with
     /// <see cref="ServiceRestartedBeforeStart"/>. Left waiting, it would start against a service that is not
     /// back yet. It can be retried.</item>

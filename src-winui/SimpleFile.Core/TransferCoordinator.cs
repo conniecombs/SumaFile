@@ -72,43 +72,29 @@ internal sealed class TransferCoordinator(
                             return TransferOperationStatus.Cancelled;
                         results = await RunPassAsync();
                     }
-                    catch (TransferCanceledException error)
+                    catch (Exception error)
                     {
-                        await RecordCancellationAsync(error.Outcome);
-                        return TransferOperationStatus.Cancelled;
-                    }
-                    catch (TransferOperationException error)
-                    {
-                        // Never infer a safe replay from a lost rename reply, even when
-                        // cancellation raced the service's final response.
-                        if (TransferHoldReview.Required(error.Message, error.Outcome))
-                            return await ReportFailuresAsync(error.Message, error.Outcome, unconfirmed: true);
-                        if (token.IsCancellationRequested)
+                        var decision = TransferPassDecision.Classify(error, _passId.Length != 0,
+                            token.IsCancellationRequested, _items?.Select(item => item.Source) ?? _sources, operation.Destination);
+                        switch (decision.Action)
                         {
-                            // An engine error can race a cancellation. Keep all receipts but ask no more questions.
-                            await RecordCancellationAsync(error.Outcome);
-                            return TransferOperationStatus.Cancelled;
+                            case TransferFailureAction.Unconfirmed:
+                            case TransferFailureAction.Report:
+                                return await ReportFailuresAsync(error.Message, decision.Outcome,
+                                    unconfirmed: decision.Action == TransferFailureAction.Unconfirmed);
+                            case TransferFailureAction.Cancel:
+                                if (decision.Outcome is { } cancelled) await RecordCancellationAsync(cancelled);
+                                return TransferOperationStatus.Cancelled;
+                            case TransferFailureAction.ResolveItems when error is TransferOperationException failed:
+                                var status = await ResolveFailedPassAsync(failed);
+                                if (status is not null) return status.Value;
+                                continue;
+                            case TransferFailureAction.ResolveConflict:
+                                if (!await RetryTopLevelConflictAsync(error.Message)) return TransferOperationStatus.Cancelled;
+                                continue;
+                            default:
+                                throw;
                         }
-
-                        // Keep real conflict choices and stream-loss consent interactive.
-                        // Other failures belong to one final report, never a retry loop.
-                        if (error.Outcome.Failed.Any(f => !f.IsConflict && f.Kind != "streams_unsupported"))
-                            return await ReportFailuresAsync(error.Message, error.Outcome, unconfirmed: false);
-                        var status = await ResolveFailedPassAsync(error);
-                        if (status is not null) return status.Value;
-                        continue;
-                    }
-                    catch (Exception error) when (TransferHoldReview.Required(error.Message)
-                        || (_passId.Length != 0 && TransferHoldReview.LostReply(error)))
-                    {
-                        // A rejected job may have no structured outcome. IPC loss after dispatch
-                        // also leaves us without proof that the last write completed or failed.
-                        return await ReportFailuresAsync(error.Message, null, unconfirmed: true);
-                    }
-                    catch (IpcException error) when (FileOperationService.IsConflict(error) && !token.IsCancellationRequested)
-                    {
-                        if (!await RetryTopLevelConflictAsync(error.Message)) return TransferOperationStatus.Cancelled;
-                        continue;
                     }
 
                     await _receipt.SuccessAsync(_passId, _sources, results,
@@ -149,9 +135,11 @@ internal sealed class TransferCoordinator(
             });
             void OnPassStarted(string id)
             {
-                _passId = _activePass = id;
+                // Saving per-transfer settings may have yielded to a workspace change.
+                _decisions.RequireCurrent(token);
                 _progress.BeginPass(id);
                 if (Current) presentation.StartTransferProgress(operation, id);
+                _passId = _activePass = id;
             }
 
             try
@@ -184,17 +172,18 @@ internal sealed class TransferCoordinator(
         {
             // If the response itself was lost, record the problem without inventing
             // failed source paths or offering to replay the entire selection.
-            var missingResult = outcome is null || outcome.Failed.Length == 0;
+            var batchError = outcome is null || outcome.Failed.Length == 0;
             outcome ??= new TransferBatchOutcome { OperationId = _passId, Status = "failed" };
-            if (outcome.Failed.Length == 0)
-                outcome.Failed = [new() { Destination = operation.Destination, Kind = "uncertain", Error = message }];
             operation.NotePassLeft(_items, outcome);
-            var retry = missingResult || (operation.Move && unconfirmed && !outcome.Failed.Any(TransferHoldReview.Unconfirmed))
-                ? Array.Empty<TransferItemRequest>() : TransferKeptFiles.FailedFiles(operation, outcome);
+            var retry = TransferRetryPlan.FailedFiles(outcome, operation.KeptFiles, operation.Destination,
+                operation.Move, unconfirmed);
+            if (batchError)
+                outcome.Failed = [new() { Destination = operation.Destination, Kind = unconfirmed ? "uncertain" : "error", Error = message }];
             var pending = TransferRetryPlan.NotStarted(outcome.Pending, outcome.Failed);
             // A partial folder can have a receipt for just its successful children.
             // Counting the root as fully completed would misstate the result.
-            var summary = missingResult ? "The file service did not confirm the last transfer."
+            var summary = batchError
+                ? (unconfirmed ? "The file service did not confirm the last transfer." : message)
                 : $"{outcome.Failed.Length:N0} failed, {outcome.Skipped.Length:N0} skipped.";
             if (pending > 0) summary += $" {pending:N0} not started.";
             if (unconfirmed) summary += " Check unconfirmed items in both folders.";
@@ -246,8 +235,6 @@ internal sealed class TransferCoordinator(
             var failures = outcome.Failed;
             if (failures.Length == 0)
             {
-                if (!FileOperationService.IsConflict(error))
-                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
                 _sources = error.RemainingSources(_sources);
                 if (_sources.Length == 0)
                 {

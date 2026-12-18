@@ -10,7 +10,8 @@ internal sealed class TransferRunReceipt(
     ExplorerWorkspace workspace, TransferOperationViewModel operation, ITransferPresentation presentation)
 {
     private readonly TransferEvidence _evidence = new();
-    private readonly List<TransferResult> _committed = [];
+    private readonly List<TransferResult> _undoable = [];
+    private bool _hasCommits;
     private readonly PathSet _skippedSelections = new();
     private readonly PathSet _skippedChildren = new();
     private PathSet? _selection;
@@ -75,7 +76,10 @@ internal sealed class TransferRunReceipt(
 
     internal async Task CaptureAsync(TransferBatchOutcome outcome)
     {
-        _committed.AddRange(outcome.Committed);
+        // Reconciled copies belong in the report but confer no ownership, even in a mixed batch.
+        _hasCommits |= outcome.Committed.Length > 0;
+        foreach (var item in outcome.Committed)
+            if (item.CanUndo) _undoable.Add(item);
         Metadata.Record(outcome.Committed);
         foreach (var item in outcome.Skipped) RecordSkipped(item.Source);
         await _evidence.CaptureAsync(outcome);
@@ -83,9 +87,9 @@ internal sealed class TransferRunReceipt(
 
     private void PushUndoIfAny()
     {
-        if (_undoSettled || _committed.Count == 0 || !Current) return;
+        if (_undoSettled || !_hasCommits || !Current) return;
         _undoSettled = true;
-        if (!_canRegisterUndo || !_committed.Any(item => item.CanUndo))
+        if (!_canRegisterUndo || _undoable.Count == 0)
         {
             if (!_canRegisterUndo || _replacedOnRetry) presentation.UndoChanged(operation, null);
             return;
@@ -93,8 +97,8 @@ internal sealed class TransferRunReceipt(
 
         var undo = workspace.Undo;
         var service = workspace.RequireFileOps();
-        if (operation.Move) undo.PushMove(_committed, service, _previousRevisions);
-        else undo.PushCopy(_committed, service);
+        if (operation.Move) undo.PushMove(_undoable, service, _previousRevisions);
+        else undo.PushCopy(_undoable, service);
         _undoRegistered = true;
         presentation.UndoChanged(operation, undo);
     }

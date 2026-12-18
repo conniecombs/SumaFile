@@ -10,6 +10,62 @@ namespace SimpleFile.Core;
 public static class TransferRetryPlan
 {
     /// <summary>
+    /// Retry only failures with exact paths, never a pending parent folder, a
+    /// confirmed success or an ambiguous move. Always ask afresh on conflicts.
+    /// </summary>
+    internal static TransferItemRequest[] FailedFiles(TransferBatchOutcome outcome, IReadOnlyList<TransferKept> keptFiles,
+        string destination, bool move, bool unconfirmed)
+    {
+        // An empty plan disables Retry. Null is reserved for the broader continuation path.
+        if (outcome.Failed.Length == 0) return [];
+        // A merge can commit children while cleanup of the source folder itself fails.
+        var completed = outcome.Committed.Where(item => item.Changes is null || !item.CanUndo);
+        var excluded = new PathSet(completed.Concat(outcome.Skipped).Select(item => item.Source));
+        if (move)
+        {
+            var identified = false;
+            foreach (var failure in outcome.Failed.Where(TransferHoldReview.Unconfirmed))
+            {
+                identified = true;
+                if (string.IsNullOrWhiteSpace(failure.Source) || HasDotSegment(failure.Source)) return [];
+                // An ambiguous source must not be included via a failed parent folder.
+                var path = PathRules.NormalizeComparablePath(failure.Source);
+                for (var end = path.Length; end > 0; end = path.LastIndexOf('/', end - 1))
+                    excluded.Add(path[..end]);
+            }
+            // A legacy marker with no identified item could refer to any move in this pass.
+            if (unconfirmed && !identified) return [];
+        }
+
+        var kept = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in keptFiles)
+            kept[PathRules.NormalizeComparablePath(file.Source)] = file.Destination;
+        var items = new List<TransferItemRequest>();
+        foreach (var failure in outcome.Failed)
+        {
+            if (string.Equals(failure.Kind, "cancelled", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(failure.Source) || string.IsNullOrWhiteSpace(failure.Destination)) continue;
+            var target = kept.GetValueOrDefault(PathRules.NormalizeComparablePath(failure.Source), failure.Destination);
+            if (!HasExactPaths(failure.Source, target, destination) || !excluded.Add(failure.Source)) continue;
+            items.Add(new() { Source = failure.Source, Destination = target, Action = "error" });
+        }
+        return items.ToArray();
+    }
+
+    internal static bool HasExactPaths(string source, string target, string destination) =>
+        !string.IsNullOrWhiteSpace(source) && !string.IsNullOrWhiteSpace(target)
+        && PathRules.PathContains(destination, target) && !PathRules.PathsEqual(destination, target)
+        && !HasDotSegment(target) && !HasDotSegment(source);
+
+    private static bool HasDotSegment(string path)
+    {
+        var text = path.AsSpan();
+        foreach (var part in text.SplitAny("\\/"))
+            if (text[part] is "." or "..") return true;
+        return false;
+    }
+
+    /// <summary>
     /// The items of the next pass: what the user chose to retry, and every pending selection. A pending
     /// selection goes into <paramref name="destination"/> under its own name with the retry action, which
     /// merges into a folder that is half there and leaves alone the files that arrived. In a pass of exact items

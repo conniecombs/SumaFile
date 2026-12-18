@@ -403,13 +403,19 @@ mod tests {
     #[test]
     fn the_cache_is_bypassed_only_when_asked() {
         assert!(!Policy::default().direct_io);
-        let stored: Policy = serde_json::from_str(r#"{"checkMode":"checksum"}"#).unwrap();
-        assert!(!stored.direct_io);
-        let asked: Policy = serde_json::from_str(r#"{"directIo":true}"#).unwrap();
-        assert!(asked.direct_io);
-        assert!(serde_json::to_string(&asked)
-            .unwrap()
-            .contains(r#""directIo":true"#));
+        for (json, expected) in [
+            (r#"{"checkMode":"checksum"}"#, false),
+            (r#"{"directIo":false}"#, false),
+            (r#"{"directIo":true}"#, true),
+        ] {
+            let policy: Policy = serde_json::from_str(json).unwrap();
+            assert_eq!(policy.direct_io, expected);
+            assert!(!policy.inplace);
+            let wire = serde_json::to_value(&policy).unwrap();
+            assert_eq!(wire["directIo"].as_bool(), Some(expected));
+            let restored: Policy = serde_json::from_value(wire).unwrap();
+            assert_eq!(restored, policy);
+        }
     }
 
     /// The flush before a file gets its name is off unless the stored

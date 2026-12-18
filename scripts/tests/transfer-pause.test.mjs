@@ -63,21 +63,15 @@ test('a task that waits for a drive says so with a status of its own', () => {
     JSON.parse(read('ipc/schema/v1/types.json')).enums.ProgressStatus,
     events['operation-progress'].statusValues,
   );
-  // The engine asks the drive, not the error: any failure of a file is followed by a look at its two roots.
-  const execute = read('crates/simplefile-service/src/progress/execute.rs');
-  assert.match(execute, /fn drive_came_back\(/u);
-  assert.match(execute, /wait_for_drive\(/u);
-  assert.match(execute, /Failure::another_drive\(/u);
-  const guide = read('docs/TRANSFER_TUNING.md');
-  assert.match(guide, /^## A drive that drops out$/mu);
-  assert.match(guide, /\*\*Waiting for drive\*\*/u);
-  assert.match(guide, /was replaced by another drive; nothing more is written to it/u);
 });
 
 test('the guides describe it', () => {
   const smoke = read('docs/development/WINUI_RUNTIME_VERIFICATION.md');
   assert.match(smoke, /`transfer-pause`/u);
   const guide = read('docs/TRANSFER_TUNING.md');
+  // Keep the anchor used by integrity rule 11. The Rust drive-swap tests and
+  // the Transfers smoke exercise the guarantee and its visible status.
+  assert.match(guide, /^## A drive that drops out$/mu);
   assert.match(guide, /^## Pause and resume$/mu);
   assert.match(guide, /\*\*Pause\*\*/u);
   assert.match(guide, /\*\*Resume\*\*/u);

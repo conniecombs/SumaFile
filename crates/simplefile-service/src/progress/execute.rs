@@ -5499,6 +5499,35 @@ mod encryption_tests {
 }
 
 #[cfg(test)]
+mod conflict_guard_tests {
+    use super::{resolve_file_conflict, ConflictAction};
+    use crate::progress::kept::Copying;
+    use std::fs;
+
+    // If a conditional action reaches publication without a decision,
+    // a competing writer must still be protected.
+    #[test]
+    fn unresolved_rules_never_grant_replacement() {
+        for name in ["replace-older", "replace-different"] {
+            let job = Copying::new("unresolved_rule");
+            let target = job.there("photo.jpg");
+            let rule = ConflictAction::parse(name);
+            assert_eq!(
+                resolve_file_conflict(&target, rule).unwrap(),
+                Some((target.clone(), false))
+            );
+            fs::write(&target, b"another writer").unwrap();
+            assert_eq!(resolve_file_conflict(&target, rule).unwrap(), None);
+            assert_eq!(
+                resolve_file_conflict(&target, ConflictAction::Replace).unwrap(),
+                Some((target.clone(), true))
+            );
+            assert_eq!(fs::read(&target).unwrap(), b"another writer");
+        }
+    }
+}
+
+#[cfg(test)]
 mod retry_identity_tests {
     use super::test_faults::{self, At};
     use crate::progress::kept::{Copying, MIB};
