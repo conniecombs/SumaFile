@@ -151,7 +151,7 @@
       "sumafile.remote.model": {
         "type": "Project",
         "dependencies": {
-          "SimpleFile.PluginSdk": "[0.8.0, )"
+          "SimpleFile.PluginSdk": "[0.8.1, )"
         }
       }
     },

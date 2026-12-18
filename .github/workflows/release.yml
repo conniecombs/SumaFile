@@ -204,9 +204,14 @@ jobs:
       - name: Smoke WinUI NSIS install, launch, and uninstall
         run: npm run smoke:winui-installer
 
-      # Only the first Public Beta can lack a predecessor. A missing or broken download still fails the release.
+      # Before the first publication, exercise upgrades from the original beta source.
+      # Once a public installer exists, a failed download must fail the release.
+      - name: Smoke WinUI NSIS upgrade from the Public Beta baseline
+        if: needs.validate.outputs.published_count == '0'
+        run: npm run smoke:winui-upgrade-from-ref
+
       - name: Smoke WinUI NSIS upgrade from latest published release
-        if: needs.validate.outputs.version != 'v0.8.0' || needs.validate.outputs.published_count != '0'
+        if: needs.validate.outputs.published_count != '0'
         run: npm run smoke:winui-upgrade:required
         env:
           GH_TOKEN: ${{ github.token }}

@@ -140,6 +140,13 @@ test('the release gate fails when the upgrade from the published version cannot 
   assert.ok(validateWorkflows(workflows, dependabot, lenient(readScript))
     .some(error => error.includes('package.json: smoke:winui-upgrade:required must not skip')));
 });
+test('a first publication must exercise the beta upgrade path', () => {
+  const { workflows, dependabot } = source();
+  const baseline = workflows['release.yml'].jobs.build.steps.find(step => /smoke:winui-upgrade-from-ref/.test(step.run ?? ''));
+  baseline.if = 'false';
+  assert.ok(validateWorkflows(workflows, dependabot, readScript)
+    .some(error => error.includes('require the baseline upgrade before first publication')));
+});
 test('the release workflows carry nothing of the retired app or of one past version', () => {
   const { workflows, dependabot } = source();
   assert.doesNotMatch(JSON.stringify(workflows), /TAURI_|dual-stack/);

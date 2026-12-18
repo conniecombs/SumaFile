@@ -1492,7 +1492,7 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         var opening = Stopwatch.StartNew();
         while ((dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Select(popup => popup.Child).OfType<ContentDialog>()
             .FirstOrDefault(item => Equals(item.Title, title) && item.IsLoaded
-                && SmokeDescendants<Button>(item).Any(button => button.Name == "CloseButton"))) is null)
+                && SmokeFindDialogButton(item, "CloseButton") is not null)) is null)
         {
             SmokeAssert(opening.Elapsed < TimeSpan.FromSeconds(10), $"The dialog '{title}' did not open within 10 s");
             await Task.Delay(25);
@@ -1503,9 +1503,19 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         return dialog;
     }
 
+    // The dialog content can include an InfoBar with its own CloseButton,
+    // even when the bar is collapsed. Only the dialog's command row owns Cancel.
+    private static Button? SmokeFindDialogButton(ContentDialog dialog, string name) =>
+        SmokeDescendants<Button>(dialog).FirstOrDefault(button =>
+            button.Name == name && VisualTreeHelper.GetParent(button) is Grid { Name: "CommandSpace" });
+
+    private static Button SmokeDialogButton(ContentDialog dialog, string name) =>
+        SmokeFindDialogButton(dialog, name)
+            ?? throw new InvalidOperationException($"The dialog '{dialog.Title}' has no {name} in its command row");
+
     /// <summary>Closes a dialog through its Close button's automation peer, as a user would.</summary>
     private static void SmokeCloseDialog(ContentDialog dialog) =>
-        SmokeInvoke(SmokeDescendants<Button>(dialog).First(button => button.Name == "CloseButton"));
+        SmokeInvoke(SmokeDialogButton(dialog, "CloseButton"));
 
     private static string? SmokeLastLine(string path) =>
         File.Exists(path) ? File.ReadAllLines(path).LastOrDefault(line => line.Length > 0) : null;

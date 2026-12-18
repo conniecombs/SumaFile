@@ -87,7 +87,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: Smoke WinUI NSIS upgrade from the v0.8.0 Public Beta tag
+      - name: Smoke WinUI NSIS upgrade from the 0.8.0 Public Beta baseline
         run: npm run smoke:winui-upgrade-from-ref
 
       - name: Upload installer artifacts

@@ -1106,10 +1106,6 @@ internal sealed partial class UiSmokeDriver
     private static T SmokeRemoteControl<T>(DependencyObject root, string automationId) where T : DependencyObject =>
         SmokeFindById<T>(root, automationId) ?? throw new InvalidOperationException($"{automationId} ({typeof(T).Name}) is missing");
 
-    private static Button SmokeDialogButton(ContentDialog dialog, string name) =>
-        SmokeDescendants<Button>(dialog).FirstOrDefault(button => button.Name == name)
-            ?? throw new InvalidOperationException($"The dialog '{dialog.Title}' has no {name}");
-
     /// <summary>The first element under <paramref name="root"/> (or the root itself) with this automation id, searching
     /// the code-built tree first and then the realized visual tree.</summary>
     private static T? SmokeFindById<T>(DependencyObject root, string automationId) where T : DependencyObject =>

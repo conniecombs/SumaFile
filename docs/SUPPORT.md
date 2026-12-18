@@ -13,6 +13,13 @@ Follow the [migration steps](../README.md#switching-from-1x) for your
 package, especially before removing a legacy MSI. When reporting a
 migration issue, include the previous version and the package used.
 
+### Updating an early Setup build
+
+If 0.8.0 reports that automatic installation is unavailable, finish your
+transfers and close SumaFile. Run the [0.8.1 Setup package](RELEASE_0.8.1.md)
+in the same folder and check **Settings → About**. For an MSI or portable
+installation, use the matching package.
+
 ## Reporting a problem
 
 Open a [bug report](https://github.com/conniecombs/SumaFile/issues/new/choose).

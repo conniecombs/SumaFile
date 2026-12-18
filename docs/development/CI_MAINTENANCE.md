@@ -100,8 +100,9 @@ at 06:00 UTC and on manual dispatch. It builds unsigned installers and runs
 the payload startup smoke, the packaged file-operation smoke, the full UI
 smoke (10,000 and 100,000 entries), the MSI extract-and-launch smoke, the NSIS
 install smoke, the MSI lifecycle smoke, and the NSIS upgrade smokes from the
-latest published release and from the first Public Beta tag, `v0.8.0`,
-once those installers are available.
+latest published release when available and from the original Public Beta.
+If the `v0.8.0` tag is absent, the baseline build uses the pinned 0.8.0
+ancestor of the current checkout.
 [WinUI runtime verification](WINUI_RUNTIME_VERIFICATION.md) describes the UI
 smoke.
 

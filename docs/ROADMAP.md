@@ -1,6 +1,6 @@
 # Roadmap
 
-The [Public Beta](RELEASE_0.8.0.md) focuses on reliable file operations
+The [Public Beta](RELEASE_0.8.1.md) focuses on reliable file operations
 on Windows 10 and 11. These milestones describe the work planned before
 1.0. See [remaining validation](VALIDATION.md#remaining-validation) for
 the checks still to run.

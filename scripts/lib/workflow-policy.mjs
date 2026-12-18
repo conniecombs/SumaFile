@@ -275,16 +275,17 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     command(file, id, /build-winui-release\.ps1.*-RequireInstaller/, 'installer build');
     command(file, id, /^npm run smoke:winui-msi-lifecycle\s*$/, 'MSI lifecycle smoke');
     command(file, id, /^npm run smoke:winui-file-ops\s*$/, 'packaged file operations');
-    // The first Public Beta can have no predecessor. From then on a release must upgrade the published installer.
+    // Require a real upgrade from source until a published installer exists.
     if (file === 'release.yml') {
       const upgrade = steps(current).find(step => /^npm run smoke:winui-upgrade:required\s*$/.test(step.run ?? ''));
       check(upgrade, 'release.yml/build: missing published-version upgrade smoke that cannot skip');
-      check(condition(upgrade?.if) === "needs.validate.outputs.version != 'v0.8.0' || needs.validate.outputs.published_count != '0'"
+      const baseline = steps(current).find(step => /^npm run smoke:winui-upgrade-from-ref\s*$/.test(step.run ?? ''));
+      check(condition(upgrade?.if) === "needs.validate.outputs.published_count != '0'"
+        && condition(baseline?.if) === "needs.validate.outputs.published_count == '0'"
         && release?.jobs?.validate?.outputs?.published_count === '${{ steps.previous.outputs.count }}',
-      'release.yml/build: only v0.8.0 without a prior public release may skip the upgrade smoke');
+      'release.yml/build: require the baseline upgrade before first publication and the published installer thereafter');
     } else command(file, id, /^npm run smoke:winui-upgrade\s*$/, 'published-version upgrade smoke');
-    // The baseline upgrade builds an old commit. The installer smoke runs it every night, on each push to
-    // WorkingBranch, and for Dependabot and maintenance pull requests, so a release does not build it again.
+    // Other installer workflows also exercise the original baseline after publication.
     if (file !== 'release.yml') command(file, id, /^npm run smoke:winui-upgrade-from-ref\b/, 'baseline upgrade smoke');
     check(action(current, 'actions/setup-dotnet'), `${file}: explicit .NET setup required`);
     const upload = action(current, file === 'release.yml' ? 'softprops/action-gh-release' : 'actions/upload-artifact');

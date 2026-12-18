@@ -3111,7 +3111,7 @@ dependencies = [
 
 [[package]]
 name = "simplefile-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "base64",
  "chrono",
@@ -3144,7 +3144,7 @@ dependencies = [
 
 [[package]]
 name = "simplefile-ipc"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "simplefile-service"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "base64",
  "chrono",

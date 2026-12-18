@@ -2,9 +2,18 @@
 
 ## [Unreleased]
 
+## [0.8.1] — Public Beta hotfix
+
+- Early 0.8.0 installations can upgrade to the build with **Mounted cloud
+  folders**. See the [upgrade steps and configuration](RELEASE_0.8.1.md).
+- The Windows UI check now presses the dialog's own Cancel button when a
+  validation message also has a close button.
+- Release builds check the upgrade from the original beta source when
+  there is no published installer yet.
+
 ## [0.8.0] — Public Beta
 
-This is the first release in this repository. See the [release notes](RELEASE_0.8.0.md)
+This version started the Public Beta series. See the [release notes](RELEASE_0.8.0.md)
 for Windows requirements, downloads and known limitations.
 
 - **Compare and sync folders.** Preview copies and deletions, compare file
@@ -50,5 +59,6 @@ SumaFile 1.x belongs to the original project. Its updater cannot switch to
 the Public Beta. Back up your profile and plugin data, keep a copy of your
 installer and download the beta manually.
 
-[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.1
 [0.8.0]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.0

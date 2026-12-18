@@ -12,6 +12,14 @@ Reports are evaluated against the Windows release scope: local files, mapped net
 
 SumaFile delegates Git status and the Git workbench, FTP/FTPS/SFTP sessions and 7-Zip archives into the bundled plugins `com.sumafile.git`, `com.sumafile.remote` and `com.sumafile.sevenzip`. Reports against those plugins and against the plugin host are in scope; see [Plugins](#plugins).
 
+## Setup upgrades
+
+The release workflow checks an upgrade from the published Setup installer
+when one exists. Before the first publication, it builds the 0.8.0 baseline
+from source. If the original tag is absent, the pinned baseline commit
+must be an ancestor of the build. A download failure for an existing public
+release stops the workflow. Keep the same updater signing key across versions.
+
 ## Sensitive Files
 
 Do not commit:

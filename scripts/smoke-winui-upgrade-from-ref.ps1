@@ -50,14 +50,15 @@ function Remove-PreviousWorktree {
 
 $newInstallerPath = Resolve-NewInstaller -Explicit $NewInstaller -BundleDir $bundleDir
 
-# The first build predates its own tag. A missing tag on any later version,
-# an explicit ref that cannot be resolved, or a Git error must fail the smoke.
+# The first beta was installed before its draft had a tag. If the tag is
+# absent, use that version's original main commit only in its own history.
+# A supplied reference is always used as-is and must resolve.
 if (-not $PreviousRef) {
     $PreviousRef = "refs/tags/v0.8.0"
     git -C $root show-ref --verify --quiet $PreviousRef
-    if ($LASTEXITCODE -eq 1 -and (Get-SumaFileDisplayVersion -Root $root) -eq "0.8.0") {
-        Write-Host "Skipping baseline upgrade: the first Public Beta has no v0.8.0 tag yet."
-        exit 0
+    if ($LASTEXITCODE -eq 1) {
+        $PreviousRef = "67258eb6952835a05d06a7dab4300c774bc4fed9"
+        git -C $root merge-base --is-ancestor $PreviousRef HEAD
     }
     if ($LASTEXITCODE -ne 0) {
         throw "Could not resolve $PreviousRef. Fetch the Public Beta tag or pass -PreviousRef <git-ref>."

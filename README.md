@@ -8,7 +8,7 @@
 
 <div align="center">
 
-[![Source version](https://img.shields.io/badge/version-0.8.0-2563eb)](docs/RELEASE_0.8.0.md)
+[![Source version](https://img.shields.io/badge/version-0.8.1-2563eb)](docs/RELEASE_0.8.1.md)
 [![CI](https://github.com/conniecombs/SumaFile/actions/workflows/ci.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/ci.yml)
 [![Installer checks](https://github.com/conniecombs/SumaFile/actions/workflows/installer-smoke.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/installer-smoke.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2563eb)](LICENSE)
@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <strong>SumaFile 0.8.0 Public Beta</strong><br>
+  <strong>SumaFile 0.8.1 Public Beta</strong><br>
   A dual-pane file manager for Windows 10 and 11
 </p>
 
@@ -35,7 +35,7 @@ differs before you start and which files arrived afterwards.
 
 > [!IMPORTANT]
 > **Try the beta with copies of your files.** Keep an independent backup.
-> The Public Beta is the first release in this new repository. SumaFile 1.x
+> This repository hosts the 0.x Public Beta series. SumaFile 1.x
 > belongs to the original project and is now legacy. [Switching from 1.x](#switching-from-1x)
 > requires a manual download.
 
@@ -76,11 +76,11 @@ points, run recovery twice and check what’s left on disk.
 - **Follow up after a transfer.** [Review individual results and retries](docs/USER_GUIDE.md#check-what-arrived),
   and find the copies saved by **Keep both**.
 
-[Full release notes](docs/RELEASE_0.8.0.md) · [Feature reference](docs/REFERENCE.md)
+[Full release notes](docs/RELEASE_0.8.1.md) · [Feature reference](docs/REFERENCE.md)
 
 ## Install
 
-SumaFile 0.8.0 is Windows-only. You’ll need Windows 10 version 2004 or
+SumaFile 0.8.1 is Windows-only. You’ll need Windows 10 version 2004 or
 later, or Windows 11, on x64. Choose a package from the
 [Public Beta downloads](https://github.com/conniecombs/SumaFile/releases/latest).
 
@@ -95,10 +95,17 @@ an unknown publisher. Only choose **More info → Run anyway** for a file you
 downloaded from this repository’s Releases page. To confirm where a file was
 built, see [Security](#security).
 
+### Updating from 0.8.0
+
+If your Setup build cannot install an update automatically, finish
+transfers, close the app and run the 0.8.1 Setup package in the same folder.
+Keep your plugin selections. Confirm the version in **Settings → About**.
+See [the hotfix notes](docs/RELEASE_0.8.1.md) for MSI and portable upgrades.
+
 ### Switching from 1.x
 
 The beta includes work completed after 1.2.0. The old updater checks the
-original repository and treats 0.8.0 as an earlier version. Download the
+original repository and treats 0.x as an earlier version. Download the
 beta here. If you might need to switch back, keep a copy of your old
 installer or ZIP. Legacy downloads may go offline.
 
@@ -120,11 +127,11 @@ changing that profile, use a separate Windows account and a fresh ZIP.
 
 | Build detail | Value |
 | --- | --- |
-| Product version | `0.8.0` |
+| Product version | `0.8.1` |
 | Platform | Windows 10 version 2004 or later, or Windows 11, x64 |
-| Setup | `SumaFile_0.8.0_x64-winui-setup.exe` |
-| MSI | `SumaFile_0.8.0_x64-winui.msi` |
-| Portable | `SumaFile_0.8.0_x64-winui-portable.zip` |
+| Setup | `SumaFile_0.8.1_x64-winui-setup.exe` |
+| MSI | `SumaFile_0.8.1_x64-winui.msi` |
+| Portable | `SumaFile_0.8.1_x64-winui-portable.zip` |
 | Update metadata | `latest-winui.json` carries the setup file’s size, SHA-256 digest and signature for published updates. |
 
 [![Nightly](https://github.com/conniecombs/SumaFile/actions/workflows/nightly.yml/badge.svg)](https://github.com/conniecombs/SumaFile/releases/tag/nightly)
@@ -304,7 +311,7 @@ and [release runbook](.github/RELEASE.md).
 | Topic | Resources |
 | --- | --- |
 | Using SumaFile | [User guide](docs/USER_GUIDE.md) · [Feature reference](docs/REFERENCE.md) · [Workflows](docs/WORKFLOWS.md) · [Duplicate cleanup](docs/USER_GUIDE.md#review-duplicate-copies) |
-| Releases | [Release notes](docs/RELEASE_0.8.0.md) · [Changelog](docs/CHANGELOG.md) · [Updates](docs/development/UPDATER_RELEASE.md) |
+| Releases | [Release notes](docs/RELEASE_0.8.1.md) · [Changelog](docs/CHANGELOG.md) · [Updates](docs/development/UPDATER_RELEASE.md) |
 | Reliability | [Integrity rules](docs/INTEGRITY_RULES.md) · [Transfer validation](docs/development/TRANSFER_VALIDATION.md) · [Validation record](docs/VALIDATION.md) · [Desktop checks](docs/development/WINUI_RUNTIME_VERIFICATION.md) |
 | Contributing | [Contributor guide](docs/CONTRIBUTING.md) · [Code of conduct](docs/CODE_OF_CONDUCT.md) · [Build commands](docs/REFERENCE.md#commands) · [CI](docs/development/CI_MAINTENANCE.md) |
 | Extensions | [Plugin guide](docs/PLUGINS.md) · [Example plugin](templates/sumafile-plugin/README.md) |

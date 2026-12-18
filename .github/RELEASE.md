@@ -14,24 +14,24 @@ form.
 
 ## First publication
 
-The first public release in this repository is **SumaFile 0.8.0 Public Beta**.
-Start with the local `main` branch and an empty GitHub repository. Keep the
-original project's 1.x tags and downloads separate.
+The 0.8.0 build started the beta series. If it remains a draft, publish
+**SumaFile 0.8.1 Public Beta** directly. Keep the original project's 1.x
+tags and downloads separate.
 
-1. Confirm that `conniecombs/SumaFile` is the new, empty repository before
+1. Confirm that `conniecombs/SumaFile` is the beta repository before
    pushing `main`. The local project links, Windows installer metadata and
    trusted updater URLs already use that address. The release workflow
    checks that its destination matches the updater.
-2. Configure the new repository's [updater signing keys](../docs/development/UPDATER_RELEASE.md#one-time-signing-setup).
+2. Confirm the repository's [updater signing keys](../docs/development/UPDATER_RELEASE.md#one-time-signing-setup).
    Store the private key only as an Actions secret. Keep a secure backup
    for future releases. The original repository's Actions settings stay there.
 3. Publish `main` to the new repository. Use **Actions → Release → Run
-   workflow** with `main`, version `v0.8.0` and the draft option enabled.
+   workflow** with `main`, version `v0.8.1` and the draft option enabled.
    Review the draft and confirm its tag targets the intended commit before
    publishing it as the latest release.
 4. Confirm that **Latest** opens the Public Beta, all three downloads are
-   present and the updater manifest names this repository. The first
-   release has no earlier installer or parent commit to compare against.
+   present and the updater manifest names this repository. Leave any older
+   draft unpublished.
 
 For later releases, follow the version and merge steps below.
 
@@ -195,8 +195,10 @@ publishes the release when every job succeeds.
    - `npm run smoke:winui-file-ops`: packaged file operations;
    - `npm run smoke:winui-installer`: NSIS install, launch and uninstall;
    - `npm run smoke:winui-upgrade:required` checks NSIS upgrades from the
-     previous public release. Only the initial `v0.8.0` release can skip
-     this step when the new repository has no previous public release.
+     previous public release. If none exists, `npm run smoke:winui-upgrade-from-ref`
+     builds the original beta from `v0.8.0` or its pinned source commit
+     `67258eb` and checks the upgrade. A failed release lookup or download
+     still stops the build.
    - `npm run smoke:winui-msi-lifecycle`: MSI install, upgrade and uninstall.
 
    It then uploads the artifacts to a draft GitHub release named
@@ -305,7 +307,7 @@ from the tagged commit. Anyone can check a downloaded file against it with
 the GitHub CLI:
 
 ```bash
-gh attestation verify SumaFile_0.8.0_x64-winui-setup.exe --repo conniecombs/SumaFile
+gh attestation verify SumaFile_0.8.1_x64-winui-setup.exe --repo conniecombs/SumaFile
 ```
 
 An attestation is not a code signature: Windows SmartScreen does not read it,
