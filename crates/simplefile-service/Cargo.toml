@@ -39,4 +39,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.56", features = ["implement", "Win32_System_Com", "Win32_UI_Shell"] }
-windows-core = "0.56"
+windows-core = "0.62"
