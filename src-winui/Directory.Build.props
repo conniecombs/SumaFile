@@ -1,9 +1,9 @@
 <Project>
   <PropertyGroup>
     <!-- Numeric identity for AssemblyVersion / FileVersion / WiX / NSIS VIProductVersion. -->
-    <Version>0.8.1</Version>
+    <Version>0.8.2</Version>
     <!-- User-facing product version (About, Settings, installer DisplayVersion, artifact names). -->
-    <InformationalVersion>0.8.1</InformationalVersion>
+    <InformationalVersion>0.8.2</InformationalVersion>
     <Authors>SumaFile Team</Authors>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

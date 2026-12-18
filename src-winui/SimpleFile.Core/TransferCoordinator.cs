@@ -79,10 +79,10 @@ internal sealed class TransferCoordinator(
                     }
                     catch (TransferOperationException error)
                     {
-                        // A successful rename with a lost response can look like a failure followed by
-                        // a conflict. Require review before cancellation, Retry, Skip or Replace can win.
+                        // Never infer a safe replay from a lost rename reply, even when
+                        // cancellation raced the service's final response.
                         if (TransferHoldReview.Required(error.Message, error.Outcome))
-                            return await HoldAsync(error.Message, error.Outcome);
+                            return await ReportFailuresAsync(error.Message, error.Outcome, unconfirmed: true);
                         if (token.IsCancellationRequested)
                         {
                             // An engine error can race a cancellation. Keep all receipts but ask no more questions.
@@ -90,6 +90,10 @@ internal sealed class TransferCoordinator(
                             return TransferOperationStatus.Cancelled;
                         }
 
+                        // Keep real conflict choices and stream-loss consent interactive.
+                        // Other failures belong to one final report, never a retry loop.
+                        if (error.Outcome.Failed.Any(f => !f.IsConflict && f.Kind != "streams_unsupported"))
+                            return await ReportFailuresAsync(error.Message, error.Outcome, unconfirmed: false);
                         var status = await ResolveFailedPassAsync(error);
                         if (status is not null) return status.Value;
                         continue;
@@ -99,7 +103,7 @@ internal sealed class TransferCoordinator(
                     {
                         // A rejected job may have no structured outcome. IPC loss after dispatch
                         // also leaves us without proof that the last write completed or failed.
-                        return await HoldAsync(error.Message);
+                        return await ReportFailuresAsync(error.Message, null, unconfirmed: true);
                     }
                     catch (IpcException error) when (FileOperationService.IsConflict(error) && !token.IsCancellationRequested)
                     {
@@ -160,7 +164,7 @@ internal sealed class TransferCoordinator(
                     return operation.Move
                         ? await service.MoveItemsAsync(_items, destination, progress, OnPassStarted, token, tuning, policy)
                         : await service.CopyItemsAsync(_items, destination, progress, OnPassStarted, token, tuning, policy,
-                            useSavedScan: !operation.AfterHoldReview);
+                            useSavedScan: !operation.RequireFreshScan);
                 }
                 return operation.Move
                     ? await service.MoveAsync(_sources, destination, _action, progress, OnPassStarted, token, tuning, policy)
@@ -169,21 +173,37 @@ internal sealed class TransferCoordinator(
             }
             finally
             {
-                // Ignore delayed events during the retry question, even before a new operation ID exists.
+                // Ignore delayed events once this pass ends, including while the report is prepared.
                 _activePass = null;
                 operation.PassEnded();
             }
         }
 
-        private async Task<TransferOperationStatus> HoldAsync(string message, TransferBatchOutcome? outcome = null)
+        private async Task<TransferOperationStatus> ReportFailuresAsync(string message, TransferBatchOutcome? outcome,
+            bool unconfirmed)
         {
-            operation.RequireReview();
-            if (outcome is not null)
-            {
-                operation.NotePassLeft(_items, outcome);
-                await _receipt.CaptureAsync(outcome);
-            }
-            if (Current) presentation.ShowWarning("Transfer needs review", $"{operation.ErrorMessage}\n{message}");
+            // If the response itself was lost, record the problem without inventing
+            // failed source paths or offering to replay the entire selection.
+            var missingResult = outcome is null || outcome.Failed.Length == 0;
+            outcome ??= new TransferBatchOutcome { OperationId = _passId, Status = "failed" };
+            if (outcome.Failed.Length == 0)
+                outcome.Failed = [new() { Destination = operation.Destination, Kind = "uncertain", Error = message }];
+            operation.NotePassLeft(_items, outcome);
+            var retry = missingResult || (operation.Move && unconfirmed && !outcome.Failed.Any(TransferHoldReview.Unconfirmed))
+                ? Array.Empty<TransferItemRequest>() : TransferKeptFiles.FailedFiles(operation, outcome);
+            var pending = TransferRetryPlan.NotStarted(outcome.Pending, outcome.Failed);
+            // A partial folder can have a receipt for just its successful children.
+            // Counting the root as fully completed would misstate the result.
+            var summary = missingResult ? "The file service did not confirm the last transfer."
+                : $"{outcome.Failed.Length:N0} failed, {outcome.Skipped.Length:N0} skipped.";
+            if (pending > 0) summary += $" {pending:N0} not started.";
+            if (unconfirmed) summary += " Check unconfirmed items in both folders.";
+            if (retry.Length > 0) summary += $" {retry.Length:N0} eligible for retry.";
+            operation.FinishWithErrors(summary, unconfirmed, retry);
+            await _receipt.CaptureAsync(outcome);
+            await RefreshAsync(CancellationToken.None);
+            if (Current) presentation.ShowWarning(operation.Move ? "Move incomplete" : "Copy incomplete",
+                summary + " See Details in Transfers.");
             return TransferOperationStatus.Failed;
         }
 

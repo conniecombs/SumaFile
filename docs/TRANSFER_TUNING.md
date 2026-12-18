@@ -15,8 +15,8 @@ file, whatever stops it, is in the [integrity rules](INTEGRITY_RULES.md),
 with the tests that hold each rule.
 
 Words used below: a *task* is one row of the Transfers window. A *pass* is one
-run of the engine over a task's items; answering the retry prompt or a
-conflict starts a further pass. Within a pass a failing file gets several
+run of the engine over a task's items. Retrying failed files or answering
+a conflict can start a further pass. Within a pass a failing file gets several
 *tries* per *round*, and may get several rounds.
 
 ## Where the settings are
@@ -198,13 +198,9 @@ compare contents using SHA-256. Replace if newer still uses modification
 times. A replacement must pass a destination revision check at publication.
 
 For a new regular file copied onto a mount, the writer closes before an
-exclusive rename. On an ambiguous reply, SumaFile briefly rechecks the
-names. It requires an absent staging file, stable reads of the original
-and final file, matching SHA-256 digests and agreement with the original
-write fingerprint. A match confirms the copy without granting Undo
-permission to delete that file. A move or replacement cannot use this
-exception. An unresolved publication requires review. Provider upload
-completion is separate from verification through a mount.
+exclusive rename. Recovery after an unclear rename also applies to new
+copies outside configured mounts. See [When the final file is uncertain](#when-the-final-file-is-uncertain).
+Reading back a file through a mount cannot confirm a completed upload.
 
 ## Modes
 
@@ -280,11 +276,8 @@ The engine holds on its own to what the check found, whatever was answered:
   drive is full (Windows errors 39 and 112, or 1295 for a quota), the task
   hands out no further file. The files being copied at that moment end, and
   the task ends as failed with that error and with the items that were not
-  finished. The retry prompt then says how many selected items were not
-  started; **Retry**, after room was made, goes on with them and with the
-  file that failed, and **Skip** leaves them uncopied and says so in the
-  message bar. Before this, every remaining file failed one by one with
-  the same error.
+  finished. Make room, inspect the results and retry eligible failures.
+  Compare both folders to identify anything that never started.
 
 ## Comparing before copying
 
@@ -1177,10 +1170,9 @@ source, its length and modified time, and the destination. A transfer that
 copies that source to that destination takes the file over, whichever task
 it is:
 
-* the further tries and [rounds](#tries-and-rounds) of the task that kept it;
-* **Retry** in the question about failed files, and **Retry** on the task's
-  row in the Transfers window;
-* **Continue** in the message at the next start;
+* the further tries and [rounds](#tries-and-rounds) of the task that kept it
+* **Retry** or **Retry failed files** on the task's row in the Transfers window
+* **Continue** in the message at the next start
 * the same copy or move started again by hand.
 
 On a resumed move, the service checks the source identity and change stamp recorded by current journals where the filesystem supplies them. It proves reused prefix or range bytes against the current source, or restarts the affected work. Verification can use recorded fingerprints and ends with a whole-content check against the current source before retirement. An ordinary fresh move avoids this extra read on filesystems with stable file identity. Other cases that require reads include the following.
@@ -1224,18 +1216,11 @@ how many were in use and how many could not be removed.
 
 * A row whose task ended says what it kept, beside how it ended: "Transfer
   failed · 2 files can be continued (3 GB kept)".
-* **Retry** on a row is on when the task failed or was stopped, and when it
-  finished while files of it are kept. It starts what is left as a new task
-  through the queue: the kept files, the files that failed, and the selected
-  items that were never started. A task that knows of nothing that is left
-  starts over its selection, where files that are at the destination already
-  are recognized. A cancelled row has no Retry.
+* **Retry** resumes eligible work such as a task with kept files.
+  **Retry failed files** targets specific failures. See
+  [Retrying failed files](#retrying-failed-files) for exclusions.
 * **Remove** on such a row deletes what its task kept; the button's name says
   so. "Clear completed" leaves rows with kept files in the list.
-* The question about failed files marks the files that can be continued, and
-  says what each answer does with them: **Retry** goes on where they stopped,
-  **Skip** leaves them out of this task and keeps them, **Cancel** ends the
-  task and deletes them.
 * Closing SumaFile stops its transfers; it does not cancel them. Files with
   checkpoints are kept, and the message at the next start offers each
   transfer that was running to be continued, with everything that was
@@ -1480,8 +1465,7 @@ keeps Continue ("The copy into E:\Backup was cut short and can be
 continued"), and the file that had been kept is then copied from its first
 byte. When only kept files were offered, the message closes.
 
-So is a transfer that ran to its end and kept files (it failed, or you
-skipped its failed files, and SumaFile was closed before you pressed Retry):
+A finished task with kept files can also appear after a restart.
 "The copy into E:\Backup left 2 files that can be continued (3 GB kept)".
 Continue starts such a transfer for its kept files only; nothing else of it
 is walked or read again.
@@ -1630,56 +1614,44 @@ is resumed or cancelled.
 
 ## When the final file is uncertain
 
-A write or rename can finish on the server just as a connection breaks.
-If SumaFile cannot confirm what happened, or loses the service reply during
-a copy or move, the transfer stops with **Needs review**. Keep the original
-files, partial files and recovery records. **Retry**, **Remove**, **Forget**
-and clearing completed tasks cannot resolve this hold.
+A server can finish a rename just as a connection breaks. Repeating
+the write immediately could damage a file that already arrived. SumaFile
+checks the result before deciding what to do next.
 
-After an uncertain publication, the service allows up to five seconds
-for outstanding writes to settle before warning the app. Windows can
-take longer to finish an operation already in progress. The service
-retains its locks during that time. Wait for those operations to finish
-before reviewing the destination. A late success cannot clear the hold.
+**New copies.** If a regular file was staged under a temporary name
+and its final rename gives an unclear result, SumaFile can verify the
+copy even without a configured cloud mount. It checks that the expected
+storage is still present, the temporary name has gone and the source
+and final file are stable regular files of equal length. Their SHA-256
+digests must match, along with the original write fingerprint when one
+is available. A match can confirm the contents but cannot prove who
+created the file. Undo leaves a file confirmed this way in place.
 
-1. Check that the correct drive or share is available and stable. Choose
-   **Review** on the transfer, or open **Unfinished transfers**, select the
-   job and choose **Review hold**. Inspect both paths, especially for moves.
-2. Optionally choose **Compare file contents**. Only this button starts a
-   read-only check. It compares the requested names one pair at a time by
-   size and SHA-256, reading the file contents when the sizes agree. This
-   can read a large amount of data over the network. **Stop checking** takes
-   effect after the current read returns. Repeated read errors stop the check.
-3. Review the counts and examples. A missing folder counts once. Links,
-   offline placeholders and sources that have already moved need manual
-   review. Check extra files, renamed copies such as **Keep both**, metadata
-   and alternate streams separately. Even a complete match never triggers
-   a write, deletion or restart.
-4. **Keep on hold** leaves the job for later. **I checked both folders**
-   allows new writes once the service confirms the hold has not changed.
-   This leaves the files in place. To run the saved selection again,
-   choose **Resume selected** separately. For a move, remember that a
-   successful transfer can remove its source.
+**Unresolved files.** SumaFile records the failure and continues with
+independent files in the copy or move. It leaves recovery records in
+place. No review record blocks other transfers to the same destination
+or share. The ordinary rules for active writers and overlapping jobs
+still apply. Check both folders before acting on an uncertain move or
+replacement. A matching hash after an unclear rename never authorizes
+deleting a source or overwriting a file.
 
-Sync checks both sides for holds before starting. An uncertain copy stops
-the plan before it publishes staged replacements or starts another batch.
-The saved **Sync** entry lists the affected batch for review only. Releasing
-it removes that entry. Compare the pair again to make a new plan. If the
-service still reports a hold but there is no saved list, the Sync row offers
-manual review of the affected destination.
+**Interrupted or older jobs.** Losing the service response can leave the
+result of a whole operation unknown. Check both ends before starting it
+again. In **Unfinished transfers**, a saved copy from an earlier beta can
+be resumed manually. An unconfirmed move or sync requires a fresh operation
+after comparing the folders. **Forget** removes only the saved job.
 
-The Remote plugin stops an uncertain FTP, FTPS or SFTP batch and disables
-retry. Check both ends. A download can leave a hold on its local destination
-without a saved job. Open **Transfers → Unfinished… → Review destination…**
-and choose the exact original folder. Use the same drive letter or share
-path. This also works when a local job lost its queue entry. If a saved
-job is available there, review its row instead. Uploads require checking
-the server separately. Start a new transfer for any missing files.
+**Sync and remote transfers.** An uncertain sync result stops the plan.
+Compare the folders again before syncing. FTP, FTPS and SFTP downloads
+continue with independent files after an uncertain local write. An
+uncertain upload stops the batch. In either case the app disables
+retry for that batch. Check both ends and preserve any backups before
+starting a new transfer for missing files.
 
 ## A drive that drops out
 
-Drive waiting applies when it is safe to retry. An uncertain final file
-requires the review above even after the drive comes back.
+Drive waiting applies when it is safe to retry. A drive reconnecting
+cannot establish whether a previous rename succeeded.
 
 When a file fails, the service looks at the two drives the file is on: the
 root of its source and of its destination (`E:\`, `\\nas\media\`). If one of
@@ -1706,12 +1678,11 @@ used up. The task waits for the drive:
 **Another drive under the same name.** When the task starts, the service
 notes the volume serial number of each drive it uses. If a drive comes back
 with another serial number (a different stick in the same socket, a different
-disk under the same letter), nothing more is written to it. The task stops as
-a full destination stops it: each file it was at fails with "The drive at E:\
-was replaced by another drive; nothing more is written to it", the items
-that were not finished are left for **Retry**, and Retry starts a new pass
-that takes the drive that is there as it is. A drive that gives no serial
-number is taken for the one that left.
+disk under the same letter), the task stops. For example, if a different
+drive takes the letter `E:\`, SumaFile reports
+`The drive at E:\ was replaced by another drive; nothing more is written to it`.
+Check the drive and paths before starting another transfer. A drive that
+gives no serial number is taken for the one that left.
 
 The serial number is compared whenever a file fails, before the file is tried
 again, and every two seconds while the task runs. So a stick that is swapped
@@ -1771,7 +1742,8 @@ as failed with that error, so that Retry offers them.
 | Transient | Timeouts; interrupted and would-block calls; connection reset or aborted; not connected; broken pipe; Windows errors 21 (device not ready), 54 (network busy), 64 (network name no longer available), 121 (semaphore timeout), 170 (resource in use), 995 (I/O aborted), 1117 (I/O device error), 1231 (network unreachable), 1450 and 1453 (insufficient system resources or quota); a checksum mismatch while copied contents are verified | Tried again, up to "Retry a failing file up to" |
 | Busy | Windows errors 32 (sharing violation) and 33 (lock violation): another program holds the file | 3 tries while copying; the full number of tries for the rename that gives the file its final name |
 | Conflict | The destination exists, or exists as a different type | Not tried again; you are asked |
-| Permanent | Everything else, including access denied, file not found, invalid data, a file too large for the destination's file system, and a source that changed or shrank during the copy | Not tried again |
+| Uncertain final name | A rename may already have succeeded | Verify eligible new copies. Report unresolved items without automatically repeating the write. |
+| Permanent | Other failures, including access denied, file not found, invalid data, a file too large for the destination's file system, and a source that changed or shrank during the copy | Not tried again |
 | Full destination | Windows errors 39 and 112 (the disk is full) and 1295 (a quota is used up) on a write | Not tried again, and the task stops; see [The check before a transfer starts](#the-check-before-a-transfer-starts) |
 
 ### Tries and rounds
@@ -1816,27 +1788,20 @@ round.
 An error that follows earlier ones is reported with the first: "*first
 error*; after *n* attempts, last failure: *last error*".
 
-### The retry prompt
+### Retrying failed files
 
-When a pass ends with failures that are not conflicts, a dialog titled "*n*
-items could not be copied" (or "moved") lists up to six of them with a plain
-reason; the raw error is in each row's tooltip. It offers:
+Check the finished row in **Transfers**. **Details → Review results**
+shows the batch results and **Save report** exports the retained passes.
+**Retry failed files** uses the exact source and destination paths of
+eligible failures. It checks for conflicts again. Successful files,
+unconfirmed moves and items without known paths are excluded. A folder
+that had yet to start is outside this retry.
 
-* **Retry.** Exactly the failed items go through a new pass, each to its
-  original destination.
-* **Skip.** The failed items are left as they are and counted as skipped.
-* **Cancel.** The task ends as cancelled. What was copied stays.
-
-A failed file that was [kept to be continued](#large-files-are-continued) is
-marked "(can be continued)", and a line says how many there are and how much
-of them is on the drive. Retry goes on where they stopped. Skip leaves them
-out of this task and keeps them: the task's row then offers Retry for them.
-Cancel deletes them.
-
-After a task that a full destination stopped, the dialog also says how many
-selected items were not copied. Retry goes on with those and with the failed
-file. Skip ends the task as failed with that message: the items that were not
-reached are not copied without the file that did not fit.
+When a move or replacement has an uncertain outcome, compare both folders
+before starting another operation. If the service reply was lost or the
+results are incomplete, a list of failed files cannot tell you everything
+that remains. Compare the original selection with its destination, including
+items a full disk or disconnection may have prevented from starting.
 
 Conflicts are asked one file at a time, as described under
 [When the destination exists](#when-the-destination-exists), and the answered
@@ -1857,7 +1822,7 @@ Keep both each get a name of their own.
 ### How a retried item recognizes what is already there
 
 A retried item is a file or a whole folder. A folder is walked again from its
-top. When you choose **Retry** after an error, the engine first looks at the destination: when a file is
+top. During a retry, the engine first looks at the destination. When a file is
 already there and matches the source by the [check mode](#check-modes), it
 counts as copied and is not copied again. A missing file is copied. A file
 that is there but does not match is a conflict, and you are asked.

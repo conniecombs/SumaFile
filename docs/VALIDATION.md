@@ -1,7 +1,8 @@
 # SumaFile Public Beta validation
 
-**Status for 0.8.1** — Package upgrade and live cloud mount checks are pending. Use copies of your files and keep an
-independent backup when trying the [Public Beta](RELEASE_0.8.1.md).
+**Status for 0.8.2** — Upgrade, automatic copy recovery, selective retry
+and live cloud mount checks are pending. Use copies of your files and
+keep an independent backup when trying the [Public Beta](RELEASE_0.8.2.md).
 
 ## Historical development evidence
 

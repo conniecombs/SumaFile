@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -15,7 +14,10 @@ public sealed record SavedTransfer(Guid Id, bool Move, string Destination, long 
 {
     internal TransferTarget? ChosenFolder { get; init; }
     public string Label => $"{(State == SavedTransferState.SyncReview ? "Sync" : Move ? "Move" : "Copy")} · {Count:N0} {(Count == 1 ? "item" : "items")} · {Status}";
-    public bool RequiresReview => State is SavedTransferState.Review or SavedTransferState.SyncReview;
+    // Versions through 0.8.1 persisted destination holds. Keep these records readable without
+    // applying them to any other job. A sync plan or uncertain source removal cannot be replayed.
+    public bool LegacyResult => State is SavedTransferState.Review or SavedTransferState.Reviewed or SavedTransferState.SyncReview;
+    public bool CanResume => State != SavedTransferState.SyncReview && !(Move && LegacyResult);
     public bool Started => State is not (SavedTransferState.Queued or SavedTransferState.Held);
     public string Status => State switch
     {
@@ -23,9 +25,9 @@ public sealed record SavedTransfer(Guid Id, bool Move, string Destination, long 
         SavedTransferState.Held => "Paused before starting",
         SavedTransferState.Paused => "Paused",
         SavedTransferState.WaitingForDrive => "Waiting for drive",
-        SavedTransferState.Review => "Check destination before resuming",
-        SavedTransferState.Reviewed => "Reviewed · ready to resume",
-        SavedTransferState.SyncReview => "Review only · compare again before syncing",
+        SavedTransferState.SyncReview => "Compare again before syncing",
+        SavedTransferState.Review or SavedTransferState.Reviewed when Move => "Check both folders before moving again",
+        SavedTransferState.Review or SavedTransferState.Reviewed => "Interrupted · recheck on resume",
         _ => "Interrupted",
     };
     public string Icon => Move ? "\uE8DE" : "\uE8C8";
@@ -43,7 +45,6 @@ public sealed record SavedTransfer(Guid Id, bool Move, string Destination, long 
 public sealed class TransferQueueStore
 {
     private readonly string _folder;
-    private readonly ConcurrentDictionary<Guid, TransferTicket> _live = new();
 
     public TransferQueueStore(string? directory = null) =>
         _folder = Path.Combine(directory ?? SumaFilePaths.DataDirectory, "transfer-queue");
@@ -75,43 +76,8 @@ public sealed class TransferQueueStore
         }
     }
 
-    private TransferTicket Take(Guid id)
-    {
-        var ticket = new TransferTicket(id, Path.Combine(_folder, id.ToString("N")), () => _live.TryRemove(id, out _));
-        _live[id] = ticket;
-        return ticket;
-    }
-
-    // The service may have died before recording its own marker. Inspect
-    // only local queue headers, including entries another window is reviewing.
-    // Avoid reopening every SQLite file for a burst of queued transfers.
-    internal bool HasPendingReview(string destination, Guid? current, bool exact = false)
-    {
-        bool Matches(string path) => exact ? PathRules.PathsEqual(path, destination) : Overlaps(path, destination);
-        if (!Directory.Exists(_folder)) return false;
-        foreach (var file in Directory.EnumerateFiles(_folder, "*.queue"))
-        {
-            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id) || id == current)
-                continue;
-            if (_live.TryGetValue(id, out var active) && active.Header is { } header)
-            {
-                if ((active.ReviewPending || header.RequiresReview) && Matches(header.Destination)) return true;
-                continue;
-            }
-            try
-            {
-                using var db = new LocalDatabase(file, readOnly: true);
-                using var query = db.Prepare("SELECT destination FROM job WHERE state IN (?,?)");
-                query.Bind(1, (int)SavedTransferState.Review).Bind(2, (int)SavedTransferState.SyncReview);
-                if (query.Read() && Matches(query.Text(0))) return true;
-            }
-            // Another process may still be creating the schema, have
-            // just removed its ticket, or own a damaged job. Inspect()
-            // reports unreadable jobs independently at startup.
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        }
-        return false;
-    }
+    // Only a live job's exclusive lease prevents another window from claiming the same record.
+    private TransferTicket Take(Guid id) => new(id, Path.Combine(_folder, id.ToString("N")));
 
     public TransferTicket Claim(Guid id, SavedTransfer? reviewed = null)
     {
@@ -159,15 +125,6 @@ public sealed class TransferQueueStore
         return (list.OrderBy(t => t.Created).ThenBy(t => t.Id).ToList(), unreadable);
     }
 
-    // The recovery pass may describe only the unfinished part of a saved job.
-    // Suppress both Continue and Delete kept files until the queue entry has
-    // been reviewed. A partial match must never enable a destructive action.
-    internal static bool NeedsReview(string destination, IReadOnlyList<SavedTransfer> jobs) =>
-        jobs.Any(job => job.RequiresReview && Overlaps(job.Destination, destination));
-
-    private static bool Overlaps(string left, string right) =>
-        PathRules.PathContains(left, right) || PathRules.PathContains(right, left);
-
     /// <summary>Match service recovery to its queue entry without duplicating offers.</summary>
     public Guid? Match(InterruptedTransferContinuation transfer, IReadOnlyList<SavedTransfer> candidates)
     {
@@ -178,7 +135,7 @@ public sealed class TransferQueueStore
         Guid? match = null;
         foreach (var candidate in candidates)
         {
-            if (!candidate.Started || candidate.RequiresReview || candidate.Count != transfer.Items.Length
+            if (!candidate.Started || candidate.LegacyResult || candidate.Count != transfer.Items.Length
                 || candidate.Move != transfer.Move || candidate.Destination != transfer.Destination) continue;
             try
             {
@@ -198,15 +155,12 @@ public sealed class TransferTicket : IDisposable
     private readonly FileStream _lease;
     private readonly string _path;
     private readonly Guid _id;
-    private readonly Action _close;
-    internal volatile bool ReviewPending;
     private bool _disposed;
     private bool _hasChecksums;
     public SavedTransfer Header { get; private set; } = null!;
 
-    internal TransferTicket(Guid id, string prefix, Action close)
+    internal TransferTicket(Guid id, string prefix)
     {
-        _close = close;
         _id = id;
         _path = prefix + ".queue";
         _lease = new FileStream(prefix + ".busy", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
@@ -366,7 +320,7 @@ public sealed class TransferTicket : IDisposable
 
     internal bool Matches(InterruptedTransferContinuation transfer)
     {
-        if (!Header.Started || Header.RequiresReview || Header.Move != transfer.Move
+        if (!Header.Started || Header.LegacyResult || Header.Move != transfer.Move
             || Header.Destination != transfer.Destination || Header.Count != transfer.Items.Length) return false;
         using var db = Open();
         using var hash = _hasChecksums ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
@@ -436,8 +390,8 @@ public sealed class TransferTicket : IDisposable
 
     internal TransferItemRequest[] ReadResumeItems(InterruptedTransferContinuation? recovery = null)
     {
-        if (Header.RequiresReview)
-            throw new IOException("Review this destination in Unfinished transfers before continuing.");
+        if (!Header.CanResume)
+            throw new IOException("Start a new comparison or move after checking both folders. This saved job cannot be replayed.");
         if (recovery is not null && !Matches(recovery))
             throw new IOException("The saved transfer changed. Review its current paths in Unfinished transfers.");
         var items = ReadItems();
@@ -459,22 +413,9 @@ public sealed class TransferTicket : IDisposable
 
     public void Mark(SavedTransferState state, TransferPolicy? policy = null)
     {
-        if (state == SavedTransferState.SyncReview || Header.RequiresReview && state != Header.State)
-            throw new IOException("Review the destination before resuming this job.");
+        if (state == SavedTransferState.SyncReview || !Header.CanResume)
+            throw new IOException("This saved job cannot be replayed.");
         WriteState(state, policy);
-    }
-
-    internal void FinishReview()
-    {
-        if (Header.State == SavedTransferState.SyncReview)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            File.Delete(_path);
-            return;
-        }
-        if (Header.State != SavedTransferState.Review)
-            throw new IOException("The saved transfer changed. Review the current job.");
-        WriteState(SavedTransferState.Reviewed, Header.Policy);
     }
 
     private void WriteState(SavedTransferState state, TransferPolicy? policy)
@@ -489,8 +430,6 @@ public sealed class TransferTicket : IDisposable
     public void Forget()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (Header?.RequiresReview == true)
-            throw new IOException("Review the destination before forgetting this job.");
         File.Delete(_path);
     }
 
@@ -498,7 +437,6 @@ public sealed class TransferTicket : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _close();
         _lease.Dispose();
     }
 }

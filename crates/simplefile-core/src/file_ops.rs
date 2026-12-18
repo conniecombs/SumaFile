@@ -36,8 +36,9 @@ pub(crate) use metadata_preserve::{
 pub use metadata_preserve::{apply_basic_metadata_to_handle, preserve_basic_metadata};
 #[cfg(windows)]
 pub use metadata_preserve::{
-    check_retirement_metadata, copy_alternate_streams, copy_alternate_streams_checked,
-    guard_folder_metadata, pin_destination_folder, preserve_directory_streams, DirectoryMetadata,
+    check_retirement_metadata, copied_metadata_matches, copy_alternate_streams,
+    copy_alternate_streams_checked, guard_folder_metadata, pin_destination_folder,
+    preserve_directory_streams, DirectoryMetadata,
 };
 pub use shortcut::{create_shortcut, ShortcutRequest};
 pub use tree::{list_subdirectories, list_subdirectories_with_hints, TreeHints};

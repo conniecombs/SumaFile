@@ -188,7 +188,6 @@ internal sealed class TransferDecisions(
         string[] sources, CancellationToken token)
     {
         var items = new List<TransferItemRequest>();
-        var errors = new List<TransferFailure>();
         var unsupported = new List<TransferFailure>();
         // When two sources target the same name only the first may replace it, even for "apply to all".
         var replaced = new TransferReplaceTargets();
@@ -201,12 +200,7 @@ internal sealed class TransferDecisions(
                 unsupported.Add(failure);
                 continue;
             }
-            if (!failure.IsConflict)
-            {
-                if (!string.Equals(failure.Kind, "cancelled", StringComparison.OrdinalIgnoreCase)
-                    && !string.IsNullOrWhiteSpace(failure.Source)) errors.Add(failure);
-                continue;
-            }
+            if (!failure.IsConflict) continue;
 
             var allowReplace = !failure.Error.Contains("different type", StringComparison.OrdinalIgnoreCase)
                 && !failure.Error.Contains("multiple sources would replace", StringComparison.OrdinalIgnoreCase)
@@ -229,20 +223,6 @@ internal sealed class TransferDecisions(
 
         if (unsupported.Count > 0)
             items.AddRange(await TransferMetadataDecisions.ReviewAsync(prompts, unsupported, Move, token, RequireCurrent));
-
-        if (errors.Count > 0)
-        {
-            RequireCurrent(token);
-            var notStarted = TransferRetryPlan.NotStarted(outcome.Pending, outcome.Failed);
-            var retry = await prompts.PromptRetryFailedTransfersAsync(errors, Move, notStarted, outcome.KeptFiles, token);
-            RequireCurrent(token);
-            if (retry == TransferRetryChoice.Cancel) return null;
-            if (retry == TransferRetryChoice.Retry)
-                items.AddRange(errors.Select(failure => new TransferItemRequest
-                {
-                    Source = failure.Source, Destination = failure.Destination, Action = "error",
-                }));
-        }
 
         return items.ToArray();
     }

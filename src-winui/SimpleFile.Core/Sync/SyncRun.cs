@@ -18,20 +18,12 @@ public sealed partial class SyncPlan
     public async Task<SyncReport> RunAsync(FileOperationService service, SyncApproval approval, SyncControl? control = null,
         IProgress<SyncProgress>? progress = null, CancellationToken token = default)
     {
-        var store = control?.ReviewStore ?? new TransferQueueStore();
-        await SyncTransferHold.CheckRootsAsync(Pair, store, service.ReviewTransferHoldAsync, token).ConfigureAwait(false);
         var policy = await TransferPolicyStore.LoadAsync(service, token).ConfigureAwait(false);
         policy = policy with { Inplace = false, VerifyContents = Pair.VerifyCopies || policy.VerifiesContents };
-        try
-        {
-            return await ExecuteAsync(new ServiceSyncTransport(service, policy), approval, control ?? new(),
-                progress, service.Journal, token).ConfigureAwait(false);
-        }
-        catch (SyncTransferHold hold)
-        {
-            hold.Save(store);
-            throw;
-        }
+        // A sync preview is single-use. A lost reply stops this plan, but
+        // cannot reserve either root or authorize replaying its decisions.
+        return await ExecuteAsync(new ServiceSyncTransport(service, policy), approval, control ?? new(),
+            progress, service.Journal, token).ConfigureAwait(false);
     }
 
     internal Task<SyncReport> ExecuteAsync(ISyncTransport transport, SyncApproval approval, SyncControl control,

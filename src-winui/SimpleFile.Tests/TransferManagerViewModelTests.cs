@@ -10,28 +10,23 @@ public class TransferManagerViewModelTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public Task AReviewRowSurvivesBulkClearAndNeverReturnsCleanupReceipts(bool hasCheckpoint) => FakeUiThread.Run(async () =>
+    public Task UnconfirmedResultsAreDismissibleWithoutReturningCleanupReceipts(bool hasCheckpoint) => FakeUiThread.Run(async () =>
     {
         var manager = new TransferManagerViewModel();
         var row = manager.Enqueue(["file"], @"D:\out", false, (operation, _) =>
         {
             if (hasCheckpoint)
                 operation.NoteKept([new() { Source = "file", Destination = "target", RecordId = "receipt" }]);
-            operation.RequireReview();
+            operation.FinishWithErrors("Unknown final state", true, []);
             return Task.FromResult(TransferOperationStatus.Failed);
         });
         await row.CompletionTask;
-        manager.ClearCompleted();
-        Assert.Same(row, Assert.Single(manager.Operations));
-        Assert.False(manager.Remove(row, out var cleanup));
+        Assert.True(row.HasUnconfirmedResults);
+        Assert.False(row.CanRetry);
+        Assert.True(row.CanRemove);
+        Assert.Equal(hasCheckpoint ? " · Checkpoints retained" : "", row.CurrentItemSuffix);
+        Assert.True(manager.Remove(row, out var cleanup));
         Assert.Empty(cleanup);
-        Assert.False(manager.HasTerminalOperations);
-        row.RetryPending = true;
-        Assert.False(row.CanReviewHold);
-        row.RetryPending = false;
-        Assert.True(row.CanReviewHold);
-        Assert.Equal(hasCheckpoint ? " · Checkpoints kept for review" : "", row.CurrentItemSuffix);
-        manager.DismissReviewed(row);
         Assert.Empty(manager.Operations);
         Assert.Equal(hasCheckpoint, row.HasKeptFiles);
     });

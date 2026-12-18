@@ -614,6 +614,36 @@ impl StagingLease {
         crate::reliability::Failure::from(message)
     }
 
+    /// Retire only this attempt's record after a lost rename response.
+    /// The caller matched stable source and destination contents, with no
+    /// staging name left. This cannot authorize deletion or a replacement.
+    pub fn finish_verified_copy(mut self) -> Result<(), String> {
+        if self.record.moved.is_some()
+            || self.record.backup.is_some()
+            || self.record.recycled
+            || self.record.staged == self.record.destination
+            || !fs::symlink_metadata(&self.record.staged)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err("Cannot retire the unresolved staging record".into());
+        }
+        if self.record.version == REVIEW_RECORD {
+            // A folder log can outlive a sibling failure, and removal of an
+            // individual journal can fail on a share. Supersede the uncertain
+            // line in either case before declaring this attempt complete.
+            self.record.version = match self.home {
+                Home::Folder { .. } => FOLDER_RECORD,
+                Home::Own { .. } if self.record.resume.is_some() => RESUME_RECORD,
+                Home::Own { .. } => OWN_RECORD,
+            };
+            if let Err(error) = self.persist() {
+                self.record.version = REVIEW_RECORD;
+                return Err(error);
+            }
+        }
+        self.finish()
+    }
+
     /// Ends a completed lease. A direct copy without a durable completion
     /// or removal receipt is reported for review.
     pub fn finish(mut self) -> Result<(), String> {
@@ -2035,7 +2065,7 @@ pub fn recover_directory_as_of(
     report: &mut Report,
     now: SystemTime,
 ) -> Result<(), String> {
-    recover_directory_noting(directory, report, now, &mut Vec::new())
+    recover_directory_noting(directory, report, now, &mut Vec::new(), true)
 }
 
 /// [`recover_directory_as_of`], adding to `kept` the files it left because
@@ -2045,6 +2075,7 @@ pub(crate) fn recover_directory_noting(
     report: &mut Report,
     now: SystemTime,
     kept: &mut Vec<KeptFile>,
+    report_unconfirmed: bool,
 ) -> Result<(), String> {
     let records = match record_files(directory) {
         Ok(records) => records,
@@ -2151,6 +2182,12 @@ pub(crate) fn recover_directory_noting(
                 // A lost acknowledgement can leave no partial name. Keep
                 // the review itself visible even when only the final name exists.
                 if record.version == REVIEW_RECORD {
+                    // A job that ended already reported its unresolved files.
+                    // Retain the evidence without announcing the same record
+                    // each time a sibling checkpoint is offered at startup.
+                    if !report_unconfirmed {
+                        continue;
+                    }
                     report.review_required += 1;
                     if !report.kept.contains(&path) {
                         report.kept.push(path.clone());

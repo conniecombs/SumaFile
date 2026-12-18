@@ -107,10 +107,10 @@ for (const snippet of [
 requireSnippet(packageJson, 'package.json', 'smoke:winui-upgrade-from-ref');
 for (const snippet of [
   'SUMAFILE_PREVIOUS_REF',
-  'git @("worktree", "add", "--detach"',
+  'git @("-c", "core.longpaths=true", "worktree", "add", "--detach"',
   'build-winui-release.ps1',
   'smoke-winui-upgrade.ps1',
-  'git @("worktree", "remove", "--force"',
+  'git @("-c", "core.longpaths=true", "worktree", "remove", "--force"',
 ]) {
   requireSnippet(upgradeFromRef, 'scripts/smoke-winui-upgrade-from-ref.ps1', snippet);
 }

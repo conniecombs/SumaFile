@@ -114,7 +114,8 @@ The [user guide](USER_GUIDE.md) walks through the same tools with sample files.
   to review saved paths, continue a job or remove it from the queue.
 - **Transfers → Details → Review results** shows the outcomes of a copy,
   move or sync. Search paths, review retries and save JSON reports.
-  [Check what arrived](USER_GUIDE.md#check-what-arrived).
+  Use **Retry failed files** for eligible failures. An uncertain result
+  does not lock the destination. [Check what arrived](USER_GUIDE.md#check-what-arrived).
 - A speed graph, drive activity and searchable **Operation history**
 - Undo and Redo checks for changes to affected files and newly created folders
 - Create file and folder
@@ -355,7 +356,8 @@ tools. The portable ZIP includes it by default.
   After an uncertain upload rename, SumaFile checks the content of the
   apparent result before removing the server backup.
 - Reconnect to the same profile to retry. Incomplete files restart
-  from the beginning.
+  from the beginning. If a rename result is unknown, check the server
+  and local folder before starting a new transfer.
 - Symbolic links are reported as unsupported during folder transfers
 - Plain FTP requires an explicit insecure-connection acknowledgement and is
   marked Insecure in the manager and under Connections in the sidebar

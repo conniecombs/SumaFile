@@ -13,7 +13,11 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $bundleDir = Join-Path $root "dist\winui"
 # Invoke-Native and Resolve-NewInstaller.
 . (Join-Path $PSScriptRoot "lib\smoke-common.ps1")
-$previousWorktree = Join-Path ([System.IO.Path]::GetTempPath()) ("sumafile-previous-ref-" + [System.Guid]::NewGuid().ToString("N"))
+# The baseline build creates deeply nested Rust and WinUI paths. Use the
+# runner's short scratch root and enable long paths only for these Git calls.
+$tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+$tempRoot = [System.IO.Path]::GetFullPath($tempRoot)
+$previousWorktree = Join-Path $tempRoot ("sf-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 16))
 $createdWorktree = $false
 
 function Resolve-PreviousInstaller {
@@ -39,13 +43,13 @@ function Remove-PreviousWorktree {
         return
     }
 
-    $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
     $fullPath = [System.IO.Path]::GetFullPath($resolved.Path)
-    if (-not $fullPath.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    $parent = [System.IO.Path]::GetDirectoryName($fullPath)
+    if (-not [string]::Equals($parent.TrimEnd('\'), $tempRoot.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing to remove previous-ref worktree outside ${tempRoot}: $fullPath"
     }
 
-    Invoke-Native git @("worktree", "remove", "--force", $fullPath)
+    Invoke-Native git @("-c", "core.longpaths=true", "worktree", "remove", "--force", $fullPath)
 }
 
 $newInstallerPath = Resolve-NewInstaller -Explicit $NewInstaller -BundleDir $bundleDir
@@ -66,7 +70,7 @@ if (-not $PreviousRef) {
 }
 
 try {
-    Invoke-Native git @("worktree", "add", "--detach", $previousWorktree, $PreviousRef)
+    Invoke-Native git @("-c", "core.longpaths=true", "worktree", "add", "--detach", $previousWorktree, $PreviousRef)
     $createdWorktree = $true
 
     Invoke-Native powershell @(

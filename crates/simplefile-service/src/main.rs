@@ -34,7 +34,11 @@ async fn run() -> Result<(), String> {
     // Transfers keep, while they run, a list of the folders they write into;
     // one left by a transfer that did not end is what recovery at start
     // goes by. Without an app-data folder no lists are kept.
-    sumafile_transfer::open_list::use_directory(sumafile_transfer::review::directory());
+    sumafile_transfer::open_list::use_directory(
+        sumafile_transfer::app_data::app_data_dir()
+            .ok()
+            .map(|root| root.join("transfers")),
+    );
     // A file that a transfer replaces goes to the Recycle Bin, where its
     // drive has one.
     simplefile_service::recycler::install();

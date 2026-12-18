@@ -19,14 +19,14 @@ public sealed partial class SavedTransfersDialog : ContentDialog
     private int _offset, _generation;
     private bool _confirm;
     internal SavedTransfer? Chosen => Jobs.SelectedItem as SavedTransfer;
-    internal bool PickDestination { get; private set; }
+    internal bool CompareOnly { get; private set; }
 
     internal SavedTransfersDialog(XamlRoot root, TransferQueueStore store, IReadOnlyList<SavedTransfer> available,
         Guid? selected = null, int unreadable = 0)
     {
         InitializeComponent();
         XamlRoot = root;
-        ReviewFolder.Click += (_, _) => { PickDestination = true; Hide(); };
+        CompareFiles.Click += (_, _) => { CompareOnly = true; Hide(); };
         _store = store;
         Jobs.ItemsSource = available;
         if (unreadable != 0)
@@ -149,16 +149,16 @@ public sealed partial class SavedTransfersDialog : ContentDialog
         Paths.ItemsSource = null;
         _page = [];
         Go.IsEnabled = Previous.IsEnabled = Next.IsEnabled = IsPrimaryButtonEnabled = IsSecondaryButtonEnabled = false;
+        CompareFiles.Visibility = Visibility.Collapsed;
         Toolbar.Visibility = Chosen is null ? Visibility.Collapsed : Visibility.Visible;
         if (Chosen is not { } entry) return;
-        var held = entry.RequiresReview;
-        PrimaryButtonText = held ? "Review hold" : "Resume selected";
+        PrimaryButtonText = entry.CanResume ? "Resume selected" : "";
         var count = Jobs.Items.Count == 1 ? "One saved transfer." : $"{Jobs.Items.Count:N0} saved transfers.";
-        Hint.Text = held
-            ? "The final files could not be confirmed. Check the originals and destination before releasing this hold."
+        Hint.Text = !entry.CanResume
+            ? "The previous result is unknown. Compare both folders before starting again. Forget removes only the saved entry."
             : entry.Move
-            ? count + " A move removes the source after transfer. Review both paths."
-            : count + " Review the paths before resuming. Existing files are checked again.";
+            ? count + " A move removes the source after transfer. Check both paths."
+            : count + " Existing files are checked again before copying.";
         Caption.Text = "Reading saved paths…";
         Paging.Visibility = entry.Count > PageSize ? Visibility.Visible : Visibility.Collapsed;
         var start = _offset;
@@ -181,8 +181,9 @@ public sealed partial class SavedTransfersDialog : ContentDialog
             ShowPaths();
             Previous.IsEnabled = start > 0;
             Next.IsEnabled = start + items.Length < entry.Count;
-            IsPrimaryButtonEnabled = items.Length > 0;
-            IsSecondaryButtonEnabled = !held && items.Length > 0;
+            if (entry.LegacyResult && items.Length > 0) CompareFiles.Visibility = Visibility.Visible;
+            IsPrimaryButtonEnabled = entry.CanResume && items.Length > 0;
+            IsSecondaryButtonEnabled = items.Length > 0;
         }
         catch (Exception e)
         {

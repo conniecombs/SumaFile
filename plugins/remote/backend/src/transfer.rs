@@ -18,12 +18,10 @@ use std::time::{Duration, Instant};
 use sumafile_transfer::policy::{CheckMode, Mode, OrderBy, Policy};
 use sumafile_transfer::reliability::{Failure, Retry, UNCERTAIN_DESTINATION_PREFIX};
 use sumafile_transfer::resources::{Permit, PooledBuffer, RateLimit};
-use sumafile_transfer::review::{destination_scope, Gate};
 use sumafile_transfer::staging::{
     capture_source_version_from_open_file, verify_source_unchanged, ContentHasher,
     DestinationGuard, SourceVersion,
 };
-use sumafile_transfer::transfer_route::Endpoint;
 
 pub const TRANSFER_BUFFER_SIZE: usize = 128 * 1024;
 
@@ -72,6 +70,12 @@ pub struct RemoteTransferOutcome {
     pub items: Vec<RemoteTransferItem>,
     pub retry_sources: Vec<String>,
     pub cancelled: bool,
+}
+
+impl RemoteTransferOutcome {
+    pub(crate) fn uncertain_download(&self) -> Option<&RemoteTransferItem> {
+        self.items.iter().find(|item| item.status == "uncertain")
+    }
 }
 
 /// One progress snapshot of a transfer: bytes and files so far and the item
@@ -152,7 +156,6 @@ fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
 
 struct Progress<'a> {
     request: &'a RemoteTransferRequest,
-    review: Option<&'a Gate>,
     cancel: &'a AtomicBool,
     observer: &'a dyn TransferObserver,
     bytes: u64,
@@ -378,6 +381,7 @@ fn retry_stream<T>(
         progress.limiter.wait(0, progress.cancel)?;
         progress.bytes = progress.file_start;
         match transfer(provider, progress) {
+            Err(error) if error.is_uncertain_destination() => return Err(error.into()),
             Ok(count) => {
                 check_cancel(progress.cancel)?;
                 return Ok(count);
@@ -954,7 +958,7 @@ fn receipt_matches(
 fn transfer_file(
     provider: &mut dyn RemoteProvider,
     source: &str,
-    destination: &str,
+    destination: &mut String,
     source_entry: Option<&FileEntry>,
     progress: &mut Progress<'_>,
 ) -> Result<(String, u64, bool), String> {
@@ -1027,6 +1031,8 @@ fn transfer_file(
                     )?
                     .to_string_lossy()
                     .into_owned();
+                    // Preserve the actual local name in a failure receipt, too.
+                    destination.clone_from(&target);
                 }
             }
             _ => {}
@@ -1274,17 +1280,6 @@ fn transfer_file(
         });
         let result = result.and_then(|count| {
             check_cancel(progress.cancel)?;
-            // Another writer can report uncertainty while this stream is
-            // in flight. Freeze the lease rather than publishing over it.
-            if let Some(gate) = progress.review {
-                if let Err(error) = gate.check() {
-                    return Err(lease
-                        .uncertain_destination(format!(
-                            "Download paused before publication. {error}"
-                        ))
-                        .into());
-                }
-            }
             if let Err(reason) = lease.check_staged() {
                 return Err(lease.uncertain_destination(reason).into());
             }
@@ -1394,7 +1389,7 @@ fn validate_destination_name(name: &str, conflicts: &HashSet<String>) -> Result<
 fn transfer_entry(
     provider: &mut dyn RemoteProvider,
     source: &str,
-    destination: &str,
+    destination: &mut String,
     depth: usize,
     source_entry: Option<&FileEntry>,
     progress: &mut Progress<'_>,
@@ -1437,9 +1432,8 @@ fn transfer_entry(
         if depth == 0 {
             progress.discovered(size, 1);
         }
-        let (destination, bytes, skipped) = guarded_write(progress.review, || {
-            transfer_file(provider, source, destination, resolved_entry, progress)
-        })?;
+        let (destination, bytes, skipped) =
+            transfer_file(provider, source, destination, resolved_entry, progress)?;
         if skipped {
             progress.bytes = progress.bytes.saturating_add(size);
         }
@@ -1465,6 +1459,7 @@ fn transfer_entry(
         });
         return Ok(());
     }
+    let destination = destination.as_str();
     if upload {
         match remote_entry(provider, destination)? {
             Some(entry) if entry.is_dir && !entry.is_symlink => {}
@@ -1476,9 +1471,6 @@ fn transfer_entry(
             }
         }
     } else {
-        if let Some(gate) = progress.review {
-            gate.check()?;
-        }
         match fs::symlink_metadata(destination) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
             Ok(_) => return Err("Destination folder is a file or symbolic link".into()),
@@ -1489,9 +1481,7 @@ fn transfer_entry(
         }
     }
     if !upload {
-        guarded_write(progress.review, || {
-            sumafile_transfer::journal::recover_directory(Path::new(destination))
-        })?;
+        sumafile_transfer::journal::recover_directory(Path::new(destination))?;
     }
     // Name, path, size, the remote entry of a download, and whether it is a
     // folder. A folder is not a file to send and has no bytes of its own:
@@ -1549,10 +1539,11 @@ fn transfer_entry(
         OrderBy::Name => children.sort_by(|a, b| a.0.cmp(&b.0)),
     }
     let mut failed = false;
-    for (name, child, _size, entry, _is_dir) in children {
+    for (name, child, _size, entry, is_dir) in children {
         check_cancel(progress.cancel)?;
+        let mut target = String::new();
         let result = validate_destination_name(&name, &conflicts).and_then(|()| {
-            let target = if upload {
+            target = if upload {
                 join_remote_path(destination, &name)
             } else {
                 Path::new(destination)
@@ -1563,7 +1554,7 @@ fn transfer_entry(
             transfer_entry(
                 provider,
                 &child,
-                &target,
+                &mut target,
                 depth + 1,
                 entry.as_ref(),
                 progress,
@@ -1571,20 +1562,17 @@ fn transfer_entry(
             )
         });
         if let Err(error) = result {
-            if error.contains(UNCERTAIN_DESTINATION_PREFIX) {
-                return Err(error);
-            }
+            let status = failure_status(progress, &error)?;
             failed = true;
             outcome.items.push(RemoteTransferItem {
                 source: child,
-                destination: destination.into(),
-                is_dir: false,
-                status: if progress.cancel.load(Ordering::Relaxed) {
-                    "cancelled"
+                destination: if target.is_empty() {
+                    destination.into()
                 } else {
-                    "failed"
-                }
-                .into(),
+                    target
+                },
+                is_dir,
+                status: status.into(),
                 bytes: 0,
                 modified: None,
                 error: Some(error),
@@ -1606,59 +1594,31 @@ fn transfer_entry(
     Ok(())
 }
 
-// Downloads use StagingLease directly, without a native transfer Task.
-// Share its durable interlock with the service. Check for a concurrent
-// incident before recovery and each file, then publish any new uncertainty
-// before another entry (or an automatic retry) can be attempted.
-fn guarded_write<T>(
-    gate: Option<&Gate>,
-    write: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    let Some(gate) = gate else {
-        return write();
-    };
-    gate.check()?;
-    write().map_err(|error| {
-        if let Some(at) = error.find(UNCERTAIN_DESTINATION_PREFIX) {
-            let mut message = error[at..].to_string();
-            if let Err(hold) = gate.hold() {
-                message.push_str(&format!(". Could not record the transfer hold: {hold}"));
-            }
-            message
-        } else {
-            error
+// A lost upload reply can leave a server backup or staging file in play.
+// Keep the upload fail-stop path. An uncertain download leaves its local
+// lease for recovery and reports the item without stopping its siblings.
+fn failure_status(progress: &Progress<'_>, error: &str) -> Result<&'static str, String> {
+    if error.contains(UNCERTAIN_DESTINATION_PREFIX) {
+        if progress.request.direction == "upload" {
+            return Err(error.to_owned());
         }
+        return Ok("uncertain");
+    }
+    Ok(if progress.cancel.load(Ordering::Relaxed) {
+        "cancelled"
+    } else {
+        "failed"
     })
 }
 
-/// Transfers every source of `request`. A source that fails goes to
-/// `retry_sources`; a cancel stops the transfer with `cancelled` set, which is
-/// an outcome, not an error. `read_policy` is read at the start, before each
-/// file and every 5 s while bytes flow.
+/// Transfers the selected sources. Ordinary incomplete selections can be
+/// retried. A download with an uncertain result must not be replayed.
 pub fn transfer_entries(
     provider: &mut dyn RemoteProvider,
     request: &RemoteTransferRequest,
     cancel: &AtomicBool,
     observer: &dyn TransferObserver,
     read_policy: &dyn Fn() -> Policy,
-) -> Result<RemoteTransferOutcome, String> {
-    #[cfg(test)]
-    let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
-    #[cfg(test)]
-    let root = Some(scratch.path());
-    #[cfg(not(test))]
-    let root = None;
-    transfer_on_route(provider, request, cancel, observer, read_policy, None, root)
-}
-
-pub(crate) fn transfer_on_route(
-    provider: &mut dyn RemoteProvider,
-    request: &RemoteTransferRequest,
-    cancel: &AtomicBool,
-    observer: &dyn TransferObserver,
-    read_policy: &dyn Fn() -> Policy,
-    endpoint: Option<&Endpoint>,
-    review_root: Option<&Path>,
 ) -> Result<RemoteTransferOutcome, String> {
     validate_request(request)?;
     if cancel.load(Ordering::Acquire) {
@@ -1668,47 +1628,20 @@ pub(crate) fn transfer_on_route(
             ..RemoteTransferOutcome::default()
         });
     }
-    let (destination, gate) = if request.direction == "download" {
-        let resolved;
-        let endpoint = if endpoint.is_some() {
-            endpoint
-        } else {
-            resolved = sumafile_transfer::transfer_route::resolve(std::slice::from_ref(
-                &request.destination,
-            ));
-            resolved.first()
-        };
-        let root = review_root
-            .map(Path::to_owned)
-            .or_else(sumafile_transfer::review::directory)
-            .ok_or_else(|| {
-                format!("{UNCERTAIN_DESTINATION_PREFIX} Transfer review storage is unavailable")
-            })?;
-        let mut scope = destination_scope(&request.destination, endpoint);
-        let mut gate = Gate::enter(&root, &scope)?;
+    let destination = if request.direction == "download" {
         let destination = fs::canonicalize(&request.destination)
             .map_err(|e| e.to_string())?
             .to_string_lossy()
             .into_owned();
         check_cancel(cancel)?;
-        // A mapped, substituted or linked root may canonicalize to another
-        // spelling. Keep the user's selected folder first for acknowledgment.
-        let plain = destination.strip_prefix(r"\\?\").unwrap_or(&destination);
-        if !plain.eq_ignore_ascii_case(&request.destination) {
-            scope.push(destination.clone());
-            gate = Gate::enter(&root, &scope)?;
-        }
-        guarded_write(Some(&gate), || {
-            sumafile_transfer::journal::recover_directory(Path::new(&destination))
-        })?;
-        (destination, Some(gate))
+        sumafile_transfer::journal::recover_directory(Path::new(&destination))?;
+        destination
     } else {
-        (normalize_remote_path(&request.destination), None)
+        normalize_remote_path(&request.destination)
     };
     let policy = read_policy();
     let mut progress = Progress {
         request,
-        review: gate.as_ref(),
         cancel,
         observer,
         bytes: 0,
@@ -1756,7 +1689,7 @@ pub(crate) fn transfer_on_route(
                 .next()
                 .unwrap_or("")
         };
-        let target = if request.direction == "upload" {
+        let mut target = if request.direction == "upload" {
             join_remote_path(&destination, name)
         } else {
             Path::new(&destination)
@@ -1773,28 +1706,21 @@ pub(crate) fn transfer_on_route(
             transfer_entry(
                 provider,
                 source,
-                &target,
+                &mut target,
                 0,
                 entry.as_ref(),
                 &mut progress,
                 &mut outcome,
             )
         }) {
-            if error.contains(UNCERTAIN_DESTINATION_PREFIX) {
-                progress.send("error");
-                return Err(error);
-            }
+            let status =
+                failure_status(&progress, &error).inspect_err(|_| progress.send("error"))?;
             outcome.retry_sources.push(source.clone());
             outcome.items.push(RemoteTransferItem {
                 source: source.clone(),
                 destination: target,
                 is_dir: false,
-                status: if cancel.load(Ordering::Relaxed) {
-                    "cancelled"
-                } else {
-                    "failed"
-                }
-                .into(),
+                status: status.into(),
                 bytes: 0,
                 modified: None,
                 error: Some(error),
@@ -1802,7 +1728,11 @@ pub(crate) fn transfer_on_route(
         }
     }
     outcome.cancelled = cancel.load(Ordering::Relaxed);
-    progress.send(if outcome.cancelled {
+    progress.send(if outcome.uncertain_download().is_some() {
+        // A failed folder retry would replay the uncertain child, too.
+        outcome.retry_sources.clear();
+        "error"
+    } else if outcome.cancelled {
         "cancelled"
     } else if outcome.retry_sources.is_empty() {
         "completed"
@@ -1862,7 +1792,6 @@ mod tests {
                 truncate_download_bytes: None,
                 mutate_local_during_upload: None,
                 change_destination: None,
-                hold_during_download: None,
                 change_server_before_publish: None,
                 change_server_after_rename: false,
                 downloads: 0,
@@ -1916,7 +1845,6 @@ mod tests {
         truncate_download_bytes: Option<usize>,
         mutate_local_during_upload: Option<(PathBuf, Vec<u8>)>,
         change_destination: Option<(PathBuf, &'static str)>,
-        hold_during_download: Option<(PathBuf, Vec<String>)>,
         change_server_before_publish: Option<String>,
         change_server_after_rename: bool,
         downloads: usize,
@@ -2045,9 +1973,6 @@ mod tests {
         ) -> Result<u64, crate::provider::RemoteTransferError> {
             self.attempts += 1;
             self.downloads += 1;
-            if let Some((root, scopes)) = self.hold_during_download.take() {
-                Gate::enter(&root, &scopes).unwrap().hold().unwrap();
-            }
             if let Some((local, how)) = self.change_destination.take() {
                 match how {
                     "edit" => fs::write(local, b"edited during the download").unwrap(),
@@ -2956,133 +2881,74 @@ mod tests {
     }
 
     #[test]
-    fn download_respects_a_native_hold_before_recovery_or_provider_calls() {
-        let fixture = Fixture::new();
-        let mut provider = fixture.provider();
-        let root = fixture.root.join("transfers");
-        let request = fixture.request("download", vec!["/next.txt".into()]);
-        fs::write(provider.path("/next.txt"), b"new file").unwrap();
-        let local = fs::canonicalize(fixture.local()).unwrap();
-        let destination = local.join("unrelated.txt");
-        let partial =
-            sumafile_transfer::staging::staging_path_for(&destination, "interrupted").unwrap();
-        let lease = sumafile_transfer::journal::StagingLease::begin(
-            "source",
-            &destination,
-            &partial,
-            false,
-        )
-        .unwrap();
-        drop(lease);
-        assert!(partial.exists());
-
-        let scopes = destination_scope(&request.destination, None);
-        Gate::enter(&root, &scopes).unwrap().hold().unwrap();
-        let run = |provider: &mut DiskProvider| {
-            transfer_on_route(
-                provider,
+    fn uncertain_download_keeps_the_changed_file_and_continues_with_siblings() {
+        for nested in [false, true] {
+            let fixture = Fixture::new();
+            let mut provider = fixture.provider();
+            let prefix = if nested { "/album" } else { "" };
+            let local = Path::new(&fixture.local()).join(prefix.trim_start_matches('/'));
+            let draft = format!("{prefix}/draft.txt");
+            let next = format!("{prefix}/next.txt");
+            if nested {
+                fs::create_dir(provider.path("/album")).unwrap();
+            }
+            fs::write(provider.path(&draft), b"download").unwrap();
+            fs::write(provider.path(&next), b"next").unwrap();
+            let changed = local.join("draft.txt");
+            provider.change_destination = Some((changed.clone(), "swap"));
+            let sources = if nested {
+                vec!["/album".into()]
+            } else {
+                vec![draft.clone(), next]
+            };
+            let request = fixture.request("download", sources);
+            let outcome = transfer_entries(
+                &mut provider,
                 &request,
                 &AtomicBool::new(false),
                 &Quiet,
-                &Policy::default,
-                None,
-                Some(&root),
+                &|| Policy {
+                    inplace: true,
+                    order_by: OrderBy::Name,
+                    ..Policy::default()
+                },
             )
-        };
-        let error = run(&mut provider).unwrap_err();
-        assert!(error.starts_with(UNCERTAIN_DESTINATION_PREFIX), "{error}");
-        assert_eq!(
-            (provider.stats, provider.listings, provider.downloads),
-            (0, 0, 0)
-        );
-        assert!(partial.exists(), "recovery must not run on hold");
-        assert!(!local.join("next.txt").exists());
-        let token = Gate::review(&root, &scopes, "").unwrap();
-        assert!(!token.is_empty());
-        assert!(Gate::review(&root, &scopes, &token).unwrap().is_empty());
-        assert!(run(&mut provider).unwrap().retry_sources.is_empty());
-        assert_eq!(fs::read(local.join("next.txt")).unwrap(), b"new file");
-        assert!(!partial.exists(), "the released folder should be recovered");
-    }
-
-    #[test]
-    fn native_hold_during_download_stops_publication() {
-        let fixture = Fixture::new();
-        let mut provider = fixture.provider();
-        let root = fixture.root.join("transfers");
-        let local = Path::new(&fixture.local()).join("draft.txt");
-        fs::write(&local, b"original").unwrap();
-        fs::write(provider.path("/draft.txt"), b"download").unwrap();
-        let request = fixture.request("download", vec!["/draft.txt".into()]);
-        let scopes = destination_scope(&request.destination, None);
-        provider.hold_during_download = Some((root.clone(), scopes.clone()));
-        let error = transfer_on_route(
-            &mut provider,
-            &request,
-            &AtomicBool::new(false),
-            &Quiet,
-            &Policy::default,
-            None,
-            Some(&root),
-        )
-        .unwrap_err();
-        assert!(error.starts_with(UNCERTAIN_DESTINATION_PREFIX), "{error}");
-        assert_eq!(provider.downloads, 1);
-        assert_eq!(fs::read(&local).unwrap(), b"original");
-        assert!(Gate::enter(&root, &scopes).is_err());
-    }
-
-    #[test]
-    fn uncertain_download_stops_the_batch_and_blocks_native_work_until_review() {
-        let fixture = Fixture::new();
-        let mut provider = fixture.provider();
-        let root = fixture.root.join("transfers");
-        let local = Path::new(&fixture.local()).join("draft.txt");
-        fs::write(provider.path("/draft.txt"), b"download").unwrap();
-        fs::write(provider.path("/next.txt"), b"untouched").unwrap();
-        provider.change_destination = Some((local.clone(), "swap"));
-        let request = fixture.request("download", vec!["/draft.txt".into(), "/next.txt".into()]);
-        let error = transfer_on_route(
-            &mut provider,
-            &request,
-            &AtomicBool::new(false),
-            &Quiet,
-            &|| Policy {
-                inplace: true,
-                ..Policy::default()
-            },
-            None,
-            Some(&root),
-        )
-        .unwrap_err();
-        assert!(error.starts_with(UNCERTAIN_DESTINATION_PREFIX), "{error}");
-        assert_eq!(provider.downloads, 1);
-        assert_eq!(fs::read(&local).unwrap(), b"new user");
-        assert_eq!(
-            fs::read(local.with_extension("saved")).unwrap(),
-            b"download"
-        );
-        assert!(!local.with_file_name("next.txt").exists());
-        let scopes = destination_scope(&request.destination, None);
-        assert!(Gate::enter(&root, &scopes).is_err());
-        assert!(!Gate::review(&root, &scopes, "").unwrap().is_empty());
+            .unwrap();
+            let item = outcome.uncertain_download().unwrap();
+            assert_eq!(item.source, draft);
+            assert!(Path::new(&item.destination).ends_with("draft.txt"));
+            assert!(item
+                .error
+                .as_ref()
+                .unwrap()
+                .contains(UNCERTAIN_DESTINATION_PREFIX));
+            assert!(outcome.retry_sources.is_empty());
+            assert_eq!(provider.downloads, 2);
+            assert_eq!(fs::read(&changed).unwrap(), b"new user");
+            assert_eq!(
+                fs::read(changed.with_extension("saved")).unwrap(),
+                b"download"
+            );
+            assert_eq!(fs::read(local.join("next.txt")).unwrap(), b"next");
+            assert!(outcome
+                .items
+                .iter()
+                .any(|item| item.status == "completed" && item.source.ends_with("/next.txt")));
+        }
     }
 
     #[test]
     fn cancellation_before_admission_never_opens_the_destination() {
         let fixture = Fixture::new();
         let mut provider = fixture.provider();
-        let root = fixture.root.join("transfers");
         let mut request = fixture.request("download", vec!["/file".into()]);
         request.destination = fixture.root.join("missing").to_string_lossy().into_owned();
-        let outcome = transfer_on_route(
+        let outcome = transfer_entries(
             &mut provider,
             &request,
             &AtomicBool::new(true),
             &Quiet,
             &Policy::default,
-            None,
-            Some(&root),
         )
         .unwrap();
         assert!(outcome.cancelled);
@@ -3091,7 +2957,7 @@ mod tests {
             (provider.stats, provider.listings, provider.downloads),
             (0, 0, 0)
         );
-        assert!(!root.exists());
+        assert!(!Path::new(&request.destination).exists());
     }
 
     #[test]

@@ -58,8 +58,6 @@ pub fn max_file_size_on(file_system: &str) -> Option<u64> {
 #[derive(Default)]
 pub struct Task {
     io: timings::Timings,
-    review: OnceLock<crate::review::Gate>,
-    incident: OnceLock<crate::reliability::Failure>,
     /// Exact source and final destination pairs approved for this pass only.
     stream_choices: OnceLock<HashMap<PathBuf, HashMap<PathBuf, AtomicBool>>>,
     /// The largest file the destination's file system holds; 0 for none known.
@@ -203,42 +201,6 @@ const DRIVE_POLL: Duration = Duration::from_secs(2);
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 impl Task {
-    pub fn review_at(&self, gate: crate::review::Gate) {
-        self.review
-            .set(gate)
-            .unwrap_or_else(|_| panic!("duplicate review gate"));
-    }
-
-    /// Notify other processes before the coordinator can offer another file.
-    /// Repeated worker errors on this task create a single review generation.
-    pub fn freeze(&self, failure: &crate::reliability::Failure) {
-        self.stop();
-        self.incident.get_or_init(|| {
-            let mut error = failure.clone();
-            if let Some(gate) = self.review.get() {
-                if let Err(e) = gate.hold() {
-                    error
-                        .message
-                        .push_str(&format!(" (could not save the local hold: {e})"));
-                    log::error!("{}", error.message);
-                }
-            }
-            error
-        });
-    }
-
-    /// Nonblocking status for the IPC deadline. No drive or marker probes.
-    pub fn incident(&self) -> Option<&crate::reliability::Failure> {
-        self.incident.get()
-    }
-
-    pub fn review_failure(&self) -> Option<crate::reliability::Failure> {
-        if let Some(error) = self.incident.get() {
-            return Some(error.clone());
-        }
-        self.review.get()?.check().err()
-    }
-
     /// Permission is specific to a single transfer item, never inherited from a
     /// parent folder, another output path, another pass or a saved checkpoint.
     pub fn allow_stream_loss(&self, pairs: impl Iterator<Item = (PathBuf, PathBuf)>) {
@@ -336,7 +298,7 @@ impl Task {
     /// Whether a file of the task that ends now deletes what it has
     /// written instead of keeping it to be continued.
     pub fn discards(&self) -> bool {
-        self.discards.load(Ordering::Relaxed) && self.incident.get().is_none()
+        self.discards.load(Ordering::Relaxed)
     }
 
     /// Pauses the task: its threads stop at their next pause point, each

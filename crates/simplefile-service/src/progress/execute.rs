@@ -3852,15 +3852,33 @@ pub(crate) fn copy_file_with_progress_versioned(
             }
         }
         let mut named = false;
+        // Resolve a late Keep Both collision here so even an ambiguous
+        // publication is associated with the actual final name.
+        let unique = if conflict == ConflictAction::KeepBoth {
+            resolve_file_conflict(planned_dst, conflict)?.map(|(path, _)| path)
+        } else {
+            None
+        };
+        let destination = unique.as_deref().unwrap_or(planned_dst);
         let failure = match copy_file_once(
             src,
-            planned_dst,
+            destination,
             ctx,
             completed_bytes,
-            conflict,
+            if unique.is_some() {
+                ConflictAction::CreateOnly
+            } else {
+                conflict
+            },
             in_new_folder,
             &mut named,
-        ) {
+        )
+        .map_err(|mut failure| {
+            if destination != planned_dst {
+                failure.actual_destination = Some(destination.into());
+            }
+            failure
+        }) {
             // Once the file has its name, what failed after that is not
             // undone by copying it again: the failure stands.
             Err(failure)
@@ -3938,7 +3956,7 @@ fn copy_file_once(
     let use_inplace = ctx.policy.inplace && !exists && ctx.progress.operation_type == "copy";
     // If a caller permitted replacement but there was no file, still
     // publish exclusively. A competing writer must not lose its file.
-    let replace_existing = replace_existing && (!mounted || exists);
+    let replace_existing = replace_existing && exists;
     let destination_guard = if mounted && replace_existing {
         match pinned {
             Some(guard) => guard,
@@ -4363,10 +4381,9 @@ fn copy_file_once(
                         }
                     });
                 let publication_time = ctx.progress.task.time_io(IoPhase::Publish);
-                let fresh_cloud_copy = cloud_destination
-                    && !replace_existing
-                    && !exists
-                    && ctx.progress.operation_type == "copy";
+                let fresh_copy =
+                    !replace_existing && !exists && ctx.progress.operation_type == "copy";
+                let fresh_cloud_copy = cloud_destination && fresh_copy;
                 let promoted = measured!(
                     Publish,
                     match refused {
@@ -4374,23 +4391,18 @@ fn copy_file_once(
                         None if fresh_cloud_copy => {
                             drop(written_file.take());
                             let owner = lease.as_mut().expect("cloud copy has an ownership lease");
-                            match version.content_hash {
-                                Some(expected) => super::cloud::publish_new_copy(
-                                    src,
-                                    &staged_path,
-                                    dst,
-                                    expected,
-                                    owner,
-                                    ctx,
-                                )
-                                .map(|confirmed| {
-                                    reconciled = confirmed;
-                                    None
-                                }),
-                                None => Err(owner.uncertain_destination(
-                                    "Missing verified cloud copy fingerprint",
-                                )),
-                            }
+                            super::cloud::publish_new_copy(
+                                src,
+                                &staged_path,
+                                dst,
+                                &version,
+                                owner,
+                                ctx,
+                            )
+                            .map(|confirmed| {
+                                reconciled = confirmed;
+                                None
+                            })
                         }
                         None => promote_leased_with_policy(
                             &staged_path,
@@ -4424,6 +4436,26 @@ fn copy_file_once(
                 });
                 let renamed = match promoted {
                     Ok(renamed) => renamed,
+                    // A nested mount can look exactly like an ordinary SMB
+                    // folder. A lost reply is evidence of neither failure
+                    // nor ownership. Read back a new copy only; never replay
+                    // the rename or use a content match for a move/replace.
+                    Err(error)
+                        if error.is_uncertain_destination()
+                            && fresh_copy
+                            && !fresh_cloud_copy
+                            && super::cloud::settled(
+                                src,
+                                &staged_path,
+                                dst,
+                                &version,
+                                ctx.progress.cancel,
+                            )
+                            && super::drives::check_media(ctx.progress.task, src, dst).is_ok() =>
+                    {
+                        reconciled = true;
+                        None
+                    }
                     Err(error) => {
                         drop(written_file.take());
                         if error.is_uncertain_destination() {
@@ -4491,7 +4523,9 @@ fn copy_file_once(
                     }
                 }
                 #[cfg(windows)]
-                if !moving {
+                if reconciled {
+                    publication = None;
+                } else if !moving {
                     if let Some(file) = renamed {
                         publication = Some(Published::Held(file));
                     }
@@ -4528,13 +4562,17 @@ fn copy_file_once(
                         return Err(owner.uncertain_destination(reason));
                     }
                 }
-                // `finish` fails only for a file written under its final name
-                // whose record could be neither removed nor marked complete.
-                // Recovery would delete such a file, so it is not reported as
-                // copied, and a move keeps its source.
+                // Failed journal finalization leaves the file unconfirmed.
+                // Never retire a source on an incomplete publication receipt.
                 ctx.progress
                     .task
-                    .measure_io(IoPhase::Cleanup, || owner.finish())
+                    .measure_io(IoPhase::Cleanup, || {
+                        if reconciled {
+                            owner.finish_verified_copy()
+                        } else {
+                            owner.finish()
+                        }
+                    })
                     .map_err(|error| {
                         Failure::with_kind(
                             format!("Finish destination [{}]: {error}", dst.display()),
@@ -5072,7 +5110,10 @@ pub(crate) fn move_by_rename(
         .task
         .measure_io(IoPhase::Publish, || rename_move_source(source, &dst));
     if let Err(error) = &renamed {
-        if let Some(failure) = uncertain_move(source, &dst, error) {
+        if let Some(mut failure) = uncertain_move(source, &dst, error) {
+            if dst != planned_dst {
+                failure.actual_destination = Some(dst.into_boxed_path());
+            }
             return Some(Err(failure));
         }
     }

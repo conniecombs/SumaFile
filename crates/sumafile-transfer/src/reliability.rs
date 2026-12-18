@@ -46,6 +46,9 @@ pub const RETRYABLE_PREFIX: &str = "RETRYABLE:";
 pub struct Failure {
     pub message: String,
     pub kind: FailureKind,
+    /// Keep Both may have chosen another name after the original scan.
+    /// Report that exact target rather than asking to retry a sibling.
+    pub actual_destination: Option<Box<Path>>,
     /// The bytes already in the destination can no longer be trusted: a
     /// write or a flush failed, or the checksum did not match. Another
     /// attempt at this file must write it again from its first byte instead
@@ -80,6 +83,7 @@ impl Failure {
                 restart: false,
                 switch_to_client: false,
                 kept: None,
+                actual_destination: None,
             };
         }
         let kind = if message.starts_with(UNCERTAIN_DESTINATION_PREFIX) {
@@ -97,6 +101,7 @@ impl Failure {
             restart: false,
             switch_to_client: false,
             kept: None,
+            actual_destination: None,
         }
     }
 

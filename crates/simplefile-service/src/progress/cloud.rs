@@ -4,7 +4,7 @@ use super::{parallel::ConflictAction, reporting::CopyContext, tuning::Policy};
 use crate::transfer_journal::StagingLease;
 use crate::transfer_reliability::{self as reliability, Failure, FailureKind, Retry};
 use crate::transfer_staging::{
-    conflict_for_existing_destination, ContentHasher, DestinationGuard, VERIFY_CHUNK,
+    conflict_for_existing_destination, ContentHasher, DestinationGuard, SourceVersion, VERIFY_CHUNK,
 };
 use simplefile_core::checksum::SnapshotHash;
 use simplefile_core::path_conflict::{is_already_exists_error, rename_exclusive};
@@ -94,9 +94,7 @@ fn digest(
         }
     }
     if total != len || written.map(ContentHasher::finish) != expected {
-        return Err(Failure::from(
-            "File changed during mounted cloud verification",
-        ));
+        return Err(Failure::from("File changed during copy verification"));
     }
     Ok(sha.finish())
 }
@@ -116,9 +114,7 @@ fn compare_open(
     let left = digest(source, a.len(), expected, cancel)?;
     let right = digest(target, b.len(), None, cancel)?;
     if !unchanged(source, &a).map_err(inspect)? || !unchanged(target, &b).map_err(inspect)? {
-        return Err(Failure::from(
-            "File changed during mounted cloud comparison",
-        ));
+        return Err(Failure::from("File changed during content comparison"));
     }
     Ok(left == right)
 }
@@ -141,13 +137,20 @@ pub(super) fn decide(
     let mut destination = match open_regular(dst) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Decision::Create),
-        Err(e) => return Err(Failure::io("Compare mounted destination", dst, e)),
+        Err(e) => return Err(Failure::io("Compare destination", dst, e)),
     };
     let skip = if rule == ConflictAction::ReplaceOlder {
         rule.for_file(src, dst, ctx.policy.check_mode)? == ConflictAction::Skip
     } else {
         let mut source = open_regular(src).map_err(|e| Failure::io("Compare source", src, e))?;
-        compare_open(&mut source, &mut destination, None, ctx.progress.cancel)?
+        let same = compare_open(&mut source, &mut destination, None, ctx.progress.cancel)?;
+        #[cfg(windows)]
+        let same = same
+            && simplefile_core::file_ops::copied_metadata_matches(&source, src, &destination, dst)
+                .map_err(|e| {
+                    Failure::from(format!("Compare Windows metadata [{}]: {e}", dst.display()))
+                })?;
+        same
     };
     if skip {
         Ok(Decision::Skip)
@@ -166,9 +169,15 @@ fn missing(path: &Path) -> bool {
 
 /// Only examine names from this very attempt. No older review record is
 /// consumed. A missing staging name, stable regular files, the original
-/// write fingerprint and both SHA-256 digests must all agree. Retry short
-/// visibility delays only, never the write or rename itself.
-fn settled(src: &Path, staged: &Path, dst: &Path, expected: [u8; 32], cancel: &AtomicBool) -> bool {
+/// source version, both SHA-256 digests and any available fingerprint
+/// must agree. Retry visibility delays only, never the mutation itself.
+pub(super) fn settled(
+    src: &Path,
+    staged: &Path,
+    dst: &Path,
+    version: &SourceVersion,
+    cancel: &AtomicBool,
+) -> bool {
     for millis in [80, 200, 500, 1000] {
         if reliability::wait(Duration::from_millis(millis), cancel).is_err() {
             return false;
@@ -182,7 +191,21 @@ fn settled(src: &Path, staged: &Path, dst: &Path, expected: [u8; 32], cancel: &A
         let Ok(mut source) = open_regular(src) else {
             continue;
         };
-        return compare_open(&mut source, &mut target, Some(expected), cancel)
+        let Ok(meta) = source.metadata() else {
+            continue;
+        };
+        if crate::transfer_staging::source_version_from_metadata(&meta, version.content_hash)
+            != *version
+        {
+            return false;
+        }
+        #[cfg(windows)]
+        if !simplefile_core::file_ops::copied_metadata_matches(&source, src, &target, dst)
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        return compare_open(&mut source, &mut target, version.content_hash, cancel)
             .is_ok_and(|equal| equal)
             && missing(staged)
             && !cancel.load(Ordering::Relaxed);
@@ -198,10 +221,13 @@ pub(super) fn publish_new_copy(
     src: &Path,
     staged: &Path,
     dst: &Path,
-    expected: [u8; 32],
+    version: &SourceVersion,
     lease: &mut StagingLease,
     ctx: &CopyContext<'_>,
 ) -> Result<bool, Failure> {
+    if version.content_hash.is_none() {
+        return Err(lease.uncertain_destination("Missing verified cloud copy fingerprint"));
+    }
     let mut retry = Retry::from_policy(&ctx.policy).patient_with_busy();
     loop {
         ctx.progress.check_cancelled()?;
@@ -224,7 +250,7 @@ pub(super) fn publish_new_copy(
             || reliability::transient_io(&error)
             || lease.check_staged().is_err()
         {
-            if settled(src, staged, dst, expected, ctx.progress.cancel)
+            if settled(src, staged, dst, version, ctx.progress.cancel)
                 && super::drives::check_media(ctx.progress.task, src, dst).is_ok()
             {
                 return Ok(true);
@@ -285,6 +311,34 @@ mod tests {
             fs::read(job.there("next.bin")).unwrap()
         );
         assert_eq!(fs::read_dir(job.out()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn ordinary_copies_reconcile_a_lost_reply_without_a_mount_rule_or_undo_authority() {
+        for verify in [false, true] {
+            let job = Copying::new("ordinary_reply");
+            let source = job.source("incoming.bin", 132_055);
+            let next = job.source("next.bin", 10);
+            test_faults::lose_first_rename_reply(&job.out());
+            let policy = Policy {
+                verify_contents: Some(verify),
+                ..Copying::policy()
+            };
+            let result = job.copy(&[&source, &next], policy).0.unwrap();
+            assert_eq!(result.len(), 2);
+            assert!(result
+                .iter()
+                .any(|r| r.revision.is_none() && r.changes.is_some()));
+            assert_eq!(
+                fs::read(&source).unwrap(),
+                fs::read(job.there("incoming.bin")).unwrap()
+            );
+            assert_eq!(
+                fs::read(&next).unwrap(),
+                fs::read(job.there("next.bin")).unwrap()
+            );
+            assert_eq!(fs::read_dir(job.out()).unwrap().count(), 2);
+        }
     }
 
     #[test]
@@ -368,8 +422,11 @@ mod tests {
         let original = fs::read(&source).unwrap();
         let mut hash = ContentHasher::new();
         hash.update(&original);
-        let expected = hash.finish();
-        let confirmed = || settled(&source, &staged, &target, expected, &job.cancel);
+        let version = crate::transfer_staging::source_version_from_metadata(
+            &fs::metadata(&source).unwrap(),
+            Some(hash.finish()),
+        );
+        let confirmed = || settled(&source, &staged, &target, &version, &job.cancel);
         fs::write(&target, [222; 20]).unwrap();
         assert!(!confirmed());
         fs::write(&source, [222; 20]).unwrap();

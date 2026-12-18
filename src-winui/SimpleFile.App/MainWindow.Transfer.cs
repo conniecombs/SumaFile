@@ -356,11 +356,7 @@ public sealed partial class MainWindow
             var dialog = new RecoveryDialog(Content.XamlRoot, offer.What, discard);
             if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary ||
                 !ReferenceEquals(_continueOffer.Current, offer) || dialog.Selected is not { } selected ||
-                _workspace?.FileOps is not { } service) return null;
-            // A previously displayed Continue or Delete offer can outlive a second failed pass.
-            if (await Task.Run(() => _savedTransfers.HasPendingReview(selected.Destination, null)))
-                throw new IOException("Review this destination in Unfinished transfers before continuing.");
-            await TransferHoldReview.RequireClearAsync(selected.Destination, service.ReviewTransferHoldAsync);
+                _workspace?.FileOps is null) return null;
             return ReferenceEquals(_continueOffer.Current, offer) ? selected : null;
         }
         catch (Exception error)
@@ -484,14 +480,14 @@ public sealed partial class MainWindow
         var saving = restored is not null ? Task.FromResult<TransferTicket?>(restored)
             : SaveTransferAsync(sources, destination, move, startItems, chosen, policy);
         _ = KeepQueueWriteAsync(saving);
-        var journal = new TransferQueueJournal(saving, restored?.Header.Started == true, KeepQueueWriteAsync, SetStatusText, _savedTransfers);
-        var afterReview = restored?.Header.State == SavedTransferState.Reviewed;
+        var journal = new TransferQueueJournal(saving, restored?.Header.Started == true, KeepQueueWriteAsync, SetStatusText);
+        var freshScan = restored?.Header.LegacyResult == true || kept is not null;
         var operation = _transfer.Enqueue(
             sources, destination, move, async (queuedOperation, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 queuedOperation.ChosenFolder = chosen;
-                queuedOperation.AfterHoldReview = afterReview;
+                queuedOperation.RequireFreshScan = freshScan;
                 queuedOperation.PolicyOverride ??= policy;
                 await journal.StartingAsync(queuedOperation);
                 token.ThrowIfCancellationRequested();
@@ -541,7 +537,6 @@ public sealed partial class MainWindow
     /// <summary>Deletes the large files a task the user cancelled had kept, and takes them off its row.</summary>
     private async Task DiscardKeptFilesOfAsync(TransferOperationViewModel operation)
     {
-        if (operation.RequiresReview) return;
         var checkpoints = operation.KeptFiles.ToArray();
         if (checkpoints.Length == 0)
         {

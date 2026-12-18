@@ -1020,6 +1020,48 @@ pub fn guard_folder_metadata(
     check_retirement_metadata(source, src, dst, false)
 }
 
+/// A lost rename reply gives no proof that the final file is our staging
+/// object. Check user attributes and the contents of every required stream
+/// while the caller pins both regular files against writes and deletion.
+#[cfg(windows)]
+pub fn copied_metadata_matches(
+    source: &fs::File,
+    src: &Path,
+    destination: &fs::File,
+    dst: &Path,
+) -> Result<bool, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+
+    let attributes = extended_attributes(source).map_err(|e| e.to_string())?;
+    if !attributes.is_empty()
+        && !same_extended_attributes(
+            &attributes,
+            &extended_attributes(destination).map_err(|e| e.to_string())?,
+        )
+    {
+        return Ok(false);
+    }
+    for name in alternate_stream_names(source).map_err(|e| e.to_string())? {
+        let open = |path: &Path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(stream_path(path, &name))
+                .map_err(|e| e.to_string())
+        };
+        let mut left = open(src)?;
+        let mut right = open(dst)?;
+        if sumafile_transfer::staging::hash_file_contents(&mut left)?
+            != sumafile_transfer::staging::hash_file_contents(&mut right)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Even with consent for unsupported metadata, recheck everything the
 /// destination can store before deleting a source folder.
 #[cfg(windows)]

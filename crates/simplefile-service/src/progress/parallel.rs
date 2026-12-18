@@ -4,7 +4,7 @@
 //! One coordinator serves a whole selection: top-level files are queued up front
 //! and every selected directory is walked by the shared checker pool, so workers
 //! stay busy across trees. A failed or conflicting file is recorded and the rest
-//! of the selection continues; only user cancellation stops scheduling.
+//! of the selection continues. Cancellation and drive-wide failures stop dispatch.
 
 use super::adaptive::Session;
 use super::execute::{copy_file_with_progress_versioned, copy_symlink_with_progress, FileOutcome};
@@ -629,7 +629,7 @@ pub(crate) struct FileTask {
     pub symlink: bool,
     /// Selected directly by the user (reported in `committed`), not found by a walk.
     pub top_level: bool,
-    /// Existing destination root whose Undo receipt records this file.
+    /// Selected folder whose Undo receipt records this file.
     pub merge_root: Option<usize>,
     /// Move: delete the verified source right after the file is published.
     pub delete_source: bool,
@@ -701,9 +701,6 @@ pub(crate) struct RootTask {
     pub network: bool,
     pub conflict: ConflictAction,
     pub delete_source: bool,
-    /// A targeted retry: a destination that already holds the same file is this
-    /// operation's own earlier copy, not a conflict.
-    pub retry: bool,
     /// Entries in this folder that the request names as items of their own
     /// (`path_collision_key` of each source): the walk leaves them to those
     /// items, which carry the user's answer for them.
@@ -1026,7 +1023,7 @@ struct MarchState {
 /// Outcome of one selected directory after the walk, metadata and promotion.
 pub(crate) struct RootOutcome {
     pub manifest: TreeCopyManifest,
-    pub changes: Option<super::TransferChanges>,
+    pub changes: super::TransferChanges,
     /// The root itself could not be created, promoted or recovered.
     pub error: Option<Failure>,
     /// For a move: what became of the own metadata of each source folder, by
@@ -1140,7 +1137,6 @@ pub(crate) fn copy_selection(
     // ready like every other folder, several at a time: one after another
     // before the scan began, 300 selected folders on a share were 300
     // visits in a row.
-    let merged_roots: Vec<AtomicBool> = roots.iter().map(|_| AtomicBool::new(false)).collect();
     let root_errors: Mutex<Vec<Option<Failure>>> = Mutex::new(vec![None; roots.len()]);
     let initial_dirs: VecDeque<_> = roots
         .iter()
@@ -1181,11 +1177,11 @@ pub(crate) fn copy_selection(
     let roots_ref = roots;
     let mut pending_files: VecDeque<FileTask> = files.into_iter().collect();
 
-    let merged_roots = &merged_roots;
     let root_errors = &root_errors;
     let (sides, limiter) = (&*sides, &*limiter);
-    // A receipt for each selected folder; only one that is merged into
-    // gets entries, and only its receipt is handed on.
+    // A walked move can leave an unverified file in a newly created folder.
+    // Track exactly which children succeeded, even for a new destination.
+    // Only a successful whole-directory rename owns the entire tree.
     let mut changes: Vec<_> = roots
         .iter()
         .map(|_| super::TransferChanges::default())
@@ -1272,7 +1268,6 @@ pub(crate) fn copy_selection(
                                 State::Whole => {
                                     scans.whole(root_index, None, "");
                                     sides.not_read.fetch_add(1, Ordering::Relaxed);
-                                    merged_roots[root_index].store(true, Ordering::Release);
                                     return Ok(());
                                 }
                                 state => {
@@ -1302,9 +1297,6 @@ pub(crate) fn copy_selection(
                         };
                         let (created_here, mut there, comparing) = if finished_before {
                             sides.not_read.fetch_add(1, Ordering::Relaxed);
-                            if depth == 0 {
-                                merged_roots[root_index].store(true, Ordering::Release);
-                            }
                             (false, None, false)
                         } else {
                             let Some(_visit) = sides.destination.permits.take(&ended) else {
@@ -1472,17 +1464,6 @@ pub(crate) fn copy_selection(
                                         .push((root_index, src_dir.clone(), metadata));
                                 }
                             }
-                            if depth == 0 {
-                                merged_roots[root_index].store(
-                                    // Even a brand new copy may contain later additions by the
-                                    // time Undo runs. Record its exact children, never trash the tree.
-                                    !delete_source
-                                        || !created
-                                        || (root.retry
-                                            && root.conflict != ConflictAction::CreateOnly),
-                                    Ordering::Release,
-                                );
-                            }
                             if created {
                                 march_state
                                     .lock()
@@ -1535,7 +1516,6 @@ pub(crate) fn copy_selection(
                                 .source_dirs
                                 .push((depth, root_index, src_dir.clone(), version));
                         }
-                        let merged = merged_roots[root_index].load(Ordering::Acquire);
 
                         let mut again = Again::new(tries, &sides.source, shared, cancel, limiter);
                         // The entries this listing has handed on, by name. A
@@ -1734,7 +1714,7 @@ pub(crate) fn copy_selection(
                                                 conflict,
                                                 symlink,
                                                 top_level: false,
-                                                merge_root: merged.then_some(root_index),
+                                                merge_root: Some(root_index),
                                                 delete_source,
                                                 // Only an item is this task's own earlier
                                                 // copy when the destination holds the same
@@ -1911,9 +1891,8 @@ pub(crate) fn copy_selection(
     let mut root_outcomes: Vec<RootOutcome> = root_errors
         .into_iter()
         .zip(changes)
-        .zip(merged_roots)
-        .map(|((error, changes), merged)| RootOutcome {
-            changes: merged.load(Ordering::Acquire).then_some(changes),
+        .map(|(error, changes)| RootOutcome {
+            changes,
             manifest: TreeCopyManifest::default(),
             error,
             folder_metadata: std::collections::HashMap::new(),
@@ -1949,17 +1928,16 @@ pub(crate) fn copy_selection(
     }
     for directory in state.created_dirs {
         let index = directory.root_index;
-        if let Some(changes) = &mut root_outcomes[index].changes {
-            let relative = directory
-                .dst
-                .strip_prefix(&roots[index].destination)
-                .expect("directory in merge root");
-            changes
-                .created_dirs
-                .push(relative.to_string_lossy().into_owned());
-            #[cfg(windows)]
-            changes.directory_revisions.push(directory.revision());
-        }
+        let changes = &mut root_outcomes[index].changes;
+        let relative = directory
+            .dst
+            .strip_prefix(&roots[index].destination)
+            .expect("directory in merge root");
+        changes
+            .created_dirs
+            .push(relative.to_string_lossy().into_owned());
+        #[cfg(windows)]
+        changes.directory_revisions.push(directory.revision());
     }
 
     SelectionResult {
@@ -2055,7 +2033,6 @@ pub(crate) fn copy_tree(
             ConflictAction::Error
         },
         delete_source: ctx.progress.operation_type == "move",
-        retry: false,
         left_to_items: Arc::default(),
     };
     let mut result = copy_selection(
@@ -2147,17 +2124,12 @@ fn copy_task_as(
     conflict: ConflictAction,
     in_new_folder: bool,
 ) -> Result<FileOutcome, Failure> {
-    // A retried file whose destination already holds the same content (by the
-    // selected check mode) was transferred by the attempt that reported the
-    // failure: it is done, apart from a move's source that is still to delete.
-    let retried = task.retry
-        && task.conflict == ConflictAction::Error
-        && !task.symlink
-        && path_exists_no_follow(&task.destination);
-    // Because of that delete, a move compares the bytes whatever the mode,
-    // and takes the version of the source from the handle it compared: what
-    // is deleted is then the file whose bytes are at the destination, and a
-    // file saved under the source's name meanwhile is kept.
+    // A retry may follow a lost publication reply. Size and time cannot
+    // prove that the file already there is this operation's copy.
+    let exact_retry = task.retry && task.conflict == ConflictAction::Error && !task.symlink;
+    let retried = exact_retry && path_exists_no_follow(&task.destination);
+    // A move takes the source version from the same handle used for
+    // comparison. A different file saved under that name is never retired.
     if retried {
         super::drives::check_media(context.progress.task, &task.source, &task.destination)?;
     }
@@ -2166,17 +2138,23 @@ fn copy_task_as(
     } else {
         None
     };
-    let already_copied = moved_already.is_some()
-        || (retried
-            && !task.delete_source
-            && !super::cloud::matches(&context.policy, &task.source, &task.destination)
-            && crate::transfer_staging::retried_file_already_transferred(
+    // Use the same pinned SHA-256 and metadata comparison for an explicit
+    // retry as for a fresh copy after a lost reply. A mismatch is a conflict,
+    // never blanket permission to replace an existing file.
+    let check_copy = exact_retry && !task.delete_source;
+    let already_copied = if check_copy && retried {
+        matches!(
+            super::cloud::decide(
                 &task.source,
                 &task.destination,
-                context.policy.check_mode,
-                false,
-            )
-            .unwrap_or(false));
+                ConflictAction::Error,
+                context,
+            )?,
+            super::cloud::Decision::Skip
+        )
+    } else {
+        moved_already.is_some()
+    };
     if task.delete_source && !already_copied {
         if let Some(renamed) =
             super::execute::move_by_rename(&task.source, &task.destination, conflict, context)
@@ -2223,6 +2201,13 @@ fn copy_task_as(
     } else if task.symlink {
         copy_symlink_with_progress(&task.source, &task.destination, context, *copied, conflict)?
     } else {
+        // If the name was free but someone has since filled it, require
+        // another comparison instead of a policy-based size/time skip.
+        let conflict = if check_copy {
+            ConflictAction::CreateOnly
+        } else {
+            conflict
+        };
         copy_file_with_progress_versioned(
             &task.source,
             &task.destination,
@@ -2237,19 +2222,27 @@ fn copy_task_as(
             version,
             #[cfg(windows)]
             publication,
-            #[cfg(windows)]
             destination,
             ..
         } = &mut outcome
         {
+            // The publication succeeded but retiring the source may fail.
+            // A targeted retry must compare against that published name.
+            let destination = destination.as_path();
+            let at_destination = |mut error: Failure| {
+                if destination != task.destination {
+                    error.actual_destination = Some(destination.into());
+                }
+                error
+            };
             #[cfg(test)]
             super::execute::test_faults::about_to_retire(&task.source);
             #[cfg(windows)]
             if matched_destination.is_none() {
                 let published = publication.take().ok_or_else(|| {
-                    Failure::from(
+                    at_destination(Failure::from(
                         "Copied, source retained: missing destination identity".to_string(),
-                    )
+                    ))
                 })?;
                 matched_destination = Some(match published {
                     super::execute::Published::Held(handle) => handle,
@@ -2259,20 +2252,22 @@ fn copy_task_as(
                             id,
                             &task.source,
                             version,
-                        )?
+                        )
+                        .map_err(|error| at_destination(Failure::from(error)))?
                     }
                 });
             }
-            super::drives::check_media(context.progress.task, &task.source, &task.destination)?;
+            super::drives::check_media(context.progress.task, &task.source, destination)
+                .map_err(at_destination)?;
             measured!(
                 Retire,
                 crate::transfer_staging::delete_verified_source(&task.source, version)
             )
             .map_err(|error| {
-                Failure::with_kind(
+                at_destination(Failure::with_kind(
                     format!("Copied but failed to delete source: {error}"),
                     FailureKind::Permanent,
-                )
+                ))
             })?;
             #[cfg(windows)]
             {
@@ -2768,14 +2763,6 @@ fn copy_files_streaming_with_sink(
                     }));
                     let (copied, status) = attempt
                         .unwrap_or_else(|panic| (0, Err(worker_panic_failure(&task, &*panic))));
-                    if let Err(failure) = &status {
-                        if failure.is_uncertain_destination() {
-                            // Do not wait for a progress message to reach the
-                            // coordinator before stopping dispatch.
-                            cancel.store(true, Ordering::Release);
-                            shared.freeze(failure);
-                        }
-                    }
                     #[cfg(windows)]
                     let mut status = status;
                     // Read while still on the worker. The final reply can be hours later,
@@ -2942,18 +2929,15 @@ fn copy_files_streaming_with_sink(
                             file_hl_attempts.remove(&index);
                             ctx.completed_files.fetch_add(1, Ordering::Relaxed);
                         }
-                        Err(error) => {
+                        Err(mut error) => {
                             if error.is_cancelled() {
                                 worker_cancel.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            // The next file would be told the same. This one
-                            // is reported; the pass hands out no other.
-                            if error.is_uncertain_destination() {
-                                result.stopped = Some(super::boundary_message(&error));
-                                shared.stop();
-                                worker_cancel.store(true, Ordering::Release);
-                            } else if (error.storage_full() || error.is_another_drive())
+                            // An unverified publication is a per-file failure. Never
+                            // retry it automatically, and keep the other workers
+                            // running unless there is a drive-wide problem.
+                            if (error.storage_full() || error.is_another_drive())
                                 && result.stopped.is_none()
                             {
                                 result.stopped = Some(error.message.clone());
@@ -2974,11 +2958,16 @@ fn copy_files_streaming_with_sink(
                                     scans.file_ended(root, folder, false);
                                 }
                                 result.failed_bytes = result.failed_bytes.saturating_add(written);
+                                // Keep Both may have chosen a new name after planning.
+                                let destination = error
+                                    .actual_destination
+                                    .take()
+                                    .map_or(task.destination, PathBuf::from);
                                 result.failed.push((
                                     index,
                                     TaskFailure {
-                                        source: task.source.clone(),
-                                        destination: task.destination.clone(),
+                                        source: task.source,
+                                        destination,
                                         failure: error,
                                     },
                                 ));
@@ -2989,20 +2978,11 @@ fn copy_files_streaming_with_sink(
             }
         };
 
-        let mut last_review = Instant::now();
         while !producer_done
             || ready.iter().any(|queue| !queue.is_empty())
             || !active.is_empty()
             || (!worker_cancel.load(Ordering::Relaxed) && !deferred_retries.is_empty())
         {
-            if last_review.elapsed() >= Duration::from_millis(200) && result.stopped.is_none() {
-                last_review = Instant::now();
-                if let Some(failure) = shared.review_failure() {
-                    shared.stop();
-                    result.stopped = Some(super::boundary_message(&failure));
-                    worker_cancel.store(true, Ordering::Release);
-                }
-            }
             if ctx.check_cancelled().is_err() {
                 // The user's cancel, or SumaFile closing: only the first
                 // deletes what a large file would keep to be continued.

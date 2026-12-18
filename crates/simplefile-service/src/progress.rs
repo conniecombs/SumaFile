@@ -385,21 +385,9 @@ pub(crate) fn transfer_items_with_tuning_blocking(
     )
 }
 
-pub(crate) fn review_scope(destination: &str) -> Vec<String> {
-    let mut endpoints = simplefile_core::transfer_route::resolve(&[destination.to_owned()]);
-    destination_scope(destination, endpoints.pop().as_ref())
-}
-
-use sumafile_transfer::review::destination_scope;
-
-pub(crate) fn review_transfer_hold(destination: &str, expected: &str) -> Result<String, String> {
-    if destination.is_empty() {
-        return Err("A destination is required for review".into());
-    }
-    let root = sumafile_transfer::open_list::directory()
-        .ok_or("Transfer review storage is unavailable")?;
-    sumafile_transfer::review::Gate::review(&root, &review_scope(destination), expected)
-        .map_err(String::from)
+/// Older clients still ask for a review token. No destination is locked.
+pub(crate) fn review_transfer_hold(_destination: &str, _expected: &str) -> Result<String, String> {
+    Ok(String::new())
 }
 
 /// The list of the folders a pass writes into, for as long as the pass runs.
@@ -707,7 +695,7 @@ fn plan_item(
 
 enum RenameOutcome {
     Done(PathBuf),
-    Uncertain(Failure),
+    Uncertain(PathBuf, Failure),
     Conflict(String),
     Fallback,
     /// The rename was refused because the folder is on another volume than
@@ -740,7 +728,7 @@ fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) ->
             Ok(()) => return RenameOutcome::Done(target),
             Err(error) => {
                 if let Some(failure) = execute::uncertain_move(&plan.source_path, &target, &error) {
-                    return RenameOutcome::Uncertain(failure);
+                    return RenameOutcome::Uncertain(target, failure);
                 }
                 if !is_already_exists_error(&error) {
                     return after_folder_rename_error(&error);
@@ -873,6 +861,7 @@ fn transfer_with_policy_blocking(
             operation_id.clone(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             requested_sources.clone(),
         )
     };
@@ -922,42 +911,6 @@ fn transfer_with_policy_blocking(
     } else {
         None
     };
-    let review_root = sumafile_transfer::open_list::directory();
-    #[cfg(test)]
-    let review_root = execute::test_faults::lists_for(Path::new(&destination)).or(review_root);
-    if let Some(root) = review_root {
-        let mut scope = topology
-            .as_ref()
-            .map_or_else(|| review_scope(&destination), |r| r.review_scopes());
-        // Route sampling can merge two independent folders on a single
-        // volume. Keep all target roots outside the primary tree protected.
-        scope.extend(
-            others
-                .iter()
-                .map(Path::new)
-                .filter(|p| !p.starts_with(&destination))
-                .map(simplefile_core::path_conflict::path_collision_key),
-        );
-        match sumafile_transfer::review::Gate::enter(&root, &scope) {
-            Ok(gate) => task.review_at(gate),
-            Err(error) => {
-                let message = boundary_message(&error);
-                progress.emit_with_total(0, 0, String::new(), "error", Some(message.clone()));
-                return Err(TransferBatchError::failed(
-                    operation_id,
-                    message,
-                    Vec::new(),
-                    Vec::new(),
-                    vec![TransferFailure::new(
-                        Path::new(""),
-                        Path::new(&destination),
-                        &error,
-                    )],
-                    requested_sources,
-                ));
-            }
-        }
-    }
     // From here to the end of the pass, whichever way it ends, the pass
     // keeps a list of the folders it writes into; see `ListedPass`.
     let _listed = ListedPass::begin(operation_type, &request, &destination, &operation_id);
@@ -1197,14 +1150,11 @@ fn transfer_with_policy_blocking(
                         ));
                         continue;
                     }
-                    RenameOutcome::Uncertain(failure) => {
-                        task.freeze(&failure);
-                        failed.push(TransferFailure::new(
-                            &plan.source_path,
-                            &plan.final_dest,
-                            &failure,
-                        ));
-                        break;
+                    RenameOutcome::Uncertain(target, failure) => {
+                        // Do not fall back to moving the children of a directory
+                        // that the server may already have renamed.
+                        failed.push(TransferFailure::new(&plan.source_path, &target, &failure));
+                        continue;
                     }
                     RenameOutcome::OtherVolume => {
                         if let Some(message) = crate::preflight::room_for_folder_copy(
@@ -1228,7 +1178,6 @@ fn transfer_with_policy_blocking(
                 network: plan.network,
                 conflict: plan.conflict,
                 delete_source: is_move,
-                retry,
                 left_to_items: Arc::clone(&left_to_items),
             });
         } else {
@@ -1251,15 +1200,14 @@ fn transfer_with_policy_blocking(
         }
     }
 
-    let mut stopped = task.review_failure().as_ref().map(boundary_message);
-    let cancelled_early = stopped.is_none() && cancel.load(Ordering::Relaxed);
-    let mut cancelled = cancelled_early;
+    let mut stopped = None;
+    let mut cancelled = cancel.load(Ordering::Relaxed);
     // The pass stopped itself because the destination is full; see
     // `CopyResult::stopped`. Like a cancelled pass it leaves work undone.
     let mut partial_roots = HashSet::new();
     let mut failed_bytes = 0u64;
     let mut kept_files = Vec::new();
-    if !cancelled_early && stopped.is_none() && (!files.is_empty() || !roots.is_empty()) {
+    if !cancelled && (!files.is_empty() || !roots.is_empty()) {
         let records = crate::transfer_journal::FolderRecords::new(&operation_id);
         let ctx = reporting::CopyContext {
             progress: &progress,
@@ -1322,12 +1270,7 @@ fn transfer_with_policy_blocking(
                 generation: kept.generation,
             })
             .collect();
-        let uncertain = result
-            .copy
-            .failed
-            .iter()
-            .any(|(_, f)| f.failure.is_uncertain_destination());
-        cancelled = !uncertain && (result.copy.cancelled || cancel.load(Ordering::Relaxed));
+        cancelled = result.copy.cancelled || cancel.load(Ordering::Relaxed);
         stopped = result.copy.stopped.clone().filter(|_| !cancelled);
         // Either way, folders may hold files that were never started.
         let interrupted = cancelled || stopped.is_some();
@@ -1480,14 +1423,12 @@ fn transfer_with_policy_blocking(
                                     }
                                 },
                                 |path| {
-                                    if let Some(changes) = &mut outcome.changes {
-                                        changes.removed_source_dirs.push(
-                                            path.strip_prefix(&root.source)
-                                                .expect("source directory in root")
-                                                .to_string_lossy()
-                                                .into_owned(),
-                                        );
-                                    }
+                                    outcome.changes.removed_source_dirs.push(
+                                        path.strip_prefix(&root.source)
+                                            .expect("source directory in root")
+                                            .to_string_lossy()
+                                            .into_owned(),
+                                    );
                                 },
                             )
                         {
@@ -1511,25 +1452,19 @@ fn transfer_with_policy_blocking(
                 partial_roots.insert(root.source.to_string_lossy().into_owned());
             }
             // A partial merge has individually undoable additions even after cancellation.
+            let changes = outcome.changes;
             if record_root
-                || outcome.changes.as_ref().is_some_and(|changes| {
-                    !changes.files.is_empty()
-                        || !changes.created_dirs.is_empty()
-                        || !changes.removed_source_dirs.is_empty()
-                })
+                || !changes.files.is_empty()
+                || !changes.replaced.is_empty()
+                || !changes.created_dirs.is_empty()
+                || !changes.removed_source_dirs.is_empty()
             {
                 transferred.push(TransferResult {
-                    #[cfg(windows)]
-                    revision: outcome.changes.is_none().then(|| {
-                        sumafile_transfer::staging::undo_revision(&root.destination, None)
-                            .unwrap_or_default()
-                    }),
-                    #[cfg(not(windows))]
                     revision: None,
                     streams_omitted: false,
                     source: root.source.to_string_lossy().into(),
                     destination: root.destination.to_string_lossy().into(),
-                    changes: outcome.changes,
+                    changes: Some(changes),
                 });
             }
         }
@@ -1577,18 +1512,17 @@ fn transfer_with_policy_blocking(
             .cloned()
             .collect();
         cut_short_when_stopped(&task, &operation_id);
-        return Err(
-            TransferBatchError::cancelled(operation_id, transferred, skipped, pending)
-                .keeping(kept_files),
-        );
+        return Err(TransferBatchError::cancelled(
+            operation_id,
+            transferred,
+            skipped,
+            failed,
+            pending,
+        )
+        .keeping(kept_files));
     }
 
     if let Some(message) = stopped {
-        if failed.iter().any(|item| item.kind == "uncertain") {
-            if let Some(list) = sumafile_transfer::open_list::of(&operation_id) {
-                list.left_behind();
-            }
-        }
         // An item refused while planning (a folder into itself, a source
         // that is gone) did not meet the stop, and Retry would only be
         // refused again: it is settled, and listed after the failures of
@@ -1603,9 +1537,8 @@ fn transfer_with_policy_blocking(
             "error",
             Some(message.clone()),
         );
-        // The file that met the stop is done again with the rest, but a
-        // conflict waits for the user's answer: handed back as not started,
-        // it went into the next pass without that answer.
+        // Conflicts and unverified writes need an explicit decision. Never
+        // offer those files as unstarted work after a separate drive stop.
         let settled: HashSet<&str> = transferred
             .iter()
             .chain(skipped.iter())
@@ -1613,7 +1546,7 @@ fn transfer_with_policy_blocking(
             .chain(
                 failed
                     .iter()
-                    .filter(|item| item.is_conflict())
+                    .filter(|item| item.is_conflict() || item.kind == "uncertain")
                     .map(|item| item.source.as_str()),
             )
             .chain(refused.iter().map(|item| item.source.as_str()))
@@ -1674,6 +1607,7 @@ impl TransferBatchError {
         operation_id: String,
         committed: Vec<TransferResult>,
         skipped: Vec<TransferResult>,
+        failed: Vec<TransferFailure>,
         pending: Vec<String>,
     ) -> Self {
         Self {
@@ -1683,7 +1617,7 @@ impl TransferBatchError {
                 status: "cancelled".into(),
                 committed,
                 skipped,
-                failed: Vec::new(),
+                failed,
                 pending,
                 kept_files: Vec::new(),
             }),
@@ -3203,7 +3137,7 @@ mod tests {
             "the copy was never verified, so the test proved nothing"
         );
         assert_eq!(error.outcome.status, "cancelled", "{}", error.message);
-        // Waiting to be copied again. A cancelled pass lists no failures,
+        // Waiting to be copied again. An interrupted file is pending,
         // so this is what says the copy was not taken for settled. The read
         // back here fails as one to be tried again; that a cancel is not
         // reported as a failure of the source's hash, which is not tried

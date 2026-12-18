@@ -22,9 +22,9 @@
         <Grid ColumnSpacing="10">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock x:Name="Hint" VerticalAlignment="Center" TextWrapping="Wrap"
-                       Text="Review the paths before resuming. Existing files are checked again."/>
-            <Button x:Name="ReviewFolder" Grid.Column="1" Content="Review destination…"
-                    ToolTipService.ToolTip="Choose the exact download folder or a destination with no saved job"/>
+                       Text="Check the paths before resuming. Existing files are checked again."/>
+            <Button x:Name="CompareFiles" Grid.Column="1" Content="Compare contents…" Visibility="Collapsed"
+                    ToolTipService.ToolTip="Optionally compare saved paths without copying, moving or deleting files"/>
         </Grid>
         <TextBlock x:Name="Warning" Grid.Row="1" Visibility="Collapsed" TextWrapping="Wrap"
                    AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource SfTextMutedBrush}"/>

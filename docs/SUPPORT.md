@@ -15,8 +15,8 @@ migration issue, include the previous version and the package used.
 
 ### Updating an early Setup build
 
-If 0.8.0 reports that automatic installation is unavailable, finish your
-transfers and close SumaFile. Run the [0.8.1 Setup package](RELEASE_0.8.1.md)
+If 0.8.0 or 0.8.1 reports that automatic installation is unavailable, finish your
+transfers and close SumaFile. Run the [0.8.2 Setup package](RELEASE_0.8.2.md)
 in the same folder and check **Settings → About**. For an MSI or portable
 installation, use the matching package.
 

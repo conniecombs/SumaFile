@@ -97,84 +97,44 @@ public sealed partial class SyncPlanTests
     }
 
     [Fact]
-    public Task LostSyncReplySavesReviewOnlyAndRequiresFreshComparison() => FakeUiThread.Run(async () =>
+    public Task LostSyncReplyStopsThisPlanWithoutLockingTheDestination() => FakeUiThread.Run(async () =>
     {
         Write(Left("file"), "original");
         var store = new TransferQueueStore(_root);
         var ipc = new ConfigurableIpc
         {
-            ReviewTransferHoldHandler = (_, _, _) => Task.FromResult(""),
             CopyItemsWithProgressHandler = (_, _, _, _) => throw IpcException.Transport("Disconnected."),
         };
         var service = new FileOperationService(ipc);
         var manager = new TransferManagerViewModel();
         using var plan = await Preview();
-        var control = new SyncControl { ReviewStore = store };
+        var control = new SyncControl();
         var row = manager.EnqueueSync(plan, control, async (_, token) =>
         {
             await plan.RunAsync(service, Approved, control, token: token);
             return TransferOperationStatus.Completed;
         });
         Assert.Equal(TransferOperationStatus.Failed, await row.CompletionTask.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.True(row.CanReviewHold, row.ErrorMessage);
         Assert.False(row.CanRetry);
-        Assert.False(row.CanRemove);
-        Assert.Equal(_pair.Right, row.ReviewDestination);
-        var saved = Assert.Single(new TransferQueueStore(_root).Available());
-        Assert.Equal(SavedTransferState.SyncReview, saved.State);
-        Assert.Equal(saved, row.SavedRetry);
-        using (var ticket = store.Claim(saved.Id, saved))
-        {
-            Assert.Equal(Right("file"), Assert.Single(ticket.ReadItems()).Destination);
-            Assert.Throws<IOException>(() => ticket.ReadResumeItems());
-            Assert.Throws<IOException>(() => ticket.Mark(SavedTransferState.Running));
-            Assert.Throws<IOException>(ticket.Forget);
-            await Assert.ThrowsAsync<IOException>(() =>
-                SyncTransferHold.CheckRootsAsync(_pair, store, service.ReviewTransferHoldAsync, default));
-            ticket.FinishReview();
-        }
+        Assert.True(row.CanRemove);
+        Assert.Contains(_pair.Right, row.ErrorMessage);
         Assert.Empty(store.Available());
         Assert.Single(ipc.ItemRetries);
         Assert.False(File.Exists(Right("file")));
     });
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public Task SyncCanReviewAPreexistingServiceHoldWithoutASavedJob(bool left) => FakeUiThread.Run(async () =>
+    [Fact]
+    public async Task SyncDoesNotQueryLegacyDestinationLocks()
     {
         Write(Left("file"));
-        var destination = left ? _pair.Left : _pair.Right;
-        var marker = "first";
-        var store = new TransferQueueStore(_root);
         var ipc = new ConfigurableIpc
         {
-            ReviewTransferHoldHandler = (path, expected, _) =>
-            {
-                if (path != destination) return Task.FromResult("");
-                if (marker == expected) marker = "";
-                return Task.FromResult(marker);
-            },
+            ReviewTransferHoldHandler = (_, _, _) => throw new InvalidOperationException("Legacy hold query"),
+            CopyItemsWithProgressHandler = (_, _, _, _) => throw IpcException.Transport("Disconnected."),
         };
-        var service = new FileOperationService(ipc);
         using var plan = await Preview();
-        var manager = new TransferManagerViewModel();
-        var control = new SyncControl { ReviewStore = store };
-        var row = manager.EnqueueSync(plan, control, async (_, token) =>
-        {
-            await plan.RunAsync(service, Approved, control, token: token);
-            return TransferOperationStatus.Completed;
-        });
-        Assert.Equal(TransferOperationStatus.Failed, await row.CompletionTask.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.True(row.CanReviewHold, row.ErrorMessage);
-        Assert.False(row.HasReviewItems);
-        Assert.Equal(destination, row.ReviewDestination);
-        Assert.Empty(store.Available());
-        Assert.Equal("first", marker);
-        Assert.True(await TransferHoldReview.ConfirmAsync(row.ReviewDestination,
-            service.ReviewTransferHoldAsync, () => Task.FromResult(true)));
-        Assert.Empty(marker);
-        Assert.Empty(ipc.ItemRetries);
+        await Assert.ThrowsAsync<SyncTransferHold>(() => plan.RunAsync(new FileOperationService(ipc), Approved));
+        Assert.Single(ipc.ItemRetries);
         Assert.False(File.Exists(Right("file")));
-    });
+    }
 }

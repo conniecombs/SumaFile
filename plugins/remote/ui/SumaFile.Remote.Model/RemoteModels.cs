@@ -136,8 +136,7 @@ public sealed class RemoteTransferOutcome
 {
     internal static string ReviewMessage(bool upload, string destination) => upload
         ? "Upload outcome uncertain. Check the originals and destination before starting another transfer."
-        : "Download outcome uncertain. Check the originals and destination. For a hold, open Transfers → Unfinished… → "
-            + $"Review destination… and select the exact original folder {destination}";
+        : $"Download incomplete. Compare the remote originals with the files in {destination} before starting another transfer.";
 
     internal bool RequiresReview => Items.Any(item => item.Status == "uncertain" ||
         item.Error?.Contains("UNCERTAIN_DESTINATION:", StringComparison.Ordinal) == true);

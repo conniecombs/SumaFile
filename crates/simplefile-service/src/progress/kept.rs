@@ -252,64 +252,70 @@ fn failed_sources(outcome: &Outcome) -> Vec<String> {
         .collect()
 }
 
+#[cfg(windows)]
 #[test]
-fn lost_rename_reply_holds_the_share_before_the_next_file() {
-    let job = Copying::new("lost_reply");
-    let lists = job.root.join("lists");
-    test_faults::lists_under(&job.out(), &lists);
-    let source = job.root.join("src").join("batch");
-    fs::create_dir(&source).unwrap();
-    for i in 0..9914 {
-        fs::write(source.join(format!("{i}.txt")), b"original").unwrap();
+fn a_lost_move_reply_keeps_one_source_and_finishes_the_other_files() {
+    for workers in [1, 3] {
+        let job = Copying::new("lost_reply");
+        test_faults::lists_under(&job.out(), &job.root.join("lists"));
+        let source = job.root.join("src").join("batch");
+        fs::create_dir(&source).unwrap();
+        for i in 0..12 {
+            fs::write(source.join(format!("{i}.txt")), b"original").unwrap();
+        }
+        // Force a staged move, not an atomic rename of the whole folder.
+        let policy = Policy {
+            mounted_cloud_folders: job.out().to_string_lossy().into_owned(),
+            manual_concurrency: workers,
+            ..Copying::policy()
+        };
+        test_faults::lose_first_rename_reply(&job.out());
+        let error = super::bench::transfer(
+            "move",
+            vec![source.clone()],
+            &job.out(),
+            "error",
+            policy.clone(),
+        )
+        .unwrap_err();
+        assert_eq!(error.outcome.failed.len(), 1, "{error:?}");
+        assert!(error.outcome.pending.is_empty());
+        let failed = &error.outcome.failed[0];
+        assert_eq!(failed.kind, "uncertain");
+        assert_same(&failed.source, b"original");
+        assert_same(&failed.destination, b"original");
+        assert_eq!(fs::read_dir(&source).unwrap().count(), 1);
+
+        // Undo owns only the verified children of the new folder.
+        assert_eq!(error.outcome.committed.len(), 1);
+        let receipt = error.outcome.committed[0].changes.as_ref().unwrap();
+        assert_eq!(receipt.files.len(), 11);
+        for name in &receipt.files {
+            let target = job.there("batch").join(name);
+            assert_ne!(target, Path::new(&failed.destination));
+            assert_same(target, b"original");
+        }
+
+        // The original destination remains usable without acknowledging a hold.
+        let next = job.source("next.bin", 16);
+        job.copy(&[&next], policy).0.unwrap();
+        assert_same(job.there("next.bin"), &bytes_of(16));
     }
-    test_faults::lose_first_rename_reply(&job.out());
-    let error = job.copy(&[&source], Copying::policy()).0.unwrap_err();
-    assert!(
-        error.message.contains("UNCERTAIN_DESTINATION:"),
-        "{error:?}"
-    );
-    assert_eq!(error.outcome.failed.len(), 1);
-    assert_eq!(error.outcome.failed[0].kind, "uncertain");
-    // The new folder itself has an undo receipt. The uncertain file must
-    // never appear in that receipt, and the selection stays unfinished.
-    assert!(error.outcome.committed.iter().all(|item| item
-        .changes
-        .as_ref()
-        .is_some_and(|changes| changes.files.is_empty())));
-    assert_eq!(error.outcome.pending.len(), 1);
-    assert_eq!(fs::read_dir(&source).unwrap().count(), 9914);
-    let count = || {
-        fs::read_dir(job.there("batch"))
-            .unwrap()
-            .flatten()
-            .filter(|file| file.path().extension().is_some_and(|ext| ext == "txt"))
-            .count()
+}
+
+#[test]
+fn an_exact_retry_never_accepts_different_bytes_of_the_same_size() {
+    let job = Copying::new("retry_size");
+    let source = job.source("file.bin", 16);
+    fs::write(job.there("file.bin"), [9u8; 16]).unwrap();
+    let policy = Policy {
+        check_mode: CheckMode::SizeOnly,
+        ..Copying::policy()
     };
-    assert_eq!(count(), 1);
-    assert_eq!(
-        fs::read(&error.outcome.failed[0].destination).unwrap(),
-        b"original"
-    );
-    let retry = job.copy(&[&source], Copying::policy()).0.unwrap_err();
-    assert_eq!(retry.outcome.failed[0].kind, "uncertain");
-    assert_eq!(count(), 1);
-    let scope = super::review_scope(&job.out().to_string_lossy());
-    let token = sumafile_transfer::review::Gate::review(&lists, &scope, "").unwrap();
-    assert!(!token.is_empty());
-    let report = sumafile_transfer::interrupted::recover_with_review(
-        &lists,
-        SystemTime::now(),
-        &super::review_scope,
-    );
-    assert_eq!(report.review_required, 1);
-    assert!(report.resumable.is_empty());
-    assert_eq!(count(), 1);
-    assert!(
-        sumafile_transfer::review::Gate::review(&lists, &scope, &token)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(count(), 1);
+    let error = job.retry(&[&source], policy).0.unwrap_err();
+    assert_eq!(error.outcome.failed.len(), 1);
+    assert!(error.outcome.failed[0].is_conflict());
+    assert_same(job.there("file.bin"), &[9u8; 16]);
 }
 
 #[test]
@@ -1993,11 +1999,8 @@ fn a_cancelled_pass_is_not_offered_at_the_next_start() {
     assert_eq!(outcome.unwrap_err().outcome.status, "cancelled");
     let report = sumafile_transfer::interrupted::recover_interrupted(&lists);
     assert_eq!(report.resumable, []);
-    // The shared review directory has a lifetime independent of any pass.
     assert!(
-        fs::read_dir(&lists)
-            .unwrap()
-            .all(|entry| entry.unwrap().file_name() == "review"),
+        fs::read_dir(&lists).unwrap().next().is_none(),
         "a list was left"
     );
 }

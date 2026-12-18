@@ -54,16 +54,34 @@ public sealed class TransferCoordinatorTests : IDisposable
     }
 
     private async Task<TransferOperationViewModel> RunAsync(string[] sources, bool move = false,
-        TransferItemRequest[]? items = null, string? decision = null, TransferTarget? chosen = null)
+        TransferItemRequest[]? items = null, string? decision = null, TransferTarget? chosen = null,
+        IReadOnlyList<TransferKept>? kept = null)
     {
         var runner = new TransferCoordinator(_workspace, _prompts, _ui);
         var row = new TransferManagerViewModel().Enqueue(sources, _destination, move, (operation, token) =>
         {
             operation.ChosenFolder = chosen;
+            if (kept is not null)
+            {
+                operation.RequireFreshScan = true;
+                operation.NoteKept(kept);
+            }
             return runner.RunAsync(operation, token, items, decision);
         });
         await row.CompletionTask.WaitAsync(TimeSpan.FromSeconds(20));
         return row;
+    }
+
+    private Task<TransferOperationViewModel> RetryAsync(TransferOperationViewModel report)
+    {
+        Assert.True(report.CanRetry);
+        var items = Assert.IsType<TransferItemRequest[]>(report.FailedRetryItems);
+        Assert.NotEmpty(items);
+        var targets = new PathSet(items.Select(item => item.Destination));
+        report.RetireFailedRetry();
+        Assert.False(report.CanRetry);
+        return RunAsync(items.Select(item => item.Source).ToArray(), report.Move, items, chosen: report.ChosenFolder,
+            kept: report.KeptFiles.Where(file => targets.Contains(file.Destination)).ToArray());
     }
 
     private TransferResult Receipt(string name, bool omitted = false) => new()
@@ -89,7 +107,7 @@ public sealed class TransferCoordinatorTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnUncertainPublicationRequiresReviewEvenIfCancelled(bool cancel)
+    public async Task UnconfirmedCopyResultsAreReportedOnceEvenIfCancelled(bool cancel)
     {
         _ipc.CopyWithProgressHandler = (_, _, id, _, _) =>
         {
@@ -107,10 +125,12 @@ public sealed class TransferCoordinatorTests : IDisposable
         var row = await RunAsync([Source("done"), Source("conflict"), Source("b"), Source("c")]);
 
         Assert.Equal(TransferOperationStatus.Failed, row.Status);
-        Assert.True(row.RequiresReview);
-        Assert.True(row.CanReviewHold);
-        Assert.False(row.CanRetry);
-        Assert.False(row.CanRemove);
+        Assert.True(row.HasUnconfirmedResults);
+        Assert.True(row.CanRetry);
+        Assert.True(row.CanRemove);
+        Assert.Equal("Retry failed files", row.RetryText);
+        Assert.Equal([Source("conflict"), Source("b")], row.FailedRetryItems!.Select(item => item.Source));
+        Assert.All(row.FailedRetryItems!, item => Assert.Equal("error", item.Action));
         Assert.Equal(7UL, Assert.Single(row.KeptFiles).Bytes);
         Assert.Equal([Source("c")], row.LeftPending);
         Assert.Equal("Copy 1 item", Assert.Single(_workspace.Undo.History));
@@ -120,6 +140,28 @@ public sealed class TransferCoordinatorTests : IDisposable
         Assert.Single(_ui.Warnings);
         Assert.Empty(_ui.Completions);
         Assert.Empty(_ipc.ItemRetries);
+    }
+
+    [Fact]
+    public async Task APartialMoveNeverReplaysAnAmbiguousSourceOrItsParent()
+    {
+        _ipc.MoveWithProgressHandler = (_, _, id, _, _) => throw Interrupted(id, new()
+        {
+            Failed = [Failure("folder"), Failure(Path.Combine("folder", "b"), "uncertain"), Failure("c")],
+            Pending = [Source("folder"), Source("other")],
+        });
+
+        var row = await RunAsync([Source("folder"), Source("c"), Source("other")], move: true);
+
+        Assert.True(row.HasUnconfirmedResults);
+        Assert.True(row.CanRemove);
+        Assert.Empty(_prompts.Calls);
+        Assert.Single(_ui.Passes);
+        var item = Assert.Single(row.FailedRetryItems!);
+        Assert.Equal(Source("c"), item.Source);
+        Assert.Equal(Target("c"), item.Destination);
+        Assert.Equal("error", item.Action);
+        Assert.False(item.AllowStreamLoss);
     }
 
     [Theory]
@@ -146,10 +188,11 @@ public sealed class TransferCoordinatorTests : IDisposable
 
         var row = await RunAsync([Source("a")]);
 
-        Assert.True(row.CanReviewHold);
+        Assert.True(row.HasUnconfirmedResults);
         Assert.False(row.CanRetry);
-        Assert.False(row.CanRemove);
-        Assert.Equal("Needs review", row.StatusLabel);
+        Assert.True(row.CanRemove);
+        Assert.True(row.CanExportReport);
+        Assert.Equal("Unconfirmed", row.StatusLabel);
         Assert.Single(_ui.Warnings);
         Assert.Empty(_prompts.Calls);
         Assert.Empty(_ui.Completions);
@@ -290,7 +333,7 @@ public sealed class TransferCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task RetryCombinesPartialCommitsAndPendingSelectionsIntoOneUndoAndTwoReports()
+    public async Task RetryStartsOnlyFailedFilesWithTheirCheckpointAndPreservesOriginalEvidence()
     {
         var checkpoint = new TransferKept { Source = Source("b"), Destination = Target("b"), Bytes = 7 };
         _ipc.CopyWithProgressHandler = (_, _, id, _, _) => throw Interrupted(id, new()
@@ -298,74 +341,65 @@ public sealed class TransferCoordinatorTests : IDisposable
             Committed = [Receipt("a")], Failed = [Failure("b")], KeptFiles = [checkpoint],
             Pending = [Source("b"), Source("c")],
         });
-        _prompts.Retry = (errors, move, notStarted, kept) =>
-        {
-            Assert.False(move);
-            Assert.Equal(1, notStarted);
-            Assert.Equal(Source("b"), Assert.Single(errors).Source);
-            Assert.Equal(7UL, Assert.Single(kept).Bytes);
-            Assert.Equal(7UL, Assert.Single(_ui.Row.KeptFiles).Bytes);
-            Assert.Equal([Source("b"), Source("c")], _ui.Row.LeftPending);
-            Assert.False(_workspace.Undo.CanUndo);
-            return TransferRetryChoice.Retry;
-        };
         RetryFile[]? estimate = null;
         _ipc.PreflightRetryHandler = (items, _, _, _) =>
         {
             estimate = items;
             return Task.FromResult(new TransferPreflight { Complete = true });
         };
-        _ipc.CopyItemsWithProgressHandler = (_, _, _, _) => Task.FromResult(new[] { Receipt("b"), Receipt("c") });
+        _ipc.CopyItemsWithProgressHandler = (_, _, _, _) => Task.FromResult(new[] { Receipt("b") });
 
-        var row = await RunAsync([Source("a"), Source("b"), Source("c")]);
+        var report = await RunAsync([Source("a"), Source("b"), Source("c")]);
+        Assert.Equal(TransferOperationStatus.Failed, report.Status);
+        Assert.Empty(_prompts.Calls);
+        Assert.Empty(_ipc.ItemRetries);
+        Assert.Equal([Source("b"), Source("c")], report.LeftPending);
+        Assert.Equal("Copy 1 item", Assert.Single(_workspace.Undo.History));
+        Assert.Contains("1 not started", Assert.Single(_ui.Warnings));
+        Assert.Equal(7UL, Assert.Single(report.KeptFiles).Bytes);
+        Assert.Empty(_ui.Completions);
 
+        var row = await RetryAsync(report);
         Assert.Equal(TransferOperationStatus.Completed, row.Status);
-        var retried = Assert.Single(_ipc.ItemRetries);
-        Assert.Equal([Source("b"), Source("c")], retried.Select(x => x.Source));
-        Assert.Equal([Target("b"), Target("c")], retried.Select(x => x.Destination));
-        Assert.Equal([7UL, 0UL], estimate!.Select(x => x.Saved));
-        Assert.Equal("Copy 3 items", Assert.Single(_workspace.Undo.History));
-        Assert.Same(_workspace.Undo, Assert.Single(_ui.UndoUpdates));
-        Assert.Equal((3, 0, true, 0), Assert.Single(_ui.Completions));
+        var item = Assert.Single(Assert.Single(_ipc.ItemRetries));
+        Assert.Equal(Source("b"), item.Source);
+        Assert.Equal(Target("b"), item.Destination);
+        Assert.Equal("error", item.Action);
+        Assert.Equal(7UL, Assert.Single(estimate!).Saved);
+        Assert.Equal(["Copy 1 item", "Copy 1 item"], _workspace.Undo.History);
+        Assert.Equal((1, 0, true, 0), Assert.Single(_ui.Completions));
         Assert.Empty(row.KeptFiles);
         Assert.Empty(row.LeftPending);
         Assert.Empty(row.LeftFailed);
-        Assert.True(row.CanExportReport);
-        var passes = row.Evidence!.Review(false).Counts;
-        Assert.Equal([1, 2], passes.Select(pass => pass.Committed));
-        Assert.Equal(2, passes[0].Pending);
-        Assert.Equal(1, passes[0].Kept);
-        Assert.Equal(1, passes[0].Failed);
+        Assert.True(report.CanExportReport);
+        var first = Assert.Single(report.Evidence!.Review(false).Counts);
+        Assert.Equal(1, first.Committed);
+        Assert.Equal(2, first.Pending);
+        Assert.Equal(1, first.Kept);
+        Assert.Equal(1, first.Failed);
+        Assert.Equal(1, Assert.Single(row.Evidence!.Review(false).Counts).Committed);
         Assert.Equal(2, _ui.Passes.Distinct().Count());
     }
 
     [Theory]
-    [InlineData(true, false, TransferOperationStatus.Cancelled)]
-    [InlineData(false, false, TransferOperationStatus.Completed)]
-    [InlineData(false, true, TransferOperationStatus.Failed)]
-    public async Task DecliningRetryPreservesCommittedUndoAndNeverReplaysUnstartedFiles(
-        bool cancel, bool pending, TransferOperationStatus expected)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DismissingAFailurePreservesConfirmedUndoAndNeverReplaysUnstartedFiles(bool pending)
     {
         _ipc.CopyWithProgressHandler = (_, _, id, _, _) => throw Interrupted(id, new()
         {
             Committed = [Receipt("a")], Failed = [Failure("b")], Pending = pending ? [Source("b"), Source("c")] : [],
         });
-        _prompts.Retry = (_, _, _, _) => cancel ? TransferRetryChoice.Cancel : TransferRetryChoice.Skip;
-
         var row = await RunAsync(pending ? [Source("a"), Source("b"), Source("c")] : [Source("a"), Source("b")]);
-
-        Assert.Equal(expected, row.Status);
+        Assert.Equal(TransferOperationStatus.Failed, row.Status);
         Assert.Equal("Copy 1 item", Assert.Single(_workspace.Undo.History));
         Assert.Empty(_ipc.ItemRetries);
+        Assert.Empty(_prompts.Calls);
         Assert.Equal(Source("b"), Assert.Single(row.LeftFailed).Source);
         Assert.True(row.CanExportReport);
-        if (pending)
-        {
-            Assert.NotEmpty(row.ErrorMessage);
-            Assert.Contains("1 selected item was not copied", Assert.Single(_ui.Warnings));
-        }
-        if (expected == TransferOperationStatus.Completed) Assert.Equal((1, 1, true, 0), Assert.Single(_ui.Completions));
-        else Assert.Empty(_ui.Completions);
+        Assert.True(row.CanRemove);
+        Assert.Contains("1 failed", Assert.Single(_ui.Warnings));
+        Assert.Empty(_ui.Completions);
     }
 
     [Theory]
@@ -400,14 +434,13 @@ public sealed class TransferCoordinatorTests : IDisposable
         {
             Committed = [Receipt("a")], Failed = [Failure("b")],
         });
-        _prompts.Retry = (_, _, _, _) => TransferRetryChoice.Retry;
         _ipc.PreflightRetryHandler = (_, _, _, _) => Task.FromResult(Warning());
         _prompts.Preflight = (_, _) => false;
 
-        var row = await RunAsync([Source("a"), Source("b")]);
+        var row = await RetryAsync(await RunAsync([Source("a"), Source("b")]));
 
         Assert.Equal(TransferOperationStatus.Cancelled, row.Status);
-        Assert.Equal(["retry", "preflight"], _prompts.Calls);
+        Assert.Equal(["preflight"], _prompts.Calls);
         Assert.Empty(_ipc.ItemRetries);
         Assert.Equal("Copy 1 item", Assert.Single(_workspace.Undo.History));
     }
@@ -447,51 +480,53 @@ public sealed class TransferCoordinatorTests : IDisposable
             review.Set(1, true);
             return confirmed;
         };
-        _prompts.Retry = (_, _, _, _) => TransferRetryChoice.Retry;
-        _ipc.CopyItemsWithProgressHandler = (items, _, _, _) =>
-            Task.FromResult(items.Select(item => Receipt(Path.GetFileName(item.Source), item.AllowStreamLoss)).ToArray());
+        _ipc.CopyItemsWithProgressHandler = (items, _, id, _) =>
+        {
+            if (items.Length == 3)
+            {
+                Assert.All(items, item => Assert.False(item.AllowStreamLoss));
+                throw Interrupted(id, new()
+                {
+                    Committed = [Receipt("c")],
+                    Failed = [Failure("a", "streams_unsupported"), Failure("b", "streams_unsupported")],
+                });
+            }
+            return Task.FromResult(items.Select(item => Receipt(Path.GetFileName(item.Source), item.AllowStreamLoss)).ToArray());
+        };
 
-        var row = await RunAsync([Source("a"), Source("b"), Source("c")]);
-
+        var report = await RunAsync([Source("a"), Source("b"), Source("c")]);
+        Assert.Empty(_prompts.Calls);
+        Assert.Equal(3, report.FailedRetryItems!.Length);
+        var row = await RetryAsync(report);
         Assert.Equal(TransferOperationStatus.Completed, row.Status);
-        Assert.Equal(["metadata", "retry"], _prompts.Calls);
-        var sent = Assert.Single(_ipc.ItemRetries);
-        Assert.DoesNotContain(sent, item => item.Source == Source("a"));
-        Assert.False(Assert.Single(sent, item => item.Source == Source("c")).AllowStreamLoss);
+        Assert.Equal(["metadata"], _prompts.Calls);
+        Assert.Equal(confirmed ? 2 : 1, _ipc.ItemRetries.Count);
         if (confirmed)
         {
-            Assert.True(Assert.Single(sent, item => item.Source == Source("b")).AllowStreamLoss);
+            var item = Assert.Single(_ipc.ItemRetries[1]);
+            Assert.Equal(Source("b"), item.Source);
+            Assert.True(item.AllowStreamLoss);
             Assert.Contains(Target("b"), row.StreamWarning);
             Assert.DoesNotContain(Target("a"), row.StreamWarning);
-            Assert.Single(_ui.Warnings);
         }
-        else
-        {
-            Assert.Single(sent);
-            Assert.Empty(_ui.Warnings);
-        }
-        Assert.Equal(confirmed ? 1 : 0, row.Evidence!.Review(false).Counts[1].Metadata);
+        Assert.Equal(confirmed ? 2 : 1, _ui.Warnings.Count);
+        Assert.Equal(confirmed ? 1 : 0, row.Evidence!.Review(false).Counts.Sum(pass => pass.Metadata));
     }
 
     [Fact]
-    public async Task AFolderThatDisappearsWhileTheRetryQuestionIsOpenNeverReceivesASecondPass()
+    public async Task AFolderThatDisappearsBeforeManualRetryNeverReceivesASecondPass()
     {
         var chosen = await TransferTarget.InspectAsync(_destination, default);
         _ipc.CopyWithProgressHandler = (_, _, id, _, _) => throw Interrupted(id, new() { Failed = [Failure("a")] });
-        _prompts.Retry = (_, _, _, _) =>
-        {
-            Directory.Move(_destination, _destination + "-previous");
-            return TransferRetryChoice.Retry;
-        };
-
-        var row = await RunAsync([Source("a")], chosen: chosen);
-
+        var report = await RunAsync([Source("a")], chosen: chosen);
+        Directory.Move(_destination, _destination + "-previous");
+        var row = await RetryAsync(report);
         Assert.Equal(TransferOperationStatus.Failed, row.Status);
-        Assert.Equal(["retry"], _prompts.Calls);
+        Assert.Empty(_prompts.Calls);
         Assert.Single(_ui.Passes);
         Assert.Empty(_ipc.ItemRetries);
         Assert.Single(_ui.Errors);
-        Assert.True(row.CanExportReport);
+        Assert.True(report.CanExportReport);
     }
 
     [Fact]
@@ -513,7 +548,7 @@ public sealed class TransferCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public Task EndedPassCannotBePausedWhileRetryIsOpenOrRevivedByOldProgress() => FakeUiThread.Run(async () =>
+    public Task EndedPassCannotBePausedBeforeExplicitRetryOrRevivedByOldProgress() => FakeUiThread.Run(async () =>
     {
         _ipc.CopyWithProgressHandler = async (_, _, id, _, _) =>
         {
@@ -524,13 +559,6 @@ public sealed class TransferCoordinatorTests : IDisposable
             await Task.Yield();
             Assert.True(_ui.Row.CanPause);
             throw Interrupted(id, new() { Failed = [Failure("a")] });
-        };
-        _prompts.Retry = (_, _, _, _) =>
-        {
-            Assert.False(_ui.Row.CanPause);
-            Assert.Equal(0, _ipc.SubscriptionCount(Protocol.OperationProgressEvent));
-            Assert.Equal(0, _ipc.SubscriptionCount(Protocol.TransferTuningEvent));
-            return TransferRetryChoice.Retry;
         };
         _ipc.CopyItemsWithProgressHandler = async (_, _, _, _) =>
         {
@@ -549,10 +577,13 @@ public sealed class TransferCoordinatorTests : IDisposable
             return [Receipt("a")];
         };
 
-        var row = await RunAsync([Source("a")]);
-
+        var report = await RunAsync([Source("a")]);
+        Assert.False(report.CanPause);
+        Assert.Equal(0, _ipc.SubscriptionCount(Protocol.OperationProgressEvent));
+        Assert.Equal(0, _ipc.SubscriptionCount(Protocol.TransferTuningEvent));
+        var row = await RetryAsync(report);
         Assert.Equal(TransferOperationStatus.Completed, row.Status);
-        Assert.Equal(["retry"], _prompts.Calls);
+        Assert.Empty(_prompts.Calls);
         Assert.Equal(0UL, row.BytesWritten);
     });
 
@@ -609,17 +640,16 @@ public sealed class TransferCoordinatorTests : IDisposable
     public async Task AnUnidentifiedConflictOnExactItemsCannotRestartTheSameRetry()
     {
         _ipc.CopyWithProgressHandler = (_, _, id, _, _) => throw Interrupted(id, new() { Failed = [Failure("a")] });
-        _prompts.Retry = (_, _, _, _) => TransferRetryChoice.Retry;
         _ipc.CopyItemsWithProgressHandler = (_, _, _, _) =>
             throw new IpcException(Protocol.ErrApplication, Protocol.PrefixConflict + " destination exists");
 
-        var row = await RunAsync([Source("a")]);
-
+        var report = await RunAsync([Source("a")]);
+        var row = await RetryAsync(report);
         Assert.Equal(TransferOperationStatus.Failed, row.Status);
-        Assert.Equal(["retry"], _prompts.Calls);
+        Assert.Empty(_prompts.Calls);
         Assert.Single(_ipc.ItemRetries);
         Assert.Contains("without identifying", Assert.Single(_ui.Errors));
-        Assert.True(row.CanExportReport);
+        Assert.True(report.CanExportReport);
     }
 
     [Fact]
@@ -646,23 +676,18 @@ public sealed class TransferCoordinatorTests : IDisposable
     }
 
     [Fact]
-    public async Task DisconnectingDuringRetryPromptPreventsAnotherPass()
+    public async Task DisconnectingBeforeManualRetryPreventsAnotherPass()
     {
         _ipc.CopyWithProgressHandler = (_, _, id, _, _) => throw Interrupted(id, new() { Failed = [Failure("a")] });
-        _prompts.Retry = (_, _, _, _) =>
-        {
-            _ui.Current = false;
-            return TransferRetryChoice.Retry;
-        };
-
-        var row = await RunAsync([Source("a")]);
-
+        var report = await RunAsync([Source("a")]);
+        _ui.Current = false;
+        var row = await RetryAsync(report);
         Assert.Equal(TransferOperationStatus.Cancelled, row.Status);
-        Assert.Equal(["retry"], _prompts.Calls);
+        Assert.Empty(_prompts.Calls);
         Assert.Empty(_ipc.ItemRetries);
         Assert.Single(_ui.Passes);
         Assert.Empty(_ui.Errors);
-        Assert.True(row.CanExportReport);
+        Assert.True(report.CanExportReport);
     }
 
     [Theory]

@@ -11,30 +11,35 @@ public sealed class TransferQueueStoreTests : IDisposable
     private TransferQueueStore Store => new(_root);
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    [Fact]
-    public void AReviewBlocksExistingAndNewWindowsUntilExplicitReleaseButLeavesOtherDestinationsAvailable()
+    [Theory]
+    [InlineData(SavedTransferState.Review)]
+    [InlineData(SavedTransferState.Reviewed)]
+    public void APreviousCopyCanResumeWithFreshConflictChecksAndNoSharedHold(SavedTransferState state)
     {
-        var owner = Store;
-        var secondWindow = Store;
+        var source = Path.Combine(_root, "source");
         var destination = Path.Combine(_root, "out");
-        using var held = owner.Reserve([Path.Combine(_root, "source")], destination, false);
-        held.Mark(SavedTransferState.Running);
-        Assert.False(owner.HasPendingReview(destination, null));
-        held.ReviewPending = true;
-        Assert.True(owner.HasPendingReview(destination, null));
-        held.Mark(SavedTransferState.Review);
-        Assert.True(secondWindow.HasPendingReview(Path.Combine(destination, "child"), null));
-        Assert.False(secondWindow.HasPendingReview(destination + "side", null));
-        held.Dispose();
-        Assert.True(owner.HasPendingReview(destination, null));
-        using var review = secondWindow.Claim(held.Header.Id);
-        Assert.True(owner.HasPendingReview(destination, null));
-        review.FinishReview();
-        Assert.False(owner.HasPendingReview(destination, null));
+        var target = Path.Combine(destination, "renamed");
+        using (var job = Store.Reserve([source], destination, false,
+            [new() { Source = source, Destination = target, Action = "replace", AllowStreamLoss = true }]))
+            job.Mark(state, new TransferPolicy { Inplace = true, VerifyContents = true });
+
+        var saved = Assert.Single(Store.Available());
+        Assert.True(saved.CanResume);
+        using var copy = Store.Claim(saved.Id, saved);
+        Assert.Throws<IOException>(() => Store.Claim(saved.Id));
+        var item = Assert.Single(copy.ReadResumeItems());
+        Assert.Equal(target, item.Destination);
+        Assert.Equal("error", item.Action);
+        Assert.False(item.AllowStreamLoss);
+        Assert.False(copy.Header.Policy!.Inplace);
+        Assert.True(copy.Header.Policy!.VerifiesContents);
+        copy.Mark(SavedTransferState.Running);
+        copy.Forget();
+        Assert.False(Directory.Exists(destination));
     }
 
     [Fact]
-    public Task AQueuedJobBehindAnIpcLossKeepsItsOwnSavedSourcesAndStartsNoWrites() => FakeUiThread.Run(async () =>
+    public Task AQueuedJobCanStartWhileAnOldUnconfirmedJobIsStillListed() => FakeUiThread.Run(async () =>
     {
         var owner = Store;
         var destination = Path.Combine(_root, "out");
@@ -43,7 +48,7 @@ public sealed class TransferQueueStoreTests : IDisposable
         string[] sources = [Path.Combine(_root, "pending")];
         using var queued = owner.Reserve(sources, destination, false);
         var journal = new TransferQueueJournal(Task.FromResult<TransferTicket?>(queued), false,
-            write => write, _ => { }, owner);
+            write => write, _ => { });
         var writes = 0;
         var row = new TransferManagerViewModel().Enqueue(sources, destination, false, async (operation, _) =>
         {
@@ -52,17 +57,18 @@ public sealed class TransferQueueStoreTests : IDisposable
             return TransferOperationStatus.Completed;
         });
         await journal.TrackAsync(row, null);
-        Assert.Equal(0, writes);
-        Assert.Equal(TransferOperationStatus.Failed, row.Status);
-        Assert.True(row.InterruptedBeforeStart);
-        Assert.Equal(queued.Header.Id, row.SavedRetry?.Id);
-        Assert.Equal(SavedTransferState.Queued, Assert.Single(owner.Available()).State);
+        Assert.Equal(1, writes);
+        Assert.Equal(TransferOperationStatus.Completed, row.Status);
+        Assert.False(row.InterruptedBeforeStart);
+        Assert.Null(row.SavedRetry);
+        held.Dispose();
+        Assert.Equal(held.Header.Id, Assert.Single(owner.Available()).Id);
     });
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public Task TheQueueJournalKeepsAnUncertainJobEvenWhenTheRunnerEndsBeforeTrackingStarts(bool immediate) =>
+    public Task AnUnconfirmedReportDoesNotPersistADestinationLockEvenOnSynchronousFailure(bool immediate) =>
         FakeUiThread.Run(async () =>
         {
             string[] sources = [Path.Combine(_root, "file")];
@@ -70,7 +76,7 @@ public sealed class TransferQueueStoreTests : IDisposable
             using var ticket = Store.Reserve(sources, destination, false);
             var warnings = new List<string>();
             var journal = new TransferQueueJournal(Task.FromResult<TransferTicket?>(ticket), false,
-                write => write, warnings.Add, Store);
+                write => write, warnings.Add);
             var continuePass = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var row = new TransferManagerViewModel().Enqueue(sources, destination, false, async (operation, _) =>
             {
@@ -79,134 +85,47 @@ public sealed class TransferQueueStoreTests : IDisposable
                     await journal.StartingAsync(operation);
                     await continuePass.Task;
                 }
-                operation.RequireReview();
+                operation.FinishWithErrors("Unconfirmed", true, []);
                 return TransferOperationStatus.Failed;
             });
             var pending = journal.TrackAsync(row, null);
             continuePass.SetResult();
             await pending;
             Assert.Empty(warnings);
-            var held = Assert.Single(Store.Available());
-            Assert.Equal(SavedTransferState.Review, held.State);
-            Assert.Equal(held, row.SavedRetry);
+            Assert.Empty(Store.Available());
+            Assert.Null(row.SavedRetry);
             Assert.False(row.CanRetry);
-            Assert.True(row.CanReviewHold);
+            Assert.True(row.CanRemove);
+            Assert.True(row.HasUnconfirmedResults);
             Assert.False(Directory.Exists(destination));
         });
 
-    [Fact]
-    public void AnUncertainJobSurvivesRestartAndRequiresExplicitReviewBeforeAnyResumeOrForget()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LegacyMovesAndSyncPlansCanBeForgottenWithoutReplayingOrDeletingFiles(bool sync)
     {
-        var destination = Path.Combine(_root, "out");
-        using (var ticket = Store.Reserve([Path.Combine(_root, "source")], destination, true))
-        {
-            ticket.Mark(SavedTransferState.Running);
-            ticket.Mark(SavedTransferState.Review, new TransferPolicy { VerifyContents = true });
-        }
-        var jobs = Store.Available();
-        var held = Assert.Single(jobs);
-        Assert.True(held.Started);
-        Assert.True(TransferQueueStore.NeedsReview(destination, jobs));
-        Assert.True(TransferQueueStore.NeedsReview(Path.Combine(destination, "subset"), jobs));
-        Assert.False(TransferQueueStore.NeedsReview(destination + "side", jobs));
-        using (var ticket = Store.Claim(held.Id, held))
+        var source = Path.Combine(_root, "source");
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "out")).FullName;
+        var destination = Path.Combine(folder, "source");
+        File.WriteAllText(source, "original");
+        File.WriteAllText(destination, "existing");
+        using (var ticket = Store.Reserve([source], folder, !sync,
+            [new() { Source = source, Destination = destination }], chosen: null, syncReview: sync))
+            if (!sync) ticket.Mark(SavedTransferState.Review);
+
+        var saved = Assert.Single(Store.Available());
+        Assert.False(saved.CanResume);
+        using (var ticket = Store.Claim(saved.Id, saved))
         {
             Assert.Throws<IOException>(() => ticket.Mark(SavedTransferState.Running));
-            Assert.Throws<IOException>(() => ticket.Forget());
-            ticket.FinishReview();
+            Assert.Throws<IOException>(() => ticket.ReadResumeItems());
+            Assert.Equal(destination, Assert.Single(ticket.ReadItems()).Destination);
+            ticket.Forget();
         }
-        Assert.Throws<IOException>(() => Store.Claim(held.Id, held));
-        using var reviewed = Store.Claim(held.Id);
-        Assert.Equal(SavedTransferState.Reviewed, reviewed.Header.State);
-        Assert.True(reviewed.Header.Policy!.VerifiesContents);
-        Assert.Equal("error", Assert.Single(reviewed.ReadItems()).Action);
-        Assert.False(Directory.Exists(destination));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task RestoreChecksTheServiceForAHoldEvenWhenTheClientCrashedBeforeSavingIt(bool held)
-    {
-        var destination = Path.Combine(_root, "out");
-        using var ticket = Store.Reserve([Path.Combine(_root, "source")], destination, true);
-        ticket.Mark(SavedTransferState.Running);
-        Task<string> Read(string path, string generation, CancellationToken token)
-        {
-            Assert.Equal(destination, path);
-            Assert.Empty(generation);
-            return Task.FromResult(held ? "active" : "");
-        }
-        Task Restore() => TransferHoldReview.RequireClearAsync(destination, Read, ticket);
-        if (held) await Assert.ThrowsAsync<IOException>(Restore);
-        else await Restore();
-        Assert.Equal(held ? SavedTransferState.Review : SavedTransferState.Running, ticket.Header.State);
-        Assert.False(Directory.Exists(destination));
-    }
-
-    [Theory]
-    [InlineData("", false)]
-    [InlineData("last", false)]
-    [InlineData("", true)]
-    [InlineData("last", true)]
-    public async Task ReviewingOnlyReleasesTheGenerationObservedBeforeConsent(string generation, bool newer)
-    {
-        var events = new List<string>();
-        Task<string> Check(string path, string expected, CancellationToken token)
-        {
-            Assert.Equal(_root, path);
-            events.Add("check " + expected);
-            return Task.FromResult(events.Count == 1 ? generation : newer ? "newer" : "");
-        }
-        Task<bool> Confirm()
-        {
-            events.Add("confirm");
-            return Task.FromResult(true);
-        }
-
-        if (newer) await Assert.ThrowsAsync<IOException>(() => TransferHoldReview.ConfirmAsync(_root, Check, Confirm));
-        else Assert.True(await TransferHoldReview.ConfirmAsync(_root, Check, Confirm));
-        Assert.Equal(["check ", "confirm", "check " + generation], events);
-        events.Clear();
-        Assert.False(await TransferHoldReview.ConfirmAsync(_root, Check, () => Task.FromResult(false)));
-        Assert.Equal(["check "], events);
-    }
-
-    [Theory]
-    [InlineData("absent")]
-    [InlineData("child")]
-    [InlineData("before")]
-    [InlineData("during")]
-    public async Task AManualFolderReviewCannotBypassASavedJob(string scenario)
-    {
-        var store = new TransferQueueStore(_root);
-        var release = false;
-        var prompted = false;
-        var destination = Path.Combine(_root, "destination");
-        void Save(string folder)
-        {
-            using var ticket = store.Reserve([Path.Combine(_root, "source")], folder, false);
-            ticket.Mark(SavedTransferState.Review);
-        }
-        if (scenario == "before") Save(destination);
-        if (scenario == "child") Save(Path.Combine(destination, "child"));
-        Task<string> Check(string path, string expected, CancellationToken token)
-        {
-            Assert.Equal(destination, path);
-            if (expected == "generation") release = true;
-            return Task.FromResult(scenario == "absent" || release ? "" : "generation");
-        }
-        Task<bool> Confirm()
-        {
-            prompted = true;
-            if (scenario == "during") Save(destination);
-            return Task.FromResult(true);
-        }
-        Task<bool> Review() => TransferHoldReview.ConfirmAsync(destination, Check, Confirm, unlisted: store);
-        if (scenario == "child") Assert.True(await Review());
-        else await Assert.ThrowsAsync<IOException>(Review);
-        Assert.Equal(scenario is "child" or "during", prompted);
-        Assert.Equal(scenario == "child", release);
+        Assert.Empty(Store.Available());
+        Assert.Equal("original", File.ReadAllText(source));
+        Assert.Equal("existing", File.ReadAllText(destination));
     }
 
     [Theory]

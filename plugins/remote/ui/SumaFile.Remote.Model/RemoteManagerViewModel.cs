@@ -1037,16 +1037,19 @@ public sealed class RemoteManagerViewModel : ObservableObject
             }
 
             AddTransfers(records);
-            if (uncertain)
-            {
-                StatusText = TransferProgressText = RemoteTransferOutcome.ReviewMessage(direction == "upload", destination);
-                return;
-            }
             var completed = outcome.Items.Count(item => item.Status == "completed" && !item.IsDir);
             var skipped = outcome.Items.Count(item => item.Status == "skipped");
-            StatusText = outcome.Cancelled
-                ? $"Transfer cancelled. {completed} files completed." + (_retrySources.Length == 0 ? "" : " Retry is available.")
-                : $"Transfer finished: {completed} files completed, {skipped} skipped, {outcome.RetrySources.Length} selections need retry";
+            if (uncertain)
+            {
+                StatusText = $"Completed {completed}, skipped {skipped}. "
+                    + RemoteTransferOutcome.ReviewMessage(direction == "upload", destination);
+            }
+            else
+            {
+                StatusText = outcome.Cancelled
+                    ? $"Transfer cancelled. {completed} files completed." + (_retrySources.Length == 0 ? "" : " Retry is available.")
+                    : $"Transfer finished: {completed} files completed, {skipped} skipped, {outcome.RetrySources.Length} selections need retry";
+            }
             TransferProgressText = StatusText;
             // Refresh only after the backend has committed results and released the session.
             try

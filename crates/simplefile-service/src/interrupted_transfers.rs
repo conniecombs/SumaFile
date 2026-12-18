@@ -23,7 +23,7 @@ const MOST_NAMED: usize = 20;
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterruptedTransfersReply {
-    /// Guarded operations that must be reviewed before any further work.
+    /// Unresolved file records left untouched by automatic recovery.
     review_required: usize,
     /// Jobs to check in the durable desktop queue instead of resuming a partial list.
     queue_review: usize,
@@ -101,27 +101,9 @@ pub struct KeptFilesDiscarded {
 pub fn discard_kept(checkpoints: &[crate::progress::TransferKept]) -> KeptFilesDiscarded {
     use sumafile_transfer::journal::Discard;
     let mut discarded = KeptFilesDiscarded::default();
-    let root = sumafile_transfer::open_list::directory();
-    let mut scopes = std::collections::HashMap::new();
+    // The exact checkpoint ID, generation and exclusive record lock protect
+    // an active writer or a newer retry, independently of sibling files.
     for checkpoint in checkpoints {
-        // An old Cancel/Forget may arrive after a new transfer has lost
-        // contact with this share. Its cleanup ticket cannot clear a hold.
-        let path = Path::new(&checkpoint.destination);
-        let _gate = if let (Some(root), Some(folder)) = (&root, path.parent()) {
-            let keys = scopes
-                .entry(folder)
-                .or_insert_with(|| crate::progress::review_scope(&folder.to_string_lossy()));
-            match sumafile_transfer::review::Gate::enter(root, keys) {
-                Ok(gate) => Some(gate),
-                Err(error) => {
-                    log::warn!("Checkpoint cleanup held: {error}");
-                    discarded.busy += 1;
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
         match sumafile_transfer::journal::discard_checkpoint(
             Path::new(&checkpoint.destination),
             &checkpoint.record_id,
@@ -290,11 +272,7 @@ impl Default for StartRecovery {
 }
 
 fn recover(directory: &Path, now: SystemTime) -> Report {
-    sumafile_transfer::interrupted::recover_with_review(
-        directory,
-        now,
-        &crate::progress::review_scope,
-    )
+    sumafile_transfer::interrupted::recover_interrupted_as_of(directory, now)
 }
 
 /// The recovery of the running service.

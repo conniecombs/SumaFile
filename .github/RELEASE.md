@@ -14,8 +14,8 @@ form.
 
 ## First publication
 
-The 0.8.0 build started the beta series. If it remains a draft, publish
-**SumaFile 0.8.1 Public Beta** directly. Keep the original project's 1.x
+The 0.8.0 build started the beta series. If earlier builds remain drafts,
+publish **SumaFile 0.8.2 Public Beta** directly. Keep the original project's 1.x
 tags and downloads separate.
 
 1. Confirm that `conniecombs/SumaFile` is the beta repository before
@@ -26,7 +26,7 @@ tags and downloads separate.
    Store the private key only as an Actions secret. Keep a secure backup
    for future releases. The original repository's Actions settings stay there.
 3. Publish `main` to the new repository. Use **Actions → Release → Run
-   workflow** with `main`, version `v0.8.1` and the draft option enabled.
+   workflow** with `main`, version `v0.8.2` and the draft option enabled.
    Review the draft and confirm its tag targets the intended commit before
    publishing it as the latest release.
 4. Confirm that **Latest** opens the Public Beta, all three downloads are
@@ -354,7 +354,7 @@ maintenance workflow and the merge gate.
 ## Versioning
 
 Starting at `v0.8.0`, publish Public Beta builds with a plain numeric tag
-such as `v0.8.1`. These are the primary releases for the 0.x series, so
+such as `v0.8.2`. These are the primary releases for the 0.x series, so
 GitHub Latest serves the beta installers and update manifest. A tag with
 a suffix, such as `-rc.1`, stays out of Latest. Legacy 1.x tags and
 downloads belong to the original project. Before leaving 0.x, plan the

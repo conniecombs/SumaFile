@@ -11,31 +11,30 @@ namespace SimpleFile.Tests;
 public class TransferPreflightIpcTests
 {
     [Fact]
-    public async Task AReviewSendsTheObservedGenerationToTheSameDestinationOnlyAfterConsent()
+    public async Task LegacyReviewIpcStillSerializesDestinationAndGenerationVerbatim()
     {
         var (server, client) = await FakeIpcServer.ConnectAsync();
         await using var serverLifetime = server;
         await using var clientLifetime = client;
         var service = new FileOperationService(client);
         var destination = @"D:\held";
-        var consented = false;
-        var call = TransferHoldReview.ConfirmAsync(destination, service.ReviewTransferHoldAsync,
-            () => Task.FromResult(consented = true));
+        var call = service.ReviewTransferHoldAsync(destination, "", default);
         var query = await server.ReadRequestAsync();
-        Assert.False(consented);
         Assert.Equal("review_transfer_hold", query.Method);
         var args = Assert.IsType<JsonElement>(query.Params);
         Assert.Equal("", args.GetProperty("expected").GetString());
         Assert.Equal(destination, args.GetProperty("destination").GetString());
         await server.SendResultAsync(query.Id, "generation");
+        var generation = await call;
+        Assert.Equal("generation", generation);
+        var second = service.ReviewTransferHoldAsync(destination, generation, default);
         var release = await server.ReadRequestAsync();
-        Assert.True(consented);
         Assert.Equal("review_transfer_hold", release.Method);
         args = Assert.IsType<JsonElement>(release.Params);
         Assert.Equal("generation", args.GetProperty("expected").GetString());
         Assert.Equal(destination, args.GetProperty("destination").GetString());
         await server.SendResultAsync(release.Id, "");
-        Assert.True(await call);
+        Assert.Empty(await second);
     }
 
     [Fact]

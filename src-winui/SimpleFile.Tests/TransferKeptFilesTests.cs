@@ -812,7 +812,9 @@ public class TransferKeptFilesTests
         Assert.Contains("AutomationProperties.Name=\"{Binding RetryLabel}\"", button[..button.IndexOf("</Button>", StringComparison.Ordinal)]);
         Assert.Contains("IsEnabled=\"{Binding CanRetry}\"", retry);
         Assert.Contains("Tag=\"{Binding}\"", retry);
-        Assert.Contains("<TextBlock Text=\"Retry\" />", retry);
+        Assert.Contains("<TextBlock Text=\"{Binding RetryText}\" />", retry);
+        Assert.Contains("ToolTipService.ToolTip=\"{Binding RetryTip}\"", retry);
+        Assert.DoesNotContain("ReviewHoldLabel", xaml);
         // Between Cancel and Remove: a row is tabbed in the order it reads.
         var cancel = xaml.IndexOf("Click=\"OnCancelOperationClicked\"", StringComparison.Ordinal);
         var remove = xaml.IndexOf("Click=\"OnRemoveOperationClicked\"", StringComparison.Ordinal);
@@ -833,9 +835,10 @@ public class TransferKeptFilesTests
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(code, "window\\.RetryRequested -= OnTransferRetryRequested;").Count);
         var retry = UiAuditSprint3Tests.Slice(code, "private void OnTransferRetryRequested(", "\n    }\n");
         Assert.Contains("TransferKeptFiles.RetryItems(operation, operation.LeftFailed, operation.LeftPending)", retry);
-        // The old row goes without its kept files being deleted: the new row takes them over, and has them
-        // from its first moment, so that cancelling it deletes them.
-        Assert.Contains("_transfer.Remove(operation);", retry);
+        Assert.Contains("operation.FailedRetryItems ?? TransferKeptFiles.RetryItems", retry);
+        Assert.Contains("operation.RetireFailedRetry();", retry);
+        Assert.Contains("targets.Contains(file.Destination)", retry);
+        Assert.Contains("else if (!_transfer.Remove(operation)) return;", retry);
         Assert.DoesNotContain("DiscardKeptFilesAsync", retry);
         Assert.Contains("operation.KeptFiles", retry);
 

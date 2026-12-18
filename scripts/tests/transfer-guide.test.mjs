@@ -84,7 +84,9 @@ test('every button of the Transfers window is described', () => {
   const window = read(`${app}/TransferProgressWindow.xaml`);
   const rows = read('src-winui/SimpleFile.Core/TransferManagerViewModel.cs');
   // The list is the test's own, so that a button taken out of the window is noticed here.
-  for (const label of ['Cancel', 'Retry', 'Clear completed', 'Close']) assert.ok(window.includes(`<TextBlock Text="${label}" />`), label);
+  assert.ok(window.includes('<TextBlock Text="{Binding RetryText}" />'));
+  for (const label of ['Retry', 'Retry failed files']) assert.ok(rows.includes(`"${label}"`), label);
+  for (const label of ['Cancel', 'Clear completed', 'Close']) assert.ok(window.includes(`<TextBlock Text="${label}" />`), label);
   for (const label of ['Transfer defaults', 'Options']) assert.ok(window.includes(`Content="${label}"`), label);
   assert.ok(window.includes('Header="Details"'));
   for (const label of ['Pause', 'Resume']) assert.ok(rows.includes(`"${label}"`), label);

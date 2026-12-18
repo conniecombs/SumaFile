@@ -9,9 +9,16 @@ namespace SimpleFile.App;
 
 internal static class TransferHoldDialog
 {
-    internal static async Task<bool> ConfirmAsync(XamlRoot root, string destination,
-        Func<CancellationToken, IEnumerable<TransferItemRequest>>? items)
+    // Optional, read-only comparison for jobs from older versions. No service marker,
+    // queue transition or transfer is involved, even when every file matches.
+    internal static async Task ShowComparisonAsync(XamlRoot root, TransferQueueStore store, SavedTransfer saved)
     {
+        IEnumerable<TransferItemRequest> Items(CancellationToken token)
+        {
+            using var ticket = store.Claim(saved.Id, saved);
+            foreach (var item in ticket.ReviewItems(token)) yield return item;
+        }
+
         var body = new StackPanel { Spacing = 12 };
         TextBlock Line(string text)
         {
@@ -19,24 +26,19 @@ internal static class TransferHoldDialog
             body.Children.Add(block);
             return block;
         }
-        Line("A file may already be at its destination. Check the originals and copies. Keep partial files and recovery records.");
-        Line(destination);
-        Line("Only the original destination folder can release the hold. Use the same drive letter or share path.");
-        Line(items is null ? "No saved list of files is available. Check both folders manually."
-            : "The optional SHA-256 check reads one pair at a time at the requested paths. It skips links and offline files. "
-                + "Check any renamed files, metadata and additional streams separately.");
+        Line(saved.Destination);
+        Line("The optional SHA-256 check reads one pair at a time at the saved paths. It skips links and offline files. "
+            + "Check renamed files, metadata and additional streams separately. No files will be changed.");
         var compare = new Button { Content = "Compare file contents" };
-        if (items is not null) body.Children.Add(compare);
+        body.Children.Add(compare);
         var status = Line("");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var details = Line("");
-        Line("Releasing the hold allows new writes here. It does not start this transfer or delete any files.");
         var dialog = new ContentDialog
         {
-            Title = "Have you checked both folders?",
+            Title = "Compare saved files",
             Content = new ScrollViewer { Content = body, MaxHeight = Math.Clamp(root.Size.Height - 240, 180, 510) },
-            PrimaryButtonText = "I checked both folders",
-            CloseButtonText = "Keep on hold",
+            CloseButtonText = "Close",
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = root,
         };
@@ -45,7 +47,6 @@ internal static class TransferHoldDialog
         dialog.Closed += (_, _) => { closed = true; running?.Cancel(); };
         compare.Click += async (_, _) =>
         {
-            if (items is null) return;
             if (running is not null)
             {
                 running.Cancel();
@@ -56,7 +57,6 @@ internal static class TransferHoldDialog
 
             using var cancellation = new CancellationTokenSource();
             running = cancellation;
-            dialog.IsPrimaryButtonEnabled = false;
             compare.Content = "Stop checking";
             details.Text = "";
             status.Text = "Checking file contents…";
@@ -68,7 +68,7 @@ internal static class TransferHoldDialog
             }));
             try
             {
-                await Task.Run(() => check.Compare(items(token)), token);
+                await Task.Run(() => check.Compare(Items(token)), token);
                 if (closed) return;
                 status.Text = check.Summary;
                 if (check.Examples.Count > 0)
@@ -87,16 +87,11 @@ internal static class TransferHoldDialog
                 running = null;
                 if (!closed)
                 {
-                    dialog.IsPrimaryButtonEnabled = true;
                     compare.IsEnabled = true;
                     compare.Content = "Compare again";
                 }
             }
         };
-        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary) return false;
-        // Validate every saved queue checksum before releasing the hold,
-        // without opening the selected files or retaining the whole job.
-        if (items is not null) await Task.Run(() => items(CancellationToken.None).LongCount());
-        return true;
+        await DialogHost.ShowAsync(dialog);
     }
 }

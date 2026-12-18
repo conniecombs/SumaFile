@@ -74,7 +74,9 @@ Preview again before resuming work after a restart or disconnection.
 
 For a local copy or move, open **Unfinished transfers**. Turn on
 **Full paths** and check both ends before choosing **Resume selected**.
-**Forget** removes the saved job and leaves files in place.
+For an older job with an unconfirmed move or sync, compare both folders
+and start a fresh operation. **Forget** removes the saved job and leaves
+files in place.
 
 ## Remote files
 
@@ -88,7 +90,9 @@ For a local copy or move, open **Unfinished transfers**. Turn on
    destination before replacing anything. A remote deletion can be permanent.
 4. After an interruption, reconnect to the same profile and choose
    **Retry**. Incomplete files restart from the beginning. The local
-   **Unfinished transfers** queue cannot reconnect to a server.
+   **Unfinished transfers** queue cannot reconnect to a server. If a
+   rename result is unknown, check the remote and local files before
+   starting a new transfer.
 
 ![An SFTP folder beside the local destination](assets/screenshots/connection-pane.png)
 

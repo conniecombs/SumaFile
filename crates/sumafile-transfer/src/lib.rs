@@ -24,7 +24,6 @@ pub mod recycler;
 pub mod reliability;
 pub mod resources;
 pub mod resume;
-pub mod review;
 pub mod saved_scan;
 pub mod server_copy;
 pub mod staging;

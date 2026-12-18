@@ -314,7 +314,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         {
             if (IsTerminal && HasKeptFiles)
             {
-                return RequiresReview ? " · Checkpoints kept for review" : " · " + KeptText;
+                return HasUnconfirmedResults ? " · Checkpoints retained" : " · " + KeptText;
             }
 
             var others = _activeFileCount - 1;
@@ -442,7 +442,7 @@ public sealed class TransferOperationViewModel : ObservableObject
         TransferOperationStatus.Cancelling => "Cancelling",
         TransferOperationStatus.Completed => "Complete",
         TransferOperationStatus.Cancelled => "Cancelled",
-        TransferOperationStatus.Failed when RequiresReview => "Needs review",
+        TransferOperationStatus.Failed when HasUnconfirmedResults => "Unconfirmed",
         TransferOperationStatus.Failed => "Failed",
         TransferOperationStatus.Skipped => "Skipped",
         _ => "Queued",
@@ -499,46 +499,28 @@ public sealed class TransferOperationViewModel : ObservableObject
         TransferOperationStatus.Skipped;
 
     /// <summary>A finished row can be taken out of the list on its own; one still queued or running is cancelled first.</summary>
-    public bool CanRemove => IsTerminal && !RequiresReview;
-
-    public bool RequiresReview { get; private set; }
-    public bool ShowRetry => !RequiresReview;
-    public bool CanReviewHold => RequiresReview && IsTerminal && !RetryPending;
-    private string? _reviewDestination;
-    internal string ReviewDestination => _reviewDestination ?? Destination;
-    internal bool HasReviewItems => Sources.Length != 0 || LeftItems is { Count: > 0 };
-    public string ReviewHoldLabel => "Review the uncertain transfer to " + ReviewDestination;
-    internal bool AfterHoldReview { get; set; }
-
-    internal IEnumerable<TransferItemRequest> ReviewItems(CancellationToken token)
+    public bool CanRemove => IsTerminal;
+    internal bool RequireFreshScan { get; set; }
+    internal bool HasUnconfirmedResults { get; private set; }
+    // Null is a job that never got an itemized failure. Empty means that no path
+    // is safe to retry. Never fall back to replaying the selection in that case.
+    internal TransferItemRequest[]? FailedRetryItems { get; private set; }
+    internal void FinishWithErrors(string message, bool unconfirmed, TransferItemRequest[] retry)
     {
-        foreach (var item in LeftItems ?? Sources.Select(source => new TransferItemRequest
-        {
-            Source = source,
-            Destination = PathRules.JoinPath(Destination, PathRules.Basename(source)),
-        }))
-        {
-            token.ThrowIfCancellationRequested();
-            yield return item;
-        }
-    }
-
-    internal void RequireReview(SyncTransferHold? sync = null)
-    {
-        if (sync is not null)
-        {
-            _reviewDestination = sync.Destination;
-            RememberInterruptedJob(sync.Saved, sync.Items);
-            OnPropertyChanged(nameof(ReviewHoldLabel));
-        }
-        RequiresReview = true;
-        SetErrorMessage(sync is null ? "SumaFile could not confirm the destination. Check both sides before releasing the hold."
-            : sync.Message + (sync.SaveError is { } error ? " " + error : ""));
-        OnPropertyChanged(nameof(RequiresReview));
-        OnPropertyChanged(nameof(ShowRetry));
-        OnPropertyChanged(nameof(CanReviewHold));
+        HasUnconfirmedResults = unconfirmed;
+        FailedRetryItems = retry;
+        SetErrorMessage(message);
+        OnPropertyChanged(nameof(RetryText));
+        OnPropertyChanged(nameof(RetryLabel));
+        OnPropertyChanged(nameof(RetryTip));
         OnPropertyChanged(nameof(RemoveTip));
         OnPropertyChanged(nameof(RemoveLabel));
+    }
+
+    internal void RetireFailedRetry()
+    {
+        FailedRetryItems = [];
+        OnPropertyChanged(nameof(CanRetry));
     }
 
     /// <summary>
@@ -547,7 +529,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// </summary>
     public string CancelLabel => "Cancel: " + RowLabel;
 
-    public string RemoveLabel => HasKeptFiles && !RequiresReview
+    public string RemoveLabel => HasKeptFiles && !HasUnconfirmedResults
         ? "Remove from the list and delete the kept files: " + RowLabel
         : "Remove from the list: " + RowLabel;
 
@@ -555,7 +537,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// What the Remove button's tooltip says. Removing a row deletes the files it kept, and the tooltip is
     /// where that is seen: the button's name is read by a screen reader only.
     /// </summary>
-    public string RemoveTip => RequiresReview ? "Review the destination before removing this job" : _keptFiles.Count switch
+    public string RemoveTip => HasUnconfirmedResults ? "Remove this report and keep any recovery files" : _keptFiles.Count switch
     {
         0 => "Remove this finished transfer from the list",
         1 => $"Remove this transfer from the list and delete the file it kept ({KeptSize})",
@@ -590,7 +572,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// what is left of it. So is one that finished while files of it are kept: the user let them go, and can
     /// still have them. A cancelled task kept nothing, and a plugin's own work is not the file service's.
     /// </summary>
-    public bool CanRetry => !IsExternal && !RetryPending && !RequiresReview
+    public bool CanRetry => !IsExternal && !RetryPending && FailedRetryItems is not { Length: 0 }
         && (Status == TransferOperationStatus.Failed
             || (Status is TransferOperationStatus.Completed or TransferOperationStatus.Skipped && HasKeptFiles));
 
@@ -609,7 +591,6 @@ public sealed class TransferOperationViewModel : ObservableObject
             if (IsTerminal)
             {
                 OnPropertyChanged(nameof(CanRetry));
-                OnPropertyChanged(nameof(CanReviewHold));
             }
         }
     }
@@ -630,7 +611,10 @@ public sealed class TransferOperationViewModel : ObservableObject
         }).ToArray();
     }
 
-    public string RetryLabel => "Retry: " + RowLabel;
+    public string RetryText => FailedRetryItems is null ? "Retry" : "Retry failed files";
+    public string RetryLabel => RetryText + ": " + RowLabel;
+    public string RetryTip => FailedRetryItems is null ? "Start what is left of this transfer"
+        : "Retry only identified failures. Existing files are checked again. Unconfirmed moves are excluded.";
 
     /// <summary>The files the last pass reported as failed and the user did not retry.</summary>
     public IReadOnlyList<TransferFailure> LeftFailed { get; private set; } = [];
@@ -1036,7 +1020,8 @@ public sealed class TransferOperationViewModel : ObservableObject
                 SummaryText = string.IsNullOrWhiteSpace(ErrorMessage)
                     ? "Transfer failed"
                     : ErrorMessage;
-                SetCurrentItem(RequiresReview ? "Check both folders before resuming" : "Transfer failed", isFile: false);
+                SetCurrentItem(HasUnconfirmedResults ? "Check unconfirmed files in both folders"
+                    : FailedRetryItems is not null ? "See Details for failed files" : "Transfer failed", isFile: false);
                 IsIndeterminate = false;
                 break;
             case TransferOperationStatus.Skipped:
@@ -1048,7 +1033,7 @@ public sealed class TransferOperationViewModel : ObservableObject
                 break;
         }
 
-        if (!RequiresReview && SyncResults is { } results)
+        if (SyncResults is { } results)
         {
             SummaryText = results.Totals.Summary;
             TuningText = results.Totals.Recovery;
@@ -1095,7 +1080,6 @@ public sealed class TransferOperationViewModel : ObservableObject
         OnPropertyChanged(nameof(CanChangeOptions));
         OnPropertyChanged(nameof(IsTerminal));
         OnPropertyChanged(nameof(CanRemove));
-        OnPropertyChanged(nameof(CanReviewHold));
         OnPropertyChanged(nameof(CanExportReport));
         OnPropertyChanged(nameof(CanReviewResults));
         OnPropertyChanged(nameof(ShowTaskOptions));
@@ -1628,16 +1612,10 @@ public sealed class TransferManagerViewModel : ObservableObject
             return false;
         }
 
-        checkpoints = [.. operation.KeptFiles];
+        // Dismissing an unconfirmed report gives no permission to delete recovery data.
+        checkpoints = operation.HasUnconfirmedResults ? [] : [.. operation.KeptFiles];
         RefreshCounts();
         return true;
-    }
-
-    /// <summary>After explicit review, retire the alert without returning any receipts for deletion.</summary>
-    internal void DismissReviewed(TransferOperationViewModel operation)
-    {
-        if (operation.IsTerminal && operation.RequiresReview && Operations.Remove(operation))
-            RefreshCounts();
     }
 
     /// <summary>
@@ -1737,7 +1715,7 @@ public sealed class TransferManagerViewModel : ObservableObject
         }
         catch (SyncTransferHold hold)
         {
-            operation.RequireReview(hold);
+            operation.FinishWithErrors(hold.Message, unconfirmed: true, retry: []);
             status = TransferOperationStatus.Failed;
         }
         catch (Exception exception)

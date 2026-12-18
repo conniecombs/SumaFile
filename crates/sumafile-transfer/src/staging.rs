@@ -2235,6 +2235,15 @@ pub fn promote_leased_with_policy(
                     // client lost the reply. Even a conflict can come from a
                     // replay. Never replay a rename on a missing or foreign
                     // staging object, or at all after a transport failure.
+                    // An unsupported handle rename may legitimately need
+                    // the path fallback. If the new name already appeared,
+                    // error 87 can also be a lost reply on a nested mount.
+                    if cfg!(windows)
+                        && error.raw_os_error() == Some(87)
+                        && path_exists_no_follow(destination)
+                    {
+                        return Err(lease.uncertain_destination(format!("Rename reported {error}")));
+                    }
                     confirmed_refusal(Some(lease), destination, &error)?;
                     if is_already_exists_error(&error) {
                         return Err(conflict_for_existing_destination(destination).into());
@@ -2545,6 +2554,14 @@ fn promote_attempt_leased(
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
+    // Some SMB-backed mounts still list a stale partial name when a
+    // path rename reports ERROR_INVALID_PARAMETER. Never retry, roll back
+    // or start a replacement from that reply alone.
+    if cfg!(windows) && refusal.raw_os_error() == Some(87) {
+        if let Some(owner) = lease.as_deref_mut() {
+            return Err(owner.uncertain_destination(format!("Rename reported {refusal}")));
+        }
+    }
     confirmed_refusal(lease.as_deref_mut(), final_path, &refusal)?;
     if !replace_existing {
         return Err(

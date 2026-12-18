@@ -1241,26 +1241,6 @@ pub(super) fn spawn_generate_thumbnails(
     });
 }
 
-/// Start the deadline *only* after an ambiguous publication. The worker
-/// scope owns OS handles and reservations until it actually drains. A slow
-/// Windows call can delay that drain, but cannot indefinitely delay review.
-async fn unresolved_writes(
-    id: &str,
-    poll: std::time::Duration,
-    grace: std::time::Duration,
-) -> String {
-    loop {
-        if let Some(reason) = sumafile_transfer::task::find(id)
-            .and_then(|task| task.incident().map(|f| f.message.clone()))
-        {
-            tokio::time::sleep(grace).await;
-            return format!("{} Some writes may still be finishing. Check every outstanding item before continuing. {reason}",
-                sumafile_transfer::reliability::UNCERTAIN_DESTINATION_PREFIX);
-        }
-        tokio::time::sleep(poll).await;
-    }
-}
-
 pub(super) fn spawn_copy_move_with_progress(
     writer: OutboundSink,
     registry: std::sync::Arc<OperationRegistry>,
@@ -1294,62 +1274,43 @@ pub(super) fn spawn_copy_move_with_progress(
         let destination_for_cache = destination.clone();
         let cancel_for_task = cancel.clone();
 
-        let reported = Arc::new(AtomicBool::new(false));
-        let suppress = reported.clone();
-        let transfer = scheduler.run_transfer(move || {
-            let emit = |update| {
-                if !suppress.load(Ordering::Acquire) {
-                    events_for_task.emit_progress(&update)
+        // An unresolved file no longer ends the job. Wait for all workers
+        // before sending the one result and its exact retry/undo receipts.
+        let mut result = scheduler
+            .run_transfer(move || {
+                let emit = |update| events_for_task.emit_progress(&update);
+                let tuning = |update| events_for_task.emit("transfer-tuning", &update);
+                match items {
+                    Some(items) => crate::progress::transfer_items_with_tuning_blocking(
+                        operation_type,
+                        items
+                            .into_iter()
+                            .map(|item| crate::progress::TransferItem {
+                                allow_stream_loss: item.allow_stream_loss,
+                                source: item.source,
+                                destination: item.destination,
+                                action: item.action,
+                            })
+                            .collect(),
+                        destination,
+                        op_id_for_task,
+                        cancel_for_task.clone(),
+                        &emit,
+                        &tuning,
+                    ),
+                    None => crate::progress::transfer_with_tuning_blocking(
+                        operation_type,
+                        sources,
+                        destination,
+                        op_id_for_task,
+                        conflict_action,
+                        cancel_for_task.clone(),
+                        &emit,
+                        &tuning,
+                    ),
                 }
-            };
-            let tuning = |update| {
-                if !suppress.load(Ordering::Acquire) {
-                    events_for_task.emit("transfer-tuning", &update)
-                }
-            };
-            match items {
-                Some(items) => crate::progress::transfer_items_with_tuning_blocking(
-                    operation_type,
-                    items
-                        .into_iter()
-                        .map(|item| crate::progress::TransferItem {
-                            allow_stream_loss: item.allow_stream_loss,
-                            source: item.source,
-                            destination: item.destination,
-                            action: item.action,
-                        })
-                        .collect(),
-                    destination,
-                    op_id_for_task,
-                    cancel_for_task.clone(),
-                    &emit,
-                    &tuning,
-                ),
-                None => crate::progress::transfer_with_tuning_blocking(
-                    operation_type,
-                    sources,
-                    destination,
-                    op_id_for_task,
-                    conflict_action,
-                    cancel_for_task.clone(),
-                    &emit,
-                    &tuning,
-                ),
-            }
-        });
-        tokio::pin!(transfer);
-        let mut result = tokio::select! {
-            biased;
-            result=&mut transfer => result,
-            warning=unresolved_writes(&op_id,std::time::Duration::from_millis(200),std::time::Duration::from_secs(5))=>{
-                reported.store(true,Ordering::Release);
-                let response=JsonRpcResponse::application_error(id.clone(),warning);
-                let _=write_json(&writer,&response).await;
-                // No second reply, including a late success. Still invalidate
-                // caches, carry confirmed move labels and unregister normally.
-                transfer.await
-            }
-        };
+            })
+            .await;
 
         // A pass that ended before it began its scans was still asked.
         crate::progress::forget_saved_scan_request(&op_id);
@@ -1383,21 +1344,18 @@ pub(super) fn spawn_copy_move_with_progress(
             }
             // The merge receipts first: they name their item by its place
             // among the receipts, which the pieces below keep.
-            if !reported.load(Ordering::Acquire) {
-                if let Err(error) = stream_transfer_changes(&writer, &op_id, committed).await {
-                    // An interrupted receipt stream cannot downgrade a known
-                    // uncertain result to an ordinary retryable error.
-                    if !matches!(&result,Ok(Err(e)) if e.message.contains(sumafile_transfer::reliability::UNCERTAIN_DESTINATION_PREFIX))
-                    {
-                        result = Err(error);
-                    }
+            if let Err(error) = stream_transfer_changes(&writer, &op_id, committed).await {
+                // An interrupted receipt stream must not make a known
+                // uncertain write look like an ordinary retryable error.
+                if !matches!(&result, Ok(Err(e)) if e.outcome.failed.iter().any(|item| item.kind == "uncertain")
+                    || e.message.contains(sumafile_transfer::reliability::UNCERTAIN_DESTINATION_PREFIX))
+                {
+                    result = Err(error);
                 }
             }
         }
-        if !reported.load(Ordering::Acquire) {
-            let response = transfer_result_response(&writer, &op_id, id, result).await;
-            let _ = write_json(&writer, &response).await;
-        }
+        let response = transfer_result_response(&writer, &op_id, id, result).await;
+        let _ = write_json(&writer, &response).await;
         registry.remove_token(&op_id, &cancel).await;
     });
 }
@@ -1756,28 +1714,6 @@ pub(super) fn spawn_disk_cleanup(
 #[cfg(test)]
 mod tests {
     use super::{thumbnail_lane, ThumbnailLane};
-
-    #[tokio::test]
-    async fn only_an_unresolved_publication_starts_the_drain_deadline() {
-        use std::time::Duration;
-        use sumafile_transfer::reliability::{Failure, UNCERTAIN_DESTINATION_PREFIX};
-        let id = sumafile_transfer::ids::generate_transfer_operation_id();
-        let running = sumafile_transfer::task::begin(&id);
-        let watch =
-            || super::unresolved_writes(&id, Duration::from_millis(1), Duration::from_millis(5));
-        assert!(tokio::time::timeout(Duration::from_millis(25), watch())
-            .await
-            .is_err());
-        running.freeze(&Failure::from(format!(
-            "{UNCERTAIN_DESTINATION_PREFIX} lost rename reply"
-        )));
-        let message = tokio::time::timeout(Duration::from_secs(2), watch())
-            .await
-            .unwrap();
-        assert!(message.starts_with(UNCERTAIN_DESTINATION_PREFIX));
-        assert!(message.contains("lost rename reply"));
-        assert!(running.stopped());
-    }
 
     fn lane(paths: &[&str]) -> ThumbnailLane {
         thumbnail_lane(

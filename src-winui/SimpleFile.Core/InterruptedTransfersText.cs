@@ -41,7 +41,7 @@ public static class InterruptedTransfersText
         }
 
         if (result.ReviewRequired > 0)
-            sentences.Add("A sync, workflow or undo step was interrupted. Review the folders and start a fresh preview before continuing.");
+            sentences.Add("Some interrupted changes could not be confirmed. Check the affected files. For sync, start a fresh preview.");
 
         if (result.QueueReview > 0)
             sentences.Add((result.QueueReview == 1

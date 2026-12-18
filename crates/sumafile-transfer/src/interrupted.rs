@@ -288,42 +288,6 @@ pub(crate) fn recover_with(
     now: SystemTime,
     reach: &dyn Fn(&Path) -> Reach,
 ) -> Report {
-    recover_guarded(directory, now, reach, &|_| Ok(None))
-}
-
-/// Check local holds before even probing the destination. A disconnected
-/// share may never have received the final journal line.
-pub fn recover_with_review(
-    directory: &Path,
-    now: SystemTime,
-    scope: &dyn Fn(&str) -> Vec<String>,
-) -> Report {
-    recover_guarded(directory, now, &reach, &|list| {
-        let mut keys = scope(&list.destination.to_string_lossy());
-        let others: Vec<_> = list
-            .folders
-            .iter()
-            .filter(|p| !p.starts_with(&list.destination))
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        if !others.is_empty() {
-            let endpoints = crate::transfer_route::resolve(&others);
-            for (path, endpoint) in others.iter().zip(&endpoints) {
-                keys.extend(crate::review::destination_scope(path, Some(endpoint)));
-            }
-        }
-        crate::review::Gate::enter(directory, &keys).map(Some)
-    })
-}
-
-fn recover_guarded(
-    directory: &Path,
-    now: SystemTime,
-    reach: &dyn Fn(&Path) -> Reach,
-    review: &dyn Fn(
-        &ParsedList,
-    ) -> Result<Option<crate::review::Gate>, crate::reliability::Failure>,
-) -> Report {
     let mut report = Report::default();
     let Ok(entries) = fs::read_dir(directory) else {
         return report;
@@ -386,10 +350,6 @@ fn recover_guarded(
             remove(file);
             continue;
         };
-        let Ok(_gate) = review(&list) else {
-            report.review_required += 1;
-            continue;
-        };
         if now.saturating_sub(list.started) > KEEP_A_LIST_FOR.as_secs() {
             log::warn!(
                 "The list of a transfer interrupted more than thirty days ago was given up [{}]",
@@ -413,7 +373,7 @@ fn recover_guarded(
         let mut out_of_reach: Vec<&Path> = Vec::new();
         let mut failed: Vec<PathBuf> = Vec::new();
         let mut kept: Vec<KeptFile> = Vec::new();
-        let reviews_before = report.review_required;
+        let before = report.review_required;
         for folder in folders {
             if out_of_reach.iter().any(|above| folder.starts_with(above)) {
                 waiting += 1;
@@ -426,9 +386,13 @@ fn recover_guarded(
                     out_of_reach.push(folder);
                 }
                 Reach::There => {
-                    if let Err(error) =
-                        crate::journal::recover_directory_noting(folder, &mut report, at, &mut kept)
-                    {
+                    if let Err(error) = crate::journal::recover_directory_noting(
+                        folder,
+                        &mut report,
+                        at,
+                        &mut kept,
+                        !list.told.ended,
+                    ) {
                         log::warn!(
                             "Recovery of an interrupted transfer's folder failed [{}]: {error}",
                             folder.display()
@@ -449,16 +413,6 @@ fn recover_guarded(
             }
         }
         if waiting == 0 {
-            if report.review_required != reviews_before {
-                // An uncertain publication precludes resuming this list
-                // even if other files in it have resumable checkpoints.
-                // Once the warning has been delivered and no checkpoint
-                // depends on this list, the review record stands on its own.
-                if kept.is_empty() {
-                    remove(file);
-                }
-                continue;
-            }
             if list.review_required {
                 // Cleanup still runs, but offering a standalone copy would
                 // bypass the identity checks and could publish a staging name.
@@ -478,7 +432,22 @@ fn recover_guarded(
             // Cleaned up, so that what is continued starts on tidy folders.
             kept.retain(|file| is_of(&list, file) && offered.insert(file.staged.clone()));
             let stays = !kept.is_empty() && list.kind_known;
-            report.resumable.extend(resumable(&list, kept));
+            // A crashed move may include an ambiguous deletion. Never
+            // replay a parent selection containing it. Independent locked
+            // checkpoints are still eligible for explicit continuation.
+            if list.kind == TaskKind::Move && report.review_required > before {
+                if stays {
+                    report.resumable.push(Resumable {
+                        kind: list.kind,
+                        destination: list.destination.clone(),
+                        items: Vec::new(),
+                        kept,
+                        ended: true,
+                    });
+                }
+            } else {
+                report.resumable.extend(resumable(&list, kept));
+            }
             if !stays {
                 remove(file);
             } else if !list.told.ended {
@@ -593,10 +562,7 @@ fn keep_told(file: &mut fs::File, path: &Path, told: &[&str]) {
     }
 }
 
-/// [`recover_interrupted`] as it would be at another time. A test that
-/// stops a transfer and recovers at once would otherwise have to wait out
-/// the seconds an empty record is left alone.
-#[cfg(any(test, feature = "test-support"))]
+/// Run startup recovery with one consistent timestamp for list expiry.
 pub fn recover_interrupted_as_of(directory: &Path, now: SystemTime) -> Report {
     recover_with(directory, now, &reach)
 }

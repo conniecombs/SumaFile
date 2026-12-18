@@ -71,14 +71,6 @@ impl Topology {
         }
     }
 
-    pub fn review_scopes(&self) -> Vec<String> {
-        self.ends()
-            .zip(&self.paths)
-            .take(1 + self.additional_destinations)
-            .flat_map(|(e, path)| super::destination_scope(path, Some(e)))
-            .collect()
-    }
-
     fn ends(&self) -> impl Iterator<Item = &Endpoint> + Clone {
         std::iter::once(&self.destination).chain(&self.sources)
     }
@@ -695,7 +687,6 @@ mod tests {
         topology.paths.insert(1, "x:\\".to_string());
         topology.additional_destinations = 1;
         assert_eq!(topology.initial().files, 2);
-        assert!(topology.review_scopes().contains(&"share:2".to_string()));
         let mut current = topology.ends().cloned().collect::<Vec<_>>();
         topology.check_devices(&current).unwrap();
         current[1].binding = Some([1; 32]);

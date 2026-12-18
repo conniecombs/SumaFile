@@ -85,7 +85,6 @@ public sealed partial class MainWindow
 
     private SyncControl CreateSyncControl(SyncPair pair) => new()
     {
-        ReviewStore = _savedTransfers,
         ReviewConflict = (changed, token) => PluginUiDispatch.EnqueueAsync(DispatcherQueue, async () =>
         {
             token.ThrowIfCancellationRequested();

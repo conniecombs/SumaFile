@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.8.2] — Public Beta hotfix
+
+- Verify new copies after an unclear rename, even without a configured
+  cloud mount. An unresolved file no longer locks the destination.
+- Continue copying independent files and report failures together. Use
+  **Retry failed files** to retry eligible items.
+- Keep uncertain move and replacement results out of automatic retries.
+  [Upgrade and handle unfinished jobs](RELEASE_0.8.2.md).
+
 ## [0.8.1] — Public Beta hotfix
 
 - Early 0.8.0 installations can upgrade to the build with **Mounted cloud
@@ -59,6 +68,7 @@ SumaFile 1.x belongs to the original project. Its updater cannot switch to
 the Public Beta. Back up your profile and plugin data, keep a copy of your
 installer and download the beta manually.
 
-[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.2
 [0.8.1]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.1
 [0.8.0]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.0

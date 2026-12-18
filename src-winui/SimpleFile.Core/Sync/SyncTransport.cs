@@ -7,7 +7,6 @@ public sealed record SyncConflictDecision(SyncAction Action, bool ApplyToRemaini
 /// <summary>Pause between batches and ask the transfer engine to pause an active large copy too.</summary>
 public sealed class SyncControl
 {
-    internal TransferQueueStore? ReviewStore { get; init; }
     public Func<SyncRow, CancellationToken, Task<SyncConflictDecision>>? ReviewConflict { get; init; }
     private readonly object _gate = new();
     private TaskCompletionSource? _resume;

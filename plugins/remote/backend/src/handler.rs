@@ -33,8 +33,8 @@ use crate::secrets::{OwnTargetsOnly, RemoteSecret, RemoteSecretStore, WindowsRem
 use crate::session::RemoteSessionRegistry;
 use crate::settings::{settings_from_legacy_policy, TransferSettingsCache};
 use crate::transfer::{
-    transfer_on_route, validate_request, FinishedFile, RemoteTransferOutcome,
-    RemoteTransferRequest, TransferObserver, TransferTuning,
+    transfer_entries, validate_request, FinishedFile, RemoteTransferOutcome, RemoteTransferRequest,
+    TransferObserver, TransferTuning,
 };
 
 pub const PROGRESS_EVENT: &str = "remote.transfer-progress";
@@ -65,7 +65,6 @@ const MAX_RESOURCES: usize = 1024;
 struct TransferRoute {
     resources: BTreeMap<String, usize>,
     bindings: [u8; 32],
-    first: Option<Endpoint>,
 }
 
 impl TransferRoute {
@@ -77,7 +76,6 @@ impl TransferRoute {
     ) -> Result<Self, String> {
         let mut resources = coordination::resources([remote]);
         let mut bindings = Sha256::new();
-        let mut first = None;
         for batch in paths.chunks(ROUTE_BATCH) {
             if cancel.load(Ordering::Acquire) {
                 return Err(TRANSFER_CANCELLED.into());
@@ -85,9 +83,6 @@ impl TransferRoute {
             let endpoints = resolve(batch);
             if endpoints.len() != batch.len() {
                 return Err("Incomplete transfer route. Check the selected drives.".into());
-            }
-            if first.is_none() {
-                first = endpoints.first().cloned();
             }
             for endpoint in &endpoints {
                 bindings.update([u8::from(endpoint.confirmed)]);
@@ -111,7 +106,6 @@ impl TransferRoute {
         Ok(Self {
             resources,
             bindings: bindings.finalize().into(),
-            first,
         })
     }
 
@@ -120,7 +114,7 @@ impl TransferRoute {
         cancel: &AtomicBool,
         mut observe: impl FnMut() -> Result<Self, String>,
         mut waiting: impl FnMut(),
-    ) -> Result<(coordination::Reservation, Option<Endpoint>), String> {
+    ) -> Result<coordination::Reservation, String> {
         if cancel.load(Ordering::Acquire) {
             return Err(TRANSFER_CANCELLED.into());
         }
@@ -139,7 +133,7 @@ impl TransferRoute {
                 );
             }
         }
-        Ok((reservation, route.first))
+        Ok(reservation)
     }
 }
 
@@ -713,25 +707,17 @@ impl RemoteHandler {
                         ..RemoteTransferOutcome::default()
                     });
                 }
-                let (reservation, endpoint) = admission?;
+                let reservation = admission?;
                 // A user may have disconnected while waiting for a slot.
                 let provider = sessions.provider(&request.remote_session_id)?;
                 // The session stays held for the whole transfer: any other
                 // call on it gets the busy text.
                 provider.with(|provider| {
-                    transfer_on_route(
-                        provider,
-                        &request,
-                        cancel,
-                        bridge.as_ref(),
-                        &|| {
-                            let mut policy = bridge.read_policy();
-                            policy.bandwidth_mib = reservation.caps.bandwidth(policy.bandwidth_mib);
-                            policy
-                        },
-                        endpoint.as_ref(),
-                        None,
-                    )
+                    transfer_entries(provider, &request, cancel, bridge.as_ref(), &|| {
+                        let mut policy = bridge.read_policy();
+                        policy.bandwidth_mib = reservation.caps.bandwidth(policy.bandwidth_mib);
+                        policy
+                    })
                 })
             })
         };
@@ -743,27 +729,36 @@ impl RemoteHandler {
 
         if let Some(row_id) = &row_id {
             let _ = match &result {
-                Ok(outcome) if outcome.cancelled => {
-                    host.progress_fail(row_id, TRANSFER_CANCELLED).await
-                }
-                Ok(outcome) if outcome.retry_sources.is_empty() => {
-                    host.progress_complete(row_id).await
-                }
                 Ok(outcome) => {
-                    let first = outcome
-                        .items
-                        .iter()
-                        .find_map(|item| item.error.as_deref())
-                        .unwrap_or("unknown error");
-                    host.progress_fail(
-                        row_id,
-                        &format!(
-                            "{} of {} selections failed: {first}",
-                            outcome.retry_sources.len(),
-                            source_count
-                        ),
-                    )
-                    .await
+                    if let Some(item) = outcome.uncertain_download() {
+                        host.progress_fail(
+                            row_id,
+                            &format!(
+                                "Download incomplete. Check the local file [{}].",
+                                item.destination
+                            ),
+                        )
+                        .await
+                    } else if outcome.cancelled {
+                        host.progress_fail(row_id, TRANSFER_CANCELLED).await
+                    } else if outcome.retry_sources.is_empty() {
+                        host.progress_complete(row_id).await
+                    } else {
+                        let first = outcome
+                            .items
+                            .iter()
+                            .find_map(|item| item.error.as_deref())
+                            .unwrap_or("unknown error");
+                        host.progress_fail(
+                            row_id,
+                            &format!(
+                                "{} of {} selections failed: {first}",
+                                outcome.retry_sources.len(),
+                                source_count
+                            ),
+                        )
+                        .await
+                    }
                 }
                 Err(error) => host.progress_fail(row_id, error).await,
             };
@@ -977,7 +972,7 @@ mod route_tests {
         let profile = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
         let mut observations = 0;
-        let (_, first) = TransferRoute::reserve(
+        let _reservation = TransferRoute::reserve(
             profile.path(),
             &cancel,
             || {
@@ -990,7 +985,6 @@ mod route_tests {
         )
         .unwrap();
         assert_eq!(observations, 1);
-        assert_eq!(first.unwrap().id, "volume:a");
         cancel.store(true, Ordering::Release);
         assert!(TransferRoute::reserve(profile.path(), &cancel, || panic!(), || panic!()).is_err());
     }

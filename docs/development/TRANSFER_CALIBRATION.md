@@ -22,7 +22,7 @@ Use two different **existing, empty, disposable directories** on the route under
 cargo run --locked --release -p simplefile-service --example transfer_calibration -- calibrate 'D:\TransferLab\Source' 'E:\TransferLab\Destination'
 ```
 
-Both directories receive generated files. The tool rejects relative paths, roots, reparse points, populated directories, identical directory IDs, unidentified volumes, recognized cloud paths and known metered connections. It requires at least 64 MiB of free space per volume and 64 MiB of available system commit. A busy route or a pending review blocks the run. The normal local coordination and review directories may retain empty lock files.
+Both directories receive generated files. The tool rejects relative paths, roots, reparse points, populated directories, identical directory IDs, unidentified volumes, recognized cloud paths and known metered connections. It requires at least 64 MiB of free space per volume and 64 MiB of available system commit. A busy route blocks the run. The normal local coordination directories may retain empty lock files.
 
 Every fixture uses exclusive creation and deletion on handle close. The tool never recursively cleans a directory or deletes by pathname. Press **Ctrl+C** to stop. Windows closes the process handles on exit. If a provider fails to remove a generated file, inspect the disposable folder manually before another run. Generated names begin with `.sumafile-calibration-`.
 

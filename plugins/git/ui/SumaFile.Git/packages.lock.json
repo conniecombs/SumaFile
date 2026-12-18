@@ -145,7 +145,7 @@
       "sumafile.git.model": {
         "type": "Project",
         "dependencies": {
-          "SimpleFile.PluginSdk": "[0.8.1, )"
+          "SimpleFile.PluginSdk": "[0.8.2, )"
         }
       }
     },

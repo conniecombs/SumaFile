@@ -460,7 +460,6 @@ public sealed partial class MainWindow : Window
             // Shown whatever the window shows by now: the service says this once in its life, and the message
             // is about the transfers, not about this workspace.
             var continuations = InterruptedTransfersText.Continuations(result)
-                .Where(plan => !TransferQueueStore.NeedsReview(plan.Destination, saved))
                 .Select(plan => plan with { QueueId = _savedTransfers.Match(plan, saved) }).ToArray();
             var extra = saved.Count(s => !continuations.Any(plan => plan.QueueId == s.Id));
             if (extra > 0) text += $"  {extra:N0} more saved in Transfers → Unfinished.";

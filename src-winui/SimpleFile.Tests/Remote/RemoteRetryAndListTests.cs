@@ -92,19 +92,25 @@ public sealed class RemoteRetryAndListTests
     }
 
     [Fact]
-    public async Task AnUncertainDownloadNamesTheExactFolderForManualReview()
+    public async Task AnUncertainDownloadNamesTheFolderWithoutSendingTheUserToAReviewLock()
     {
         var backend = Backend();
         backend.TransferHandler = paths => Task.FromResult(new RemoteTransferOutcome
         {
             RetrySources = paths.ToArray(),
-            Items = [new() { Source = paths[0], Status = "uncertain" }],
+            Items =
+            [
+                new() { Source = paths[0], Status = "uncertain" },
+                new() { Source = paths[1], Status = "completed" },
+            ],
         });
         var vm = await ConnectedAsync(backend);
         const string destination = @"R:\test\photos";
-        await vm.DownloadRemoteEntriesAsync([new() { Path = "/a.jpg" }], destination);
+        await vm.DownloadRemoteEntriesAsync([new() { Path = "/a.jpg" }, new() { Path = "/b.jpg" }], destination);
         Assert.False(vm.CanRetryTransfers);
-        Assert.Contains("Review destination", vm.TransferProgressText);
+        Assert.Contains("Completed 1", vm.TransferProgressText);
+        Assert.Contains("Compare the remote originals", vm.TransferProgressText);
+        Assert.DoesNotContain("Review destination", vm.TransferProgressText);
         Assert.Contains(destination, vm.TransferProgressText);
     }
 

@@ -483,10 +483,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// A row's Retry button: what is left of its task is started as a new task, through the queue. The files
-    /// the task kept go on where they stopped, the files that failed are tried again, and the selected items
-    /// that were never started are started. A task that knows of nothing that is left starts over its
-    /// selection, where the file service recognizes what is at the destination already.
+    /// A failure report retries only the named failed files. Other interrupted jobs
+    /// keep their checkpoint and saved-queue recovery paths.
     /// </summary>
     private void OnTransferRetryRequested(TransferOperationViewModel operation)
     {
@@ -495,25 +493,6 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (operation.CanReviewHold)
-        {
-            operation.RetryPending = true;
-            Activate();
-            _ = RunUiActionAsync("Review transfer", async () =>
-            {
-                try
-                {
-                    if (operation.SavedRetry is { } saved) await ShowSavedTransfersAsync(saved.Id);
-                    else if (await ReviewTransferHoldAsync(operation.ReviewDestination, operation.HasReviewItems ? operation.ReviewItems : null))
-                    {
-                        _transfer?.DismissReviewed(operation);
-                        SetStatusText("Review complete. Compare the folders again before starting another transfer.");
-                    }
-                }
-                finally { operation.RetryPending = false; }
-            });
-            return;
-        }
         if (!operation.CanRetry) return;
 
         if (operation.SavedRetry is { } job)
@@ -527,10 +506,18 @@ public sealed partial class MainWindow
             return;
         }
 
-        var items = TransferKeptFiles.RetryItems(operation, operation.LeftFailed, operation.LeftPending);
+        var items = operation.FailedRetryItems ?? TransferKeptFiles.RetryItems(operation, operation.LeftFailed, operation.LeftPending);
         var kept = operation.KeptFiles.ToArray();
-        // The row goes and its kept files stay: the new row has them from its first moment.
-        _transfer.Remove(operation);
+        if (operation.FailedRetryItems is { } retry)
+        {
+            // Keep the original evidence for files not retried, and hand each
+            // checkpoint to only one row. A second click cannot dispatch again.
+            operation.RetireFailedRetry();
+            var targets = new PathSet(retry.Select(item => item.Destination));
+            kept = kept.Where(file => targets.Contains(file.Destination)).ToArray();
+            operation.ForgetKept(kept.Select(file => file.Destination));
+        }
+        else if (!_transfer.Remove(operation)) return;
         SetStatusText($"Retrying {operation.Title.ToLowerInvariant()}");
         _ = TransferWithConflictAsync(
             items is null ? operation.Sources : items.Select(item => item.Source).ToArray(),

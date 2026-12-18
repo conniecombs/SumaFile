@@ -534,7 +534,9 @@ picture of it there (`SmokeGuideShotAsync`), and the `transfer-guide` scenario
 opens the screens no other scenario has: the main window with a folder in each
 pane, Settings on its Behavior page, the transfer options dialog (as it opens,
 with Advanced open, with Engine tuning open, in Custom mode, and for one
-task), and the questions about a saved scan and about failed files. It closes
+task), the question about a saved scan and the older failed-files dialog.
+That dialog is retained for the guide's upgrade illustration. New copy
+and move failures appear in the Transfers window. The scenario closes
 each dialog with Cancel and checks that the saved transfer defaults are as
 they were.
 

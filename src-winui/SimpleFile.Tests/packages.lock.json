@@ -157,7 +157,7 @@
           "CommunityToolkit.Mvvm": "[8.4.0, )",
           "Markdig": "[1.6.0, )",
           "Microsoft.Extensions.DependencyInjection": "[10.0.16, )",
-          "SimpleFile.Ipc": "[0.8.1, )",
+          "SimpleFile.Ipc": "[0.8.2, )",
           "System.Data.OleDb": "[9.0.23, )"
         }
       },
@@ -170,9 +170,9 @@
           "BouncyCastle.Cryptography": "[2.7.0, )",
           "Markdig": "[1.6.0, )",
           "Microsoft.Extensions.DependencyInjection": "[10.0.16, )",
-          "SimpleFile.Core": "[0.8.1, )",
-          "SimpleFile.Ipc": "[0.8.1, )",
-          "SimpleFile.PluginSdk": "[0.8.1, )",
+          "SimpleFile.Core": "[0.8.2, )",
+          "SimpleFile.Ipc": "[0.8.2, )",
+          "SimpleFile.PluginSdk": "[0.8.2, )",
           "System.Data.OleDb": "[9.0.23, )"
         }
       },
@@ -182,13 +182,13 @@
       "sumafile.git.model": {
         "type": "Project",
         "dependencies": {
-          "SimpleFile.PluginSdk": "[0.8.1, )"
+          "SimpleFile.PluginSdk": "[0.8.2, )"
         }
       },
       "sumafile.remote.model": {
         "type": "Project",
         "dependencies": {
-          "SimpleFile.PluginSdk": "[0.8.1, )"
+          "SimpleFile.PluginSdk": "[0.8.2, )"
         }
       }
     },

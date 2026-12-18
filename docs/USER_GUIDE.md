@@ -196,6 +196,7 @@ pair of paths. If a job cannot be read, check the source and destination
 before starting a new transfer. Older saved jobs still open with their
 original checks. These checksums cover the queue record. To check the
 copied data, use content verification.
+
 If a drive or NAS share contains an rclone mount, add just that folder in
 **Settings → Transfers → Advanced options… → Mounted cloud folders** and
 choose **Save**. New transfers in either direction use one file at a time
@@ -205,6 +206,19 @@ for examples and recovery advice.
 See the [transfer guide](TRANSFER_GUIDE.md) for queue controls and retries.
 
 ### Check what arrived
+
+When a rename returns an unclear result, SumaFile checks eligible new
+copies even if the list of mounted folders is empty. An unresolved file
+appears in the transfer results. Other independent files can continue.
+Choose **Retry failed files** on the finished row to repeat eligible
+failures. Check both ends of an unconfirmed move or replacement before
+starting it again.
+
+An older saved job does not lock its destination. In **Unfinished transfers**,
+use **Compare contents…** if available to check files without changing them.
+Choose **Resume selected** for a saved copy. For an unconfirmed move or
+sync, compare the folders and start a fresh operation. **Forget** removes
+only the queue entry.
 
 In **Transfers**, open **Details → Review results** for a finished copy
 or move. Search the source, destination or error message. Pick a pass to
@@ -416,5 +430,5 @@ errors are optional. Edit any private information out of the preview before
 choosing a file. Saving writes a local text document. Review it before
 sharing. See [Support](SUPPORT.md) for the log locations.
 
-See the [Public Beta release notes](RELEASE_0.8.1.md) and
+See the [Public Beta release notes](RELEASE_0.8.2.md) and
 [remaining validation](VALIDATION.md#remaining-validation) for known limits.

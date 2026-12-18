@@ -179,6 +179,7 @@
                                         FontSize="12"
                                         Foreground="{ThemeResource SfTextMutedBrush}"
                                         Text="{Binding StatusDetailText}"
+                                        ToolTipService.ToolTip="{Binding StatusDetailText}"
                                         TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                                 <StackPanel
@@ -225,29 +226,18 @@
                                          finished while large files of it are kept: those go on where they stopped. -->
                                     <Button
                                         MinWidth="84"
-                                        Visibility="{x:Bind RequiresReview, Mode=OneWay}"
-                                        AutomationProperties.Name="{Binding ReviewHoldLabel}"
-                                        Click="OnRetryOperationClicked"
-                                        IsEnabled="{Binding CanReviewHold}"
-                                        Style="{StaticResource SfGhostButtonStyle}"
-                                        Tag="{Binding}"
-                                        ToolTipService.ToolTip="Check the destination before releasing the hold"
-                                        Content="Review" />
-                                    <Button
-                                        MinWidth="84"
-                                        Visibility="{x:Bind ShowRetry, Mode=OneWay}"
                                         AutomationProperties.Name="{Binding RetryLabel}"
                                         Click="OnRetryOperationClicked"
                                         IsEnabled="{Binding CanRetry}"
                                         Style="{StaticResource SfGhostButtonStyle}"
                                         Tag="{Binding}"
-                                        ToolTipService.ToolTip="Start what is left of this transfer; large files go on where they stopped">
+                                        ToolTipService.ToolTip="{Binding RetryTip}">
                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                             <FontIcon
                                                 FontFamily="{StaticResource SfIconFont}"
                                                 FontSize="11"
                                                 Glyph="&#xE72C;" />
-                                            <TextBlock Text="Retry" />
+                                            <TextBlock Text="{Binding RetryText}" />
                                         </StackPanel>
                                     </Button>
                                     <Button

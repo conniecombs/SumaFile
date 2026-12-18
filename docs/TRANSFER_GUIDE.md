@@ -196,18 +196,28 @@ every other file is done: three rounds in all. Reasons that cannot pass
 (access denied, file not found, a file too large for the drive) are not tried
 again.
 
-When a pass ends with files that could not be copied, you are asked once for
-all of them:
+When the task ends, look at its row in **Transfers**. Choose
+**Details → Review results** to see which files arrived, which failed
+and why. **Retry failed files** starts a new pass for eligible failures
+and checks existing files again. A conflict still asks what to do with
+the two versions.
 
-![The dialog "2 items could not be copied": each file with a plain reason, one marked "can be continued", a line saying what Retry, Skip and Cancel do with it, and the three buttons](assets/screenshots/transfer-guide/retry.png)
+If a share reports an error when giving a new copy its final name,
+SumaFile can check whether the file arrived. When it cannot confirm the
+result, it records the affected file and continues with other independent
+files. There is no destination lock to clear. Compare both ends of any
+uncertain move or replacement before starting a new operation. See
+[When the final file is uncertain](TRANSFER_TUNING.md#when-the-final-file-is-uncertain).
 
-| Button | What happens |
-| --- | --- |
-| **Retry** | Exactly the failed files go through a new pass. A file that is already at the destination and matches its source is not copied again. |
-| **Skip** | The failed files are left as they are and counted as skipped. |
-| **Cancel** | The task ends as cancelled. What was copied stays. |
+<details>
+<summary>Upgrading from an earlier beta?</summary>
 
-Hover over a row of the dialog for the exact error.
+The old **Retry**, **Skip** and **Cancel** dialog shown below has been
+replaced by the transfer summary and **Retry failed files**.
+
+![Earlier beta dialog with two failed copies and a choice of Retry, Skip or Cancel](assets/screenshots/transfer-guide/retry.png)
+
+</details>
 
 **A drive that drops out** is not a failure. If a stick is pulled, an external
 disk loses power or a share goes offline, the task waits, and its row says
@@ -215,9 +225,9 @@ disk loses power or a share goes offline, the task waits, and its row says
 drive answers again the task goes on. If a *different* drive comes back under
 the same letter, nothing more is written to it.
 
-**A full destination** stops the task at once. Make room, then press **Retry**
-in the prompt: it goes on with the file that did not fit and with everything
-that was not started.
+**A full destination** stops new work. Free up space, then check the
+failed files and any items that never started. Compare the folders before
+starting another copy if the results do not cover the whole selection.
 
 ### 5. Run the same copy again
 
@@ -298,9 +308,9 @@ paste. A move differs from a copy in four ways:
   that the source is still the file it copied.
 - **It asks about every file that is already there**, also one that is the
   same, because it would delete that file's source.
-- **It is not all-or-nothing.** After a failure or a cancel, some files are at
-  the destination only and the rest at the source only. Nothing is lost, and
-  running the move again finishes it.
+- **A move can finish only partly.** Some files may have moved and others
+  may remain at the source or appear on both sides. If the final name is
+  uncertain, check both folders before moving any remaining files.
 
 When all files are moved, the emptied source folders are removed. A folder
 that still holds a failed or skipped file stays.
@@ -327,8 +337,8 @@ row whose task kept such files says so:
 
 ![The Transfers window with a failed task: the row says that one file can be continued and how much of it is kept, and its Retry button is on](assets/screenshots/transfer-guide/transfers-kept.png)
 
-- **Retry** on the row starts what is left: the kept files, the files that
-  failed, and whatever was never started.
+- **Retry** resumes eligible work such as kept files. **Retry failed files**
+  targets specific failures in a completed pass.
 - **Remove** takes the row out of the list and deletes what it kept. The
   button's tooltip says so before you press it.
 - **Clear completed** leaves such a row in the list.
@@ -430,7 +440,8 @@ example "2 active (1 paused), 3 queued".
 | --- | --- | --- |
 | **Pause** / **Resume** | For a running copy, move or comparison, once it has reported its first progress. | Stops the task where it is, or lets it go on. |
 | **Cancel** | For a queued or running task. | Ends the task. See [Watch, pause and cancel](#2-watch-pause-and-cancel). |
-| **Retry** | When the task failed or was stopped, and when it finished while large files of it are kept. | Starts what is left of the task as a new task. A cancelled row has no Retry. |
+| **Retry failed files** | When specific failed items can be tried again. | Checks those paths again and retries eligible failures. |
+| **Retry** | When a task never started or has kept files it can continue. | Queues the work again. |
 | **Remove** (the bin icon) | When the task has ended. | Takes the row out of the list, and deletes the large files it kept. |
 | **Details** | Always. | Opens the tuning line, the files in progress, and **Options**. |
 | **Options** | While the task is queued or running. | Opens [Task transfer options](#settings-for-one-task): settings for this task only. |
@@ -466,7 +477,6 @@ Every question a transfer can ask, in the order a task meets them:
 | **Before copying** / **Before moving** | Something is in the way: no room, no permission, files too large for FAT32. | **Continue anyway**, **Cancel** (default) |
 | "Copy conflict" / "Move conflict" | A name is taken by a file that differs. | Five choices and **Do this for all remaining conflicts**; **Continue**, **Stop transfer** |
 | **Part of this is already finished** | A copy you start has folders that were found finished in the last seven days. | **Read everything** (default), **Skip finished folders**, **Cancel** |
-| "*n* items could not be copied" | A pass ended with failures. | **Retry** (default), **Skip**, **Cancel** |
 | The comparison's result | A comparison ran to its end. | **Copy missing files**, **Copy missing and different files**, **Close** (default) |
 | The message at a start | A transfer was cut short, or kept large files. | **Continue**, **Delete kept files** |
 
@@ -522,12 +532,11 @@ this PC. SumaFile flushes and reads back the staged copy. When deciding
 whether to skip an existing file, it can match the contents even if the
 times differ. This extra reading can download online-only data.
 
-If the mount gives an unclear reply when a **new copy** gets its final
-name, SumaFile waits briefly and checks both files by SHA-256. A confirmed
-match lets the copy continue. SumaFile cannot prove who created that file,
-so Undo leaves it in place. If the checks fail, review the source and
-destination before retrying. The same check cannot authorize a deletion
-or overwrite. Existing review holds still need your attention.
+If a **new copy** gets an unclear reply when it receives its final name,
+SumaFile can compare the source and destination by SHA-256. This check
+also works outside listed mounts. A confirmed match lets the copy finish,
+but the check cannot prove who created the file. Undo leaves it in place.
+The same check cannot authorize a deletion or overwrite.
 
 A successful read-back shows what the mount can return. Check the cloud
 provider separately before deleting your originals.

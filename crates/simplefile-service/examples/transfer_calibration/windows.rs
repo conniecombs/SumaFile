@@ -11,7 +11,6 @@ use sumafile_transfer::coordination;
 use sumafile_transfer::ids::generate_transfer_operation_id;
 use sumafile_transfer::policy::Policy;
 use sumafile_transfer::resources::{Permit, RateLimit};
-use sumafile_transfer::review::Gate;
 use sumafile_transfer::staging::{self, ContentHasher};
 use sumafile_transfer::tuning::DriveKind;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -112,7 +111,6 @@ struct Run<'a> {
     cancel: AtomicBool,
     buffer_size: usize,
     limiter: RateLimit,
-    gate: Gate,
 }
 
 impl Run<'_> {
@@ -204,9 +202,6 @@ impl Run<'_> {
 
     fn pass(&self, samples: &mut [Sample], files: usize) -> io::Result<(Duration, Vec<Duration>)> {
         self.check()?;
-        self.gate
-            .check()
-            .map_err(|e| io::Error::other(e.to_string()))?;
         let start = Instant::now();
         let len = samples.len().div_ceil(files);
         let elapsed = std::thread::scope(|scope| {
@@ -245,9 +240,6 @@ impl Run<'_> {
     }
 
     fn measure(&self, source: &Path, workload: (usize, usize), cap: usize) -> io::Result<usize> {
-        self.gate
-            .check()
-            .map_err(|e| io::Error::other(e.to_string()))?;
         let (count, size) = workload;
         let mut samples = (1..=count)
             .map(|n| self.source(source, size, n as u64))
@@ -351,12 +343,9 @@ fn calibrate(paths: &[String]) -> io::Result<Value> {
     }
     let profile = coordination::profile()
         .ok_or_else(|| io::Error::other("No local coordination directory"))?;
-    let lists = simplefile_core::settings_store::app_data_dir()
-        .map_err(io::Error::other)?
-        .join("transfers");
-    // If the caller redirected app data, keep review / coordination locks
-    // outside both disposable trees, even through an alias of a sandbox.
-    for folder in [profile.join("transfer-locks"), lists.join("review")] {
+    // Never create coordination locks inside a disposable tree.
+    {
+        let folder = profile.join("transfer-locks");
         let parent = folder
             .ancestors()
             .find(|p| p.is_dir())
@@ -388,23 +377,12 @@ fn calibrate(paths: &[String]) -> io::Result<Value> {
     let cap = ceiling(a, b)
         .min(policy.limit(buffer))
         .min(reservation.caps.files.unwrap_or(4));
-    let scopes = endpoints
-        .iter()
-        .map(|ep| ep.id.clone())
-        .chain(
-            [src, dst]
-                .iter()
-                .map(|p| sumafile_transfer::path_conflict::path_collision_key(p)),
-        )
-        .collect::<Vec<_>>();
-    let gate = Gate::enter(&lists, &scopes).map_err(|e| io::Error::other(e.to_string()))?;
     let run = Run {
         destination: dst,
         deadline: Instant::now() + MAX_TIME,
         cancel: AtomicBool::new(false),
         buffer_size: buffer,
         limiter: RateLimit::new(reservation.caps.bandwidth(policy.bandwidth_mib)),
-        gate,
     };
     empty(src)?;
     empty(dst)?;
@@ -412,9 +390,6 @@ fn calibrate(paths: &[String]) -> io::Result<Value> {
     let small = run.measure(src, SMALL, cap)?;
     let large = run.measure(src, LARGE, cap)?;
     run.check()?;
-    run.gate
-        .check()
-        .map_err(|e| io::Error::other(e.to_string()))?;
     if resolve(paths) != endpoints {
         return Err(io::Error::other(
             "Storage or connection changed during calibration. No recommendation.",
@@ -504,7 +479,6 @@ mod tests {
             cancel: AtomicBool::new(false),
             buffer_size: 8192,
             limiter: RateLimit::new(0),
-            gate: Gate::enter(&root, &["calibration-fixture".into()]).unwrap(),
         };
         let mut samples: Vec<_> = (1..=4)
             .map(|n| run.source(&src, 32768, n))
@@ -522,13 +496,6 @@ mod tests {
         drop(run);
         fs::remove_dir(src)?;
         fs::remove_dir(dst)?;
-        // This fixture owns the gate's one empty lock file.
-        let review = root.join("review");
-        let files = fs::read_dir(&review)?.collect::<io::Result<Vec<_>>>()?;
-        assert_eq!(files.len(), 1);
-        assert!(files[0].path().extension().is_some_and(|e| e == "lock"));
-        fs::remove_file(files[0].path())?;
-        fs::remove_dir(review)?;
         fs::remove_dir(root)
     }
 }

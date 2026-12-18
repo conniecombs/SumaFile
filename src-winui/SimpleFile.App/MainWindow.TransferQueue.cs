@@ -54,11 +54,11 @@ public sealed partial class MainWindow
 
     private void OfferSavedTransfers(int count, int unreadable)
     {
-        var text = count == 1 ? "One unfinished transfer is ready to review." : $"{count:N0} unfinished transfers are ready to review.";
+        var text = count == 1 ? "One unfinished transfer is saved." : $"{count:N0} unfinished transfers are saved.";
         if (unreadable > 0) text = (count > 0 ? text + " " : "") + SavedTransfersDialog.UnreadableMessage(unreadable);
         ShowMessage("Transfers", text, unreadable > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Informational);
         if (count == 0) return;
-        var review = new Button { Content = "Review queue" };
+        var review = new Button { Content = "Open queue" };
         review.Click += (_, _) => { MessageBar.IsOpen = false; OnUnfinishedRequested(); };
         MessageBar.ActionButton = review;
         void Changed(InfoBar bar, InfoBarClosedEventArgs args)
@@ -88,8 +88,7 @@ public sealed partial class MainWindow
         // Re-claim at the point of use. Another window may already have started it.
         using var ticket = await Task.Run(() => _savedTransfers.Claim(id, reviewed));
         var job = ticket.Header;
-        if (_workspace?.FileOps is not { } service || !TransferServiceReady()) return;
-        await TransferHoldReview.RequireClearAsync(job.Destination, service.ReviewTransferHoldAsync, ticket);
+        if (_workspace?.FileOps is null || !TransferServiceReady()) return;
         if (job.ChosenFolder is { } chosen) await chosen.RequireCurrentAsync(default);
         var items = await Task.Run(() => ticket.ReadResumeItems(recovery));
         var alreadyStarted = job.Started;
@@ -115,68 +114,29 @@ public sealed partial class MainWindow
 
     private Task ShowSavedTransfersAsync() => ShowSavedTransfersAsync(null);
 
-    private async Task<bool> ReviewTransferHoldAsync(string destination, Func<CancellationToken, IEnumerable<TransferItemRequest>>? items,
-        bool picked = false)
-    {
-        var workspace = _workspace;
-        if (workspace?.FileOps is not { } service || !TransferServiceReady()) return false;
-        return await TransferHoldReview.ConfirmAsync(destination, service.ReviewTransferHoldAsync, async () =>
-        {
-            if (_workspace != workspace) return false;
-            return await TransferHoldDialog.ConfirmAsync(Content.XamlRoot, destination, items) && _workspace == workspace;
-        }, unlisted: picked ? _savedTransfers : null);
-    }
-
     private async Task ShowSavedTransfersAsync(Guid? selected)
     {
-        while (_workspace is not null)
+        if (_workspace is null) return;
+        var (available, unreadable) = await Task.Run(_savedTransfers.Inspect);
+        var dialog = new SavedTransfersDialog(Content.XamlRoot, _savedTransfers, available, selected, unreadable);
+        var answer = await DialogHost.ShowAsync(dialog);
+        if (dialog.Chosen is not { } chosen) return;
+        if (dialog.CompareOnly && chosen.LegacyResult)
         {
-            var (available, unreadable) = await Task.Run(_savedTransfers.Inspect);
-            var dialog = new SavedTransfersDialog(Content.XamlRoot, _savedTransfers, available, selected, unreadable);
-            selected = null;
-            var answer = await DialogHost.ShowAsync(dialog);
-            if (dialog.PickDestination)
-            {
-                if (await PickFolderAsync(null) is { Length: > 0 } path &&
-                    await ReviewTransferHoldAsync(path, null, picked: true))
-                    SetStatusText("Review complete. No transfer was started.");
-                return;
-            }
-            if (dialog.Chosen is not { } chosen || answer == ContentDialogResult.None) return;
-            if (answer == ContentDialogResult.Primary)
-            {
-                if (chosen.RequiresReview)
-                {
-                    // Keep the exclusive lease through review. Release only the
-                    // hold we observed, then require a separate click to resume.
-                    using var ticket = await Task.Run(() => _savedTransfers.Claim(chosen.Id, chosen));
-                    if (!await ReviewTransferHoldAsync(chosen.Destination, ticket.ReviewItems)) return;
-                    await KeepQueueWriteAsync(Task.Run(ticket.FinishReview));
-                    if (_transfer?.Operations.FirstOrDefault(row => row.SavedRetry?.Id == chosen.Id) is { } reviewed)
-                        _transfer.DismissReviewed(reviewed);
-                    var sync = chosen.State == SavedTransferState.SyncReview;
-                    SetStatusText(sync ? "Review complete. Compare the folders again before syncing."
-                        : "Review complete. Resume the job separately to check the destination again.");
-                    if (sync) return;
-                    selected = chosen.Id;
-                    continue;
-                }
-                await ResumeSavedTransferAsync(chosen.Id, reviewed: chosen);
-                return;
-            }
-            if (answer == ContentDialogResult.Secondary)
-            {
-                using var ticket = await Task.Run(() => _savedTransfers.Claim(chosen.Id, chosen));
-                if (chosen.Started)
-                {
-                    if (_workspace?.FileOps is not { } service || !TransferServiceReady()) return;
-                    await TransferHoldReview.RequireClearAsync(chosen.Destination, service.ReviewTransferHoldAsync, ticket);
-                }
-                await Task.Run(ticket.Forget);
-                if (_transfer?.Operations.FirstOrDefault(row => row.SavedRetry?.Id == chosen.Id) is { } previous)
-                    _transfer.Remove(previous);
-                SetStatusText("Removed the saved job. Files on both sides were left in place.");
-            }
+            await TransferHoldDialog.ShowComparisonAsync(Content.XamlRoot, _savedTransfers, chosen);
+            return;
+        }
+        if (answer == ContentDialogResult.Primary && chosen.CanResume)
+        {
+            await ResumeSavedTransferAsync(chosen.Id, reviewed: chosen);
+        }
+        else if (answer == ContentDialogResult.Secondary)
+        {
+            using var ticket = await Task.Run(() => _savedTransfers.Claim(chosen.Id, chosen));
+            await Task.Run(ticket.Forget);
+            if (_transfer?.Operations.FirstOrDefault(row => row.SavedRetry?.Id == chosen.Id) is { } previous)
+                _transfer.Remove(previous);
+            SetStatusText("Removed the saved job. Files on both sides were left in place.");
         }
     }
 }
