@@ -365,6 +365,50 @@ public class WatchedFolderChangeTests
         else Assert.Empty(starts);
     }
 
+    private sealed class PaneRows : IPaneRowView
+    {
+        public List<string> Events { get; } = [];
+        public bool Throw { get; set; }
+        public IEnumerable<string> SelectedPaths
+        {
+            get { Events.Add("capture"); return ["a", "C", "untouched"]; }
+        }
+        public void BeginUpdate() => Events.Add("begin");
+        public void FollowRenames(IReadOnlyList<PathRename> renames) => Events.Add($"follow {renames.Count}");
+        public void Bind()
+        {
+            Events.Add("bind");
+            if (Throw) throw new InvalidOperationException();
+        }
+        public void EndUpdate() => Events.Add("end");
+        public void Clear()
+        {
+            Events.Add("clear");
+            if (Throw) throw new InvalidOperationException();
+        }
+        public void SelectRows(IReadOnlySet<string> paths) => Events.Add("select " + string.Join(",", paths.Order(StringComparer.Ordinal)));
+    }
+
+    [Fact]
+    public void BothSelectionsFollowChainedAndCaseOnlyRenamesAcrossBinding()
+    {
+        var pane = new PaneRows();
+        PaneRowUpdate.Apply(pane, [new("a", "b"), new("b", "d"), new("c", "other"), new("C", "c")]);
+        Assert.Equal(["capture", "begin", "follow 4", "bind", "end", "select c,d"], pane.Events);
+    }
+
+    [Fact]
+    public void AFailedBindingOrClearReleasesThePaneForTheNextUpdate()
+    {
+        var pane = new PaneRows { Throw = true };
+        Assert.Throws<InvalidOperationException>(() => PaneRowUpdate.Apply(pane, [new("a", "b")]));
+        Assert.Throws<InvalidOperationException>(() => PaneRowUpdate.Clear(pane));
+        pane.Throw = false;
+        PaneRowUpdate.Apply(pane, []);
+        Assert.Equal(["capture", "begin", "follow 1", "bind", "end", "begin", "clear", "end",
+            "begin", "follow 0", "bind", "end"], pane.Events);
+    }
+
     [Fact]
     public void Window_LeavesAGoneFolderAndKeepsRenamedRowsSelected()
     {
@@ -401,21 +445,6 @@ public class WatchedFolderChangeTests
         var listAgain = watch.IndexOf("await _workspace.RefreshAffectedPanesAsync(refresh);", StringComparison.Ordinal);
         Assert.True(established > 0 && listAgain > established, "listed again once the watch is in place");
         Assert.True(watch.IndexOf("_watchGate.Release();", StringComparison.Ordinal) < listAgain, "listed after the watch gate is let go");
-
-        // The renames are handed over inside the update that brings the renamed rows.
-        foreach (var (list, pane) in new[] { ("PrimaryDetailsFileList", "Primary"), ("SecondaryDetailsFileList", "Secondary") })
-        {
-            var lower = char.ToLowerInvariant(pane[0]) + pane[1..];
-            Assert.Contains($"var {lower}Renames = _workspace.TakeRenamedPaths(PaneId.{pane});", window);
-            var begin = window.IndexOf($"{list}.FollowRenames({lower}Renames);", StringComparison.Ordinal);
-            Assert.True(begin > 0, list);
-            var before = window[..begin];
-            Assert.True(before.LastIndexOf($"{list}.BeginUpdate();", StringComparison.Ordinal) > before.LastIndexOf($"{list}.EndUpdate();", StringComparison.Ordinal));
-            // The other views' list holds its selection by row: asked before the rows change, selected after.
-            var asked = window.IndexOf($"var {lower}Renamed = RenamedSelection({pane}FileList, {lower}Renames);", StringComparison.Ordinal);
-            var selected = window.IndexOf($"SelectRenamedRows({pane}FileList, {pane}Files, {lower}Renamed);", StringComparison.Ordinal);
-            Assert.True(asked > 0 && asked < begin && begin < selected, pane);
-        }
 
         var details = System.IO.File.ReadAllText(Path.Combine(repo, "SimpleFile.App", "DetailsFileListView.cs"));
         var follow = details[details.IndexOf("public void FollowRenames(", StringComparison.Ordinal)..];

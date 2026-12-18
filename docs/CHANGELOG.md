@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.8.4] — Public Beta
+
+- Coalesce folder updates per window, preserve selection through chained
+  renames and renew folder watches after the file service reconnects.
+- Keep late index replies, cancelled searches and obsolete folder requests
+  from changing the active results, count or navigation state.
+- Separate copy planning, partial validation, I/O, publication and move
+  completion. Preserve the existing retry rules and on-disk formats.
+- Add a report for repeated calibration and paired transfer runs.
+  [Read the upgrade notes](RELEASE_0.8.4.md) and
+  [local qualification results](development/QUALIFICATION_0.8.4.md).
+
 ## [0.8.3] — Public Beta
 
 - Reject incomplete or mismatched transfer receipts. A lost reply takes
@@ -82,7 +94,8 @@ SumaFile 1.x belongs to the original project. Its updater cannot switch to
 the Public Beta. Back up your profile and plugin data, keep a copy of your
 installer and download the beta manually.
 
-[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.4
 [0.8.3]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.3
 [0.8.2]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.2
 [0.8.1]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.1

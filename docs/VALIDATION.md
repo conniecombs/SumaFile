@@ -1,7 +1,20 @@
 # SumaFile Public Beta validation
 
-**0.8.3 Public Beta** adds automated coverage for recovery and selective
-retry. Keep an independent backup when trying the [Public Beta](RELEASE_0.8.3.md).
+Keep an independent backup when trying the [Public Beta](RELEASE_0.8.4.md).
+
+## Local 0.8.4 evidence
+
+The [0.8.4 qualification record](development/QUALIFICATION_0.8.4.md)
+covers the local Windows build, folder refresh, reconnect, search, navigation,
+copy and recovery checks. It separates timings on generated local data from
+the outstanding installation and physical storage checks. Compare the
+results for each workload before drawing a performance conclusion.
+
+The local Windows run passed 4,208 .NET tests and 677 service tests.
+Both views completed 1,000 folder switches with no new row controls.
+Two loaded sessions warned on merges. Isolated repeats cleared the
+warning and a same-build control showed large stalls. Repeat on physical
+storage before publishing. Keep the existing journal flushes in place.
 
 ## Local 0.8.3 evidence
 

@@ -1,6 +1,6 @@
 # SumaFile technical debt implementation plan
 
-**18 December 2026 · Windows x64 · 0.8.3 Public Beta · Local implementation record and remaining work**
+**18 December 2026 · Windows x64 · 0.8.4 Public Beta · Local implementation record and remaining work**
 
 The goal is to make SumaFile easier to change while preserving its features, speed and file safety. The fixed comparison build is 0.8.2. Source links to that revision show the original behavior, including tests that have since been replaced.
 
@@ -9,10 +9,39 @@ The goal is to make SumaFile easier to change while preserving its features, spe
 | Target | Scope | Status |
 | --- | --- | --- |
 | 0.8.3 Public Beta | Drive waits, cache bypass, conflicts, nested mounts, repeated recovery, Phase 4 transfer decisions, selective retry, Undo ownership and guide corrections | Implemented locally. Package, desktop and physical-provider qualification remain open. |
-| 0.8.5 | Phases 5 and 6. Window scheduling, pane presentation, reconnect, search and navigation. | Keep pointer and refresh wiring checks until real input and timing tests cover them. |
-| 0.9.0 | Phases 7 and 8. Separate copy decisions, staging, publication and source retirement. | Require reproducible timings and evidence of safe recovery before moving any mutation. |
+| 0.8.4 Public Beta | Phases 5–8. MainWindow, refresh, pane updates, reconnect, search, navigation, Rust copy stages, publication and comprehensive performance qualification. | Implemented locally. Review the [qualification record](QUALIFICATION_0.8.4.md) for measurements, warnings and remaining release checks. |
 | 0.9.x | Consolidation, platform coverage, package compatibility and justified tuning. | Repeat field checks and compare results against both references. |
 | 1.0 | Stable release after qualification. | Require release evidence and resolve outstanding risks to data. |
+
+## 0.8.4 implementation record
+
+This release combines the two previously separate desktop and Rust milestones.
+The integration base is [0.8.3](https://github.com/conniecombs/SumaFile/commit/ea06bb0768d63f134974e6943b6f952d5a45b1d3).
+The earlier 0.8.2 reference stays fixed. The [qualification record](QUALIFICATION_0.8.4.md)
+contains the results and limits. The dated standalone copy uses the same
+relative references as the repository document in `docs/development`.
+
+| Work | Evidence and next decision |
+| --- | --- |
+| 5A–5C | One scheduler and one service binding per window. A controllable timer, fake clients and pane tests cover rejected dispatch, coalescing, reentrancy, failed recovery, closure, competing reconnects and selection through renames. Keep the real pointer and focus checks open. |
+| 5D | 15,390 handwritten Release lines across 66 declarations. Ceiling lowered to 15,400. Eight async allowances removed. Review the remaining 42 in groups with their own close and cancellation tests. |
+| 6A–6C | Separated provider selection, per-attempt streaming and navigation commit. Delayed results, fallback, cancellation, clearing and cross-pane changes have executable checks. Measure real delayed network listings separately. |
+| 7A–7E | Separate partial proof, open, resume, route and finish steps. Compare fresh and resumed I/O counts and verify bytes outside the timed interval. |
+| 8 | Separate destination planning, lease, retry, publication receipt and finalization. Review [ownership by path](QUALIFICATION_0.8.4.md#file-ownership) and retain the original crash markers. |
+| 9–10 | Reviewed 11 remaining long methods. Compare seven-trial sessions per workload, retain warnings and repeat unresolved results on a quiet machine. Package, real-provider and independent desktop checks remain release decisions. |
+
+The numbered work packages below retain the original acceptance criteria.
+Checked implementation items describe the code change. Each exit condition
+still needs its own evidence. The combined local update has one integrated
+comparison. It cannot establish timings for every intermediate extraction.
+
+**Local decision for 0.8.4.** The service passed 677 tests and the Windows
+suite passed 4,208. Both views completed 1,000 folder switches. A 30-minute
+run completed 29,948 verified cycles. Two full paired sessions warned
+on merge throughput. The quieter repeat and reversed order did not
+reproduce those losses. The identical-binary control also showed stalls.
+Repeat on physical NTFS under idle and matched load before publication.
+Keep the signed upgrade and field checks open.
 
 ## 0.8.3 implementation record
 
@@ -71,7 +100,7 @@ Use [`0ec0f694671e5f333aa3cd81bd50d244a6bea212`](https://github.com/conniecombs/
 | [Installer smoke](https://github.com/conniecombs/SumaFile/actions/runs/50311233576/job/155189746969) passed a source-built 0.8.0 to 0.8.2 upgrade. The published-installer check skipped when the old package was unavailable. | Track those as separate results. A source-built upgrade does not establish the signed update path. |
 | [Transfer validation](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/docs/development/TRANSFER_VALIDATION.md#L66-L95) already provides 16 modules and an independent file reader. The [validation record](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/docs/VALIDATION.md) still identifies real-world coverage gaps. | Extend the existing runner. Preserve hosted Windows coverage and qualify physical storage separately. |
 
-The original review used source and existing CI evidence. The local 0.8.3 record above is separate. The performance criteria below are proposed engineering controls. No new benchmark or hardware result is claimed.
+The original review used source and existing CI evidence. Keep it separate from the local release records above. The [0.8.4 measurements](QUALIFICATION_0.8.4.md) apply only to their stated workloads and host.
 
 ## What must remain true
 
@@ -95,7 +124,7 @@ These ten phases are checkpoints across releases. Each numbered phase may contai
 | Phase | Primary owner | Prerequisite | Exit evidence |
 |---|---|---|---|
 | 1. Capture baseline | Maintainer | Pinned revision | Repeatable inputs for the affected change. Collect full timing ranges before performance-sensitive work. |
-| 2. Replace brittle checks | Maintainer | Relevant baseline | Drive, cache and conflict checks in 0.8.3. Pane and refresh coverage before phase 5. |
+| 2. Replace brittle checks | Maintainer | Relevant baseline | Drive, cache and conflict checks in 0.8.3. Pane and refresh coverage in 0.8.4. |
 | 3. Exercise recovery and compatibility | Rust and C# maintainers | Relevant checks from 1–2 | Begin nested mount, retry and recovery checks in 0.8.3. Require field evidence before the affected engine changes. |
 | 4. Separate retry and result decisions | C# Core engineer | 3 | Implemented in 0.8.3. Verify exact retry requests, per-file reports and Undo ownership on each change. |
 | 5. Reduce window responsibilities | WinUI engineer | 2–3 | Responsive panes, reconnect and plugin parity |
@@ -127,7 +156,7 @@ Keep checks for public schema, generated bindings, packaging contents, Release b
 | Implemented for 0.8.3 · [Drive waiting](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/scripts/tests/transfer-pause.test.mjs#L58-L75) | Retain the schema enum agreement. Reuse [drive-change tests](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/crates/simplefile-service/src/progress/control.rs#L506-L652). Exercise waiting, pause and cancel, return of the same volume and a different volume under the same letter. Assert status, pending items, unchanged destination after swap and retained move source. |
 | Implemented for 0.8.3 · [Cache bypass](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/scripts/tests/transfer-cache-bypass.test.mjs#L14-L39) | Round-trip the missing, false and true `directIo` field in Rust and C#. Exercise eligible inputs at 64 MiB minus one byte, exactly 64 MiB and plus one byte. Inject refusal, verify fallback and compare the entire output. Distinguish cache bypass from writing under the final name. |
 | Implemented for 0.8.3 · [Conflict rules](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/scripts/tests/conflict-rules.test.mjs#L13-L34) | Parse supported names through the actual policy boundary. Send an unresolved conditional action to the final guard and prove it cannot replace an existing file. Also check the absent-target and normal resolved paths. |
-| Before 0.8.5 · [Pane interaction and refresh](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.Tests/WinUiSourceShapeTests.cs#L30-L95) | Test which pane receives focus and which rows remain selected after real input. Drive a fake dispatcher and clock to prove coalescing, failed enqueue recovery, final refresh and disposal. Keep residual wiring checks until a real pointer run covers the behavior. |
+| Implemented for 0.8.4 · [Pane interaction and refresh](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.Tests/WinUiSourceShapeTests.cs#L30-L95) | Test which pane receives focus and which rows remain selected after real input. Drive a fake dispatcher and clock to prove coalescing, failed enqueue recovery, final refresh and disposal. Keep residual wiring checks until a real pointer run covers the behavior. |
 
 **Test replacement procedure**
 
@@ -176,24 +205,24 @@ The coordinator tests assert the following decisions.
 
 ### 5. Reduce MainWindow responsibilities without changing the desktop
 
-- [ ] **5A. Extract refresh scheduling.** Move the scheduling state from [MainWindow.xaml.cs](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.App/MainWindow.xaml.cs#L657-L762) to one per-window owner. Preserve thread-safe enqueue deduplication, recovery after a rejected enqueue, the 75 ms listing interval, immediate flush when idle, reentrant updates and shutdown. Keep WinUI dispatcher and timer objects in App. Test the decisions with a controllable clock.
-- [ ] **5B. Extract pane updates separately.** Split [SyncFromWorkspaceCore](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.App/MainWindow.xaml.cs#L836-L1044) into row updates, navigation controls and status presentation, one pull request at a time. Preserve the address update before rows, chained renames, balanced `BeginUpdate` and `EndUpdate` in `finally`, secondary search when the second pane is hidden, cut highlighting and selection before watch and preview requests. Do not rebuild entire row collections to simplify the interface.
-- [ ] **5C. Separate reconnect and subscriptions.** Move [reconnect wiring](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.App/MainWindow.xaml.cs#L528-L655) into a per-window session owner. Preserve generation checks, idempotent client replacement, disposal of the old watcher and one current subscription. Keep archive re-registration asynchronous. Preserve plugin-owned FTP, SFTP and Git jobs when the local Rust service restarts.
-- [ ] **5D. Reduce remaining UI exceptions.** Review each existing async-handler allowance in [limits.json](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/tools/WindowArchitecture/limits.json). Migrate handlers in related groups to the existing error boundary. Preserve expected cancellation, window closure and recoverable errors. Remove allowances only after proving behavior. Lower the Release line ceiling after each genuine extraction. Never move code into another partial declaration merely to change a count.
+- [x] **5A. Extract refresh scheduling.** Move the scheduling state from [MainWindow.xaml.cs](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.App/MainWindow.xaml.cs#L657-L762) to one per-window owner. Preserve thread-safe enqueue deduplication, recovery after a rejected enqueue, the 75 ms listing interval, immediate flush when idle, reentrant updates and shutdown. Keep WinUI dispatcher and timer objects in App. Test the decisions with a controllable clock.
+- [x] **5B. Extract pane updates separately.** Split [SyncFromWorkspaceCore](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.App/MainWindow.xaml.cs#L836-L1044) into row updates, navigation controls and status presentation, one pull request at a time. Preserve the address update before rows, chained renames, balanced `BeginUpdate` and `EndUpdate` in `finally`, secondary search when the second pane is hidden, cut highlighting and selection before watch and preview requests. Do not rebuild entire row collections to simplify the interface.
+- [x] **5C. Separate reconnect and subscriptions.** Move [reconnect wiring](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.App/MainWindow.xaml.cs#L528-L655) into a per-window session owner. Preserve generation checks, idempotent client replacement, disposal of the old watcher and one current subscription. Keep archive re-registration asynchronous. Preserve plugin-owned FTP, SFTP and Git jobs when the local Rust service restarts.
+- [x] **5D. Reduce remaining UI exceptions.** Review each existing async-handler allowance in [limits.json](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/tools/WindowArchitecture/limits.json). Migrate handlers in related groups to the existing error boundary. Preserve expected cancellation, window closure and recoverable errors. Remove allowances only after proving behavior. Lower the Release line ceiling after each genuine extraction. Never move code into another partial declaration merely to change a count.
 
 **Exit** — Exercise populated panes, chained renames, failed refreshes, rapid switching, two disconnects during recovery, closing during recovery and a plugin job that outlives the service. No duplicate subscriptions, abandoned controls, stale completion, lost selection or blocked archive refresh. Compare UI metrics with phase 1.
 
 ### 6. Isolate search and navigation
 
-- [ ] **6A. Provider selection.** Extract index scope probing and fallback from [SearchViewModel.RunAsync](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.Core/SearchViewModel.cs#L378-L560). Keep the two concurrent scope probes, one-second scope wait and eight-second provider timeout. Hold the probe slot until the underlying call actually ends. Preserve eligibility rules and separate coverage data for the fallback walk.
-- [ ] **6B. Result delivery.** Separate batch accumulation from provider choice. Preserve intent, search ID and provider-attempt checks, one pending dispatcher callback per provider, first display, 90 ms intermediate publication and final snapshot. Avoid adding per-row allocations. Test a late index after fallback, A completing after B, cancellation between snapshots and a cleared pane.
-- [ ] **6C. Navigation.** Split [NavigatePaneAsync](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.Core/WorkspaceControllers/WorkspaceNavigationController.cs#L228-L410) into starting a request, reading a listing, committing the current result and final cleanup. Keep token checks under the workspace lock, asynchronous waits outside it and stale-resource disposal separate. Preserve partial listings, linked navigation, history, tabs, decoration updates and selection.
+- [x] **6A. Provider selection.** Extract index scope probing and fallback from [SearchViewModel.RunAsync](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.Core/SearchViewModel.cs#L378-L560). Keep the two concurrent scope probes, one-second scope wait and eight-second provider timeout. Hold the probe slot until the underlying call actually ends. Preserve eligibility rules and separate coverage data for the fallback walk.
+- [x] **6B. Result delivery.** Separate batch accumulation from provider choice. Preserve intent, search ID and provider-attempt checks, one pending dispatcher callback per provider, first display, 90 ms intermediate publication and final snapshot. Avoid adding per-row allocations. Test a late index after fallback, A completing after B, cancellation between snapshots and a cleared pane.
+- [x] **6C. Navigation.** Split [NavigatePaneAsync](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/src-winui/SimpleFile.Core/WorkspaceControllers/WorkspaceNavigationController.cs#L228-L410) into starting a request, reading a listing, committing the current result and final cleanup. Keep token checks under the workspace lock, asynchronous waits outside it and stale-resource disposal separate. Preserve partial listings, linked navigation, history, tabs, decoration updates and selection.
 
 **Exit** — A delayed success, error or cleanup from folder A cannot change folder B. Compare visible names, counts, selection, first paint, return latency, new row controls, CPU and memory in Details and List views. Test local and delayed network listings.
 
 ### 7. Decompose the Rust copy attempt
 
-Work inside [execute.rs](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/crates/simplefile-service/src/progress/execute.rs#L1185-L1981) first. Keep the current public entry points. Use private functions with borrowed handles and compact state for values that genuinely travel together. Preserve buffer reuse, cancellation checkpoints, I/O counters and phase timing. Avoid new per-file heap allocations, virtual dispatch, locks or extra filesystem probes in the normal path.
+The 0.8.4 changes preserve the entry points in [execute.rs](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/crates/simplefile-service/src/progress/execute.rs#L1185-L1981). Use private functions with borrowed handles and compact state for values that genuinely travel together. Preserve buffer reuse, cancellation checkpoints, I/O counters and phase timing. Avoid new per-file heap allocations, virtual dispatch, locks or extra filesystem probes in the normal path.
 
 | Change | Extract in this order | Essential proof |
 |---|---|---|
@@ -209,7 +238,9 @@ Work inside [execute.rs](https://github.com/conniecombs/SumaFile/blob/0ec0f69467
 
 ### 8. Separate publication from source retirement
 
-This is the highest-risk work. Keep the existing [copy_file_once](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/crates/simplefile-service/src/progress/execute.rs#L3903-L4625) as the visible sequence of operations until every branch has independent evidence. Land these as separate changes.
+The 0.8.4 orchestration remains in [`copy_file_once`](../../crates/simplefile-service/src/progress/execute.rs).
+Compare the [original sequence](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/crates/simplefile-service/src/progress/execute.rs#L3903-L4625)
+and review each of the four decisions independently.
 
 1. **Destination and lease.** Extract conflict resolution, actual Keep Both path, destination guard, staged lease acquisition and eligibility for direct write. Retain exclusive creation and the direct-write no-retry barrier. Test a competing file appearing after preflight.
 2. **Attempt and retry.** Extract retries and restaging. Release checkpoint borrows before transferring ownership of a lease. Preserve retry delay, rate-limit notices, cancellation, media checks and late errors. Never retry a mutation whose result is unknown.
@@ -222,7 +253,7 @@ This is the highest-risk work. Keep the existing [copy_file_once](https://github
 
 ### 9. Consolidate the remaining debt and correct the guides
 
-- [ ] **9A. Review the remaining long methods.** Use the Windows architecture report to prioritize dialog and shortcut creation, Properties, Quick Look, workflow planning and execution, index scanning and folder unpacking. For each, write down its decisions, external effects and tests. Separate validation from effects only where the split makes a behavior independently testable. Retain specialized code where ownership or platform behavior differs.
+- [x] **9A. Review the remaining long methods.** Use the Windows architecture report to prioritize dialog and shortcut creation, Properties, Quick Look, workflow planning and execution, index scanning and folder unpacking. For each, write down its decisions, external effects and tests. Separate validation from effects only where the split makes a behavior independently testable. Retain specialized code where ownership or platform behavior differs.
 - [ ] **9B. Control feature growth.** Give each command one owner, default, cancellation behavior and test route. Require an integration test for a new option that interacts with transfer policy, plugins or persistence. Preserve every existing feature. Defer unrelated feature work from the cleanup series.
 - [x] **9C. Correct the guides in 0.8.3.** Clarified default staging, optional direct writing, cache bypass, tracked media and polling limits, remote upload verification, cancellation and retention of uncertain evidence. Recheck these claims whenever behavior changes.
 - [ ] **9D. Keep one authoritative location per claim.** Put invariants and their tests in the integrity rules, user instructions in the transfer guide, advanced limitations in tuning, ownership in the architecture guide and measured results in the validation record. Link across them. Consolidate duplicate explanations only after checking links, examples and discoverability.
@@ -284,7 +315,7 @@ A green status alone cannot demonstrate unchanged performance. Keep the [current
 
 ## Windows verification runbook
 
-Use the current checkout for the 0.8.3 recovery shortcut. Earlier entry points were checked against [package.json](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/package.json) and the [validation options](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/scripts/transfer-validation/options.mjs). Run from the repository root using the pinned toolchains. Execute each command separately and stop on an unexpected nonzero exit. Use disposable, suitably provisioned Windows VMs for the filesystem, installer and networking checks. The filesystem and network suites can attach temporary virtual disks, exercise EFS and create a local SMB share. WinUI runs need an interactive desktop and Media Foundation.
+Use the current checkout for the recovery shortcut introduced in 0.8.3. Earlier entry points were checked against [package.json](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/package.json) and the [validation options](https://github.com/conniecombs/SumaFile/blob/0ec0f694671e5f333aa3cd81bd50d244a6bea212/scripts/transfer-validation/options.mjs). Run from the repository root using the pinned toolchains. Execute each command separately and stop on an unexpected nonzero exit. Use disposable, suitably provisioned Windows VMs for the filesystem, installer and networking checks. The filesystem and network suites can attach temporary virtual disks, exercise EFS and create a local SMB share. WinUI runs need an interactive desktop and Media Foundation.
 
 ### A. Prepare the candidate and run applicable checks
 
@@ -303,7 +334,7 @@ dotnet run --project tools/WindowArchitecture -- --report
 npm run validate:transfers -- --profile quick --seed 4031 --keep-failed
 ```
 
-For the targeted local recovery check on 0.8.3, preview and run the following from the repository root.
+For the targeted local recovery check on 0.8.4, preview and run the following from the repository root.
 
 ```powershell
 npm run validate:recovery -- --plan

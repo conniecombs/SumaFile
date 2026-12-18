@@ -139,6 +139,30 @@ For a local comparison before committing, add `--working-tree` to a paired run. 
 
 For equal work, percentage throughput loss is `100 × (1 − baseline seconds / candidate seconds)`. A median loss of 5% produces a warning. Strict mode fails at a median loss of 15% or more when at least 75% of pairs also lose at least 15%. Hosted timings are advisory by default, including for releases. Negative values mean the candidate was faster. UI p95 heartbeat gaps over 120 ms or a maximum over one second produce a warning. Peak process samples can miss very short transfers.
 
+### Comparing repeated sessions
+
+Use a clean checkout of the previous revision for three benchmark-only
+runs. Run two comparisons from the new revision against that same commit.
+Use a fresh output directory every time, the same host, profile, seed,
+dataset size and policy, and at least seven trials. Use `--strict` for
+the pairs. Leave `--keep-failed` off so a severe loss does not end the
+comparison early. The local `--working-tree` comparison records a hash
+of the measured executable and uses HEAD as its reference.
+
+```powershell
+node scripts/transfer-validation/qualification.mjs cal1/Report.json cal2/Report.json cal3/Report.json pairs1/Report.json pairs2/Report.json > qualification.json
+```
+
+Use the complete reports. The command checks session order, input digests,
+revision, machine, options, alternating pairs and rates. It reports the
+calibration range and per-side medians. `missing` identifies incomplete
+metrics. A zero sample for a process peak means no observation. Zero
+offload and resume counts remain valid. Inspect `warnings` even on success.
+Review any 5% median loss, six of seven slower pairs or candidate median
+above the calibration range. A severe loss or invalid input returns a
+nonzero exit code. Repeat on a quiet host before attributing a change to
+the code. Keep other reference commits and seeds in separate comparisons.
+
 ## Reading and reproducing a failure
 
 Download **transfer-validation-report**. Start with `Summary.md` or open `Report.html` locally to search and filter failures. `Report.json` contains case details, hashes, timings, machine information, warnings and failures. `JUnit.xml` lists validation cases. A grouped case includes its underlying test counts in the JSON. `IntegrityReport.json`, `Performance.json`, `ResourceUsage.csv` and `PerformanceHistory.csv` isolate the relevant measurements. Performance history retains up to 3,000 rows across successful non-PR benchmark runs. Historical rows are descriptive only.

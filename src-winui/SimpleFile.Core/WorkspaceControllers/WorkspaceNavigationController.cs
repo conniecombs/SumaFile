@@ -228,12 +228,38 @@ internal sealed class WorkspaceNavigationController
         cancellationToken.ThrowIfCancellationRequested();
         workspace.CancelColumnFill(target);
         using var opening = new FolderOpen(path, historyMode, cancellationToken);
-        var stop = opening.Token;
-        int token;
+        var token = StartNavigation(workspace, state, opening);
+        var commit = default(ListingCommit);
+        try
+        {
+            workspace.NotifyChanged();
+            var navigation = await ReadListingAsync(workspace, state, token, opening).ConfigureAwait(false);
+            commit = await CommitListingAsync(workspace, state, token, opening, navigation, fromChild)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (opening.Token.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await ReportOpenFailureAsync(workspace, state, token, opening, exception, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            FinishNavigation(workspace, state, token, opening, commit, linkGeneration);
+        }
+    }
+
+    private static int StartNavigation(ExplorerWorkspace workspace, ExplorerPane state, FolderOpen opening)
+    {
         lock (workspace.Gate)
         {
-            if (historyMode == HistoryMode.Push) state.LeaveLockedTab(path);
-            token = state.NextNavigationToken();
+            var path = opening.Path;
+            if (opening.HistoryMode == HistoryMode.Push) state.LeaveLockedTab(path);
+            var token = state.NextNavigationToken();
             state.OpenProblem = null;
             state.Opening = opening;
             state.Visit = null;
@@ -248,166 +274,135 @@ internal sealed class WorkspaceNavigationController
             workspace.SetFileOpenUnsupportedCore(false);
             workspace.DrivesController.ClearPendingReconnect();
             state.PathIsNetwork = workspace.DrivesController.IsNetworkFsPath(path);
-            workspace.ApplyFolderViewSettingsForPathLocked(target, path);
+            workspace.ApplyFolderViewSettingsForPathLocked(state.Id, path);
+            return token;
         }
+    }
 
-        workspace.NotifyChanged();
-        var published = false;
-        var partial = false;
-        var generation = 0;
-
-        try
-        {
-            var read = workspace.Navigator.NavigateAsync(state, path, token, stop);
-            PaneNavigationResult navigation;
-            try { navigation = await read.WaitAsync(stop).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested)
-            {
-                // Some providers cannot interrupt their current OS call.
-                _ = read.ContinueWith(task => _ = task.Exception, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                throw;
-            }
-            stop.ThrowIfCancellationRequested();
-            if (navigation.IsAbandoned)
-            {
-                return;
-            }
-
-            if (navigation.PartialResultMessage is not null)
-            {
-                lock (workspace.Gate)
-                {
-                    if (token != state.NavigationToken)
-                    {
-                        return;
-                    }
-
-                    stop.ThrowIfCancellationRequested();
-                    state.Opening = null;
-                    state.RecordHistory(state.Path, historyMode);
-                    state.SyncActiveTab();
-                    workspace.SetStatusMessageCore(navigation.PartialResultMessage);
-                }
-
-                workspace.NotifyChanged();
-                return;
-            }
-
-            var listing = navigation.Listing;
-            if (listing is null || token != state.NavigationToken)
-            {
-                return;
-            }
-
-            // The decorations are asked before the publish and waited for at most the coordinator's budget, so the
-            // listing appears with them; the progressive chunks above never wait. Late results apply when they arrive.
-            generation = workspace.RowDecorations.Generation;
-            var decorations = await DecorateListingAsync(workspace, target, state, token, listing, listing.Path)
-                .ConfigureAwait(false);
-#if DEBUG
-            workspace.Navigator.Timing?.Invoke("decorated");
-#endif
-
-            lock (workspace.Gate)
-            {
-                if (token != state.NavigationToken)
-                {
-                    return;
-                }
-
-                stop.ThrowIfCancellationRequested();
-                state.Opening = null;
-                state.Path = listing.Path;
-                state.Entries = [.. listing.Entries];
-                // With a view, these are its first rows; the rest is read behind them once this is published.
-                partial = ListingViewController.InstallLocked(workspace, state, navigation.ViewRequest, navigation.ViewPage);
-                state.PathIsNetwork = listing.IsNetwork || workspace.DrivesController.IsNetworkFsPath(listing.Path);
-                workspace.ApplyFolderViewSettingsForPathLocked(target, listing.Path);
-                state.RecordHistory(listing.Path, historyMode);
-                state.SyncActiveTab();
-                state.Visit = new(state.ActiveTabId!, state.HistoryIndex, listing.Path, historyMode, fromChild);
-                workspace.SetStatusMessageCore(null);
-                workspace.PlacesController.RecordRecent(listing.Path);
-                PublishDecorationsLocked(state, decorations);
-                published = true;
-            }
-        }
+    private static async Task<PaneNavigationResult> ReadListingAsync(
+        ExplorerWorkspace workspace, ExplorerPane state, int token, FolderOpen opening)
+    {
+        var stop = opening.Token;
+        var read = workspace.Navigator.NavigateAsync(state, opening.Path, token, stop);
+        try { return await read.WaitAsync(stop).ConfigureAwait(false); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            // A provider still in an OS call can finish after Stop. Observe any late fault without waiting for it.
+            _ = read.ContinueWith(task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw;
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+    }
+
+    // Only a full listing or the first page of a service view starts follow-up work.
+    private readonly record struct ListingCommit(string? Path, bool NeedsFill, int DecorationGeneration);
+
+    private static async Task<ListingCommit> CommitListingAsync(ExplorerWorkspace workspace, ExplorerPane state,
+        int token, FolderOpen opening, PaneNavigationResult navigation, string? fromChild)
+    {
+        opening.Token.ThrowIfCancellationRequested();
+        if (navigation.IsAbandoned) return default;
+        if (navigation.PartialResultMessage is { } message)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            string? refreshDrivePath = null;
             lock (workspace.Gate)
             {
-                // Under the lock, with the message it guards: a newer navigation's pane is not told of this one's
-                // failure.
-                if (token != state.NavigationToken)
-                {
-                    return;
-                }
-
-                var drive = workspace.DrivesController.FindDriveForPath(path);
-                var issue = drive is not null && DrivePresentation.IsNetwork(drive)
-                    ? drive.StatusDetail ?? exception.Message : exception.Message;
-                state.OpenProblem = new(path, historyMode, issue, false);
-                if (workspace.ActivePane == target) workspace.SetErrorMessageCore(issue);
-                refreshDrivePath = drive is not null && DrivePresentation.IsNetwork(drive) ? drive.Path : null;
+                if (token != state.NavigationToken) return default;
+                opening.Token.ThrowIfCancellationRequested();
+                state.Opening = null;
+                state.RecordHistory(state.Path, opening.HistoryMode);
+                state.SyncActiveTab();
+                workspace.SetStatusMessageCore(message);
             }
-
-            if (refreshDrivePath is not null && !stop.IsCancellationRequested)
-            {
-                try { await RefreshDriveAsync(workspace, refreshDrivePath, quiet: true, stop).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (stop.IsCancellationRequested && !cancellationToken.IsCancellationRequested) { }
-            }
+            workspace.NotifyChanged();
+            return default;
         }
-        finally
+
+        if (navigation.Listing is not { } listing) return default;
+        // Progressive chunks never wait for decorations. The final listing waits only for the coordinator's budget.
+        var generation = workspace.RowDecorations.Generation;
+        var decorations = await DecorateListingAsync(workspace, state.Id, state, token, listing, listing.Path)
+            .ConfigureAwait(false);
+#if DEBUG
+        workspace.Navigator.Timing?.Invoke("decorated");
+#endif
+        lock (workspace.Gate)
         {
-            // Under the lock, with what it guards: checked outside, an older navigation could end the "loading" of
-            // a newer one that took the pane in between.
-            bool newest;
-            string? retired = null;
-            lock (workspace.Gate)
-            {
-                newest = token == state.NavigationToken;
-                if (newest)
-                {
-                    if (state.Opening == opening)
-                    {
-                        state.Opening = null;
-                        // A progressive preview is never a complete folder. A late
-                        // response from this read must not replace a subsequent retry.
-                        state.Entries = [];
-                        state.SelectedPath = null;
-                        state.PendingListingDeltas.Clear();
-                        if (stop.IsCancellationRequested)
-                        {
-                            state.OpenProblem = opening.Stopped;
-                            retired = state.RetireListingView();
-                            if (workspace.ActivePane == target) workspace.SetErrorMessageCore(null);
-                        }
-                    }
-                    state.IsNavigating = false;
-                    state.ListingInProgress = published && partial;
-                }
-            }
-
-            if (retired != null) _ = workspace.ReleaseStoppedViewAsync(retired);
-            if (newest)
-            {
-                workspace.NotifyChanged();
-                RedecorateIfGenerationChanged(workspace, target, published, generation);
-                if (published && partial)
-                {
-                    workspace.ListingViewsController.StartFill(workspace, target);
-                }
-                if (published && linkGeneration != 0)
-                    workspace.FollowLinkedNavigation(target, state.Path, linkGeneration);
-            }
+            if (token != state.NavigationToken) return default;
+            opening.Token.ThrowIfCancellationRequested();
+            state.Opening = null;
+            state.Path = listing.Path;
+            state.Entries = [.. listing.Entries];
+            var partial = ListingViewController.InstallLocked(workspace, state, navigation.ViewRequest, navigation.ViewPage);
+            state.PathIsNetwork = listing.IsNetwork || workspace.DrivesController.IsNetworkFsPath(listing.Path);
+            workspace.ApplyFolderViewSettingsForPathLocked(state.Id, listing.Path);
+            state.RecordHistory(listing.Path, opening.HistoryMode);
+            state.SyncActiveTab();
+            state.Visit = new(state.ActiveTabId!, state.HistoryIndex, listing.Path, opening.HistoryMode, fromChild);
+            workspace.SetStatusMessageCore(null);
+            workspace.PlacesController.RecordRecent(listing.Path);
+            PublishDecorationsLocked(state, decorations);
+            return new(listing.Path, partial, generation);
         }
+    }
+
+    private async Task ReportOpenFailureAsync(ExplorerWorkspace workspace, ExplorerPane state, int token,
+        FolderOpen opening, Exception exception, CancellationToken caller)
+    {
+        string? refreshDrivePath;
+        lock (workspace.Gate)
+        {
+            if (token != state.NavigationToken || opening.Token.IsCancellationRequested) return;
+            var drive = workspace.DrivesController.FindDriveForPath(opening.Path);
+            var network = drive is not null && DrivePresentation.IsNetwork(drive);
+            var issue = network ? drive!.StatusDetail ?? exception.Message : exception.Message;
+            state.OpenProblem = new(opening.Path, opening.HistoryMode, issue, false);
+            if (workspace.ActivePane == state.Id) workspace.SetErrorMessageCore(issue);
+            refreshDrivePath = network ? drive!.Path : null;
+        }
+
+        var stop = opening.Token;
+        if (refreshDrivePath is null || stop.IsCancellationRequested) return;
+        try { await RefreshDriveAsync(workspace, refreshDrivePath, quiet: true, stop).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested && !caller.IsCancellationRequested) { }
+    }
+
+    private static void FinishNavigation(ExplorerWorkspace workspace, ExplorerPane state, int token,
+        FolderOpen opening, ListingCommit commit, long linkGeneration)
+    {
+        string? retired = null;
+        lock (workspace.Gate)
+        {
+            // Cleanup belongs to the same request as the listing, even after a newer read has begun.
+            if (token != state.NavigationToken) return;
+            if (state.Opening == opening)
+            {
+                state.Opening = null;
+                // A progressive preview left by a failed or stopped read is never a complete folder.
+                state.Entries = [];
+                state.SelectedPath = null;
+                state.PendingListingDeltas.Clear();
+                if (opening.Token.IsCancellationRequested)
+                {
+                    state.OpenProblem = opening.Stopped;
+                    retired = state.RetireListingView();
+                    if (workspace.ActivePane == state.Id) workspace.SetErrorMessageCore(null);
+                }
+            }
+            state.IsNavigating = false;
+            state.ListingInProgress = commit.NeedsFill;
+        }
+
+        if (retired is not null) _ = workspace.ReleaseStoppedViewAsync(retired);
+        workspace.NotifyChanged();
+        if (commit.Path is null) return;
+        lock (workspace.Gate)
+        {
+            // Notification can synchronously start another navigation. Never follow or fill its listing here.
+            if (token != state.NavigationToken) return;
+        }
+        RedecorateIfGenerationChanged(workspace, state.Id, true, commit.DecorationGeneration);
+        if (commit.NeedsFill) workspace.ListingViewsController.StartFill(workspace, state.Id);
+        if (linkGeneration != 0) workspace.FollowLinkedNavigation(state.Id, commit.Path, linkGeneration);
     }
 
     /// <summary>

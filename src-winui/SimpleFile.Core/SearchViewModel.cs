@@ -37,13 +37,12 @@ public sealed partial class SearchViewModel : ObservableObject
     private CancellationTokenSource? _searchCts;
     private int _searchCounter;
     private int _intent;
-    private readonly SemaphoreSlim _scopeChecks = new(2, 2);
-    internal TimeSpan ScopeTimeout { get; set; } = TimeSpan.FromSeconds(1);
-    internal TimeSpan ProviderTimeout { get; set; } = TimeSpan.FromSeconds(8);
+    private readonly SearchProvider _provider = new();
+    private SearchResultStream? _stream;
+    internal TimeSpan ScopeTimeout { get => _provider.ScopeTimeout; set => _provider.ScopeTimeout = value; }
+    internal TimeSpan ProviderTimeout { get => _provider.ProviderTimeout; set => _provider.ProviderTimeout = value; }
     private bool _useIndex;
-    // Streaming batches are mutable until publication. Filters and sorts share
-    // the last published array, including folders hidden by Flat view.
-    private List<SearchResult> _incoming = [];
+    // Filters and sorts share the last published array, including folders hidden by Flat view.
     private SearchResult[] _snapshot = [];
 
     /// <summary>
@@ -164,12 +163,20 @@ public sealed partial class SearchViewModel : ObservableObject
     /// Windows Search Indexer. Defaults to <see cref="FileOperationService.IsPathIndexed"/>.
     /// Tests can replace this to control index routing.
     /// </summary>
-    internal Func<string, bool> IsPathIndexedCheck { get; set; } = FileOperationService.IsPathIndexed;
+    internal Func<string, bool> IsPathIndexedCheck
+    {
+        get => _provider.IsPathIndexed;
+        set => _provider.IsPathIndexed = value;
+    }
 
     /// <summary>
     /// Asks the Windows Search index. Null asks it through the workspace's file operations; tests replace it.
     /// </summary>
-    internal Func<SearchOptions, Action<SearchResult[]>?, Action<int>?, CancellationToken, Task<SearchResult[]>>? IndexSearch { get; set; }
+    internal Func<SearchOptions, Action<SearchResult[]>?, Action<int>?, CancellationToken, Task<SearchResult[]>>? IndexSearch
+    {
+        get => _provider.IndexSearch;
+        set => _provider.IndexSearch = value;
+    }
 
     /// <summary>
     /// Returns true if the search is active on the given pane.
@@ -224,8 +231,9 @@ public sealed partial class SearchViewModel : ObservableObject
 
         if (string.IsNullOrWhiteSpace(Query))
         {
-            await CancelActiveAsync();
-            ClearState();
+            var intent = ++_intent;
+            await CancelCurrentAsync();
+            if (intent == _intent) ClearState();
             return;
         }
 
@@ -317,7 +325,8 @@ public sealed partial class SearchViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            MessageRequested?.Invoke(this, new ViewModelMessageEventArgs("Cancel search", exception.Message));
+            if (_activeSearchId == searchId)
+                MessageRequested?.Invoke(this, new ViewModelMessageEventArgs("Cancel search", exception.Message));
         }
         finally
         {
@@ -375,22 +384,6 @@ public sealed partial class SearchViewModel : ObservableObject
         }
     }
 
-    private async Task<bool> InScopeAsync(string root, CancellationToken token)
-    {
-        // Crawl-scope detection is a synchronous COM call. Stop waiting on the UI
-        // promptly, but keep the slot until the underlying call actually returns.
-        if (!_scopeChecks.Wait(0, token)) return false;
-        var check = IsPathIndexedCheck;
-        var slots = _scopeChecks;
-        var probe = Task.Run(() =>
-        {
-            try { return !token.IsCancellationRequested && check(root); }
-            finally { slots.Release(); }
-        });
-        try { return await probe.WaitAsync(ScopeTimeout, token); }
-        catch (TimeoutException) { return false; }
-    }
-
     private async Task RunAsync(
         ExplorerWorkspace workspace,
         PaneId pane,
@@ -404,8 +397,11 @@ public sealed partial class SearchViewModel : ObservableObject
         bool flat = false)
     {
         var intent = ++_intent;
+        // A smart folder can target a different root. Track the pane itself while the previous run stops.
+        var folder = workspace.Pane(pane).Path;
         await CancelCurrentAsync();
-        if (intent != _intent || !ReferenceEquals(_workspace, workspace) || workspace.FileOps is null)
+        if (intent != _intent || !ReferenceEquals(_workspace, workspace) || workspace.FileOps is null
+            || folder != workspace.Pane(pane).Path)
         {
             return;
         }
@@ -419,156 +415,42 @@ public sealed partial class SearchViewModel : ObservableObject
         IsActive = true;
         Pane = pane;
         _searchRoot = root;
-        _paneAtStart = workspace.Pane(pane).Path;
+        _paneAtStart = folder;
         _executed = SearchOptionsFactory.ForRun(options, null, root);
         CanCancel = true;
         StatusText = initialStatus;
         RaiseResultsChanged();
 
-        // Each backend owns only the callbacks it queued. The run ID remains the cancellation key.
-        var attempt = 0;
-        bool IsCurrent(int source) =>
-            source == attempt && !cts.IsCancellationRequested && string.Equals(_activeSearchId, searchId, StringComparison.Ordinal);
-        var lastPublication = Environment.TickCount64;
-        var searchingLabel = "Searching…";
-        Action<SearchResult[]> BatchReceiver(int source)
+        bool Current() => intent == _intent && _activeSearchId == searchId && !cts.IsCancellationRequested;
+
+        SearchResultStream BeginAttempt(bool indexed)
         {
-            // One pending UI callback per provider. The walk can deliver hundreds of
-            // 64-result messages before WinUI gets a chance to draw the first frame.
-            var gate = new object();
-            List<SearchResult[]>? pending = null;
-            return batch =>
-            {
-                lock (gate)
-                {
-                    if (pending is not null)
-                    {
-                        pending.Add(batch);
-                        return;
-                    }
-                    pending = [batch];
-                }
-                dispatchToUi(() =>
-                {
-                    List<SearchResult[]> ready;
-                    lock (gate)
-                    {
-                        ready = pending!;
-                        pending = null;
-                    }
-                    if (!IsCurrent(source)) return;
-                    var first = _incoming.Count == 0;
-                    foreach (var rows in ready) _incoming.AddRange(rows);
-                    if (first || Environment.TickCount64 - lastPublication >= 90)
-                    {
-                        lastPublication = Environment.TickCount64;
-                        StatusText = $"{searchingLabel} {FormatResultCount(_incoming.Count)}";
-                        RaiseResultsChanged();
-                    }
-                });
-            };
+            if (!Current()) throw new OperationCanceledException(cts.Token);
+            var fallback = _stream is not null;
+            _stream?.Close();
+            var label = flat ? "Reading subfolders…" : indexed ? "Searching index…" : "Searching…";
+            var stream = new SearchResultStream(dispatchToUi,
+                attempt => ReferenceEquals(_stream, attempt) && Current(),
+                count => StatusText = $"{label} {FormatResultCount(count)}",
+                RaiseResultsChanged, cts.Token);
+            _stream = stream;
+            _useIndex = indexed;
+            StatusText = label;
+            if (fallback && Current()) RaiseResultsChanged();
+            return stream;
         }
 
         try
         {
-            var useIndex = allowIndex && options.Rules is null && !options.ContentSearch && !options.CaseSensitive
-                && await InScopeAsync(root, cts.Token);
-            cts.Token.ThrowIfCancellationRequested();
-            if (!IsCurrent(attempt)) return;
-            _useIndex = useIndex;
-            searchingLabel = flat ? "Reading subfolders…" : useIndex ? "Searching index…" : "Searching…";
-            var completeLabel = flat ? "Flat view" : useIndex ? "Index search complete" : "Search complete";
-            StatusText = searchingLabel;
-            SearchResult[] results;
-            if (useIndex)
-            {
-                try
-                {
-                    results = await SearchIndexAsync().ConfigureAwait(true);
-                }
-                catch (IndexSearchUnavailableException)
-                {
-                    if (!IsCurrent(attempt))
-                    {
-                        return;
-                    }
-
-                    attempt++;
-                    // Nothing is known about what the index holds: walk the folder, as for one not indexed.
-                    useIndex = false;
-                    _useIndex = false;
-                    searchingLabel = "Searching…";
-                    completeLabel = "Search complete";
-                    _incoming.Clear();
-                    StatusText = searchingLabel;
-                    RaiseResultsChanged();
-                    cts.Token.ThrowIfCancellationRequested();
-                    results = await SearchByWalkingAsync().ConfigureAwait(true);
-                }
-            }
-            else
-            {
-                results = await SearchByWalkingAsync().ConfigureAwait(true);
-            }
-
-            async Task<SearchResult[]> SearchIndexAsync()
-            {
-                var source = attempt;
-                var ask = IndexSearch ?? workspace.FileOps.SearchIndexAsync;
-                // An unresponsive provider can return after the walk. Give it a
-                // separate report so late writes cannot corrupt live coverage.
-                using var provider = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-                provider.CancelAfter(ProviderTimeout);
-                var isolated = SearchOptionsFactory.ForRun(options, searchId, root);
-                var asking = ask(
-                    isolated,
-                    BatchReceiver(source),
-                    count => dispatchToUi(() =>
-                    {
-                        if (IsCurrent(source))
-                        {
-                            StatusText = $"{searchingLabel} {FormatResultCount(count)}";
-                        }
-                    }),
-                    provider.Token);
-                try
-                {
-                    var found = await asking.WaitAsync(provider.Token);
-                    options.Coverage = isolated.Coverage;
-                    return found;
-                }
-                catch (OperationCanceledException error) when (provider.IsCancellationRequested && !cts.IsCancellationRequested)
-                {
-                    throw new IndexSearchUnavailableException("The Windows Search index did not respond.", error);
-                }
-            }
-
-            // Standard path: Rust backend BFS traversal via IPC.
-            Task<SearchResult[]> SearchByWalkingAsync()
-            {
-                var source = attempt;
-                return workspace.FileOps.SearchAsync(
-                    options,
-                    BatchReceiver(source),
-                    count => dispatchToUi(() =>
-                    {
-                        if (IsCurrent(source))
-                        {
-                            StatusText = $"{searchingLabel} {FormatResultCount(count)}";
-                        }
-                    }),
-                    cts.Token);
-            }
-
-            if (IsCurrent(attempt))
-            {
-                _incoming = [];
-                CoverageNote = CoverageText(options, results.Length, useIndex);
-                StatusText = CoverageNote.Length == 0
-                    ? $"{completeLabel} · {FormatResultCount(results.Length)}"
-                    : $"{FormatResultCount(results.Length)} · {CoverageNote} · Adjust search to rescan";
-                RaiseResultsChanged(results);
-            }
+            var results = await _provider.RunAsync(workspace.FileOps, options, allowIndex, BeginAttempt, cts.Token);
+            if (!Current()) return;
+            _stream?.Close();
+            CoverageNote = CoverageText(options, results.Length, _useIndex);
+            var completeLabel = flat ? "Flat view" : _useIndex ? "Index search complete" : "Search complete";
+            StatusText = CoverageNote.Length == 0
+                ? $"{completeLabel} · {FormatResultCount(results.Length)}"
+                : $"{FormatResultCount(results.Length)} · {CoverageNote} · Adjust search to rescan";
+            if (Current()) RaiseResultsChanged(results);
         }
         catch (OperationCanceledException)
         {
@@ -579,7 +461,7 @@ public sealed partial class SearchViewModel : ObservableObject
         }
         catch (Exception exception)
         {
-            if (string.Equals(_activeSearchId, searchId, StringComparison.Ordinal))
+            if (Current())
             {
                 StatusText = "Search failed";
                 MessageRequested?.Invoke(this, new ViewModelMessageEventArgs(errorTitle, exception.Message));
@@ -604,11 +486,13 @@ public sealed partial class SearchViewModel : ObservableObject
             return;
         }
 
+        var intent = _intent;
+        var partial = _stream?.Close(keepPartial: true);
+        _stream = null;
         _activeSearchId = null;
         CanCancel = false;
-        // Cancellation or a provider failure can fall between two timed snapshots.
-        if (_incoming.Count > SourceCount) RaiseResultsChanged();
-        _incoming = [];
+        // Property change handlers can start another search or clear the pane.
+        if (partial is not null && intent == _intent) RaiseResultsChanged(partial);
     }
 
     private string NextSearchId(string prefix) =>
@@ -616,7 +500,7 @@ public sealed partial class SearchViewModel : ObservableObject
 
     private void RaiseResultsChanged(SearchResult[]? completed = null)
     {
-        _snapshot = completed ?? _incoming.ToArray();
+        _snapshot = completed ?? [];
         SourceCount = _snapshot.Length;
         Results = Source == ResultSource.FlatView && Array.Exists(_snapshot, static row => row.IsDir)
             ? _snapshot.Where(static row => !row.IsDir).ToArray()

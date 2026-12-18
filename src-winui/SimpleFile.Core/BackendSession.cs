@@ -13,7 +13,7 @@ public sealed class BackendDisconnectedEventArgs(ISimpleFileIpc failedClient, Ex
     public Exception? Error { get; } = error;
 }
 
-public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEntryFactsBackend, IAsyncDisposable
+public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEntryFactsBackend, IWorkspaceService, IAsyncDisposable
 {
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private Process? _service;
@@ -82,6 +82,8 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     /// </summary>
     internal static bool StillNeedsRestart(object? observed, object? current, bool currentConnected) =>
         !currentConnected || ReferenceEquals(observed, current);
+
+    Task IWorkspaceService.RecoverAsync(ISimpleFileIpc failed) => RecoverAsync(failed);
 
     /// <summary>An explicit restart may replace a healthy client.</summary>
     public Task ReconnectAsync(CancellationToken cancellationToken = default) =>

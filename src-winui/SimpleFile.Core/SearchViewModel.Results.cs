@@ -44,7 +44,8 @@ public sealed partial class SearchViewModel
         _projecting = null;
         _requested = null;
         _filterProblem = null;
-        _incoming = [];
+        _stream?.Close();
+        _stream = null;
         _snapshot = [];
         Projection = source == ResultSource.FlatView ? new(ResultKind.Files) : new();
         Source = source;

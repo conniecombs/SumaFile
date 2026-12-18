@@ -1198,43 +1198,227 @@ fn copy_file_attempt_versioned(
     mut checkpoints: Option<&mut Checkpointer<'_>>,
     staged_identity: Option<sumafile_transfer::staging::FileIdentity>,
 ) -> Result<(u64, SourceVersion, fs::File), Failure> {
-    #[cfg(not(windows))]
-    let _ = final_path;
-    #[cfg(windows)]
-    use std::os::windows::fs::MetadataExt;
-
     let buffer_size = buffer_size.min(usize::try_from(file_len.max(1)).unwrap_or(usize::MAX));
-    let (mut src_file, source_initial) = match source {
-        Some(opened) => opened,
-        None => {
-            let file =
-                open_source_sequential(src).map_err(|e| Failure::io("Open source", src, e))?;
-            count(Op::Query, src);
-            let meta = file
-                .metadata()
-                .map_err(|e| Failure::io("Inspect opened source", src, e))?;
-            (file, meta)
-        }
+    let moving = ctx.progress.operation_type == "move";
+    let (mut source, partial) =
+        AttemptSource::open(src, source, retry_source, partial, file_len, moving)?;
+    let first_open = open_attempt_stage(src, dst, &source.initial, staged_file, staged_identity)?;
+    // A hidden move needs durable proof of its completed content. Its
+    // attributes alone are indistinguishable from an unfinished staging file.
+    let verify_checksum =
+        ctx.policy.verifies_contents() || (moving && hidden_file(&source.initial));
+    let attempt = CopyAttempt {
+        src,
+        dst,
+        final_path,
+        ctx,
+        completed_bytes,
+        buffer_size,
+        file_len,
+        partial,
+        verify_checksum,
+        flush: must_sync || verify_checksum,
     };
-    let partial = match retry_source {
-        Some(first) => first.check(&src_file, &source_initial, file_len, src, partial)?,
-        None => partial,
-    };
-    let source_modified = source_initial.modified().ok();
-    #[cfg(windows)]
-    let initial_change = (ctx.progress.operation_type == "move")
-        .then(|| {
-            sumafile_transfer::staging::guarding_change_time(
-                &src_file,
-                source_initial.file_attributes(),
-            )
-        })
+    // Experimental writers are available only to the benchmark/test program.
+    #[cfg(all(test, windows))]
+    let native = (first_open.is_ok()
+        && ctx.progress.operation_type == "copy"
+        && !ctx.network
+        && !ctx.policy.verifies_contents()
+        && !ctx.policy.inplace
+        && partial != Partial::Discard)
+        .then(|| super::native_trials::selected(&source.file))
         .flatten();
+    #[cfg(not(all(test, windows)))]
+    let native: Option<String> = None;
+
+    let mut stage = match first_open {
+        Ok(file) => {
+            if native.is_none() {
+                attempt.preallocate(&file);
+            }
+            AttemptStage {
+                file,
+                offset: 0,
+                ranges: None,
+                blocks_from: 0,
+            }
+        }
+        Err(error) => attempt.resume(
+            &mut source.file,
+            error,
+            staged_identity,
+            checkpoints.as_deref_mut(),
+        )?,
+    };
+
+    let mut hasher = ContentHasher::new();
+    let copied = attempt.write_contents(
+        &mut source,
+        &mut stage,
+        &mut hasher,
+        checkpoints.as_deref_mut(),
+        native.as_deref(),
+    )?;
+    let after = source.recheck(src, file_len)?;
     #[cfg(windows)]
-    let source_times = (
-        source_initial.creation_time(),
-        source_initial.last_write_time(),
-    );
+    copy_alternate_streams(
+        &source.file,
+        src,
+        &stage.file,
+        dst,
+        attempt.flush,
+        verify_checksum,
+        (ctx.progress.task, final_path),
+    )?;
+
+    let proof = attempt.content_proof(
+        &mut source.file,
+        hasher,
+        stage.offset,
+        checkpoints.is_some(),
+    )?;
+    let version = source.version(src, &after, moving, proof.hash)?;
+    ctx.progress.check_cancelled()?;
+    attempt.finish_writes(&stage, checkpoints.as_deref_mut())?;
+    if verify_checksum {
+        attempt.verify(&mut source.file, &stage, &proof, checkpoints.as_deref())?;
+    }
+    apply_attempt_metadata(dst, &stage.file, &after)?;
+    ctx.progress.check_cancelled()?;
+    Ok((copied, version, stage.file))
+}
+
+/// The handle whose bytes are copied, together with the guard obtained from
+/// that same handle. The first attempt reuses the original handle.
+struct AttemptSource {
+    file: fs::File,
+    initial: fs::Metadata,
+    #[cfg(windows)]
+    initial_change: Option<i64>,
+}
+
+impl AttemptSource {
+    fn open(
+        src: &Path,
+        source: Option<(fs::File, fs::Metadata)>,
+        retry_source: Option<RetrySource>,
+        partial: Partial,
+        file_len: u64,
+        moving: bool,
+    ) -> Result<(Self, Partial), Failure> {
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        #[cfg(not(windows))]
+        let _ = moving;
+        let (src_file, source_initial) = match source {
+            Some(opened) => opened,
+            None => {
+                let file =
+                    open_source_sequential(src).map_err(|e| Failure::io("Open source", src, e))?;
+                count(Op::Query, src);
+                let meta = file
+                    .metadata()
+                    .map_err(|e| Failure::io("Inspect opened source", src, e))?;
+                (file, meta)
+            }
+        };
+        let partial = match retry_source {
+            Some(first) => first.check(&src_file, &source_initial, file_len, src, partial)?,
+            None => partial,
+        };
+        #[cfg(windows)]
+        let initial_change = moving
+            .then(|| {
+                sumafile_transfer::staging::guarding_change_time(
+                    &src_file,
+                    source_initial.file_attributes(),
+                )
+            })
+            .flatten();
+
+        Ok((
+            Self {
+                file: src_file,
+                initial: source_initial,
+                #[cfg(windows)]
+                initial_change,
+            },
+            partial,
+        ))
+    }
+
+    fn recheck(&self, src: &Path, file_len: u64) -> Result<fs::Metadata, Failure> {
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        count(Op::Query, src);
+        let source_after = self
+            .file
+            .metadata()
+            .map_err(|e| Failure::io("Recheck source", src, e))?;
+        #[cfg(windows)]
+        let times_changed = (source_after.creation_time(), source_after.last_write_time())
+            != (self.initial.creation_time(), self.initial.last_write_time())
+            || self.initial_change.is_some_and(|stamp| {
+                Some(stamp) != sumafile_transfer::staging::file_change_time(&self.file)
+            });
+        #[cfg(not(windows))]
+        let times_changed = false;
+        if source_after.len() != file_len
+            || source_after.modified().ok() != self.initial.modified().ok()
+            || times_changed
+        {
+            return Err(Failure::new(
+                format!("Source changed during transfer [{}]", src.display()),
+                false,
+            ));
+        }
+
+        Ok(source_after)
+    }
+
+    fn version(
+        &self,
+        src: &Path,
+        source_after: &fs::Metadata,
+        moving: bool,
+        content_hash: Option<[u8; 32]>,
+    ) -> Result<SourceVersion, Failure> {
+        // Only the deletion of a moved source compares the file ID.
+        if !moving {
+            return Ok(source_version_from_metadata(source_after, content_hash));
+        }
+        count(Op::Query, src);
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut version =
+            capture_source_version_from_open_file(&self.file, source_after, content_hash);
+        // The deletion is guarded by the change time only when the copy was:
+        // a file brought in as it is read changes it meanwhile.
+        #[cfg(windows)]
+        match self.initial_change {
+            Some(stamp) if version.change_time != Some(stamp) => {
+                return Err(Failure::from(format!(
+                    "Source changed while finishing the copy [{}]",
+                    src.display()
+                )));
+            }
+            None => version.change_time = None,
+            Some(_) => {}
+        }
+
+        Ok(version)
+    }
+}
+
+/// The inner result preserves a failed exclusive open. Its error is needed
+/// if the subsequent check cannot identify an existing partial file.
+fn open_attempt_stage(
+    src: &Path,
+    dst: &Path,
+    source_initial: &fs::Metadata,
+    staged_file: Option<fs::File>,
+    staged_identity: Option<sumafile_transfer::staging::FileIdentity>,
+) -> Result<std::io::Result<fs::File>, Failure> {
     let first_open = match staged_file {
         Some(file) => Ok(file),
         // A lease without its initial handle is a retry or a checkpoint.
@@ -1256,18 +1440,65 @@ fn copy_file_attempt_versioned(
         },
     };
     #[cfg(windows)]
-    let first_open = keep_encrypted(src, dst, &source_initial, first_open, staged_identity)?;
-    // For a file that goes on from a checkpoint, with copies verified: from
-    // which byte on its blocks are still to be read back and compared at the
-    // end. The blocks before were compared when the file was taken up.
-    let mut blocks_from: Option<u64> = None;
-    // Whether the settings and the drives let this file be copied in
-    // several streams, each writing its own range of it.
-    // A hidden move needs durable proof of its completed content. Its
-    // attributes alone are indistinguishable from an unfinished staging file.
-    let verify_checksum = ctx.policy.verifies_contents()
-        || (ctx.progress.operation_type == "move" && hidden_file(&source_initial));
-    let in_streams = || {
+    let first_open = keep_encrypted(src, dst, source_initial, first_open, staged_identity)?;
+
+    #[cfg(not(windows))]
+    let _ = (src, source_initial);
+    Ok(first_open)
+}
+
+/// Offsets for the handle actually opened under the staging lease. The
+/// destination stays open through read-back and is returned for publication.
+struct AttemptStage {
+    file: fs::File,
+    offset: u64,
+    ranges: Option<Vec<[u64; 3]>>,
+    // Skip only the blocks already checked against a strong source version.
+    blocks_from: u64,
+}
+
+/// A move always needs a whole-file hash when checksums are enabled.
+/// An ordinary resumed copy can instead verify its checkpoint blocks.
+struct ContentProof {
+    hash: Option<[u8; 32]>,
+    by_blocks: bool,
+}
+
+/// Immutable inputs for one attempt. The source, staging handle and
+/// checkpointer have separate lifetimes and are borrowed only as needed.
+struct CopyAttempt<'a> {
+    src: &'a Path,
+    dst: &'a Path,
+    final_path: &'a Path,
+    ctx: &'a CopyContext<'a>,
+    completed_bytes: u64,
+    buffer_size: usize,
+    file_len: u64,
+    partial: Partial,
+    verify_checksum: bool,
+    flush: bool,
+}
+
+impl CopyAttempt<'_> {
+    fn preallocate(&self, file: &fs::File) {
+        let Self { ctx, file_len, .. } = *self;
+        if ctx.policy.preallocates(ctx.network, file_len) {
+            count(Op::Set, self.dst);
+            crash_point(Op::Set, self.dst);
+            preallocate_file(file, file_len);
+        }
+    }
+
+    fn in_streams(&self) -> bool {
+        let Self {
+            src,
+            dst,
+            ctx,
+            file_len,
+            buffer_size,
+            verify_checksum,
+            ..
+        } = *self;
         !verify_checksum
             && !ctx.network
             && ctx.policy.budgeted_streams(ctx.network) >= 2
@@ -1281,365 +1512,408 @@ fn copy_file_attempt_versioned(
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().ends_with(".sumafile-partial"))
             && drives_take_streams(src, dst)
-    };
-    // The ranges a kept file's record noted, when the file goes on with them.
-    let mut ranged: Option<Vec<[u64; 3]>> = None;
-    // Experimental writers are available only to the benchmark/test program.
-    #[cfg(all(test, windows))]
-    let native = (first_open.is_ok()
-        && ctx.progress.operation_type == "copy"
-        && !ctx.network
-        && !ctx.policy.verifies_contents()
-        && !ctx.policy.inplace
-        && partial != Partial::Discard)
-        .then(|| super::native_trials::selected(&src_file))
-        .flatten();
-    #[cfg(not(all(test, windows)))]
-    let native: Option<String> = None;
-    let (resume_from, mut dst_file) = match first_open {
-        Ok(file) => {
-            if native.is_none() && ctx.policy.preallocates(ctx.network, file_len) {
-                count(Op::Set, dst);
-                crash_point(Op::Set, dst);
-                preallocate_file(&file, file_len);
+    }
+
+    fn partial_length(&self, open_error: std::io::Error, leased: bool) -> Result<u64, Failure> {
+        let Self { dst, file_len, .. } = *self;
+        count(Op::Stat, dst);
+        match fs::symlink_metadata(dst) {
+            Ok(meta) if meta.file_type().is_file() && meta.len() <= file_len => Ok(meta.len()),
+            Ok(_) if leased => Err(Failure::with_kind(
+                format!(
+                    "Temporary destination type or length changed [{}]",
+                    dst.display()
+                ),
+                FailureKind::UncertainDestination,
+            )),
+            Ok(_) => Err(Failure::new(
+                format!(
+                    "Refusing unexpected temporary destination [{}]",
+                    dst.display()
+                ),
+                false,
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && leased => {
+                Err(Failure::with_kind(
+                    format!(
+                        "Temporary destination disappeared [{}]: {error}",
+                        dst.display()
+                    ),
+                    FailureKind::UncertainDestination,
+                ))
             }
-            (0u64, file)
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(Failure::io("Open temporary destination", dst, open_error))
+            }
+            Err(error) => Err(Failure::io("Inspect temporary destination", dst, error)),
         }
-        Err(open_error) => {
-            count(Op::Stat, dst);
-            let existing = match fs::symlink_metadata(dst) {
-                Ok(meta) if meta.file_type().is_file() && meta.len() <= file_len => meta.len(),
-                Ok(_) if staged_identity.is_some() => {
-                    return Err(Failure::with_kind(
-                        format!(
-                            "Temporary destination type or length changed [{}]",
-                            dst.display()
-                        ),
-                        FailureKind::UncertainDestination,
-                    ));
-                }
-                Ok(_) => {
-                    return Err(Failure::new(
-                        format!(
-                            "Refusing unexpected temporary destination [{}]",
-                            dst.display()
-                        ),
-                        false,
-                    ))
-                }
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound
-                        && staged_identity.is_some() =>
-                {
-                    return Err(Failure::with_kind(
-                        format!(
-                            "Temporary destination disappeared [{}]: {error}",
-                            dst.display()
-                        ),
-                        FailureKind::UncertainDestination,
-                    ));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(Failure::io("Open temporary destination", dst, open_error))
-                }
-                Err(error) => return Err(Failure::io("Inspect temporary destination", dst, error)),
-            };
-            // Bytes in doubt are not continued: the file is emptied below.
-            // Of a file with a checkpoint, the bytes up to it are kept; a
-            // file shorter than its checkpoint says is not what was noted.
-            let on_drive = existing;
-            let mut mode = partial;
-            let existing = match mode {
-                Partial::Discard => 0,
-                Partial::Kept { at, .. } if existing >= at => at,
-                Partial::Kept { .. } => {
-                    mode = Partial::Discard;
-                    0
-                }
-                Partial::Compare | Partial::Continue => existing,
-            };
-            // Copies are verified, and every kept block has a fingerprint:
-            // the kept part is read back from the drive, and the file goes
-            // on after the last block that holds what was read from the
-            // source. The source is not read for this.
-            let existing = if let Partial::Kept {
-                proof: proof @ (Proof::Fingerprints | Proof::FingerprintsAndSource),
-                ..
-            } = mode
-            {
-                let blocks = checkpoints
-                    .as_deref()
-                    .map(Checkpointer::blocks)
-                    .unwrap_or_default();
-                let read =
-                    crate::transfer_staging::verify_blocks(dst, &blocks, 0).map_err(|e| {
-                        verify_failure(e, |e| {
-                            Failure::new(
-                                format!("Verify what was kept [{}]: {e}", dst.display()),
-                                true,
-                            )
-                        })
-                    })?;
-                let good = read.good.min(existing);
-                mode = if good == 0 {
-                    Partial::Discard
-                } else {
-                    Partial::Kept { at: good, proof }
-                };
-                good
-            } else {
-                existing
-            };
-            let compare = mode == Partial::Compare
-                || matches!(
-                    mode,
-                    Partial::Kept {
-                        proof: Proof::Source | Proof::FingerprintsAndSource,
-                        ..
-                    }
-                );
-            let mut differs = false;
-            if existing > 0 && compare {
-                #[cfg(test)]
-                if let Some(failure) = test_faults::comparing_fails(src) {
-                    return Err(failure);
-                }
-                // Resume only a verified prefix. A reused operation ID or a
-                // short write cannot silently splice stale bytes into a move.
-                count(Op::Open, dst);
-                let mut partial = fs::File::open(dst)
-                    .map_err(|e| Failure::io("Inspect resume prefix", dst, e))?;
-                let chunk = crate::transfer_staging::VERIFY_CHUNK;
-                let mut left = PooledBuffer::acquire(chunk);
-                let mut right = PooledBuffer::acquire(chunk);
-                let mut remaining = existing;
-                while remaining > 0 {
-                    ctx.progress.check_cancelled()?;
-                    count(Op::Read, src);
-                    count(Op::Read, dst);
-                    let length = remaining.min(chunk as u64) as usize;
-                    src_file
-                        .read_exact(&mut left.as_mut_slice()[..length])
-                        .map_err(|e| Failure::io("Read source prefix", src, e))?;
-                    partial
-                        .read_exact(&mut right.as_mut_slice()[..length])
-                        .map_err(|e| Failure::io("Read resume prefix", dst, e))?;
-                    if left[..length] != right[..length] {
-                        if mode == Partial::Compare {
-                            return Err(Failure::new(
-                                "Temporary destination does not match the source prefix",
-                                false,
-                            ));
-                        }
-                        // A kept file under the pass's name that does not
-                        // hold the source's bytes: written again.
-                        differs = true;
-                        break;
-                    }
-                    remaining -= length as u64;
-                }
-            }
-            let existing = if differs {
+    }
+
+    /// Decide how many bytes can be kept and position the source before
+    /// obtaining a writable handle to the partial file.
+    fn checked_prefix(
+        &self,
+        src_file: &mut fs::File,
+        existing: u64,
+        checkpoints: Option<&Checkpointer<'_>>,
+    ) -> Result<(Partial, u64), Failure> {
+        let Self {
+            src, dst, partial, ..
+        } = *self;
+        // Bytes in doubt are not continued: the file is emptied below.
+        // Of a file with a checkpoint, the bytes up to it are kept; a
+        // file shorter than its checkpoint says is not what was noted.
+        let mut mode = partial;
+        let existing = match mode {
+            Partial::Discard => 0,
+            Partial::Kept { at, .. } if existing >= at => at,
+            Partial::Kept { .. } => {
                 mode = Partial::Discard;
-                src_file
-                    .seek(SeekFrom::Start(0))
-                    .map_err(|e| Failure::io("Resume source", src, e))?;
                 0
-            } else {
-                existing
-            };
-            if existing > 0 {
-                src_file
-                    .seek(SeekFrom::Start(existing))
-                    .map_err(|e| Failure::io("Resume source", src, e))?;
             }
-            // An existing zero-byte, operation-owned partial is a valid resume point too.
-            count(Op::Open, dst);
-            let open = || fs::OpenOptions::new().write(true).open(dst);
-            let mut file = match open() {
-                // A complete file that was kept has its source's attributes
-                // by now, and a read-only one opens for no writing.
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::PermissionDenied
-                        && matches!(mode, Partial::Kept { .. })
-                        && make_writable(dst, staged_identity)? =>
-                {
-                    open()
-                }
-                opened => opened,
-            }
-            .map_err(|e| Failure::io("Open temporary destination", dst, e))?;
-            if staged_identity.is_some() {
-                check_reopened_writer(
-                    crate::transfer_staging::open_file_identity(&file),
-                    dst,
-                    staged_identity,
-                )?;
-            }
-            // A file that was written in several streams reaches as far as
-            // its furthest stream wrote, with holes below that, and its
-            // record says how far each stream got. With a
-            // checkpoint that is trusted, and settings and drives that still
-            // copy in streams, each goes on where it stopped. Otherwise the
-            // file goes on in one stream from its first gap: the ranges are
-            // taken back first, and what lay after the gap is written again.
-            let noted = checkpoints
-                .as_deref()
-                .map(Checkpointer::kept_ranges)
-                .unwrap_or_default();
-            if !noted.is_empty() && mode != Partial::Discard {
-                let by_ranges = matches!(
-                    mode,
-                    Partial::Kept {
-                        proof: Proof::Trusted,
-                        ..
-                    }
-                ) && super::checkpoint::ranges_go_on(&noted, file_len, on_drive)
-                    && in_streams();
-                if by_ranges {
-                    ranged = Some(noted);
-                } else if let Some(checkpoints) = checkpoints.as_deref_mut() {
-                    checkpoints.end_ranges()?;
-                }
-            }
-            // The record first, then the file: the checkpoints after the
-            // place the file is cut at are taken back before it is cut, so
-            // that the record never says more than the file holds.
-            if let (Partial::Kept { at, .. }, None) = (mode, &ranged) {
-                if let Some(checkpoints) = checkpoints.as_deref_mut() {
-                    checkpoints.cut(at)?;
-                }
-                // What lies after the checkpoint is written again.
-                count(Op::Set, dst);
-                crash_point(Op::Set, dst);
-                file.set_len(at)
-                    .map_err(|e| Failure::io("Cut temporary destination", dst, e).restart_file())?;
-            }
-            if mode == Partial::Discard {
-                if let Some(checkpoints) = checkpoints.as_deref_mut() {
-                    checkpoints.cut(0)?;
-                }
-                count(Op::Set, dst);
-                crash_point(Op::Set, dst);
-                #[cfg(test)]
-                if test_faults::emptying_fails(dst) {
-                    return Err(Failure::new(
-                        format!("Injected failure to empty [{}]", dst.display()),
+            Partial::Compare | Partial::Continue => existing,
+        };
+        // Copies are verified, and every kept block has a fingerprint:
+        // the kept part is read back from the drive, and the file goes
+        // on after the last block that holds what was read from the
+        // source. The source is not read for this.
+        let existing = if let Partial::Kept {
+            proof: proof @ (Proof::Fingerprints | Proof::FingerprintsAndSource),
+            ..
+        } = mode
+        {
+            let blocks = checkpoints.map(Checkpointer::blocks).unwrap_or_default();
+            let read = crate::transfer_staging::verify_blocks(dst, &blocks, 0).map_err(|e| {
+                verify_failure(e, |e| {
+                    Failure::new(
+                        format!("Verify what was kept [{}]: {e}", dst.display()),
                         true,
                     )
-                    .restart_file());
-                }
-                // Still in doubt when this fails, so the attempt after it
-                // empties the file too.
-                file.set_len(0).map_err(|e| {
-                    Failure::io("Empty temporary destination", dst, e).restart_file()
-                })?;
-            }
-            // A kept file that was compared is the pass's from here on,
-            // whatever its identity on the volume was: its bytes are the
-            // source's, or it was emptied just now to be written again. So
-            // is one that an earlier try emptied without getting this far.
-            // Only now, with the record cut: before, the record would have
-            // vouched for bytes that nobody had found to be the source's.
-            let compared = match partial {
-                Partial::Kept { proof, .. } => proof != Proof::Trusted,
-                _ => false,
+                })
+            })?;
+            let good = read.good.min(existing);
+            mode = if good == 0 {
+                Partial::Discard
+            } else {
+                Partial::Kept { at: good, proof }
             };
-            let emptied = mode == Partial::Discard
-                && checkpoints
-                    .as_deref()
-                    .is_some_and(Checkpointer::awaits_proof);
-            if compared || emptied {
-                if let Some(checkpoints) = checkpoints.as_deref_mut() {
-                    checkpoints.proven();
+            good
+        } else {
+            existing
+        };
+        let compare = mode == Partial::Compare
+            || matches!(
+                mode,
+                Partial::Kept {
+                    proof: Proof::Source | Proof::FingerprintsAndSource,
+                    ..
                 }
-            }
-            if let Partial::Kept { at, proof } = mode {
-                // A prefix checked against a reopened source may change again
-                // while the suffix is written. Verify it on disk after the flush.
-                // Only a stable version with a completed block read-back can skip it.
-                blocks_from = Some(if proof == Proof::Fingerprints { at } else { 0 });
-            }
-            file.seek(SeekFrom::Start(existing))
-                .map_err(|e| Failure::io("Seek temporary destination", dst, e))?;
-            if existing == 0 && ctx.policy.preallocates(ctx.network, file_len) {
-                count(Op::Set, dst);
-                crash_point(Op::Set, dst);
-                preallocate_file(&file, file_len);
-            }
-            (existing, file)
-        }
-    };
+            );
 
-    let need_hash = verify_checksum;
-    let mut stream_hasher = ContentHasher::new();
-    // Between two folders of one file server, the server copies the bytes
-    // itself. What it does not take (it refused, or stopped part-way) is
-    // copied the ordinary way below, from where the server stopped. Not while
-    // copies are verified, which promises that this PC saw the bytes.
-    #[cfg(test)]
-    let checkpoint_end = resume_from;
-    let resume_from = match (!need_hash
-        && ctx.policy.server_side_copy
-        && !ctx.policy.inplace
-        && file_len.saturating_sub(resume_from) >= ON_ITS_SERVER_FROM)
-        .then(|| server_of_both(src, dst, ctx))
-        .flatten()
-        .and_then(|server| {
-            let root = |path: &Path| {
-                super::drives::root_of(path)
-                    .unwrap_or_else(|| path.parent().unwrap_or(path).to_path_buf())
-            };
-            let route = ctx.progress.task.server_copy_route(root(src), root(dst));
-            (!route.server_copy_refused()).then_some((server, route))
-        }) {
-        Some((server, route)) => {
-            let upto = copy_file_on_its_server(
-                server,
-                &route,
-                &src_file,
-                &dst_file,
-                src,
-                dst,
-                ctx,
-                completed_bytes,
-                resume_from,
-                file_len,
-            )?;
-            // The requests named their offsets; the two handles stand
-            // where they stood. The ordinary copy goes on at `upto`.
+        if existing > 0 && compare && !self.prefix_matches(src_file, existing, mode)? {
             src_file
-                .seek(SeekFrom::Start(upto))
+                .seek(SeekFrom::Start(0))
                 .map_err(|e| Failure::io("Resume source", src, e))?;
-            dst_file
-                .seek(SeekFrom::Start(upto))
-                .map_err(|e| Failure::io("Seek temporary destination", dst, e))?;
-            upto
+            return Ok((Partial::Discard, 0));
         }
-        None => resume_from,
-    };
-    #[cfg(test)]
-    super::bench::count_reuse(checkpoint_end, resume_from.saturating_sub(checkpoint_end));
-    if let Some(checkpoints) = checkpoints.as_deref_mut() {
-        checkpoints.writes_to(&dst_file, resume_from);
-    }
-    let remaining = file_len.saturating_sub(resume_from);
-    let multi_streams = ctx.policy.budgeted_streams(ctx.network);
+        if existing > 0 {
+            src_file
+                .seek(SeekFrom::Start(existing))
+                .map_err(|e| Failure::io("Resume source", src, e))?;
+        }
 
-    // From its first byte, or going on with the ranges its record noted.
-    let multistream_eligible = ranged.is_some() || (resume_from == 0 && in_streams());
-    // "Bypass the Windows cache for large files": a large file that is
-    // copied from its first byte. A drive that refuses is copied to the
-    // ordinary way, below.
-    // Not after a try that left the file's bytes in doubt (`Discard`): a
-    // write the drive refused past the cache would be refused again, and
-    // the ordinary copy is what is left to try.
+        Ok((mode, existing))
+    }
+
+    fn prefix_matches(
+        &self,
+        src_file: &mut fs::File,
+        existing: u64,
+        mode: Partial,
+    ) -> Result<bool, Failure> {
+        let Self { src, dst, ctx, .. } = *self;
+        #[cfg(test)]
+        if let Some(failure) = test_faults::comparing_fails(src) {
+            return Err(failure);
+        }
+        // Resume only a verified prefix. A reused operation ID or a
+        // short write cannot silently splice stale bytes into a move.
+        count(Op::Open, dst);
+        let mut partial =
+            fs::File::open(dst).map_err(|e| Failure::io("Inspect resume prefix", dst, e))?;
+        let chunk = crate::transfer_staging::VERIFY_CHUNK;
+        let mut left = PooledBuffer::acquire(chunk);
+        let mut right = PooledBuffer::acquire(chunk);
+        let mut remaining = existing;
+        while remaining > 0 {
+            ctx.progress.check_cancelled()?;
+            count(Op::Read, src);
+            count(Op::Read, dst);
+            let length = remaining.min(chunk as u64) as usize;
+            src_file
+                .read_exact(&mut left.as_mut_slice()[..length])
+                .map_err(|e| Failure::io("Read source prefix", src, e))?;
+            partial
+                .read_exact(&mut right.as_mut_slice()[..length])
+                .map_err(|e| Failure::io("Read resume prefix", dst, e))?;
+            if left[..length] != right[..length] {
+                if mode == Partial::Compare {
+                    return Err(Failure::new(
+                        "Temporary destination does not match the source prefix",
+                        false,
+                    ));
+                }
+                // A kept file under the pass's name that does not
+                // hold the source's bytes: written again.
+                return Ok(false);
+            }
+            remaining -= length as u64;
+        }
+
+        Ok(true)
+    }
+
+    fn reopen_writer(
+        &self,
+        mode: Partial,
+        staged_identity: Option<sumafile_transfer::staging::FileIdentity>,
+    ) -> Result<fs::File, Failure> {
+        let dst = self.dst;
+        // An existing zero-byte, operation-owned partial is a valid resume point too.
+        count(Op::Open, dst);
+        let open = || fs::OpenOptions::new().write(true).open(dst);
+        let file = match open() {
+            // A complete file that was kept has its source's attributes
+            // by now, and a read-only one opens for no writing.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && matches!(mode, Partial::Kept { .. })
+                    && make_writable(dst, staged_identity)? =>
+            {
+                open()
+            }
+            opened => opened,
+        }
+        .map_err(|e| Failure::io("Open temporary destination", dst, e))?;
+        if staged_identity.is_some() {
+            check_reopened_writer(
+                crate::transfer_staging::open_file_identity(&file),
+                dst,
+                staged_identity,
+            )?;
+        }
+
+        Ok(file)
+    }
+
+    fn resume(
+        &self,
+        src_file: &mut fs::File,
+        open_error: std::io::Error,
+        staged_identity: Option<sumafile_transfer::staging::FileIdentity>,
+        mut checkpoints: Option<&mut Checkpointer<'_>>,
+    ) -> Result<AttemptStage, Failure> {
+        let Self {
+            dst,
+            partial,
+            file_len,
+            ..
+        } = *self;
+        let on_drive = self.partial_length(open_error, staged_identity.is_some())?;
+        let (mode, existing) = self.checked_prefix(src_file, on_drive, checkpoints.as_deref())?;
+        let mut file = self.reopen_writer(mode, staged_identity)?;
+        let mut ranged = None;
+        // A file that was written in several streams reaches as far as
+        // its furthest stream wrote, with holes below that, and its
+        // record says how far each stream got. With a
+        // checkpoint that is trusted, and settings and drives that still
+        // copy in streams, each goes on where it stopped. Otherwise the
+        // file goes on in one stream from its first gap: the ranges are
+        // taken back first, and what lay after the gap is written again.
+        let noted = checkpoints
+            .as_deref()
+            .map(Checkpointer::kept_ranges)
+            .unwrap_or_default();
+        if !noted.is_empty() && mode != Partial::Discard {
+            let by_ranges = matches!(
+                mode,
+                Partial::Kept {
+                    proof: Proof::Trusted,
+                    ..
+                }
+            ) && super::checkpoint::ranges_go_on(&noted, file_len, on_drive)
+                && self.in_streams();
+            if by_ranges {
+                ranged = Some(noted);
+            } else if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                checkpoints.end_ranges()?;
+            }
+        }
+
+        self.cut_partial(&file, mode, ranged.is_some(), checkpoints.as_deref_mut())?;
+        // A kept file that was compared is the pass's from here on,
+        // whatever its identity on the volume was: its bytes are the
+        // source's, or it was emptied just now to be written again. So
+        // is one that an earlier try emptied without getting this far.
+        // Only now, with the record cut: before, the record would have
+        // vouched for bytes that nobody had found to be the source's.
+        let compared = match partial {
+            Partial::Kept { proof, .. } => proof != Proof::Trusted,
+            _ => false,
+        };
+        let emptied = mode == Partial::Discard
+            && checkpoints
+                .as_deref()
+                .is_some_and(Checkpointer::awaits_proof);
+        if compared || emptied {
+            if let Some(checkpoints) = checkpoints {
+                checkpoints.proven();
+            }
+        }
+
+        // A prefix checked against a reopened source can change while the
+        // suffix is being written. Read it back again after the flush.
+        let blocks_from = match mode {
+            Partial::Kept {
+                at,
+                proof: Proof::Fingerprints,
+            } => at,
+            _ => 0,
+        };
+        file.seek(SeekFrom::Start(existing))
+            .map_err(|e| Failure::io("Seek temporary destination", dst, e))?;
+        if existing == 0 {
+            self.preallocate(&file);
+        }
+        Ok(AttemptStage {
+            file,
+            offset: existing,
+            ranges: ranged,
+            blocks_from,
+        })
+    }
+
+    fn cut_partial(
+        &self,
+        file: &fs::File,
+        mode: Partial,
+        ranged: bool,
+        mut checkpoints: Option<&mut Checkpointer<'_>>,
+    ) -> Result<(), Failure> {
+        let dst = self.dst;
+        // The record first, then the file: the checkpoints after the
+        // place the file is cut at are taken back before it is cut, so
+        // that the record never says more than the file holds.
+        if let (Partial::Kept { at, .. }, false) = (mode, ranged) {
+            if let Some(checkpoints) = checkpoints.as_deref_mut() {
+                checkpoints.cut(at)?;
+            }
+            // What lies after the checkpoint is written again.
+            count(Op::Set, dst);
+            crash_point(Op::Set, dst);
+            file.set_len(at)
+                .map_err(|e| Failure::io("Cut temporary destination", dst, e).restart_file())?;
+        }
+        if mode == Partial::Discard {
+            if let Some(checkpoints) = checkpoints {
+                checkpoints.cut(0)?;
+            }
+            count(Op::Set, dst);
+            crash_point(Op::Set, dst);
+            #[cfg(test)]
+            if test_faults::emptying_fails(dst) {
+                return Err(Failure::new(
+                    format!("Injected failure to empty [{}]", dst.display()),
+                    true,
+                )
+                .restart_file());
+            }
+            // Still in doubt when this fails, so the attempt after it
+            // empties the file too.
+            file.set_len(0)
+                .map_err(|e| Failure::io("Empty temporary destination", dst, e).restart_file())?;
+        }
+
+        Ok(())
+    }
+
+    /// Offload uses explicit offsets. Restore both cursors for the local
+    /// writer and the subsequent checkpoint even on a short response.
+    fn server_offset(
+        &self,
+        src_file: &mut fs::File,
+        dst_file: &mut fs::File,
+        resume_from: u64,
+    ) -> Result<u64, Failure> {
+        let Self {
+            src,
+            dst,
+            ctx,
+            file_len,
+            completed_bytes,
+            ..
+        } = *self;
+        if self.verify_checksum
+            || !ctx.policy.server_side_copy
+            || ctx.policy.inplace
+            || file_len.saturating_sub(resume_from) < ON_ITS_SERVER_FROM
+        {
+            return Ok(resume_from);
+        }
+        let Some(server) = server_of_both(src, dst, ctx) else {
+            return Ok(resume_from);
+        };
+        let root = |path: &Path| {
+            super::drives::root_of(path)
+                .unwrap_or_else(|| path.parent().unwrap_or(path).to_path_buf())
+        };
+        let route = ctx.progress.task.server_copy_route(root(src), root(dst));
+
+        if route.server_copy_refused() {
+            return Ok(resume_from);
+        }
+        let upto = copy_file_on_its_server(
+            server,
+            &route,
+            src_file,
+            dst_file,
+            src,
+            dst,
+            ctx,
+            completed_bytes,
+            resume_from,
+            file_len,
+        )?;
+        // The requests named their offsets; the two handles stand
+        // where they stood. The ordinary copy goes on at `upto`.
+        src_file
+            .seek(SeekFrom::Start(upto))
+            .map_err(|e| Failure::io("Resume source", src, e))?;
+        dst_file
+            .seek(SeekFrom::Start(upto))
+            .map_err(|e| Failure::io("Seek temporary destination", dst, e))?;
+
+        Ok(upto)
+    }
+
     #[cfg(all(test, windows))]
-    let trial = if let Some(mode) = native.as_deref() {
+    fn native_trial(
+        &self,
+        mode: &str,
+        src_file: &mut fs::File,
+        dst_file: &mut fs::File,
+    ) -> Result<Option<u64>, Failure> {
+        let Self {
+            dst,
+            ctx,
+            file_len,
+            buffer_size,
+            ..
+        } = *self;
         let written = super::native_trials::write(
             mode,
-            &mut src_file,
-            &mut dst_file,
+            src_file,
+            dst_file,
             dst,
             file_len,
             buffer_size,
@@ -1660,7 +1934,7 @@ fn copy_file_attempt_versioned(
             Ok(bytes) => {
                 ctx.progress.wrote(bytes);
                 println!("SUMAFILE_NATIVE_ROUTE {mode}");
-                Some(bytes)
+                Ok(Some(bytes))
             }
             Err(error) => {
                 ctx.progress.check_cancelled()?;
@@ -1673,134 +1947,127 @@ fn copy_file_attempt_versioned(
                     .map_err(|e| {
                         Failure::io("Reset native trial staging", dst, e).restart_file()
                     })?;
-                None
+                Ok(None)
             }
         }
-    } else {
-        None
-    };
-    #[cfg(not(all(test, windows)))]
-    let trial: Option<u64> = None;
-    let past_the_cache = if trial.is_some() {
-        trial
-    } else if ctx.policy.direct_io
-        && resume_from == 0
-        && partial != Partial::Discard
-        && file_len >= past_the_cache_from(dst)
-    {
-        copy_file_past_the_cache(
-            &mut dst_file,
-            &src_file,
-            &source_initial,
-            src,
-            dst,
-            ctx,
-            completed_bytes,
-            file_len,
-            buffer_size,
-            need_hash.then_some(&mut stream_hasher),
-            checkpoints.as_deref_mut(),
-        )?
-    } else {
-        None
-    };
-    let copied = if let Some(copied) = past_the_cache {
-        copied
-    } else if multistream_eligible {
-        copy_file_multistream(
-            &src_file,
-            src,
-            dst,
-            &mut dst_file,
-            ctx,
-            completed_bytes,
-            file_len,
-            buffer_size,
-            multi_streams,
-            ranged.as_deref(),
-            checkpoints.as_deref_mut(),
-        )?
-    } else if remaining > buffer_size as u64 {
-        copy_file_overlapped_with_hash(
-            &mut src_file,
-            &mut dst_file,
-            src,
-            dst,
-            ctx,
-            completed_bytes,
-            resume_from,
-            file_len,
-            buffer_size,
-            if need_hash && resume_from == 0 {
-                Some(&mut stream_hasher)
-            } else {
-                None
-            },
-            checkpoints.as_deref_mut(),
-        )?
-    } else {
-        copy_file_stream_with_hash(
-            &mut src_file,
-            &mut dst_file,
-            src,
-            dst,
-            ctx,
-            completed_bytes,
-            resume_from,
-            file_len,
-            buffer_size,
-            if need_hash && resume_from == 0 {
-                Some(&mut stream_hasher)
-            } else {
-                None
-            },
-            checkpoints.as_deref_mut(),
-        )?
-    };
-
-    count(Op::Query, src);
-    let source_after = src_file
-        .metadata()
-        .map_err(|e| Failure::io("Recheck source", src, e))?;
-    #[cfg(windows)]
-    let times_changed = (source_after.creation_time(), source_after.last_write_time())
-        != source_times
-        || initial_change.is_some_and(|stamp| {
-            Some(stamp) != sumafile_transfer::staging::file_change_time(&src_file)
-        });
-    #[cfg(not(windows))]
-    let times_changed = false;
-    if source_after.len() != file_len
-        || source_after.modified().ok() != source_modified
-        || times_changed
-    {
-        return Err(Failure::new(
-            format!("Source changed during transfer [{}]", src.display()),
-            false,
-        ));
     }
-    #[cfg(windows)]
-    copy_alternate_streams(
-        &src_file,
-        src,
-        &dst_file,
-        dst,
-        must_sync || verify_checksum,
-        verify_checksum,
-        (ctx.progress.task, final_path),
-    )?;
-    // A file that went on from a checkpoint is verified by its blocks: each
-    // is read back from the drive and compared with the fingerprint taken
-    // when it was read from the source. That needs no hash of the whole
-    // source, which would be one more read of every byte of it. A move
-    // deletes its source and knows it by that hash, so it reads it as before.
-    // A resumed cloud copy also needs a whole-file fingerprint to
-    // corroborate an ambiguous response to the final rename.
-    let by_blocks = verify_checksum
-        && resume_from > 0
-        && checkpoints.is_some()
-        && !super::cloud::matches(&ctx.policy, src, final_path);
-    let hash_source = |source: &mut fs::File| {
+
+    fn write_contents(
+        &self,
+        source: &mut AttemptSource,
+        stage: &mut AttemptStage,
+        stream_hasher: &mut ContentHasher,
+        mut checkpoints: Option<&mut Checkpointer<'_>>,
+        native: Option<&str>,
+    ) -> Result<u64, Failure> {
+        let Self {
+            src,
+            dst,
+            ctx,
+            completed_bytes,
+            file_len,
+            buffer_size,
+            partial,
+            ..
+        } = *self;
+        let src_file = &mut source.file;
+        let dst_file = &mut stage.file;
+        let resume_from = self.server_offset(src_file, dst_file, stage.offset)?;
+        #[cfg(test)]
+        super::bench::count_reuse(stage.offset, resume_from.saturating_sub(stage.offset));
+        stage.offset = resume_from;
+        if let Some(checkpoints) = checkpoints.as_deref_mut() {
+            checkpoints.writes_to(dst_file, resume_from);
+        }
+        let remaining = file_len.saturating_sub(resume_from);
+        let multi_streams = ctx.policy.budgeted_streams(ctx.network);
+        let multistream_eligible =
+            stage.ranges.is_some() || (resume_from == 0 && self.in_streams());
+        #[cfg(all(test, windows))]
+        if let Some(mode) = native {
+            if let Some(bytes) = self.native_trial(mode, src_file, dst_file)? {
+                return Ok(bytes);
+            }
+        }
+        #[cfg(not(all(test, windows)))]
+        let _ = native;
+        // "Bypass the Windows cache for large files": a large file that is
+        // copied from its first byte. A drive that refuses is copied to the
+        // ordinary way, below.
+        // Not after a try that left the file's bytes in doubt (`Discard`): a
+        // write the drive refused past the cache would be refused again, and
+        // the ordinary copy is what is left to try.
+        if ctx.policy.direct_io
+            && resume_from == 0
+            && partial != Partial::Discard
+            && file_len >= past_the_cache_from(dst)
+        {
+            if let Some(copied) = copy_file_past_the_cache(
+                dst_file,
+                src_file,
+                &source.initial,
+                src,
+                dst,
+                ctx,
+                completed_bytes,
+                file_len,
+                buffer_size,
+                self.verify_checksum.then_some(&mut *stream_hasher),
+                checkpoints.as_deref_mut(),
+            )? {
+                return Ok(copied);
+            }
+        }
+
+        if multistream_eligible {
+            return copy_file_multistream(
+                src_file,
+                src,
+                dst,
+                dst_file,
+                ctx,
+                completed_bytes,
+                file_len,
+                buffer_size,
+                multi_streams,
+                stage.ranges.as_deref(),
+                checkpoints,
+            );
+        }
+        let hash = (self.verify_checksum && resume_from == 0).then_some(stream_hasher);
+        if remaining > buffer_size as u64 {
+            copy_file_overlapped_with_hash(
+                src_file,
+                dst_file,
+                src,
+                dst,
+                ctx,
+                completed_bytes,
+                resume_from,
+                file_len,
+                buffer_size,
+                hash,
+                checkpoints,
+            )
+        } else {
+            copy_file_stream_with_hash(
+                src_file,
+                dst_file,
+                src,
+                dst,
+                ctx,
+                completed_bytes,
+                resume_from,
+                file_len,
+                buffer_size,
+                hash,
+                checkpoints,
+            )
+        }
+    }
+
+    fn hash_source(&self, source: &mut fs::File) -> Result<[u8; 32], Failure> {
+        let src = self.src;
         // One more read of every byte of the source.
         count(Op::Read, src);
         hash_file_contents(source).map_err(|e| {
@@ -1808,82 +2075,116 @@ fn copy_file_attempt_versioned(
                 Failure::new(format!("Hash source [{}]: {e}", src.display()), false)
             })
         })
-    };
-    let content_hash = if !need_hash {
-        None
-    } else if resume_from == 0 {
-        Some(stream_hasher.finish())
-    } else if by_blocks && ctx.progress.operation_type != "move" {
-        None
-    } else {
-        Some(hash_source(&mut src_file)?)
-    };
-    // Only the deletion of a moved source compares the file ID.
-    let version = if ctx.progress.operation_type == "move" {
-        count(Op::Query, src);
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut version =
-            capture_source_version_from_open_file(&src_file, &source_after, content_hash);
-        // The deletion is guarded by the change time only when the copy was:
-        // a file brought in as it is read changes it meanwhile.
-        #[cfg(windows)]
-        match initial_change {
-            Some(stamp) if version.change_time != Some(stamp) => {
-                return Err(Failure::from(format!(
-                    "Source changed while finishing the copy [{}]",
-                    src.display()
-                )));
-            }
-            None => version.change_time = None,
-            Some(_) => {}
-        }
-        version
-    } else {
-        source_version_from_metadata(&source_after, content_hash)
-    };
-    ctx.progress.check_cancelled()?;
-    // The checksum is of what the file holds once every write has reached
-    // the drive, so Checksum flushes whatever the flush setting says: a
-    // write the system reports as failed only later is caught here instead
-    // of after the file was verified from memory.
-    if must_sync || verify_checksum {
-        let unflushed = checkpoints
-            .as_deref()
-            .map_or(file_len.saturating_sub(resume_from), |checkpoints| {
-                checkpoints.unflushed(file_len)
-            });
-        let saving = ctx.progress.saving();
-        let began = Instant::now();
-        count(Op::Flush, dst);
-        crash_point(Op::Flush, dst);
-        let flushed = measured!(Flush, dst_file.sync_all());
-        ctx.progress.task.record_io(IoPhase::Flush, began.elapsed());
-        flushed
-            .map_err(|e| Failure::io("Finalize temporary destination", dst, e).restart_file())?;
-        drop(saving);
-        log_flush(
-            "Flush at the end of a file",
+    }
+
+    #[inline]
+    fn content_proof(
+        &self,
+        src_file: &mut fs::File,
+        stream_hasher: ContentHasher,
+        resume_from: u64,
+        checkpointed: bool,
+    ) -> Result<ContentProof, Failure> {
+        let Self {
+            src,
+            final_path,
+            ctx,
+            verify_checksum,
+            ..
+        } = *self;
+        // A file that went on from a checkpoint is verified by its blocks: each
+        // is read back from the drive and compared with the fingerprint taken
+        // when it was read from the source. That needs no hash of the whole
+        // source, which would be one more read of every byte of it. A move
+        // deletes its source and knows it by that hash, so it reads it as before.
+        // A resumed cloud copy also needs a whole-file fingerprint to
+        // corroborate an ambiguous response to the final rename.
+        let by_blocks = verify_checksum
+            && resume_from > 0
+            && checkpointed
+            && !super::cloud::matches(&ctx.policy, src, final_path)
+            && ctx.progress.operation_type != "move";
+
+        let hash = if !verify_checksum {
+            None
+        } else if resume_from == 0 {
+            Some(stream_hasher.finish())
+        } else if by_blocks {
+            None
+        } else {
+            Some(self.hash_source(src_file)?)
+        };
+        Ok(ContentProof { hash, by_blocks })
+    }
+
+    fn finish_writes(
+        &self,
+        stage: &AttemptStage,
+        checkpoints: Option<&mut Checkpointer<'_>>,
+    ) -> Result<(), Failure> {
+        let Self {
             dst,
-            unflushed,
-            began.elapsed(),
-        );
+            ctx,
+            file_len,
+            flush,
+            ..
+        } = *self;
+        // The checksum is of what the file holds once every write has reached
+        // the drive, so Checksum flushes whatever the flush setting says: a
+        // write the system reports as failed only later is caught here instead
+        // of after the file was verified from memory.
+        if flush {
+            let unflushed = checkpoints
+                .as_deref()
+                .map_or(file_len.saturating_sub(stage.offset), |checkpoints| {
+                    checkpoints.unflushed(file_len)
+                });
+            let saving = ctx.progress.saving();
+            let began = Instant::now();
+            count(Op::Flush, dst);
+            crash_point(Op::Flush, dst);
+            let flushed = measured!(Flush, stage.file.sync_all());
+            ctx.progress.task.record_io(IoPhase::Flush, began.elapsed());
+            flushed.map_err(|e| {
+                Failure::io("Finalize temporary destination", dst, e).restart_file()
+            })?;
+            drop(saving);
+            log_flush(
+                "Flush at the end of a file",
+                dst,
+                unflushed,
+                began.elapsed(),
+            );
+        }
+        // Every byte is written, and on the drive if the file was flushed just
+        // now: a file that then fails its check or its rename is not written
+        // again.
+        if let Some(checkpoints) = checkpoints {
+            checkpoints.complete(file_len, flush);
+        }
+        #[cfg(test)]
+        test_faults::after_write(dst);
+        #[cfg(test)]
+        if let Some(failure) = test_faults::injected_failure(dst) {
+            return Err(failure);
+        }
+
+        Ok(())
     }
-    // Every byte is written, and on the drive if the file was flushed just
-    // now: a file that then fails its check or its rename is not written
-    // again.
-    if let Some(checkpoints) = checkpoints.as_deref_mut() {
-        checkpoints.complete(file_len, must_sync || verify_checksum);
-    }
-    #[cfg(test)]
-    test_faults::after_write(dst);
-    #[cfg(test)]
-    if let Some(failure) = test_faults::injected_failure(dst) {
-        return Err(failure);
-    }
+
     // Verified before the attributes are applied: a copy that is read-only
     // by then could not be opened for writing by the attempt that follows a
     // mismatch.
-    if verify_checksum {
+    fn verify(
+        &self,
+        src_file: &mut fs::File,
+        stage: &AttemptStage,
+        proof: &ContentProof,
+        checkpoints: Option<&Checkpointer<'_>>,
+    ) -> Result<(), Failure> {
+        let Self {
+            dst, ctx, file_len, ..
+        } = *self;
         #[cfg(test)]
         test_faults::about_to_verify(dst);
         #[cfg(test)]
@@ -1915,14 +2216,10 @@ fn copy_file_attempt_versioned(
         // part changed since, to the same length and time, would be deleted
         // with the old bytes at the destination. The whole destination is
         // compared with the hash of the source as it is, which a move has.
-        if by_blocks && ctx.progress.operation_type != "move" {
-            let blocks = checkpoints
-                .as_deref()
-                .map(Checkpointer::blocks)
-                .unwrap_or_default();
-            let read =
-                crate::transfer_staging::verify_blocks(dst, &blocks, blocks_from.unwrap_or(0))
-                    .map_err(unreadable)?;
+        if proof.by_blocks {
+            let blocks = checkpoints.map(Checkpointer::blocks).unwrap_or_default();
+            let read = crate::transfer_staging::verify_blocks(dst, &blocks, stage.blocks_from)
+                .map_err(unreadable)?;
             if read.differs {
                 return Err(mismatch());
             }
@@ -1936,9 +2233,9 @@ fn copy_file_attempt_versioned(
         let read_back = match verified {
             Some(read_back) => read_back,
             None => {
-                let source_hash = match content_hash {
+                let source_hash = match proof.hash {
                     Some(hash) => hash,
-                    None => hash_source(&mut src_file)?,
+                    None => self.hash_source(src_file)?,
                 };
                 let (dst_hash, read_back) =
                     crate::transfer_staging::hash_file_from_disk(dst).map_err(unreadable)?;
@@ -1957,7 +2254,16 @@ fn copy_file_attempt_versioned(
                 dst.display()
             );
         }
+
+        Ok(())
     }
+}
+
+fn apply_attempt_metadata(
+    dst: &Path,
+    dst_file: &fs::File,
+    source_after: &fs::Metadata,
+) -> Result<(), Failure> {
     // The source's times and its read-only, hidden and system attributes in
     // one call on the handle already held, which also clears the Hidden
     // attribute of a partial file whose source is not hidden.
@@ -1968,16 +2274,71 @@ fn copy_file_attempt_versioned(
     count(Op::Set, dst);
     crash_point(Op::Set, dst);
     if let Err(error) =
-        simplefile_core::file_ops::apply_basic_metadata_to_handle(&dst_file, &source_after)
+        simplefile_core::file_ops::apply_basic_metadata_to_handle(dst_file, source_after)
     {
-        check_visibility(&source_after, &dst_file, dst)?;
+        check_visibility(source_after, dst_file, dst)?;
         log::warn!(
             "Could not preserve file metadata for {}: {error}",
             dst.display()
         );
     }
-    ctx.progress.check_cancelled()?;
-    Ok((copied, version, dst_file))
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod attempt_tests {
+    use super::super::kept::{assert_same, bytes_of, written, Copying, MIB};
+    use super::test_faults;
+    use sumafile_transfer::ops::{Counter, Op};
+
+    #[test]
+    fn a_resumed_cloud_copy_reconciles_a_lost_reply_using_the_whole_source() {
+        let job = Copying::new("resume_cloud");
+        let mut policy = Copying::verified();
+        policy.mounted_cloud_folders = job.out().to_string_lossy().into_owned();
+        let name = "resumed-cloud.bin";
+        let src = job.stop_at_with(name, 4 * MIB, 2 * MIB, policy.clone());
+        test_faults::lose_first_rename_reply(&job.out());
+
+        let (outcome, updates) = job.retry(&[&src], policy);
+        let receipts = outcome.unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert!(receipts[0].revision.is_none());
+        assert!(receipts[0].changes.as_ref().unwrap().files.is_empty());
+        assert_eq!(written(&updates), 2 * MIB);
+        assert_same(&src, &bytes_of(4 * MIB));
+        assert_same(job.there(name), &bytes_of(4 * MIB));
+        assert!(job.left().is_empty());
+    }
+
+    #[test]
+    fn a_verified_copy_reads_the_source_once_and_resumes_only_the_suffix() {
+        for prefix in [0, 2 * MIB] {
+            let job = Copying::new("resume_source_counts");
+            let name = "resume-counts.bin";
+            let policy = Copying::verified();
+            let len = 4 * MIB;
+            let src = if prefix == 0 {
+                job.source(name, len)
+            } else {
+                job.stop_at_with(name, len, prefix, policy.clone())
+            };
+            let source = Counter::under(&job.root.join("src"));
+            let buffer = policy.buffer_size_kib as u64 * 1024;
+            let (outcome, updates) = if prefix == 0 {
+                job.copy(&[&src], policy)
+            } else {
+                job.retry(&[&src], policy)
+            };
+            outcome.unwrap();
+            assert_eq!(source.counts().get(Op::Open), 1);
+            assert_eq!(written(&updates), len - prefix);
+            assert_eq!(source.counts().get(Op::Read), (len - prefix) / buffer);
+            assert_same(job.there(name), &bytes_of(len));
+            assert!(job.left().is_empty());
+        }
+    }
 }
 
 /// The failure for what a read that verifies a file answered. One that
@@ -3914,85 +4275,22 @@ fn copy_file_once(
     {
         return Err(gone);
     }
-    // Settled first: a skipped file costs its source nothing.
-    let mounted = super::cloud::matches(&ctx.policy, src, planned_dst);
-    let conditional = matches!(
-        conflict,
-        ConflictAction::ReplaceDifferent | ConflictAction::ReplaceOlder
-    ) || (conflict == ConflictAction::Error
-        && ctx.progress.operation_type == "copy");
-    let (conflict, pinned) = if mounted && conditional {
-        use super::cloud::Decision;
-        match super::cloud::decide(src, planned_dst, conflict, ctx)? {
-            Decision::Skip => return Ok(FileOutcome::Skipped),
-            Decision::Create => (ConflictAction::CreateOnly, None),
-            Decision::Replace(guard) => (ConflictAction::Replace, Some(guard)),
-        }
-    } else {
-        (conflict, None)
-    };
-    let Some((dst, replace_existing)) = resolve_file_conflict(planned_dst, conflict)? else {
+    // Resolve the actual name before opening the source. A skipped file needs no source handle.
+    let Some(CopyDestination {
+        path,
+        mounted,
+        #[cfg(windows)]
+        replace_existing,
+        promotion,
+    }) = plan_copy_destination(src, planned_dst, conflict, in_new_folder, ctx)?
+    else {
         return Ok(FileOutcome::Skipped);
     };
-    let dst = dst.as_path();
-
-    // In a folder this transfer created, no other item has the name. The
-    // rename that gives the file its name refuses one that appeared since
-    // all the same. Writing directly has no such rename, so it asks.
-    let cloud_destination = ctx.policy.is_mounted_cloud(dst);
-    let exists = if in_new_folder
-        && !mounted
-        && !ctx.policy.inplace
-        && matches!(conflict, ConflictAction::Error | ConflictAction::CreateOnly)
-    {
-        false
-    } else {
-        path_exists_no_follow(dst)
-    };
-    // Writing directly is for new files. A file that replaces an existing one
-    // is always copied under a temporary name first: written directly, the
-    // existing file would be emptied before the first byte was copied, and a
-    // failed or cancelled copy would leave neither the old file nor the new.
-    let use_inplace = ctx.policy.inplace && !exists && ctx.progress.operation_type == "copy";
-    // If a caller permitted replacement but there was no file, still
-    // publish exclusively. A competing writer must not lose its file.
-    let replace_existing = replace_existing && exists;
-    let destination_guard = if mounted && replace_existing {
-        match pinned {
-            Some(guard) => guard,
-            None => DestinationGuard::replacing(dst).map_err(Failure::conflict)?,
-        }
-    } else {
-        DestinationGuard::from(replace_existing)
-    };
-    // Written directly, the file is under its name from its first byte.
+    let dst = path.as_path();
+    let use_inplace = promotion.is_none();
+    // Once a direct writer can touch the final name, drive recovery cannot replay this attempt.
     *named = use_inplace;
-    if exists && is_real_directory(dst) {
-        return Err(Failure::conflict(format!(
-            "destination exists with a different type: {}",
-            dst.display()
-        )));
-    }
-    if exists && !replace_existing {
-        // Nothing was decided about a file that is there: the task asks about
-        // it after its pass. A copy's file that is the same as the incoming
-        // one, by the check mode that decides when a file is up to date, is no
-        // question. It is there already, and done (a folder copied again). A
-        // move asks all the same: a source is not deleted for a file that was
-        // only compared.
-        if conflict == ConflictAction::Error
-            && ctx.progress.operation_type != "move"
-            && !mounted
-            && matches!(
-                ConflictAction::ReplaceDifferent.for_file(src, dst, ctx.policy.check_mode),
-                Ok(ConflictAction::Skip)
-            )
-        {
-            return Ok(FileOutcome::Skipped);
-        }
-        return Err(Failure::conflict(conflict_for_existing_destination(dst)));
-    }
-    let mut staged_path = if use_inplace {
+    let staged_path = if use_inplace {
         dst.to_path_buf()
     } else {
         staging_path_for(dst, ctx.operation_id)?
@@ -4046,581 +4344,916 @@ fn copy_file_once(
     };
     #[cfg(not(windows))]
     let deny_writers = false;
-    // Set for a file that was kept and is taken over: whether it is still
-    // the recorded file by its identity on the volume.
-    let mut taken_over: Option<bool> = None;
-    let mut candidate_identity = None;
-    // A file written under a temporary name is a line in its folder's
-    // record. One written straight to its final name keeps a record of its
-    // own, which carries the mark that says the file was completed.
-    let opening = ctx.progress.task.time_io(IoPhase::Create);
-    let mut lease = Some(if use_inplace {
-        // A file with a record of its own: its folder goes into the pass's
-        // list here, as `FolderRecords::begin` does for the others.
-        if let Some(folder) = staged_path.parent() {
-            ctx.records.enter(folder);
-        }
-        crate::transfer_journal::StagingLease::begin_direct(&src.to_string_lossy(), dst, file_len)?
-            .in_list(ctx.records.list())
-    } else if let Some(header) = resumable.clone() {
-        // A large file keeps a record of its own, which gains a line for
-        // every checkpoint: stopped, it is continued and not copied again.
-        if let Some(folder) = staged_path.parent() {
-            ctx.records.enter(folder);
-        }
-        // What an earlier try, round or pass kept of this very file is
-        // taken over, under the name it has.
-        count(Op::List, staged_path.parent().unwrap_or(dst));
-        let taken = crate::transfer_journal::StagingLease::take_over(
-            &src.to_string_lossy(),
-            dst,
-            &header,
-            moving.then_some(file_len),
-            std::time::SystemTime::now(),
-        );
-        match taken {
-            Some(mut taken) => {
-                staged_path = taken.lease.staged().to_path_buf();
-                // A reconnected share may have assigned a checkpoint a
-                // different ID. Its prefix still needs verification. Pin
-                // this candidate ID across attempts until that is done.
-                if !taken.proven {
-                    candidate_identity = Some(
-                        crate::transfer_staging::file_identity(&staged_path)
-                            .map_err(|reason| taken.lease.uncertain_destination(reason))?,
-                    );
-                }
-                taken_over = Some(taken.proven);
-                taken.lease
-            }
-            None => crate::transfer_journal::StagingLease::begin_resumable_with_sharing(
-                &src.to_string_lossy(),
-                dst,
-                &staged_path,
-                moving.then_some(file_len),
-                header,
-                deny_writers,
-            )?,
-        }
-        .in_list(ctx.records.list())
-    } else {
-        let begin = || {
-            ctx.records.begin_with_sharing(
-                &src.to_string_lossy(),
-                dst,
-                &staged_path,
-                moving.then_some(file_len),
-                deny_writers,
-            )
-        };
-        match begin() {
-            Ok(lease) => lease,
-            // The folder's record may have died with a drive that dropped
-            // out and came back while nothing was written to the folder (the
-            // task was paused, or was reading its source): nobody waited for
-            // the drive then, and nobody let go of its records. With both
-            // drives there, and the same, the folder gets a fresh record,
-            // once. A drive that is away or another is the caller's to find.
-            Err(first) => {
-                match super::drives::look(ctx.progress.task, src, dst) {
-                    super::drives::Drives::Here => {}
-                    _ => return Err(first.into()),
-                }
-                if let Some(folder) = staged_path.parent() {
-                    ctx.records.forget_under(folder);
-                }
-                begin()?
-            }
-        }
-    });
-    drop(opening);
-    let must_sync = ctx.policy.flush_on_close || moving;
-    // Set by a failure that leaves the partial file's bytes in doubt, and
-    // kept for the rest of this file's attempts: each of them writes the
-    // file again from its first byte. An attempt can fail before it has
-    // emptied the partial file, so a later failure on the source's side
-    // does not make the bytes trusted again.
-    let mut distrusted = false;
-    // A kept file that was taken over by its name alone (its identity on
-    // the volume is not the recorded one) is the pass's only once a try has
-    // compared its bytes with the source's, or written it again. A try
-    // that failed before it got there has proven nothing, and the try
-    // after it compares.
-    let mut unproven = taken_over == Some(false);
-    // Set when the file's server failed in a way that leaves what it was
-    // asked to do in doubt: the next try first stages the file again, under
-    // a new name, for this PC to copy.
-    let mut restage = false;
-    // How many of the file's bytes its last try left to a flush still to
-    // come.
-    let mut unflushed = file_len;
+    let copy = FileCopy {
+        src,
+        dst,
+        moving,
+        mounted,
+        file_len,
+        source_modified,
+        hidden,
+        first_source,
+        resumable,
+    };
+    let mut stage = copy.begin_stage(ctx, staged_path, use_inplace, deny_writers)?;
+    match copy.write_with_retries(
+        ctx,
+        &mut stage,
+        &mut retry,
+        &mut opened_source,
+        *completed_bytes,
+    ) {
+        Ok(result) => copy.finish(ctx, stage, promotion, result, named, completed_bytes),
+        Err(error) => Err(copy.failed_attempt(ctx, stage, error)),
+    }
+}
+
+struct CopyDestination {
+    path: PathBuf,
+    mounted: bool,
     #[cfg(windows)]
-    let mut guarded_writer = deny_writers && taken_over.is_none();
-    let copy_result = loop {
-        // A try is not begun while the task is paused.
-        ctx.progress.task.wait_while_paused(ctx.progress.cancel);
-        if ctx.progress.check_cancelled().is_err() {
-            break Err(Failure::cancelled());
+    replace_existing: bool,
+    // Direct writes have no rename step.
+    promotion: Option<Promotion>,
+}
+
+struct Promotion {
+    guard: DestinationGuard,
+    fresh_copy: bool,
+    fresh_cloud_copy: bool,
+}
+
+fn plan_copy_destination(
+    src: &Path,
+    planned_dst: &Path,
+    conflict: ConflictAction,
+    in_new_folder: bool,
+    ctx: &CopyContext,
+) -> Result<Option<CopyDestination>, Failure> {
+    // Settled first: a skipped file costs its source nothing.
+    let mounted = super::cloud::matches(&ctx.policy, src, planned_dst);
+    let conditional = matches!(
+        conflict,
+        ConflictAction::ReplaceDifferent | ConflictAction::ReplaceOlder
+    ) || (conflict == ConflictAction::Error
+        && ctx.progress.operation_type == "copy");
+    let (conflict, pinned) = if mounted && conditional {
+        use super::cloud::Decision;
+        match super::cloud::decide(src, planned_dst, conflict, ctx)? {
+            Decision::Skip => return Ok(None),
+            Decision::Create => (ConflictAction::CreateOnly, None),
+            Decision::Replace(guard) => (ConflictAction::Replace, Some(guard)),
         }
-        if restage {
+    } else {
+        (conflict, None)
+    };
+    let Some((dst, replace_existing)) = resolve_file_conflict(planned_dst, conflict)? else {
+        return Ok(None);
+    };
+    let path = dst;
+    let dst = path.as_path();
+
+    // In a folder this transfer created, no other item has the name. The
+    // rename that gives the file its name refuses one that appeared since
+    // all the same. Writing directly has no such rename, so it asks.
+    let cloud_destination = ctx.policy.is_mounted_cloud(dst);
+    let exists = if in_new_folder
+        && !mounted
+        && !ctx.policy.inplace
+        && matches!(conflict, ConflictAction::Error | ConflictAction::CreateOnly)
+    {
+        false
+    } else {
+        path_exists_no_follow(dst)
+    };
+    // Writing directly is for new files. A file that replaces an existing one
+    // is always copied under a temporary name first: written directly, the
+    // existing file would be emptied before the first byte was copied, and a
+    // failed or cancelled copy would leave neither the old file nor the new.
+    let use_inplace = ctx.policy.inplace && !exists && ctx.progress.operation_type == "copy";
+    // If a caller permitted replacement but there was no file, still
+    // publish exclusively. A competing writer must not lose its file.
+    let replace_existing = replace_existing && exists;
+    let destination_guard = if mounted && replace_existing {
+        match pinned {
+            Some(guard) => guard,
+            None => DestinationGuard::replacing(dst).map_err(Failure::conflict)?,
+        }
+    } else {
+        DestinationGuard::from(replace_existing)
+    };
+    if exists && is_real_directory(dst) {
+        return Err(Failure::conflict(format!(
+            "destination exists with a different type: {}",
+            dst.display()
+        )));
+    }
+    if exists && !replace_existing {
+        // Nothing was decided about a file that is there: the task asks about
+        // it after its pass. A copy's file that is the same as the incoming
+        // one, by the check mode that decides when a file is up to date, is no
+        // question. It is there already, and done (a folder copied again). A
+        // move asks all the same: a source is not deleted for a file that was
+        // only compared.
+        if conflict == ConflictAction::Error
+            && ctx.progress.operation_type != "move"
+            && !mounted
+            && matches!(
+                ConflictAction::ReplaceDifferent.for_file(src, dst, ctx.policy.check_mode),
+                Ok(ConflictAction::Skip)
+            )
+        {
+            return Ok(None);
+        }
+        return Err(Failure::conflict(conflict_for_existing_destination(dst)));
+    }
+    let fresh_copy = !replace_existing && !exists && ctx.progress.operation_type == "copy";
+    Ok(Some(CopyDestination {
+        path,
+        mounted,
+        #[cfg(windows)]
+        replace_existing,
+        promotion: (!use_inplace).then_some(Promotion {
+            guard: destination_guard,
+            fresh_copy,
+            fresh_cloud_copy: cloud_destination && fresh_copy,
+        }),
+    }))
+}
+
+/// The source observations and actual destination remain fixed across retries.
+struct FileCopy<'a> {
+    src: &'a Path,
+    dst: &'a Path,
+    file_len: u64,
+    source_modified: Option<std::time::SystemTime>,
+    first_source: RetrySource,
+    resumable: Option<sumafile_transfer::resume::Header>,
+    moving: bool,
+    mounted: bool,
+    hidden: bool,
+}
+
+/// A server fallback may relinquish the original lease before a new one can be acquired.
+struct CopyStage {
+    lease: Option<crate::transfer_journal::StagingLease>,
+    staged_path: PathBuf,
+    taken_over: Option<bool>,
+    candidate_identity: Option<sumafile_transfer::staging::FileIdentity>,
+    unflushed: u64,
+    #[cfg(windows)]
+    guarded_writer: bool,
+}
+
+/// A confirmed content match does not grant ownership of a file at the final name.
+/// An uncertain rename is returned as a Failure and bypasses cleanup and retries.
+enum PromotionReceipt {
+    Owned(Option<fs::File>),
+    Reconciled,
+}
+
+/// Only a checkpoint retry consumes the takeover indication. A restage resets
+/// the trust state only after a new lease has been acquired.
+#[derive(Default)]
+struct PartialState {
+    taken_over: Option<bool>,
+    distrusted: bool,
+    unproven: bool,
+}
+
+impl PartialState {
+    fn select(
+        &mut self,
+        checkpoint: u64,
+        retrying: bool,
+        moving: bool,
+        mounted: bool,
+        verified: bool,
+        fingerprinted: impl FnOnce() -> bool,
+    ) -> Partial {
+        if checkpoint == 0 || (!retrying && self.taken_over.is_none()) {
+            return if self.distrusted {
+                Partial::Discard
+            } else if retrying && !moving {
+                Partial::Continue
+            } else {
+                Partial::Compare
+            };
+        }
+
+        let takeover = self.taken_over.take().is_some();
+        let fingerprinted = fingerprinted();
+        let proof = if mounted && verified {
+            if fingerprinted {
+                Proof::FingerprintsAndSource
+            } else {
+                Proof::Source
+            }
+        } else if moving && !verified {
+            // A reopened source can have the same size and timestamps but different bytes.
+            Proof::Source
+        } else if verified && (takeover || self.distrusted) {
+            if fingerprinted {
+                Proof::Fingerprints
+            } else {
+                Proof::Source
+            }
+        } else if self.unproven {
+            Proof::Source
+        } else {
+            Proof::Trusted
+        };
+        Partial::Kept {
+            at: checkpoint,
+            proof,
+        }
+    }
+}
+
+#[test]
+fn partial_file_proof_depends_on_the_checkpoint_source_and_route() {
+    use Partial::{Compare, Continue, Discard, Kept};
+    use Proof::{Fingerprints, FingerprintsAndSource, Source, Trusted};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Condition {
+        Retry,
+        Taken,
+        Move,
+        Mounted,
+        Verify,
+        HasHashes,
+        Distrusted,
+        Unproven,
+    }
+    use Condition::*;
+    let kept = |proof| Kept { at: 8, proof };
+    let cases: &[(u64, &[Condition], Partial)] = &[
+        (0, &[], Compare),
+        (0, &[Retry], Continue),
+        (0, &[Retry, Move], Compare),
+        (0, &[Retry, Taken, Distrusted], Discard),
+        (8, &[Verify, HasHashes], Compare),
+        (8, &[Retry], kept(Trusted)),
+        (8, &[Retry, Move, HasHashes], kept(Source)),
+        (8, &[Taken, Verify, HasHashes], kept(Fingerprints)),
+        (8, &[Taken, Unproven, HasHashes], kept(Source)),
+        (
+            8,
+            &[Retry, Mounted, Verify, HasHashes],
+            kept(FingerprintsAndSource),
+        ),
+        (8, &[Retry, Mounted, Verify], kept(Source)),
+        (
+            8,
+            &[Retry, Verify, HasHashes, Distrusted],
+            kept(Fingerprints),
+        ),
+        (8, &[Retry, Verify, Distrusted], kept(Source)),
+        (8, &[Retry, Unproven], kept(Source)),
+    ];
+    for &(at, conditions, expected) in cases {
+        let has = |flag| conditions.contains(&flag);
+        let taken_over = has(Taken).then(|| !has(Unproven));
+        let mut state = PartialState {
+            taken_over,
+            distrusted: has(Distrusted),
+            unproven: has(Unproven),
+        };
+        let selected = state.select(at, has(Retry), has(Move), has(Mounted), has(Verify), || {
+            has(HasHashes)
+        });
+        assert_eq!(selected, expected, "checkpoint {at}, {conditions:?}");
+        assert_eq!(state.taken_over, if at == 0 { taken_over } else { None });
+        assert_eq!(state.distrusted, has(Distrusted));
+    }
+}
+
+impl FileCopy<'_> {
+    fn begin_stage(
+        &self,
+        ctx: &CopyContext,
+        mut staged_path: PathBuf,
+        use_inplace: bool,
+        deny_writers: bool,
+    ) -> Result<CopyStage, Failure> {
+        let Self {
+            src,
+            dst,
+            moving,
+            file_len,
+            ..
+        } = *self;
+        // Set for a file that was kept and is taken over: whether it is still
+        // the recorded file by its identity on the volume.
+        let mut taken_over: Option<bool> = None;
+        let mut candidate_identity = None;
+        // A file written under a temporary name is a line in its folder's
+        // record. One written straight to its final name keeps a record of its
+        // own, which carries the mark that says the file was completed.
+        let opening = ctx.progress.task.time_io(IoPhase::Create);
+        let lease = Some(if use_inplace {
+            // A file with a record of its own: its folder goes into the pass's
+            // list here, as `FolderRecords::begin` does for the others.
+            if let Some(folder) = staged_path.parent() {
+                ctx.records.enter(folder);
+            }
+            crate::transfer_journal::StagingLease::begin_direct(
+                &src.to_string_lossy(),
+                dst,
+                file_len,
+            )?
+            .in_list(ctx.records.list())
+        } else if let Some(header) = self.resumable.clone() {
+            // A large file keeps a record of its own, which gains a line for
+            // every checkpoint: stopped, it is continued and not copied again.
+            if let Some(folder) = staged_path.parent() {
+                ctx.records.enter(folder);
+            }
+            // What an earlier try, round or pass kept of this very file is
+            // taken over, under the name it has.
+            count(Op::List, staged_path.parent().unwrap_or(dst));
+            let taken = crate::transfer_journal::StagingLease::take_over(
+                &src.to_string_lossy(),
+                dst,
+                &header,
+                moving.then_some(file_len),
+                std::time::SystemTime::now(),
+            );
+            match taken {
+                Some(mut taken) => {
+                    staged_path = taken.lease.staged().to_path_buf();
+                    // A reconnected share may have assigned a checkpoint a
+                    // different ID. Its prefix still needs verification. Pin
+                    // this candidate ID across attempts until that is done.
+                    if !taken.proven {
+                        candidate_identity = Some(
+                            crate::transfer_staging::file_identity(&staged_path)
+                                .map_err(|reason| taken.lease.uncertain_destination(reason))?,
+                        );
+                    }
+                    taken_over = Some(taken.proven);
+                    taken.lease
+                }
+                None => crate::transfer_journal::StagingLease::begin_resumable_with_sharing(
+                    &src.to_string_lossy(),
+                    dst,
+                    &staged_path,
+                    moving.then_some(file_len),
+                    header,
+                    deny_writers,
+                )?,
+            }
+            .in_list(ctx.records.list())
+        } else {
+            let begin = || {
+                ctx.records.begin_with_sharing(
+                    &src.to_string_lossy(),
+                    dst,
+                    &staged_path,
+                    moving.then_some(file_len),
+                    deny_writers,
+                )
+            };
+            match begin() {
+                Ok(lease) => lease,
+                // The folder's record may have died with a drive that dropped
+                // out and came back while nothing was written to the folder (the
+                // task was paused, or was reading its source): nobody waited for
+                // the drive then, and nobody let go of its records. With both
+                // drives there, and the same, the folder gets a fresh record,
+                // once. A drive that is away or another is the caller's to find.
+                Err(first) => {
+                    match super::drives::look(ctx.progress.task, src, dst) {
+                        super::drives::Drives::Here => {}
+                        _ => return Err(first.into()),
+                    }
+                    if let Some(folder) = staged_path.parent() {
+                        ctx.records.forget_under(folder);
+                    }
+                    begin()?
+                }
+            }
+        });
+        drop(opening);
+        Ok(CopyStage {
+            lease,
+            staged_path,
+            taken_over,
+            candidate_identity,
+            unflushed: file_len,
+            #[cfg(windows)]
+            guarded_writer: deny_writers && taken_over.is_none(),
+        })
+    }
+
+    fn write_with_retries(
+        &self,
+        ctx: &CopyContext,
+        stage: &mut CopyStage,
+        retry: &mut Retry,
+        opened_source: &mut Option<(fs::File, fs::Metadata)>,
+        completed_bytes: u64,
+    ) -> Result<(u64, SourceVersion, fs::File), Failure> {
+        let Self {
+            src,
+            dst,
+            moving,
+            mounted,
+            file_len,
+            first_source,
+            ..
+        } = *self;
+        let must_sync = ctx.policy.flush_on_close || moving;
+        let CopyStage {
+            lease, staged_path, ..
+        } = stage;
+        let mut state = PartialState {
+            taken_over: stage.taken_over,
+            distrusted: false,
+            unproven: stage.taken_over == Some(false),
+        };
+        let mut restage = false;
+        loop {
+            // A try is not begun while the task is paused.
+            ctx.progress.task.wait_while_paused(ctx.progress.cancel);
+            if ctx.progress.check_cancelled().is_err() {
+                break Err(Failure::cancelled());
+            }
+            if restage {
+                #[cfg(windows)]
+                {
+                    stage.guarded_writer = false;
+                }
+                match restage_for_client(
+                    lease,
+                    src,
+                    dst,
+                    ctx,
+                    self.resumable.as_ref(),
+                    moving.then_some(file_len),
+                ) {
+                    Ok(path) => {
+                        *staged_path = path;
+                        restage = false;
+                        state = PartialState::default();
+                    }
+                    Err(error) => {
+                        if let Err(error) = wait_to_retry(ctx, retry, error, src, dst) {
+                            break Err(error);
+                        }
+                        continue;
+                    }
+                }
+            }
+            #[cfg(test)]
+            if opened_source.is_none() {
+                test_faults::retrying(src);
+            }
+            let staged_file = lease.as_mut().and_then(|owner| owner.take_staged_file());
             #[cfg(windows)]
             {
-                guarded_writer = false;
+                stage.guarded_writer &= staged_file.is_some();
             }
-            match restage_for_client(
-                &mut lease,
+            // The lease created the staging file exclusively, so any bytes already
+            // in it came from this operation's previous attempt. They are
+            // continued when that attempt stopped on the source's side, and
+            // written again when it stopped on the destination's.
+            // A file with a checkpoint goes on from it: when it was taken
+            // over, and in every later try, also after a failure that put what
+            // was written since in doubt.
+            let kept = lease.as_ref().and_then(|owner| owner.kept());
+            let partial = state.select(
+                kept.map_or(0, |file| file.at),
+                retry.failures > 0,
+                moving,
+                mounted,
+                ctx.policy.verifies_contents(),
+                || kept.is_some_and(|file| file.fingerprinted()),
+            );
+            // The file this copy's record claimed: a later try may find it still
+            // empty after another program held it (`keep_encrypted`).
+            let staged_identity = if state.unproven {
+                stage.candidate_identity
+            } else {
+                lease.as_ref().map(|owner| owner.staged_identity())
+            };
+            let mut checkpoints =
+                lease
+                    .as_mut()
+                    .filter(|owner| owner.kept().is_some())
+                    .map(|owner| {
+                        Checkpointer::new(
+                            owner,
+                            staged_path,
+                            file_len,
+                            checkpoint_every(dst),
+                            ctx.policy.verifies_contents(),
+                            flush_pacer(dst),
+                            ctx.progress,
+                        )
+                    });
+            if let Some(checkpoints) = checkpoints.as_mut().filter(|_| state.unproven) {
+                checkpoints.not_yet_proven();
+            }
+            let retry_source = opened_source.is_none().then_some(first_source);
+            let attempt = copy_file_attempt_versioned(
                 src,
+                staged_path,
                 dst,
+                staged_file,
+                opened_source.take(),
+                retry_source,
+                partial,
                 ctx,
-                resumable.as_ref(),
-                moving.then_some(file_len),
-            ) {
-                Ok(path) => {
-                    staged_path = path;
-                    restage = false;
-                    taken_over = None;
-                    distrusted = false;
-                    unproven = false;
+                completed_bytes,
+                ctx.buffer_size(),
+                file_len,
+                must_sync,
+                checkpoints.as_mut(),
+                staged_identity,
+            );
+            if let Some(checkpoints) = checkpoints.as_ref() {
+                state.unproven = checkpoints.awaits_proof();
+                stage.unflushed = checkpoints.unflushed(file_len);
+            }
+            if let (Some(checkpoints), Err(error)) = (checkpoints.as_mut(), &attempt) {
+                // What the try has written is not in doubt: the next try, or
+                // whoever continues the file, goes on from there.
+                if !error.restart && !error.is_cancelled() && !error.is_uncertain_destination() {
+                    checkpoints.give_up();
+                }
+            }
+            drop(checkpoints);
+            if attempt
+                .as_ref()
+                .is_err_and(|failure| failure.switch_to_client)
+            {
+                // A server can have written despite its reply: the next try
+                // deletes the object named in its request and stages the file
+                // again before any write of this PC or any checkpoint. That uses
+                // no retry when it works.
+                restage = true;
+                continue;
+            }
+            match attempt {
+                Ok(copied) => break Ok(copied),
+                Err(error) if error.is_cancelled() || error.is_uncertain_destination() => {
+                    break Err(error)
                 }
                 Err(error) => {
-                    if let Err(error) = wait_to_retry(ctx, &mut retry, error, src, dst) {
+                    state.distrusted |= error.restart;
+                    if let Err(error) = wait_to_retry(ctx, retry, error, src, dst) {
                         break Err(error);
                     }
-                    continue;
                 }
             }
         }
-        #[cfg(test)]
-        if opened_source.is_none() {
-            test_faults::retrying(src);
-        }
-        let staged_file = lease.as_mut().and_then(|owner| owner.take_staged_file());
-        #[cfg(windows)]
-        {
-            guarded_writer &= staged_file.is_some();
-        }
-        // The lease created the staging file exclusively, so any bytes already
-        // in it came from this operation's previous attempt. They are
-        // continued when that attempt stopped on the source's side, and
-        // written again when it stopped on the destination's.
-        // A file with a checkpoint goes on from it: when it was taken
-        // over, and in every later try, also after a failure that put what
-        // was written since in doubt.
-        let checkpoint = lease
-            .as_ref()
-            .and_then(|owner| owner.kept())
-            .map_or(0, |kept| kept.at);
-        let partial = if checkpoint > 0 && (retry.failures > 0 || taken_over.is_some()) {
-            // A file that was taken over is proven by the first try that
-            // goes on with it. With copies verified, so is a file whose last
-            // try left its bytes in doubt: its blocks say where it went
-            // wrong. Without, the checkpoint's word is taken, as it is for
-            // the tries of the pass that wrote the file.
-            let taken = taken_over.take();
-            let verified = ctx.policy.verifies_contents();
-            let fingerprinted = lease
-                .as_ref()
-                .and_then(|owner| owner.kept())
-                .is_some_and(|kept| kept.fingerprinted());
-            let proof = if mounted && verified {
-                if fingerprinted {
-                    Proof::FingerprintsAndSource
-                } else {
-                    Proof::Source
-                }
-            } else if moving && !verified {
-                // Each retry reopens the source. Size and timestamps cannot prove that
-                // ranges kept by a previous handle still hold the current source bytes.
-                Proof::Source
-            } else if verified && (taken.is_some() || distrusted) {
-                if fingerprinted {
-                    Proof::Fingerprints
-                } else {
-                    Proof::Source
-                }
-            } else if unproven {
-                Proof::Source
-            } else {
-                Proof::Trusted
-            };
-            Partial::Kept {
-                at: checkpoint,
-                proof,
-            }
-        } else if distrusted {
-            Partial::Discard
-        } else if retry.failures > 0 && !moving {
-            Partial::Continue
-        } else {
-            Partial::Compare
-        };
-        // The file this copy's record claimed: a later try may find it still
-        // empty after another program held it (`keep_encrypted`).
-        let staged_identity = if unproven {
-            candidate_identity
-        } else {
-            lease.as_ref().map(|owner| owner.staged_identity())
-        };
-        let mut checkpoints = lease
-            .as_mut()
-            .filter(|owner| owner.kept().is_some())
-            .map(|owner| {
-                Checkpointer::new(
-                    owner,
-                    &staged_path,
-                    file_len,
-                    checkpoint_every(dst),
-                    ctx.policy.verifies_contents(),
-                    flush_pacer(dst),
-                    ctx.progress,
-                )
-            });
-        if let Some(checkpoints) = checkpoints.as_mut().filter(|_| unproven) {
-            checkpoints.not_yet_proven();
-        }
-        let retry_source = opened_source.is_none().then_some(first_source);
-        let attempt = copy_file_attempt_versioned(
+    }
+
+    fn publish(
+        &self,
+        ctx: &CopyContext,
+        stage: &mut CopyStage,
+        promotion: Promotion,
+        written_file: &mut Option<fs::File>,
+        version: &SourceVersion,
+    ) -> Result<PromotionReceipt, Failure> {
+        let Self {
             src,
-            &staged_path,
             dst,
-            staged_file,
-            opened_source.take(),
-            retry_source,
-            partial,
-            ctx,
-            *completed_bytes,
-            ctx.buffer_size(),
+            moving,
+            hidden,
             file_len,
-            must_sync,
-            checkpoints.as_mut(),
-            staged_identity,
-        );
-        if let Some(checkpoints) = checkpoints.as_ref() {
-            unproven = checkpoints.awaits_proof();
-            unflushed = checkpoints.unflushed(file_len);
-        }
-        if let (Some(checkpoints), Err(error)) = (checkpoints.as_mut(), &attempt) {
-            // What the try has written is not in doubt: the next try, or
-            // whoever continues the file, goes on from there.
-            if !error.restart && !error.is_cancelled() && !error.is_uncertain_destination() {
-                checkpoints.give_up();
+            source_modified,
+            ..
+        } = *self;
+        let CopyStage {
+            staged_path, lease, ..
+        } = stage;
+        let unflushed = stage.unflushed;
+        #[cfg(test)]
+        test_faults::about_to_name(dst);
+        #[cfg(test)]
+        let refused = test_faults::naming_refused(dst);
+        #[cfg(not(test))]
+        let refused: Option<Failure> = None;
+        let refused = refused
+            .or_else(|| super::drives::check_media(ctx.progress.task, src, dst).err())
+            .or_else(|| {
+                if !moving || !hidden {
+                    return None;
+                }
+                match (lease.as_mut(), version.content_hash) {
+                    (Some(owner), Some(hash)) => {
+                        owner.confirm_hidden_move(hash).err().map(Failure::from)
+                    }
+                    _ => Some(Failure::from("Cannot verify the completed hidden move")),
+                }
+            });
+        let publication_time = ctx.progress.task.time_io(IoPhase::Publish);
+        let Promotion {
+            guard: destination_guard,
+            fresh_copy,
+            fresh_cloud_copy,
+        } = promotion;
+        let promoted = measured!(
+            Publish,
+            match refused {
+                Some(refused) => Err(refused),
+                None if fresh_cloud_copy => {
+                    drop(written_file.take());
+                    let owner = lease.as_mut().expect("cloud copy has an ownership lease");
+                    super::cloud::publish_new_copy(src, staged_path, dst, version, owner, ctx).map(
+                        |matched| {
+                            if matched {
+                                PromotionReceipt::Reconciled
+                            } else {
+                                PromotionReceipt::Owned(None)
+                            }
+                        },
+                    )
+                }
+                None => promote_leased_with_policy(
+                    staged_path,
+                    dst,
+                    destination_guard,
+                    ctx.progress.cancel,
+                    &ctx.policy,
+                    lease.as_mut().expect("staged copy has an ownership lease"),
+                    ctx.progress.task.bin_for(dst, ctx.policy.recycle_replaced),
+                    written_file.take(),
+                    |delay, reason| {
+                        if let Some(limiter) = ctx.progress.rate_limit {
+                            limiter.retrying(delay, reason);
+                        }
+                    },
+                )
+                .map(PromotionReceipt::Owned),
             }
-        }
-        drop(checkpoints);
-        if attempt
-            .as_ref()
-            .is_err_and(|failure| failure.switch_to_client)
-        {
-            // A server can have written despite its reply: the next try
-            // deletes the object named in its request and stages the file
-            // again before any write of this PC or any checkpoint. That uses
-            // no retry when it works.
-            restage = true;
-            continue;
-        }
-        match attempt {
-            Ok(copied) => break Ok(copied),
-            Err(error) if error.is_cancelled() || error.is_uncertain_destination() => {
-                break Err(error)
+        );
+        drop(publication_time);
+        #[cfg(test)]
+        let promoted = promoted.and_then(|receipt| {
+            if !fresh_cloud_copy && test_faults::reply_lost(dst) {
+                drop(receipt);
+                Err(lease
+                    .as_mut()
+                    .unwrap()
+                    .uncertain_destination("Lost rename reply"))
+            } else {
+                Ok(receipt)
+            }
+        });
+        match promoted {
+            Ok(receipt) => Ok(receipt),
+            // A nested mount can look exactly like an ordinary SMB
+            // folder. A lost reply is evidence of neither failure
+            // nor ownership. Read back a new copy only; never replay
+            // the rename or use a content match for a move/replace.
+            Err(error)
+                if error.is_uncertain_destination()
+                    && fresh_copy
+                    && !fresh_cloud_copy
+                    && super::cloud::settled(
+                        src,
+                        staged_path,
+                        dst,
+                        version,
+                        ctx.progress.cancel,
+                    )
+                    && super::drives::check_media(ctx.progress.task, src, dst).is_ok() =>
+            {
+                Ok(PromotionReceipt::Reconciled)
             }
             Err(error) => {
-                distrusted |= error.restart;
-                if let Err(error) = wait_to_retry(ctx, &mut retry, error, src, dst) {
-                    break Err(error);
-                }
-            }
-        }
-    };
-
-    match copy_result {
-        Ok((written, version, written_file)) => {
-            // Kept open until the file has its name: it is renamed through
-            // this handle. Closed before anything removes the partial file.
-            #[cfg(windows)]
-            let mut publication = lease
-                .as_ref()
-                .map(|owner| Published::Reopen(owner.staged_identity()));
-            let mut written_file = Some(written_file);
-            ctx.progress.finalizing(
-                completed_bytes.saturating_add(written),
-                dst.to_string_lossy().to_string(),
-            );
-            if ctx.progress.check_cancelled().is_err() {
                 drop(written_file.take());
-                return Err(keep_or_clean_up(
+                if error.is_uncertain_destination() {
+                    // The server may have committed the rename before
+                    // disconnecting. Never truncate, reopen or recycle
+                    // either name on the basis of a missing reply.
+                    return Err(error.context("Finalize destination", &dst.to_string_lossy()));
+                }
+                let failure = error;
+                let failure = if failure.is_conflict() || failure.is_cancelled() {
+                    failure
+                } else {
+                    Failure::with_kind(
+                        format!("Finalize destination [{}]: {}", dst.display(), failure),
+                        failure.kind,
+                    )
+                };
+                // A complete file that could not be given its name
+                // (another program has it open) is kept: the next
+                // try is a rename, not a copy. A file that is not
+                // kept is cleaned up, and a clean-up that fails is
+                // part of the report.
+                Err(keep_or_clean_up(
                     lease.take(),
-                    Failure::cancelled(),
+                    failure,
                     ctx,
                     src,
-                    &staged_path,
+                    staged_path,
                     file_len,
                     source_modified,
                     Some(unflushed),
-                ));
+                ))
             }
-            let mut not_durable = None;
-            let mut reconciled = false;
-            if !use_inplace {
-                #[cfg(test)]
-                test_faults::about_to_name(dst);
-                #[cfg(test)]
-                let refused = test_faults::naming_refused(dst);
-                #[cfg(not(test))]
-                let refused: Option<Failure> = None;
-                let refused = refused
-                    .or_else(|| super::drives::check_media(ctx.progress.task, src, dst).err())
-                    .or_else(|| {
-                        if !moving || !hidden {
-                            return None;
-                        }
-                        match (lease.as_mut(), version.content_hash) {
-                            (Some(owner), Some(hash)) => {
-                                owner.confirm_hidden_move(hash).err().map(Failure::from)
-                            }
-                            _ => Some(Failure::from("Cannot verify the completed hidden move")),
-                        }
-                    });
-                let publication_time = ctx.progress.task.time_io(IoPhase::Publish);
-                let fresh_copy =
-                    !replace_existing && !exists && ctx.progress.operation_type == "copy";
-                let fresh_cloud_copy = cloud_destination && fresh_copy;
-                let promoted = measured!(
-                    Publish,
-                    match refused {
-                        Some(refused) => Err(refused),
-                        None if fresh_cloud_copy => {
-                            drop(written_file.take());
-                            let owner = lease.as_mut().expect("cloud copy has an ownership lease");
-                            super::cloud::publish_new_copy(
-                                src,
-                                &staged_path,
-                                dst,
-                                &version,
-                                owner,
-                                ctx,
-                            )
-                            .map(|confirmed| {
-                                reconciled = confirmed;
-                                None
-                            })
-                        }
-                        None => promote_leased_with_policy(
-                            &staged_path,
-                            dst,
-                            destination_guard,
-                            ctx.progress.cancel,
-                            &ctx.policy,
-                            lease.as_mut().expect("staged copy has an ownership lease"),
-                            ctx.progress.task.bin_for(dst, ctx.policy.recycle_replaced),
-                            written_file.take(),
-                            |delay, reason| {
-                                if let Some(limiter) = ctx.progress.rate_limit {
-                                    limiter.retrying(delay, reason);
-                                }
-                            },
-                        ),
-                    }
-                );
-                drop(publication_time);
-                #[cfg(test)]
-                let promoted = promoted.and_then(|file| {
-                    if !fresh_cloud_copy && test_faults::reply_lost(dst) {
-                        drop(file);
-                        Err(lease
-                            .as_mut()
-                            .unwrap()
-                            .uncertain_destination("Lost rename reply"))
-                    } else {
-                        Ok(file)
-                    }
-                });
-                let renamed = match promoted {
-                    Ok(renamed) => renamed,
-                    // A nested mount can look exactly like an ordinary SMB
-                    // folder. A lost reply is evidence of neither failure
-                    // nor ownership. Read back a new copy only; never replay
-                    // the rename or use a content match for a move/replace.
-                    Err(error)
-                        if error.is_uncertain_destination()
-                            && fresh_copy
-                            && !fresh_cloud_copy
-                            && super::cloud::settled(
-                                src,
-                                &staged_path,
-                                dst,
-                                &version,
-                                ctx.progress.cancel,
-                            )
-                            && super::drives::check_media(ctx.progress.task, src, dst).is_ok() =>
-                    {
-                        reconciled = true;
-                        None
-                    }
-                    Err(error) => {
-                        drop(written_file.take());
-                        if error.is_uncertain_destination() {
-                            // The server may have committed the rename before
-                            // disconnecting. Never truncate, reopen or recycle
-                            // either name on the basis of a missing reply.
-                            return Err(
-                                error.context("Finalize destination", &dst.to_string_lossy())
-                            );
-                        }
-                        let failure = error;
-                        let failure = if failure.is_conflict() || failure.is_cancelled() {
-                            failure
-                        } else {
-                            Failure::with_kind(
-                                format!("Finalize destination [{}]: {}", dst.display(), failure),
-                                failure.kind,
-                            )
-                        };
-                        // A complete file that could not be given its name
-                        // (another program has it open) is kept: the next
-                        // try is a rename, not a copy. A file that is not
-                        // kept is cleaned up, and a clean-up that fails is
-                        // part of the report.
-                        return Err(keep_or_clean_up(
-                            lease.take(),
-                            failure,
-                            ctx,
-                            src,
-                            &staged_path,
-                            file_len,
-                            source_modified,
-                            Some(unflushed),
-                        ));
-                    }
-                };
-                *named = true;
-                #[cfg(test)]
-                super::bench::published(dst);
-                #[cfg(windows)]
-                let mut renamed = renamed;
-                if moving {
-                    // FAT assigns a new ID on rename. An owned handle returned by
-                    // promotion still names exactly the object we wrote.
-                    let _saving = ctx.progress.saving();
-                    let _flush_time = ctx.progress.task.time_io(IoPhase::Flush);
-                    #[cfg(windows)]
-                    if let Some(handle) = renamed.take() {
-                        not_durable = flush_moved_file(&handle, dst).err();
-                        publication = if guarded_writer
-                            && !mounted
-                            && !crate::transfer_staging::renumbers_files(&handle)
-                        {
-                            Some(Published::Held(handle))
-                        } else {
-                            crate::transfer_staging::file_id_from_handle(&handle)
-                                .map(Published::Reopen)
-                        };
-                    } else {
-                        not_durable = flush_under_final_name(None, dst).err();
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        not_durable = flush_under_final_name(renamed, dst).err();
-                    }
-                }
-                #[cfg(windows)]
-                if reconciled {
-                    publication = None;
-                } else if !moving {
-                    if let Some(file) = renamed {
-                        publication = Some(Published::Held(file));
-                    }
-                }
-            }
-            if moving {
-                // The source goes next, and this copy may then be the only
-                // one: the folder it is in must be in the task's list on
-                // disk, where recovery at start looks.
-                if let Some(list) = ctx.records.list() {
-                    list.settle();
-                }
-            }
-            drop(written_file);
-            if let Some(error) = not_durable {
-                let reason = format!(
-                    "Copied, but the copy could not be forced to disk; the source was kept [{}]: {error}",
-                    dst.display()
-                );
-                return Err(match lease.as_mut() {
-                    Some(owner) => owner.uncertain_destination(reason),
-                    None => Failure::with_kind(reason, FailureKind::UncertainDestination),
-                });
-            }
-            if let Some(mut owner) = lease.take() {
-                if use_inplace {
-                    // The writer has closed. Another program may already
-                    // have replaced the name, even after a successful flush.
-                    #[cfg(test)]
-                    test_faults::about_to_name(dst);
-                    if let Err(reason) =
-                        crate::transfer_staging::check_direct_copy(dst, owner.staged_identity())
-                    {
-                        return Err(owner.uncertain_destination(reason));
-                    }
-                }
-                // Failed journal finalization leaves the file unconfirmed.
-                // Never retire a source on an incomplete publication receipt.
-                ctx.progress
-                    .task
-                    .measure_io(IoPhase::Cleanup, || {
-                        if reconciled {
-                            owner.finish_verified_copy()
-                        } else {
-                            owner.finish()
-                        }
-                    })
-                    .map_err(|error| {
-                        Failure::with_kind(
-                            format!("Finish destination [{}]: {error}", dst.display()),
-                            FailureKind::UncertainDestination,
-                        )
-                    })?;
-            }
-            #[cfg(test)]
-            if use_inplace {
-                super::bench::published(dst);
-            }
-            *completed_bytes += written;
-            ctx.progress
-                .complete_file(*completed_bytes, src.to_string_lossy().to_string());
-            Ok(FileOutcome::Copied {
-                #[cfg(windows)]
-                publication,
-                reused: reconciled,
-                version,
-                destination: dst.to_path_buf(),
-            })
         }
-        Err(error) => {
-            // If switching from server copy to a new local staging object
-            // failed after releasing the old one, neither name is ours.
-            let Some(mut owner) = lease.take() else {
-                return Err(error);
-            };
-            if error.is_uncertain_destination() {
-                return Err(owner.uncertain_destination(error));
-            }
-            count(Op::Stat, &staged_path);
-            if fs::symlink_metadata(&staged_path)
-                .is_ok_and(|meta| !meta.file_type().is_file() || meta.len() > file_len)
-            {
-                return Err(error);
-            }
-            Err(keep_or_clean_up(
-                Some(owner),
-                error,
+    }
+
+    fn finish(
+        &self,
+        ctx: &CopyContext,
+        mut stage: CopyStage,
+        promotion: Option<Promotion>,
+        (written, version, written_file): (u64, SourceVersion, fs::File),
+        named: &mut bool,
+        completed_bytes: &mut u64,
+    ) -> Result<FileOutcome, Failure> {
+        let Self {
+            src,
+            dst,
+            moving,
+            file_len,
+            source_modified,
+            ..
+        } = *self;
+        // Kept open until the file has its name: it is renamed through
+        // this handle. Closed before anything removes the partial file.
+        #[cfg(windows)]
+        let mut publication = stage
+            .lease
+            .as_ref()
+            .map(|owner| Published::Reopen(owner.staged_identity()));
+        let mut written_file = Some(written_file);
+        ctx.progress.finalizing(
+            completed_bytes.saturating_add(written),
+            dst.to_string_lossy().to_string(),
+        );
+        if ctx.progress.check_cancelled().is_err() {
+            drop(written_file.take());
+            return Err(keep_or_clean_up(
+                stage.lease.take(),
+                Failure::cancelled(),
                 ctx,
                 src,
-                &staged_path,
+                &stage.staged_path,
                 file_len,
                 source_modified,
-                None,
-            ))
+                Some(stage.unflushed),
+            ));
         }
+        let mut not_durable = None;
+        let mut reconciled = false;
+        let use_inplace = promotion.is_none();
+        if let Some(promotion) = promotion {
+            let receipt = self.publish(ctx, &mut stage, promotion, &mut written_file, &version)?;
+            let renamed = match receipt {
+                PromotionReceipt::Owned(file) => file,
+                PromotionReceipt::Reconciled => {
+                    reconciled = true;
+                    None
+                }
+            };
+            *named = true;
+            #[cfg(test)]
+            super::bench::published(dst);
+            #[cfg(windows)]
+            let mut renamed = renamed;
+            if moving {
+                // FAT assigns a new ID on rename. An owned handle returned by
+                // promotion still names exactly the object we wrote.
+                let _saving = ctx.progress.saving();
+                let _flush_time = ctx.progress.task.time_io(IoPhase::Flush);
+                #[cfg(windows)]
+                if let Some(handle) = renamed.take() {
+                    not_durable = flush_moved_file(&handle, dst).err();
+                    publication = if stage.guarded_writer
+                        && !self.mounted
+                        && !crate::transfer_staging::renumbers_files(&handle)
+                    {
+                        Some(Published::Held(handle))
+                    } else {
+                        crate::transfer_staging::file_id_from_handle(&handle).map(Published::Reopen)
+                    };
+                } else {
+                    not_durable = flush_under_final_name(None, dst).err();
+                }
+                #[cfg(not(windows))]
+                {
+                    not_durable = flush_under_final_name(renamed, dst).err();
+                }
+            }
+            #[cfg(windows)]
+            if reconciled {
+                publication = None;
+            } else if !moving {
+                if let Some(file) = renamed {
+                    publication = Some(Published::Held(file));
+                }
+            }
+        }
+        if moving {
+            // The source goes next, and this copy may then be the only
+            // one: the folder it is in must be in the task's list on
+            // disk, where recovery at start looks.
+            if let Some(list) = ctx.records.list() {
+                list.settle();
+            }
+        }
+        drop(written_file);
+        if let Some(error) = not_durable {
+            let reason = format!(
+                "Copied, but the copy could not be forced to disk; the source was kept [{}]: {error}",
+                dst.display()
+            );
+            return Err(match stage.lease.as_mut() {
+                Some(owner) => owner.uncertain_destination(reason),
+                None => Failure::with_kind(reason, FailureKind::UncertainDestination),
+            });
+        }
+        if let Some(mut owner) = stage.lease.take() {
+            if use_inplace {
+                // The writer has closed. Another program may already
+                // have replaced the name, even after a successful flush.
+                #[cfg(test)]
+                test_faults::about_to_name(dst);
+                if let Err(reason) =
+                    crate::transfer_staging::check_direct_copy(dst, owner.staged_identity())
+                {
+                    return Err(owner.uncertain_destination(reason));
+                }
+            }
+            // Failed journal finalization leaves the file unconfirmed.
+            // Never retire a source on an incomplete publication receipt.
+            ctx.progress
+                .task
+                .measure_io(IoPhase::Cleanup, || {
+                    if reconciled {
+                        owner.finish_verified_copy()
+                    } else {
+                        owner.finish()
+                    }
+                })
+                .map_err(|error| {
+                    Failure::with_kind(
+                        format!("Finish destination [{}]: {error}", dst.display()),
+                        FailureKind::UncertainDestination,
+                    )
+                })?;
+        }
+        #[cfg(test)]
+        if use_inplace {
+            super::bench::published(dst);
+        }
+        *completed_bytes += written;
+        ctx.progress
+            .complete_file(*completed_bytes, src.to_string_lossy().to_string());
+        Ok(FileOutcome::Copied {
+            #[cfg(windows)]
+            publication,
+            reused: reconciled,
+            version,
+            destination: dst.to_path_buf(),
+        })
+    }
+
+    fn failed_attempt(&self, ctx: &CopyContext, stage: CopyStage, error: Failure) -> Failure {
+        let Self {
+            src,
+            file_len,
+            source_modified,
+            ..
+        } = *self;
+        let CopyStage {
+            mut lease,
+            staged_path,
+            ..
+        } = stage;
+        // If switching from server copy to a new local staging object
+        // failed after releasing the old one, neither name is ours.
+        let Some(mut owner) = lease.take() else {
+            return error;
+        };
+        if error.is_uncertain_destination() {
+            return owner.uncertain_destination(error);
+        }
+        count(Op::Stat, &staged_path);
+        if fs::symlink_metadata(&staged_path)
+            .is_ok_and(|meta| !meta.file_type().is_file() || meta.len() > file_len)
+        {
+            return error;
+        }
+        keep_or_clean_up(
+            Some(owner),
+            error,
+            ctx,
+            src,
+            &staged_path,
+            file_len,
+            source_modified,
+            None,
+        )
     }
 }
 

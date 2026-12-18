@@ -105,6 +105,9 @@ creates the per-window presenters. Keep WinUI types, dispatch and dialog lifetim
 
 | Area | Responsibility |
 | --- | --- |
+| Refresh | `WorkspaceRefreshScheduler` coalesces notifications. App supplies the dispatcher and a per-window `WorkspaceRefreshTimer`. `PaneRowUpdate` coordinates selection and renames through `WindowPaneRows`. |
+| Reconnect | `WorkspaceConnection` subscribes to the current service client. App restores watch paths, drives, archives and pane contents. A superseded callback cannot take over the current connection. |
+| Search and navigation | `SearchProvider` owns index probing and fallback. `SearchResultStream` batches one attempt. `SearchViewModel` checks the current intent and pane. `WorkspaceNavigationController` publishes only the current listing. |
 | UI actions | `UiActionRunner` observes asynchronous handlers and reports unexpected failures. Handle expected cancellation and recovery where the action has the required context. |
 | Transfers | Core's `TransferCoordinator` runs each pass. `TransferRunReceipt` records outcomes and eligible undo work across retries. App implements `ITransferPrompts` and `ITransferPresentation` and owns the visible queue. |
 | Commands and shortcuts | `CommandDispatcher` and `ShortcutController` select actions. App binds accelerators, focus and the command palette. |
@@ -115,13 +118,22 @@ creates the per-window presenters. Keep WinUI types, dispatch and dialog lifetim
 Run `npm run check:window-dependencies` for project boundaries and
 `npm run check:window-architecture` for the Roslyn checks. The latter counts handwritten
 Release lines in every `MainWindow` declaration regardless of filename. It reports smoke code
-separately and rejects smoke declarations that reach Release. The current ceiling is **15,680**
+separately and rejects smoke declarations that reach Release. The current ceiling is **15,400**
 lines. Lower the limit in `tools/WindowArchitecture/limits.json` after extracting code.
 
 The checks also flag methods over 150 lines, reject methods over 250 lines without a reviewed
 exception, and prevent new unguarded `async void` handlers. The guard examines each method's
 own awaits. Cover Core behavior with executable tests and reduce the allowance for source
 checks as those tests replace them. Inspect the `--report` output before changing a limit.
+
+The Rust service keeps the copy sequence in
+[`execute.rs`](../../crates/simplefile-service/src/progress/execute.rs).
+`PartialState` selects reusable evidence. A `CopyStage` holds the lease and
+staging identity while the attempt opens, validates, writes and verifies the file.
+`FileCopy` coordinates destination choice, bounded retries, publication
+and final checks. A `PromotionReceipt` distinguishes ownership from a
+content match. See the [ownership review](QUALIFICATION_0.8.4.md#file-ownership)
+for failure and recovery paths.
 
 ### The workspace and its controllers
 

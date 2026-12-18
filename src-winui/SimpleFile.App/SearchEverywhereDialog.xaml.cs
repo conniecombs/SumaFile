@@ -12,6 +12,7 @@ public sealed partial class SearchEverywhereDialog : ContentDialog
 {
     private readonly FileNameCatalog _catalog;
     private readonly FileNameMonitor _monitor;
+    private readonly UiActionRunner _uiActions;
     private bool _initialized;
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _query;
@@ -27,6 +28,7 @@ public sealed partial class SearchEverywhereDialog : ContentDialog
         _catalog = catalog;
         _monitor = monitor;
         _choose = choose;
+        _uiActions = new((_, message) => IndexStatus.Text = message);
         InitializeComponent();
         XamlRoot = root;
         Adapt(root);
@@ -46,12 +48,13 @@ public sealed partial class SearchEverywhereDialog : ContentDialog
             Query.SelectionStart = initial.Length;
             Query.Focus(FocusState.Programmatic);
             Search();
-            try { await ListLocationsAsync(); }
-            catch (Exception e) { Sources.IsExpanded = true; IndexStatus.Text = e.Message; }
+            await _uiActions.RunAsync("List indexed locations", ListLocationsAsync,
+                message => { Sources.IsExpanded = true; IndexStatus.Text = message; });
         };
         Closed += (_, _) =>
         {
             root.Changed -= OnRootSize;
+            _uiActions.Close();
             _lifetime.Cancel();
             _scan?.Cancel();
             _query?.Cancel();
@@ -173,7 +176,8 @@ public sealed partial class SearchEverywhereDialog : ContentDialog
 
     private async void OnLive(object sender, RoutedEventArgs args)
     {
-        if (Location is { } loc) await ScanAsync(loc.Path, updateLive: true);
+        if (Location is { } loc)
+            await _uiActions.RunAsync("Update live index", () => ScanAsync(loc.Path, updateLive: true));
     }
 
     private NameSearchFilters Filters()
@@ -330,18 +334,22 @@ public sealed partial class SearchEverywhereDialog : ContentDialog
 
     private async void OnAdd(object sender, RoutedEventArgs e)
     {
-        try { if (await _choose() is { Length: > 0 } path) await ScanAsync(path); }
-        catch (Exception ex) { IndexStatus.Text = ex.Message; }
+        await _uiActions.RunAsync("Add indexed location", async () =>
+        {
+            if (await _choose() is { Length: > 0 } path) await ScanAsync(path);
+        });
     }
 
     private async void OnRefresh(object sender, RoutedEventArgs e)
     {
-        if (Location is { } location) await ScanAsync(location.Path);
+        if (Location is { } location)
+            await _uiActions.RunAsync("Refresh index", () => ScanAsync(location.Path));
     }
 
     private async void OnRemove(object sender, RoutedEventArgs e)
     {
-        if (Location is { } location) await ScanAsync(location.Path, remove: true);
+        if (Location is { } location)
+            await _uiActions.RunAsync("Remove indexed location", () => ScanAsync(location.Path, remove: true));
     }
 
     private void OnStop(object sender, RoutedEventArgs e) => _scan?.Cancel();
@@ -351,13 +359,13 @@ public sealed partial class SearchEverywhereDialog : ContentDialog
         if (_scan is not null || _lifetime.IsCancellationRequested) return;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _scan = cancellation;
-        UpdateState();
         try
         {
+            UpdateState();
             IndexStatus.Text = remove ? "Removing this index…" : $"Indexing {path}…";
             var progress = new Progress<IndexProgress>(p =>
             {
-                if (_scan == cancellation) IndexStatus.Text = p.Finalizing
+                if (_scan == cancellation && !cancellation.IsCancellationRequested) IndexStatus.Text = p.Finalizing
                     ? $"Building the search index for {p.Entries:N0} names…"
                     : $"{p.Entries:N0} names  ·  {p.Skipped:N0} skipped";
             });
@@ -367,14 +375,18 @@ public sealed partial class SearchEverywhereDialog : ContentDialog
             if (remove) await _monitor.RemoveAsync(path, cancellation.Token);
             else if (updateLive) await _monitor.SetLiveAsync(path, live, cancellation.Token);
             else await _monitor.RefreshAsync(path, progress, cancellation.Token, live, patterns);
+            if (_lifetime.IsCancellationRequested) return;
             await ListLocationsAsync();
+            if (_lifetime.IsCancellationRequested) return;
             if (!remove) Locations.SelectedIndex = _locations.ToList().FindIndex(l => PathRules.PathsEqual(l.Path, path));
             if (updateLive && Location is { } location && PathRules.PathsEqual(path, location.Path))
                 Exclusions.Text = pendingPatterns;
             Search();
         }
-        catch (OperationCanceledException) { IndexStatus.Text = "Stopped. Kept the previous index."; }
-        catch (Exception ex) { IndexStatus.Text = ex.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!_lifetime.IsCancellationRequested) IndexStatus.Text = "Stopped. Kept the previous index.";
+        }
         finally
         {
             _scan = null;

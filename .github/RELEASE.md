@@ -14,8 +14,11 @@ form.
 
 ## First publication
 
-The 0.8.0 build started the beta series. If earlier builds remain drafts,
-publish **SumaFile 0.8.3 Public Beta** directly. Keep the original project's 1.x
+The 0.8.0 build started the beta series. For **SumaFile 0.8.4 Public Beta**,
+review the [qualification record](../docs/development/QUALIFICATION_0.8.4.md)
+before promoting the draft. Repeat the flagged merge comparison on a
+physical test disk and check the signed upgrade separately.
+Keep the original project's 1.x
 tags and downloads separate.
 
 1. Confirm that `conniecombs/SumaFile` is the beta repository before
@@ -26,7 +29,7 @@ tags and downloads separate.
    Store the private key only as an Actions secret. Keep a secure backup
    for future releases. The original repository's Actions settings stay there.
 3. Publish `main` to the new repository. Use **Actions → Release → Run
-   workflow** with `main`, version `v0.8.3` and the draft option enabled.
+   workflow** with `main`, version `v0.8.4` and the draft option enabled.
    Review the draft and confirm its tag targets the intended commit before
    publishing it as the latest release.
 4. Confirm that **Latest** opens the Public Beta, all three downloads are
@@ -307,7 +310,7 @@ from the tagged commit. Anyone can check a downloaded file against it with
 the GitHub CLI:
 
 ```bash
-gh attestation verify SumaFile_0.8.3_x64-winui-setup.exe --repo conniecombs/SumaFile
+gh attestation verify SumaFile_0.8.4_x64-winui-setup.exe --repo conniecombs/SumaFile
 ```
 
 An attestation is not a code signature: Windows SmartScreen does not read it,
@@ -354,7 +357,7 @@ maintenance workflow and the merge gate.
 ## Versioning
 
 Starting at `v0.8.0`, publish Public Beta builds with a plain numeric tag
-such as `v0.8.3`. These are the primary releases for the 0.x series, so
+such as `v0.8.4`. These are the primary releases for the 0.x series, so
 GitHub Latest serves the beta installers and update manifest. A tag with
 a suffix, such as `-rc.1`, stays out of Latest. Legacy 1.x tags and
 downloads belong to the original project. Before leaving 0.x, plan the

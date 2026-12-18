@@ -79,22 +79,6 @@ public class WinUiSourceShapeTests
     }
 
     [Fact]
-    public void MainWindow_CoalescesWorkspaceSyncDuringDirectoryListings()
-    {
-        var root = FindRepoRoot();
-        var mainWindow = ReadMainWindowSource(Path.Combine(root, "SimpleFile.App"));
-
-        Assert.Contains("WorkspaceSyncCoalesceMilliseconds = 75", mainWindow);
-        Assert.Contains("DispatcherQueue.TryEnqueue(QueueWorkspaceSync)", mainWindow);
-        Assert.Contains("WorkspaceHasListingInProgress(_workspace)", mainWindow);
-        Assert.Contains("DispatcherQueue.CreateTimer()", mainWindow);
-        Assert.Contains("timer.Interval = TimeSpan.FromMilliseconds(WorkspaceSyncCoalesceMilliseconds)", mainWindow);
-        Assert.Contains("_workspaceSyncPending", mainWindow);
-        Assert.Contains("StopWorkspaceSyncTimer();", mainWindow);
-        Assert.DoesNotContain("DispatcherQueue.TryEnqueue(SyncFromWorkspace)", mainWindow);
-    }
-
-    [Fact]
     public void RemoteUi_LivesOnlyInTheRemotePlugin()
     {
         var root = FindRepoRoot();
@@ -664,29 +648,9 @@ public class WinUiSourceShapeTests
             connect.IndexOf("RefreshArchiveCapabilitiesAsync()", initialized, StringComparison.Ordinal) > initialized,
             "the startup refresh must follow OnPluginWorkspaceInitialized");
 
-        // On reconnect, right after the IPC swap and before the pane refresh.
-        var start = mainWindow.IndexOf("private async Task ReconnectBackendAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "ReconnectBackendAsync not found");
-        var end = mainWindow.IndexOf("\n    private ", start + 1, StringComparison.Ordinal);
-        var body = end < 0 ? mainWindow[start..] : mainWindow[start..end];
-        // The swap and what follows it are in WireBackendClient, which a restart nobody announced runs too.
-        var wire = body.IndexOf("WireBackendClient(backend);", StringComparison.Ordinal);
-        var panes = body.IndexOf("RefreshAffectedPanesAsync(", StringComparison.Ordinal);
-        Assert.True(wire >= 0 && wire < panes, "the client must be wired before RefreshAffectedPanesAsync");
-        var wiring = WireBackendClientBody(mainWindow);
-        var replaceIpc = wiring.IndexOf("ReplaceIpc(", StringComparison.Ordinal);
-        var refresh = wiring.IndexOf("RefreshArchiveCapabilitiesAsync()", StringComparison.Ordinal);
-        Assert.True(replaceIpc >= 0 && replaceIpc < refresh, "the capability refresh must follow ReplaceIpc");
-        Assert.Contains("backend.ClientChanged += OnBackendClientChanged;", mainWindow);
-        Assert.Contains("backend.ClientChanged -= OnBackendClientChanged;", mainWindow);
-    }
-
-    private static string WireBackendClientBody(string mainWindow)
-    {
-        var start = mainWindow.IndexOf("private void WireBackendClient(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "WireBackendClient not found");
-        var end = mainWindow.IndexOf("\n    private ", start + 1, StringComparison.Ordinal);
-        return end < 0 ? mainWindow[start..] : mainWindow[start..end];
+        // WorkspaceConnectionTests covers dispatch order and subscription lifetimes.
+        var replacement = MethodBody(mainWindow, "private void OnClientReplaced()");
+        Assert.Contains("RefreshArchiveCapabilitiesAsync()", replacement);
     }
 
     [Fact]
@@ -2119,25 +2083,15 @@ public class WinUiSourceShapeTests
     {
         var root = FindRepoRoot();
         var source = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.xaml.cs"));
-        var start = source.IndexOf("private async Task ReconnectBackendAsync(", StringComparison.Ordinal);
-        Assert.True(start >= 0, "ReconnectBackendAsync not found");
-        var end = source.IndexOf("\n    private ", start + 1, StringComparison.Ordinal);
-        var body = end < 0 ? source[start..] : source[start..end];
-        var wiring = WireBackendClientBody(source);
+        var wiring = MethodBody(source, "private void OnClientReplaced()");
 
         Assert.Contains("ReregisterArchiveEnginesAsync(", wiring);
         Assert.Matches(@"_\s*=\s*PluginIntegrationController\.ObserveAsync\(\s*manager\.ReregisterArchiveEnginesAsync\(", wiring);
         Assert.DoesNotMatch(@"\bawait\b[^;]*ReregisterArchiveEnginesAsync\(", wiring);
         Assert.DoesNotContain("await ", wiring);
 
-        // Started right after the IPC swap, before the drive and pane refreshes (which never wait for it).
-        var replaceIpc = wiring.IndexOf("ReplaceIpc(", StringComparison.Ordinal);
-        var reregister = wiring.IndexOf("ReregisterArchiveEnginesAsync(", StringComparison.Ordinal);
-        Assert.True(replaceIpc >= 0 && replaceIpc < reregister, "re-registration must start after ReplaceIpc");
-        var wire = body.IndexOf("WireBackendClient(backend);", StringComparison.Ordinal);
-        var refreshDrives = body.IndexOf("RefreshDrivesAsync(", StringComparison.Ordinal);
-        Assert.True(wire >= 0 && wire < refreshDrives, "the client must be wired before the drive refresh");
-        // The Transfers list survives a restart of the file service.
+        // Only local-service operations are interrupted. Plugin jobs keep running.
+        var body = MethodBody(source, "private void OnServiceDisconnected(");
         Assert.Contains("_transfer?.ResetForServiceRestart();", body);
         Assert.DoesNotContain("_transfer?.Reset();", body);
     }

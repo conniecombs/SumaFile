@@ -69,6 +69,25 @@ public sealed class UiActionRunnerTests
         Assert.Contains(nameof(IOException), Assert.Single(events));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnInterruptedDialogActionCleansUpBeforeReportingAndIgnoresClosedControls(bool close)
+    {
+        var events = new List<string>();
+        var runner = new UiActionRunner((_, message) => events.Add(message), _ => { });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var work = runner.RunAsync("Refresh", async () =>
+        {
+            try { await gate.Task; }
+            finally { events.Add("idle"); }
+        });
+        if (close) runner.Close();
+        gate.SetException(new IOException("Unavailable"));
+        await work;
+        Assert.Equal(close ? new[] { "idle" } : ["idle", "Unavailable"], events);
+    }
+
     [Fact]
     public async Task DisplayAndLogFailuresCannotEscapeOrTriggerRecursiveNotifications()
     {

@@ -52,6 +52,7 @@ public sealed class SessionMemoryRow
 public sealed partial class SessionMemoryDialog : ContentDialog
 {
     private readonly SessionMemory _memory;
+    private readonly UiActionRunner _uiActions;
     private bool _closed;
     private bool? _narrow;
     internal SessionSnapshot? Snapshot { get; private set; }
@@ -60,6 +61,7 @@ public sealed partial class SessionMemoryDialog : ContentDialog
     internal SessionMemoryDialog(XamlRoot root, SessionMemory memory)
     {
         _memory = memory;
+        _uiActions = new((_, message) => Status.Text = $"Could not update session memory. {message}");
         InitializeComponent();
         XamlRoot = root;
         BudgetChoice.ItemsSource = SessionCachePolicy.Choices.Select(c => char.IsDigit(c[0]) ? $"{c} MiB" : c).ToArray();
@@ -68,11 +70,12 @@ public sealed partial class SessionMemoryDialog : ContentDialog
         Opened += async (_, _) =>
         {
             root.Changed += RootChanged;
-            await RefreshAsync();
+            await _uiActions.RunAsync("Memory and performance", () => RefreshAsync());
         };
         Closed += (_, _) =>
         {
             _closed = true;
+            _uiActions.Close();
             root.Changed -= RootChanged;
         };
     }
@@ -106,11 +109,15 @@ public sealed partial class SessionMemoryDialog : ContentDialog
 
     private async void OnApply(object sender, RoutedEventArgs e)
     {
-        if (BudgetChoice.SelectedIndex >= 0) await RefreshAsync(SessionCachePolicy.Choices[BudgetChoice.SelectedIndex]);
+        if (BudgetChoice.SelectedIndex >= 0)
+            await _uiActions.RunAsync("Save memory budget", () => RefreshAsync(SessionCachePolicy.Choices[BudgetChoice.SelectedIndex]));
     }
 
-    private async void OnClear(object sender, RoutedEventArgs e) => await RefreshAsync(clear: true);
-    private async void OnRefresh(object sender, RoutedEventArgs e) => await RefreshAsync();
+    private async void OnClear(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Clear session memory", () => RefreshAsync(clear: true));
+
+    private async void OnRefresh(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Refresh session memory", () => RefreshAsync());
 
     private async Task RefreshAsync(string? save = null, bool clear = false)
     {
@@ -131,10 +138,6 @@ public sealed partial class SessionMemoryDialog : ContentDialog
             Status.Text = action + $"Active requests  ·  {snapshot.Thumbnails:N0} thumbnails  ·  {snapshot.Icons:N0} icons";
             RenderRows(snapshot);
             Refreshes++;
-        }
-        catch (Exception ex)
-        {
-            if (!_closed) Status.Text = $"Could not update session memory. {ex.Message}";
         }
         finally { if (!_closed) SetBusy(false); }
     }

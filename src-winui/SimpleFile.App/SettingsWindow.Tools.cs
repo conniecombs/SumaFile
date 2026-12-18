@@ -20,13 +20,13 @@ public sealed partial class SettingsWindow
     private async void OnManageMemory(object sender, RoutedEventArgs e)
     {
         if (Content?.XamlRoot is { } root && ManageMemory is { } show)
-            await show(root);
+            await _uiActions.RunAsync("Memory and performance", () => show(root));
     }
 
     private async void OnManageIndex(object sender, RoutedEventArgs e)
     {
         if (Content?.XamlRoot is { } root && ManageIndex is { } show)
-            await show(root, PickPluginFolderAsync);
+            await _uiActions.RunAsync("Manage indexed locations", () => show(root, PickPluginFolderAsync));
     }
 
     public Func<XamlRoot, Func<Task<string?>>, Task>? ManageIndex { get; set; }

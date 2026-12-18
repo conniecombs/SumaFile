@@ -1836,7 +1836,12 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
     private async Task SmokeServiceReconnectAsync(List<object> results)
     {
         var backend = _session.Backend ?? throw new InvalidOperationException("The backend session is not available");
-        var sample = Path.Combine(SmokeArchivesRoot(), "sample.7z");
+        var folder = SmokeArchivesRoot();
+        var sample = Path.Combine(folder, "sample.7z");
+        _session.Workspace!.ActivatePane(PaneId.Primary);
+        await SmokePaneNamesAsync(folder);
+        bool WatchingFolder() => _session.WatchedPath is { } path && PathRules.PathsEqual(path, folder);
+        await SmokeWaitAsync(WatchingFolder, "the folder watch before service restart");
         var before = backend.ReconnectCount;
         var pid = backend.ServiceProcessId ?? throw new InvalidOperationException("The service process id is unknown");
         // The remote backend is the App's own client, not the service's: a service restart must leave it alone.
@@ -1845,6 +1850,7 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         SmokeAssert(remoteBackends.Length == 1, $"Expected one {SmokeRemoteBackendName} under {installRoot} before the service kill, found {remoteBackends.Length}");
         var gitBackends = await SmokeGitBackendsBeforeServiceKillAsync(installRoot);
         var pending = await SmokeQueueBeforeDisconnectAsync();
+        var watches = _session.WatchesEstablished;
         using (var service = Process.GetProcessById(pid))
         {
             service.Kill();
@@ -1869,6 +1875,8 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
             TimeSpan.FromSeconds(30),
             () => $"After the reconnect: .7z {SmokeDescribe(row)}");
         SmokeAssertNames(files, SmokeExpectedFiles(""), "sample.7z listing after the reconnect");
+        await SmokeWaitAsync(() => _session.WatchesEstablished > watches && WatchingFolder(),
+            "the new service to watch the same folder without navigating again");
         var remoteAfter = SmokeProcessIdsUnder(SmokeRemoteBackendName, installRoot);
         SmokeAssert(remoteAfter.SequenceEqual(remoteBackends),
             $"The service restart changed {SmokeRemoteBackendName} from [{string.Join(", ", remoteBackends)}] to [{string.Join(", ", remoteAfter)}]");

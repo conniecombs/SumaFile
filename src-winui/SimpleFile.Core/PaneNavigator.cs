@@ -84,9 +84,12 @@ internal sealed class PaneNavigator
 #if DEBUG
             Timing?.Invoke("page");
 #endif
-            return token == pane.NavigationToken
-                ? PaneNavigationResult.Completed(view.Request, page)
-                : PaneNavigationResult.Abandoned();
+            lock (_gate)
+            {
+                return token == pane.NavigationToken && !cancellationToken.IsCancellationRequested
+                    ? PaneNavigationResult.Completed(view.Request, page)
+                    : PaneNavigationResult.Abandoned();
+            }
         }
 
         try
@@ -98,19 +101,23 @@ internal sealed class PaneNavigator
                     WorkspaceNavigation.BuildStreamedListingOptions(pane))
                 .ConfigureAwait(false);
 
-            return token == pane.NavigationToken
-                ? PaneNavigationResult.Completed(listing)
-                : PaneNavigationResult.Abandoned();
+            lock (_gate)
+            {
+                return token == pane.NavigationToken && !cancellationToken.IsCancellationRequested
+                    ? PaneNavigationResult.Completed(listing)
+                    : PaneNavigationResult.Abandoned();
+            }
         }
         catch (IpcException exception) when (exception.IsResultTooLarge && progressive.Count > 0)
         {
             lock (_gate)
             {
-                if (token == pane.NavigationToken) pane.Entries = [.. progressive];
+                // Stop may have discarded the preview without changing the pane's token.
+                if (token != pane.NavigationToken || cancellationToken.IsCancellationRequested)
+                    return PaneNavigationResult.Abandoned();
+                pane.Entries = [.. progressive];
+                return PaneNavigationResult.Partial(exception.Message);
             }
-            return token == pane.NavigationToken
-                ? PaneNavigationResult.Partial(exception.Message)
-                : PaneNavigationResult.Abandoned();
         }
     }
 
@@ -125,9 +132,13 @@ internal sealed class PaneNavigator
             // The rows shown stay until the page arrives, so no preview is asked for.
             var page = await view.Views.OpenListingViewAsync(view.Request, onPreview: null, cancellationToken)
                 .ConfigureAwait(false);
-            return token == pane.NavigationToken && PathRules.PathsEqual(pane.Path, path)
-                ? PaneNavigationResult.Completed(view.Request, page)
-                : PaneNavigationResult.Abandoned();
+            lock (_gate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return token == pane.NavigationToken && PathRules.PathsEqual(pane.Path, path)
+                    ? PaneNavigationResult.Completed(view.Request, page)
+                    : PaneNavigationResult.Abandoned();
+            }
         }
 
         // The client collects streamed chunks into the result. Never replace a

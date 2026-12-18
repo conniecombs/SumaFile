@@ -21,7 +21,6 @@ namespace SimpleFile.App;
 
 public sealed partial class MainWindow : Window
 {
-    private const int WorkspaceSyncCoalesceMilliseconds = 75;
     /// <summary>How long after the last scroll or row change the rows on screen are reported for their lazy columns.</summary>
     private const int ViewportReportDelayMilliseconds = 120;
 
@@ -30,7 +29,8 @@ public sealed partial class MainWindow : Window
     private readonly PreviewPresenter _previewPresenter;
     private readonly FileOperationDialogService _fileOperationDialogs;
     private readonly UiActionRunner _uiActions;
-    private int _backendReconnectToken;
+    private WorkspaceConnection? _connection;
+    private ISimpleFileIpc? _wiredBackendClient => _connection?.Client;
     private SearchViewModel? _search;
     private TransferManagerViewModel? _transfer;
     private ToolbarViewModel? _toolbar;
@@ -43,7 +43,6 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _networkReconnectCts;
     private bool _applyingToolbarOverflow;
     private readonly HashSet<string> _primaryToolbarOverflow = new(StringComparer.Ordinal);
-    private IDisposable? _fileChangeSubscription;
     private string? _watchTargetPath;
     private string? _watchedPath;
 
@@ -63,9 +62,9 @@ public sealed partial class MainWindow : Window
     private readonly FolderRefreshQueue _folderRefresh;
     private string? _primaryColumnHeaderKey;
     private string? _secondaryColumnHeaderKey;
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _workspaceSyncTimer;
-    private bool _workspaceSyncPending;
-    private bool _workspaceSyncTimerRunning;
+    private readonly WorkspaceRefreshScheduler _workspaceRefresh;
+    private readonly WindowPaneRows _primaryRows;
+    private readonly WindowPaneRows _secondaryRows;
     private CancellationTokenSource? _startupNavigationCts;
     private readonly Dictionary<int, Style> _tileItemStyles = new();
     private ElementTheme? _appliedTheme;
@@ -104,6 +103,12 @@ public sealed partial class MainWindow : Window
                 PrimaryPane, SecondaryPane), new LayoutHost(this));
         (_panelHost, _pluginSidebar) = CreatePluginViews();
         _pluginIntegration = CreatePluginIntegration();
+        _primaryRows = new WindowPaneRows(PrimaryPane, PrimaryFiles, SyncPaneRows);
+        _secondaryRows = new WindowPaneRows(SecondaryPane, SecondaryFiles, SyncPaneRows);
+        _workspaceRefresh = new WorkspaceRefreshScheduler(
+            action => DispatcherQueue.TryEnqueue(() => action()), new WorkspaceRefreshTimer(DispatcherQueue),
+            () => _workspace is not null && WorkspaceHasListingInProgress(_workspace),
+            () => _applyingWorkspace, SyncFromWorkspace);
         _folderRefresh = new FolderRefreshQueue(
             (paths, token) => _workspace?.RefreshAffectedPanesAsync(paths, token) ?? Task.CompletedTask, SetStatusText);
         AttachControlEvents();
@@ -276,8 +281,7 @@ public sealed partial class MainWindow : Window
         {
             SetStatusText("Starting SumaFile's file service...");
             var backend = new BackendSession();
-            backend.Disconnected += OnBackendDisconnected;
-            backend.ClientChanged += OnBackendClientChanged;
+            _connection = new WorkspaceConnection(backend, new ConnectionHost(this));
             _backend = backend;
             await backend.StartAsync();
             if (_pluginIntegration.IsClosing) return;
@@ -304,8 +308,7 @@ public sealed partial class MainWindow : Window
             ColumnLayoutHost.Attach(_workspace.PrimaryColumns, _workspace.SecondaryColumns);
             ConfigureLazyColumns(_workspace);
             _workspace.Changed += OnWorkspaceChanged;
-            _fileChangeSubscription = client.On<FileChangeEvent>(Protocol.FileChangeEvent, OnFileChange);
-            _wiredBackendClient = client;
+            _connection.Attach(fileOps, client);
             await _workspace.InitializeAsync(deferInitialNavigation: true);
             if (_pluginIntegration.IsClosing) return;
             timer.Mark("workspace-initialized");
@@ -525,32 +528,43 @@ public sealed partial class MainWindow : Window
         DetachWindowsClipboard();
     }
 
-    private void OnBackendDisconnected(object? sender, BackendDisconnectedEventArgs disconnected)
+    private sealed class ConnectionHost(MainWindow owner) : IWorkspaceConnectionHost
     {
-        if (sender is not BackendSession backend)
+        public void Dispatch(Action action) => owner.DispatchToUi(action);
+        public void FileChanged(FileChangeEvent change) => owner.OnFileChange(change);
+        public void Disconnected(Exception? error) => owner.OnServiceDisconnected(error);
+        public void ClientReplaced() => owner.OnClientReplaced();
+
+        public Task RefreshDrivesAsync() => owner._workspace!.RefreshDrivesAsync();
+
+        public Task RestorePanesAsync()
         {
-            return;
+            var workspace = owner._workspace!;
+            workspace.RestoreListingViews();
+            return workspace.RefreshAffectedPanesAsync(VisiblePanePaths(workspace));
         }
 
-        var token = Interlocked.Increment(ref _backendReconnectToken);
-        DispatcherQueue.TryEnqueue(() => _ = ReconnectBackendAsync(backend, disconnected, token));
+        public void Reconnected()
+        {
+            owner.ShowMessage("SumaFile's file service reconnected", "SumaFile's file service is running again.", InfoBarSeverity.Success);
+            // Recovery can wake a drive. Keep the window responsive while it runs.
+            _ = owner.ReportInterruptedTransfersAsync(owner._workspace!);
+        }
+
+        public void RecoveryFailed(Exception error) =>
+            owner.ShowMessage("SumaFile's file service disconnected", error.Message, InfoBarSeverity.Error);
     }
 
-    private async Task ReconnectBackendAsync(BackendSession backend, BackendDisconnectedEventArgs disconnected, int token)
+    private void InvalidateWatch()
     {
-        var error = disconnected.Error;
-        if (!ReferenceEquals(_backend, backend) || _workspace is null || token != _backendReconnectToken)
-        {
-            return;
-        }
-
-        _fileChangeSubscription?.Dispose();
-        _fileChangeSubscription = null;
-        // Whatever client was wired has lost its subscription here: the wiring below is done again in full.
-        _wiredBackendClient = null;
         _watchTargetPath = null;
         _watchedPath = null;
         Interlocked.Increment(ref _watchRequestToken);
+    }
+
+    private void OnServiceDisconnected(Exception? error)
+    {
+        if (_wiredBackendClient is null) InvalidateWatch();
         CancelNetworkReconnectPrompt();
         CancelUtilityOperation();
         CancelArchiveOperation();
@@ -565,105 +579,26 @@ public sealed partial class MainWindow : Window
                 ? "SumaFile's file service stopped responding. Reconnecting..."
                 : $"SumaFile's file service stopped responding: {error.Message}{Environment.NewLine}Reconnecting...",
             InfoBarSeverity.Warning);
-
-        try
-        {
-            await backend.RecoverAsync(disconnected.FailedClient);
-            if (!ReferenceEquals(_backend, backend) || _workspace is null || token != _backendReconnectToken)
-            {
-                return;
-            }
-
-            WireBackendClient(backend);
-
-            QueueWatchActiveDirectory();
-            await _workspace.RefreshDrivesAsync();
-            // The views the panes followed died with the old service; the new one can open them again.
-            _workspace.RestoreListingViews();
-            await _workspace.RefreshAffectedPanesAsync(VisiblePanePaths(_workspace));
-            ShowMessage("SumaFile's file service reconnected", "SumaFile's file service is running again.", InfoBarSeverity.Success);
-            // The transfers the old service was running were cut short. The new one is asked, as at start-up,
-            // to clean up after them and to say what can be continued. Not awaited: it may wake a drive.
-            _ = ReportInterruptedTransfersAsync(_workspace);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception exception)
-        {
-            if (ReferenceEquals(_backend, backend) && token == _backendReconnectToken)
-            {
-                ShowMessage("SumaFile's file service disconnected", exception.Message, InfoBarSeverity.Error);
-            }
-        }
     }
 
-    // The client the file operations and the file-change subscription are on.
-    private ISimpleFileIpc? _wiredBackendClient;
-
-    /// <summary>
-    /// The file service was started again. The window's own reconnect wires the new client itself; this is for a
-    /// restart nobody announced: a request made after that reconnect failed starts the service by itself, and the
-    /// file operations would stay on the client that was disposed.
-    /// </summary>
-    private void OnBackendClientChanged(object? sender, EventArgs e)
+    private void OnClientReplaced()
     {
-        if (sender is not BackendSession backend)
-        {
-            return;
-        }
-
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (ReferenceEquals(_backend, backend) && _workspace is not null)
-            {
-                WireBackendClient(backend);
-            }
-        });
-    }
-
-    /// <summary>
-    /// Puts the file operations and the file-change subscription on the session's current client. Does nothing
-    /// when they are on it already, so the reconnect and <see cref="OnBackendClientChanged"/> may both call it.
-    /// </summary>
-    private void WireBackendClient(BackendSession backend)
-    {
-        if (backend.Client is not { } client || ReferenceEquals(client, _wiredBackendClient))
-        {
-            return;
-        }
-
-        _wiredBackendClient = client;
-        _workspace?.FileOps?.ReplaceIpc(client);
+        // A replacement service has no watched paths, even if the panes never moved.
+        InvalidateWatch();
+        QueueWatchActiveDirectory();
         _sessionMemory?.Reload();
-        // The restarted service has no plugin engines yet: drop them from ArchivePaths now, so the panes
-        // inside those archives show the note, and the Changed raised when re-registration ends sees
-        // the engines come back and re-lists them. Without this, ArchivePaths would keep the engines
-        // from before the restart and that later refresh would see no change. Not awaited; refreshes
-        // run one at a time, so a re-registration that wins the race only makes this one a no-op.
+        // Forget the old engines before re-registration. Neither operation may
+        // delay the drive and pane refreshes, even if a plugin fails to reply.
         _ = RefreshArchiveCapabilitiesAsync();
-        // The restarted service knows no plugin archive engines. Not awaited: against a stuck service the
-        // attempts take about 50 s, and the refreshes and the message below must not wait for them. The
-        // Changed it raises when done refreshes the archive capabilities.
         if (_pluginIntegration.Manager is { } manager)
         {
             _ = PluginIntegrationController.ObserveAsync(manager.ReregisterArchiveEnginesAsync(_pluginIntegration.Token));
         }
-
-        _fileChangeSubscription?.Dispose();
-        _fileChangeSubscription = client.On<FileChangeEvent>(Protocol.FileChangeEvent, OnFileChange);
     }
-
-    private int _workspaceSyncQueued;
 
     private void OnWorkspaceChanged(object? sender, EventArgs e)
     {
-        if (Interlocked.Exchange(ref _workspaceSyncQueued, 1) == 0
-            && !DispatcherQueue.TryEnqueue(QueueWorkspaceSync))
-        {
-            Interlocked.Exchange(ref _workspaceSyncQueued, 0);
-        }
-
+        _workspaceRefresh.Request();
         RefreshPluginWorkspace();
     }
 
@@ -697,131 +632,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void QueueWorkspaceSync()
-    {
-        Interlocked.Exchange(ref _workspaceSyncQueued, 0);
-        if (_workspace is null)
-        {
-            return;
-        }
-
-        if (_applyingWorkspace || WorkspaceHasListingInProgress(_workspace))
-        {
-            ScheduleWorkspaceSync();
-            return;
-        }
-
-        FlushWorkspaceSync();
-    }
-
-    private void ScheduleWorkspaceSync()
-    {
-        _workspaceSyncPending = true;
-        var timer = EnsureWorkspaceSyncTimer();
-        if (!_workspaceSyncTimerRunning)
-        {
-            _workspaceSyncTimerRunning = true;
-            timer.Start();
-        }
-    }
-
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer EnsureWorkspaceSyncTimer()
-    {
-        if (_workspaceSyncTimer is not null)
-        {
-            return _workspaceSyncTimer;
-        }
-
-        var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromMilliseconds(WorkspaceSyncCoalesceMilliseconds);
-        timer.Tick += (_, _) =>
-        {
-            timer.Stop();
-            _workspaceSyncTimerRunning = false;
-            if (_workspaceSyncPending)
-            {
-                FlushWorkspaceSync();
-            }
-        };
-        _workspaceSyncTimer = timer;
-        return timer;
-    }
-
-    private void FlushWorkspaceSync()
-    {
-        if (_applyingWorkspace)
-        {
-            ScheduleWorkspaceSync();
-            return;
-        }
-
-        _workspaceSyncPending = false;
-        _workspaceSyncTimer?.Stop();
-        _workspaceSyncTimerRunning = false;
-        SyncFromWorkspace();
-    }
-
-    /// <summary>
-    /// The new paths of the list's selected rows that were renamed from outside; null when none was. Asked before
-    /// the rows are replaced, while the list still has the rows under their old paths.
-    /// </summary>
-    private static HashSet<string>? RenamedSelection(ListView list, IReadOnlyList<PathRename> renames)
-    {
-        if (renames.Count == 0 || list.SelectedItems.Count == 0)
-        {
-            return null;
-        }
-
-        var selected = new HashSet<string>(list.SelectedItems.OfType<FileRow>().Select(row => row.Path), StringComparer.Ordinal);
-        var renamed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var rename in renames)
-        {
-            // In the order they happened: a row renamed twice is followed to its last name.
-            if (selected.Remove(rename.From))
-            {
-                selected.Add(rename.To);
-                renamed.Remove(rename.From);
-                renamed.Add(rename.To);
-            }
-        }
-
-        return renamed.Count > 0 ? renamed : null;
-    }
-
-    /// <summary>Selects the rows at <paramref name="paths"/>, after the rows were replaced.</summary>
-    private static void SelectRenamedRows(ListView list, IEnumerable<FileRow> rows, HashSet<string>? paths)
-    {
-        if (paths is null)
-        {
-            return;
-        }
-
-        foreach (var row in rows)
-        {
-            if (!paths.Contains(row.Path) || list.SelectedItems.Contains(row))
-            {
-                continue;
-            }
-
-            if (list.SelectionMode == ListViewSelectionMode.Single)
-            {
-                list.SelectedItem = row;
-            }
-            else
-            {
-                list.SelectedItems.Add(row);
-            }
-        }
-    }
-
-    private void StopWorkspaceSyncTimer()
-    {
-        _workspaceSyncTimer?.Stop();
-        _workspaceSyncTimer = null;
-        _workspaceSyncPending = false;
-        _workspaceSyncTimerRunning = false;
-    }
-
     private void CancelStartupNavigation()
     {
         _startupNavigationCts?.Cancel();
@@ -850,101 +660,8 @@ public sealed partial class MainWindow : Window
         _workspace.Navigator.Timing?.Invoke("omni");
 #endif
 
-        _activeSyncCutPaths = _workspace.Clipboard is { Operation: ClipboardOperation.Cut, HasItems: true } cutClipboard
-            ? new HashSet<string>(cutClipboard.SourcePaths, StringComparer.Ordinal)
-            : null;
-        try
-        {
-            // A row that was renamed from outside is a new row under a new path. Both lists keep it selected: the
-            // Details list holds its selection by path, the other views' list by row.
-            var primaryRenames = _workspace.TakeRenamedPaths(PaneId.Primary);
-            var primaryRenamed = RenamedSelection(PrimaryFileList, primaryRenames);
-            PrimaryDetailsFileList.BeginUpdate();
-            try
-            {
-                PrimaryDetailsFileList.FollowRenames(primaryRenames);
-                SyncPaneRows(PaneId.Primary, PrimaryFiles, PrimaryDetailsFileList, PrimaryFileList);
-#if DEBUG
-                _workspace.Navigator.Timing?.Invoke("rows");
-#endif
-            }
-            finally
-            {
-                PrimaryDetailsFileList.EndUpdate();
-            }
-
-            SelectRenamedRows(PrimaryFileList, PrimaryFiles, primaryRenamed);
-#if DEBUG
-            _workspace.Navigator.Timing?.Invoke("rows-bound");
-#endif
-
-            var secondaryActive = _workspace.DualPaneEnabled || _search?.IsActiveForPane(PaneId.Secondary) == true;
-            if (secondaryActive)
-            {
-                var secondaryRenames = _workspace.TakeRenamedPaths(PaneId.Secondary);
-                var secondaryRenamed = RenamedSelection(SecondaryFileList, secondaryRenames);
-                SecondaryDetailsFileList.BeginUpdate();
-                try
-                {
-                    SecondaryDetailsFileList.FollowRenames(secondaryRenames);
-                    SyncPaneRows(PaneId.Secondary, SecondaryFiles, SecondaryDetailsFileList, SecondaryFileList);
-                }
-                finally
-                {
-                    SecondaryDetailsFileList.EndUpdate();
-                }
-
-                SelectRenamedRows(SecondaryFileList, SecondaryFiles, secondaryRenamed);
-            }
-            else if (SecondaryFiles.Count > 0)
-            {
-                SecondaryDetailsFileList.BeginUpdate();
-                try
-                {
-                    SecondaryFiles.Clear();
-                    SecondaryDetailsFileList.ItemsSource = SecondaryFiles;
-                    SecondaryFileList.ItemsSource = SecondaryFiles;
-                }
-                finally
-                {
-                    SecondaryDetailsFileList.EndUpdate();
-                }
-            }
-        }
-        finally
-        {
-            _activeSyncCutPaths = null;
-        }
-
-        ReplaceIfChanged(
-            Drives,
-            _workspace.Drives.Select(drive => DriveRow.From(drive, _workspace.Pane(_workspace.SidebarTarget).Path)).ToList(),
-            SameDriveRow);
-        ReplaceIfChanged(
-            QuickAccess,
-            ExplorerWorkspace.QuickAccessLocations.Select(item => new QuickAccessRow
-            {
-                Name = item.Name,
-                Icon = item.Icon,
-                Command = item.Command,
-                Path = QuickAccessRow.ResolvePath(item.Command, _workspace.HomePath),
-            }).ToList(),
-            SameQuickAccessRow);
-
-        RebuildBreadcrumbs(PrimaryBreadcrumbHost, _workspace.Primary.Breadcrumbs, PaneId.Primary);
-#if DEBUG
-        _workspace.Navigator.Timing?.Invoke("breadcrumbs");
-#endif
-        RebuildTabs(PrimaryTabHost, PaneId.Primary);
-#if DEBUG
-        _workspace.Navigator.Timing?.Invoke("tabs");
-#endif
-        if (_workspace.DualPaneEnabled)
-        {
-            RebuildBreadcrumbs(SecondaryBreadcrumbHost, _workspace.Secondary.Breadcrumbs, PaneId.Secondary);
-            RebuildTabs(SecondaryTabHost, PaneId.Secondary);
-        }
-
+        SyncRows(_workspace);
+        SyncNavigation(_workspace);
         _toolbar?.SyncFromWorkspace();
         ActiveProvider?.UpdateLocalTarget();
         ApplyCommandSurfaceLayout();
@@ -956,77 +673,9 @@ public sealed partial class MainWindow : Window
         _workspace.Navigator.Timing?.Invoke("toolbar");
 #endif
 
-        SetExpandGlyph(QuickAccessCollapseButton, _quickAccessCollapsed, "Quick access");
-        SetExpandGlyph(MyPcCollapseButton, _myPcCollapsed, "This PC");
-        SetExpandGlyph(TagsCollapseButton, _tagsCollapsed, "Labels");
-        RefreshSmartFolders();
-        RefreshTags();
-        BindItemsSource(FolderTreeList, _workspace.FolderTreeRows);
-        BindItemsSource(BookmarksList, _workspace.Bookmarks);
-        BindItemsSource(RecentsList, _workspace.RecentPaths);
-        ApplySidebarLayout();
-        UpdateSidebarEmptyStates();
-        ApplySidebarSectionVisibility();
-#if DEBUG
-        _workspace.Navigator.Timing?.Invoke("sidebar");
-#endif
-        ApplyPreviewVisibility();
-        ApplyDualPaneLayout();
-        ApplyFileListViewPresentation();
-        ApplyFileListThumbnailPolicy();
-        ApplyColumnWidths();
-        ApplyTheme(_workspace.Settings.Theme);
-        UpdateEmptyStates();
-#if DEBUG
-        _workspace.Navigator.Timing?.Invoke("view");
-#endif
-
-        SidebarTargetSwitch.Visibility = _workspace.DualPaneEnabled ? Visibility.Visible : Visibility.Collapsed;
-        HighlightSidebarTarget();
-        HighlightActivePane();
-        UpdateSearchCancelButtons();
-        UpdateDualPaneButton(_toolbar?.IsDualPaneEnabled ?? _workspace.DualPaneEnabled);
-
-        if (!_editingPrimaryPath)
-        {
-            PrimaryPathInput.Text = _toolbar?.PrimaryPath ?? _workspace.Primary.Path;
-        }
-
-        if (!_editingSecondaryPath)
-        {
-            SecondaryPathInput.Text = _toolbar?.SecondaryPath ?? _workspace.Secondary.Path;
-        }
-
-        SelectRow(PaneId.Primary, _workspace.Primary.SelectedPath);
-#if DEBUG
-        _workspace.Navigator.Timing?.Invoke("selected");
-#endif
-        SelectRow(PaneId.Secondary, _workspace.Secondary.SelectedPath);
-        EnterFolder(_workspace, PaneId.Primary);
-        EnterFolder(_workspace, PaneId.Secondary);
-        UpdateSelectionStatus();
-#if DEBUG
-        _workspace.Navigator.Timing?.Invoke("selection");
-#endif
-
-        if (!string.IsNullOrEmpty(_workspace.ErrorMessage))
-        {
-            ShowSyncMessage("Could not open folder", _workspace.ErrorMessage, InfoBarSeverity.Error);
-        }
-        else if (_workspace.FileOpenUnsupported)
-        {
-            ShowSyncMessage(
-                "Open file",
-                _workspace.StatusMessage ?? "No file operation service is available to open this file.",
-                InfoBarSeverity.Informational);
-        }
-        else if (_messageBarOwnedBySync)
-        {
-            // Only messages this sync opened are closed by it; explicit messages stay until
-            // the user dismisses them.
-            MessageBar.IsOpen = false;
-            _messageBarOwnedBySync = false;
-        }
+        SyncSidebarAndLayout(_workspace);
+        SyncPanePaths(_workspace);
+        SyncSelectionAndStatus(_workspace);
 
         QueueWatchActiveDirectory();
         QueueViewportReport();
@@ -1041,6 +690,140 @@ public sealed partial class MainWindow : Window
         }
 
         QueuePreviewFromSelection();
+    }
+
+    private void SyncRows(ExplorerWorkspace workspace)
+    {
+        _activeSyncCutPaths = workspace.Clipboard is { Operation: ClipboardOperation.Cut, HasItems: true } cutClipboard
+            ? new HashSet<string>(cutClipboard.SourcePaths, StringComparer.Ordinal)
+            : null;
+        try
+        {
+            Action<string>? timing = null;
+#if DEBUG
+            timing = workspace.Navigator.Timing;
+#endif
+            PaneRowUpdate.Apply(_primaryRows, workspace.TakeRenamedPaths(PaneId.Primary), timing);
+            // A hidden secondary pane can still own a live search.
+            if (workspace.DualPaneEnabled || _search?.IsActiveForPane(PaneId.Secondary) == true)
+                PaneRowUpdate.Apply(_secondaryRows, workspace.TakeRenamedPaths(PaneId.Secondary));
+            else if (SecondaryFiles.Count > 0)
+                PaneRowUpdate.Clear(_secondaryRows);
+        }
+        finally { _activeSyncCutPaths = null; }
+    }
+
+    private void SyncNavigation(ExplorerWorkspace workspace)
+    {
+        ReplaceIfChanged(
+            Drives,
+            workspace.Drives.Select(drive => DriveRow.From(drive, workspace.Pane(workspace.SidebarTarget).Path)).ToList(),
+            SameDriveRow);
+        ReplaceIfChanged(
+            QuickAccess,
+            ExplorerWorkspace.QuickAccessLocations.Select(item => new QuickAccessRow
+            {
+                Name = item.Name,
+                Icon = item.Icon,
+                Command = item.Command,
+                Path = QuickAccessRow.ResolvePath(item.Command, workspace.HomePath),
+            }).ToList(),
+            SameQuickAccessRow);
+
+        RebuildBreadcrumbs(PrimaryBreadcrumbHost, workspace.Primary.Breadcrumbs, PaneId.Primary);
+#if DEBUG
+        workspace.Navigator.Timing?.Invoke("breadcrumbs");
+#endif
+        RebuildTabs(PrimaryTabHost, PaneId.Primary);
+#if DEBUG
+        workspace.Navigator.Timing?.Invoke("tabs");
+#endif
+        if (workspace.DualPaneEnabled)
+        {
+            RebuildBreadcrumbs(SecondaryBreadcrumbHost, workspace.Secondary.Breadcrumbs, PaneId.Secondary);
+            RebuildTabs(SecondaryTabHost, PaneId.Secondary);
+        }
+    }
+
+    private void SyncSidebarAndLayout(ExplorerWorkspace workspace)
+    {
+        SetExpandGlyph(QuickAccessCollapseButton, _quickAccessCollapsed, "Quick access");
+        SetExpandGlyph(MyPcCollapseButton, _myPcCollapsed, "This PC");
+        SetExpandGlyph(TagsCollapseButton, _tagsCollapsed, "Labels");
+        RefreshSmartFolders();
+        RefreshTags();
+        BindItemsSource(FolderTreeList, workspace.FolderTreeRows);
+        BindItemsSource(BookmarksList, workspace.Bookmarks);
+        BindItemsSource(RecentsList, workspace.RecentPaths);
+        ApplySidebarLayout();
+        UpdateSidebarEmptyStates();
+        ApplySidebarSectionVisibility();
+#if DEBUG
+        workspace.Navigator.Timing?.Invoke("sidebar");
+#endif
+        ApplyPreviewVisibility();
+        ApplyDualPaneLayout();
+        ApplyFileListViewPresentation();
+        ApplyFileListThumbnailPolicy();
+        ApplyColumnWidths();
+        ApplyTheme(workspace.Settings.Theme);
+        UpdateEmptyStates();
+#if DEBUG
+        workspace.Navigator.Timing?.Invoke("view");
+#endif
+    }
+
+    private void SyncPanePaths(ExplorerWorkspace workspace)
+    {
+        SidebarTargetSwitch.Visibility = workspace.DualPaneEnabled ? Visibility.Visible : Visibility.Collapsed;
+        HighlightSidebarTarget();
+        HighlightActivePane();
+        UpdateSearchCancelButtons();
+        UpdateDualPaneButton(_toolbar?.IsDualPaneEnabled ?? workspace.DualPaneEnabled);
+
+        if (!_editingPrimaryPath)
+        {
+            PrimaryPathInput.Text = _toolbar?.PrimaryPath ?? workspace.Primary.Path;
+        }
+
+        if (!_editingSecondaryPath)
+        {
+            SecondaryPathInput.Text = _toolbar?.SecondaryPath ?? workspace.Secondary.Path;
+        }
+    }
+
+    private void SyncSelectionAndStatus(ExplorerWorkspace workspace)
+    {
+        SelectRow(PaneId.Primary, workspace.Primary.SelectedPath);
+#if DEBUG
+        workspace.Navigator.Timing?.Invoke("selected");
+#endif
+        SelectRow(PaneId.Secondary, workspace.Secondary.SelectedPath);
+        EnterFolder(workspace, PaneId.Primary);
+        EnterFolder(workspace, PaneId.Secondary);
+        UpdateSelectionStatus();
+#if DEBUG
+        workspace.Navigator.Timing?.Invoke("selection");
+#endif
+
+        if (!string.IsNullOrEmpty(workspace.ErrorMessage))
+        {
+            ShowSyncMessage("Could not open folder", workspace.ErrorMessage, InfoBarSeverity.Error);
+        }
+        else if (workspace.FileOpenUnsupported)
+        {
+            ShowSyncMessage(
+                "Open file",
+                workspace.StatusMessage ?? "No file operation service is available to open this file.",
+                InfoBarSeverity.Informational);
+        }
+        else if (_messageBarOwnedBySync)
+        {
+            // Only messages this sync opened are closed by it; explicit messages stay until
+            // the user dismisses them.
+            MessageBar.IsOpen = false;
+            _messageBarOwnedBySync = false;
+        }
     }
 
     private void ApplyToolbarState()
@@ -1415,7 +1198,7 @@ public sealed partial class MainWindow : Window
 
     private void QueueWatchActiveDirectory()
     {
-        if (_workspace?.FileOps is null)
+        if (_wiredBackendClient is null || _workspace?.FileOps is null)
         {
             return;
         }
@@ -1492,56 +1275,53 @@ public sealed partial class MainWindow : Window
 
     private void OnFileChange(FileChangeEvent change)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        if (_workspace is null || string.IsNullOrEmpty(_watchTargetPath))
         {
-            if (_workspace is null || string.IsNullOrEmpty(_watchTargetPath))
-            {
-                return;
-            }
+            return;
+        }
 
-            NoticeWorkflowArrival(change);
-            if (string.Equals(change.Kind, FileChangeEvent.Gone, StringComparison.Ordinal))
-            {
-                _ = LeaveGoneFolderAsync(change.Path);
-                return;
-            }
+        NoticeWorkflowArrival(change);
+        if (string.Equals(change.Kind, FileChangeEvent.Gone, StringComparison.Ordinal))
+        {
+            _ = LeaveGoneFolderAsync(change.Path);
+            return;
+        }
 
-            var affectedPaths = FileChangeAffectedPaths(change.Path);
-            FileListThumbnailHost.InvalidatePath(ThumbnailCacheKey.InvalidationRoot(change.Path, change.Kind));
-            // The preview follows the file even when it was selected in a search.
-            // An overflow event names just the directory. The stamp check after
-            // the quiet period keeps unrelated edits from reloading the preview.
-            if (_previewPresenter.CurrentPath is { Length: > 0 } previewPath
-                && (string.Equals(change.Path, previewPath, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(change.Path, PathRules.GetParentPath(previewPath), StringComparison.OrdinalIgnoreCase)))
-            {
-                _previewPresenter.ReloadIfChanged();
-            }
+        var affectedPaths = FileChangeAffectedPaths(change.Path);
+        FileListThumbnailHost.InvalidatePath(ThumbnailCacheKey.InvalidationRoot(change.Path, change.Kind));
+        // The preview follows the file even when it was selected in a search.
+        // An overflow event names just the directory. The stamp check after
+        // the quiet period keeps unrelated edits from reloading the preview.
+        if (_previewPresenter.CurrentPath is { Length: > 0 } previewPath
+            && (string.Equals(change.Path, previewPath, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(change.Path, PathRules.GetParentPath(previewPath), StringComparison.OrdinalIgnoreCase)))
+        {
+            _previewPresenter.ReloadIfChanged();
+        }
 
-            var affectedPanes = _workspace.AffectedVisiblePanes(affectedPaths);
-            if (affectedPanes.Count == 0)
-            {
-                return;
-            }
+        var affectedPanes = _workspace.AffectedVisiblePanes(affectedPaths);
+        if (affectedPanes.Count == 0)
+        {
+            return;
+        }
 
-            // The listing reflects background changes. Preserve any operation result or error on
-            // the status bar instead of replacing it with a stream of raw watcher events.
+        // The listing reflects background changes. Preserve any operation result or error on
+        // the status bar instead of replacing it with a stream of raw watcher events.
 
-            // A pane whose rows follow the service's view of the changed folder is told which rows moved by the
-            // view itself: listing the folder again would only repeat that. The same holds for a change of the
-            // pane's own folder ("more changed here than is listed"): the service reads the folder again for its
-            // view and sends what differs.
-            var changedFolder = PathRules.GetParentPath(change.Path);
-            // Search owns the rows of its pane only. The other pane can still need a refresh.
-            if (affectedPanes.All(pane =>
-                    _search?.IsActiveForPane(pane) == true ||
-                    _workspace.FollowsListingView(pane, changedFolder) || _workspace.FollowsListingView(pane, change.Path)))
-            {
-                return;
-            }
+        // A pane whose rows follow the service's view of the changed folder is told which rows moved by the
+        // view itself: listing the folder again would only repeat that. The same holds for a change of the
+        // pane's own folder ("more changed here than is listed"): the service reads the folder again for its
+        // view and sends what differs.
+        var changedFolder = PathRules.GetParentPath(change.Path);
+        // Search owns the rows of its pane only. The other pane can still need a refresh.
+        if (affectedPanes.All(pane =>
+                _search?.IsActiveForPane(pane) == true ||
+                _workspace.FollowsListingView(pane, changedFolder) || _workspace.FollowsListingView(pane, change.Path)))
+        {
+            return;
+        }
 
-            _ = _folderRefresh.EnqueueAsync(affectedPaths);
-        });
+        _ = _folderRefresh.EnqueueAsync(affectedPaths);
     }
 
     /// <summary>
@@ -1610,7 +1390,7 @@ public sealed partial class MainWindow : Window
         _seek?.Cancel();
         foreach (var selection in _rangeLoads.Values.ToArray()) selection.Cancel();
         Interlocked.Increment(ref _watchRequestToken);
-        Interlocked.Increment(ref _backendReconnectToken);
+        _connection?.Dispose();
         _folderRefresh.Close();
         Interlocked.Increment(ref _viewIconSizeSaveToken);
         _previewPresenter.CancelPending();
@@ -1636,7 +1416,7 @@ public sealed partial class MainWindow : Window
         ClosePluginWindows();
         _search?.ClearState(notifyHost: false);
         _windowLayout.Close();
-        StopWorkspaceSyncTimer();
+        _workspaceRefresh.Close();
         CancelViewportReport();
         CancelStartupNavigation();
         _watchTargetPath = null;
@@ -1648,13 +1428,13 @@ public sealed partial class MainWindow : Window
 
     private async Task CleanupSessionAsync(bool saveWorkspace, bool unwatchDirectory)
     {
-        StopWorkspaceSyncTimer();
+        _workspaceRefresh.Close();
         CancelStartupNavigation();
         _watchTargetPath = null;
         _watchedPath = null;
 
-        _fileChangeSubscription?.Dispose();
-        _fileChangeSubscription = null;
+        _connection?.Dispose();
+        _connection = null;
 
         if (unwatchDirectory && await _watchGate.WaitAsync(TimeSpan.FromSeconds(2)))
         {
@@ -1713,8 +1493,6 @@ public sealed partial class MainWindow : Window
         {
             var backend = _backend;
             _backend = null;
-            backend.Disconnected -= OnBackendDisconnected;
-            backend.ClientChanged -= OnBackendClientChanged;
             try
             {
                 await backend.DisposeAsync();

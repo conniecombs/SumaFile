@@ -167,4 +167,79 @@ public class WorkspaceNavigationTests
         Assert.Equal(@"C:\Other", pane.Path);
         Assert.Empty(pane.Entries);
     }
+
+    [Fact]
+    public async Task StoppingDuringPreviewPreventsALatePartialResultFromRestoringDiscardedRows()
+    {
+        var backend = FakeExplorerBackend.Typical();
+        backend.ThrowTooLargeAfterChunks = true;
+        using var stop = new CancellationTokenSource();
+        var pane = new ExplorerPane(PaneId.Primary);
+        var token = pane.NextNavigationToken();
+        var navigator = new PaneNavigator(backend, new object(), () =>
+        {
+            Assert.NotEmpty(pane.Entries);
+            // Stop removes provisional rows without assigning another navigation token.
+            stop.Cancel();
+            pane.Entries = [];
+        });
+
+        var result = await navigator.NavigateAsync(pane, backend.Home, token, stop.Token);
+
+        Assert.True(stop.IsCancellationRequested);
+        Assert.True(result.IsAbandoned);
+        Assert.Empty(pane.Entries);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NetworkFailureCleanupCannotFinishOrReplaceANewerListing(bool finishAfterNewListing)
+    {
+        var backend = FakeExplorerBackend.Typical();
+        backend.Drives.Add(new() { Name = "Share", Path = @"Z:\", DriveType = "Network", DriveStatus = "available" });
+        var workspace = new ExplorerWorkspace(backend);
+        await workspace.InitializeAsync();
+        var pane = workspace.Primary;
+        var tab = pane.ActiveTabId;
+        var driveReply = new TaskCompletionSource<IReadOnlyList<SimpleFile.Ipc.DriveInfo>>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.ListDriveHandler = (_, _) => driveReply.Task; // A network status check that ignores cancellation.
+        var old = workspace.NavigateToAsync(@"Z:\missing");
+        Assert.NotNull(pane.OpenProblem);
+        Assert.False(old.IsCompleted);
+
+        var next = backend.Home + @"\Desktop";
+        var listing = new TaskCompletionSource<DirectoryListing>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Pending[next] = listing.Task;
+        var current = workspace.NavigateToAsync(next);
+        if (!finishAfterNewListing)
+        {
+            driveReply.SetResult([]);
+            await old;
+            Assert.True(pane.CanStopOpening);
+            Assert.True(pane.ListingInProgress);
+            Assert.True(pane.IsNavigating);
+            Assert.Equal(next, pane.Path);
+        }
+
+        listing.SetResult(backend.Listings[next]);
+        await current;
+        var selected = next + @"\shot.png";
+        workspace.SelectPath(selected);
+        if (finishAfterNewListing)
+        {
+            driveReply.SetException(new IOException("Old drive disappeared"));
+            await old;
+        }
+
+        Assert.Null(workspace.ErrorMessage);
+        Assert.True(pane.HasCompleteSnapshot);
+        Assert.Equal(next, pane.Path);
+        Assert.Equal(selected, pane.SelectedPath);
+        Assert.Equal("shot.png", Assert.Single(pane.Entries).Name);
+        Assert.Equal([backend.Home, next], pane.History);
+        Assert.Equal(tab, pane.ActiveTabId);
+        Assert.Equal(next, Assert.Single(pane.Tabs, item => item.Id == tab).Path);
+    }
 }
