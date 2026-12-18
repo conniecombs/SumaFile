@@ -29,18 +29,13 @@ public class TransferConflictRulesTests
     }
 
     [Fact]
-    public void TheNamesAreTheServices()
+    public void TheNamesMatchTheIpcContract()
     {
         Assert.Equal("replace", TransferConflictActions.Replace);
         Assert.Equal("skip", TransferConflictActions.Skip);
         Assert.Equal("keep-both", TransferConflictActions.KeepBoth);
         Assert.Equal("replace-older", TransferConflictActions.ReplaceOlder);
         Assert.Equal("replace-different", TransferConflictActions.ReplaceDifferent);
-
-        // The service reads them under these names, and anything it does not know as "error".
-        var service = File.ReadAllText(Path.Combine(FindRepoRoot(), "..", "crates", "simplefile-service", "src", "progress", "parallel.rs"));
-        Assert.Contains("\"replace-older\" | \"replace_older\" => Self::ReplaceOlder", service);
-        Assert.Contains("\"replace-different\" | \"replace_different\" => Self::ReplaceDifferent", service);
     }
 
     /// <summary>

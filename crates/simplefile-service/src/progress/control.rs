@@ -116,8 +116,12 @@ impl Run {
 
     /// Waits until the task reports `status`.
     fn wait_until_it_says(&self, status: &str) {
+        self.wait_for_status_since(status, 0);
+    }
+
+    fn wait_for_status_since(&self, status: &str, since: usize) {
         let started = Instant::now();
-        while !self.statuses().iter().any(|said| said == status) {
+        while !self.statuses()[since..].iter().any(|said| said == status) {
             assert!(
                 !self.thread.is_finished(),
                 "the task ended without having said \"{status}\": {:?}",
@@ -468,7 +472,18 @@ fn a_drive_that_comes_back_as_another_stops_the_task_and_gets_nothing() {
     let run = stick.copy_and_unplug_after(3);
     run.wait_until_it_says("waiting");
     std::thread::sleep(Duration::from_millis(200));
-    let copied = stick.copies();
+    // A count alone would miss a replacement or a write to an existing file.
+    let snapshot = || {
+        let mut files: Vec<_> = files_in(&stick.destination.join("album"))
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|end| end == "bin"))
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect();
+        files.sort_unstable();
+        files
+    };
+    let before = snapshot();
+    assert!((1..FILES).contains(&before.len()));
 
     test_faults::plug_drive(&stick.destination, "stick-2");
     let error = run.finish().unwrap_err();
@@ -479,11 +494,7 @@ fn a_drive_that_comes_back_as_another_stops_the_task_and_gets_nothing() {
         "{}",
         error.message
     );
-    assert_eq!(
-        stick.copies(),
-        copied,
-        "files were written to the other stick"
-    );
+    assert_eq!(snapshot(), before, "files changed on the other stick");
     assert_eq!(
         error.outcome.failed.len(),
         1,
@@ -695,6 +706,35 @@ fn skipped_paths_are_partitioned_by_whole_directory_components() {
             .collect();
         assert_eq!(super::failures_under(&paths, &folder), expected);
     }
+}
+
+/// Resume releases the user's pause, but cannot clear the drive wait.
+#[test]
+fn resuming_while_the_drive_is_missing_reports_the_wait_again() {
+    let stick = Stick::with_files("paused_drive_wait", 400);
+    let run = stick.copy_and_unplug_after(3);
+    run.wait_until_it_says("waiting");
+    assert!(task::pause(&run.id));
+    run.wait_until_paused();
+    let copied = stick.copies();
+    let since = run.statuses().len();
+    assert!(task::resume(&run.id));
+    run.wait_for_status_since("waiting", since);
+    assert_eq!(stick.copies(), copied);
+    {
+        let events = run.events.lock().unwrap();
+        let after_resume = &events[since..];
+        let waiting = after_resume
+            .iter()
+            .find(|event| event.status == "waiting")
+            .unwrap();
+        assert_eq!(Path::new(&waiting.current_item), stick.destination);
+        assert!(after_resume.iter().all(|event| event.status != "running"));
+    }
+
+    run.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(run.finish().unwrap_err().outcome.status, "cancelled");
+    assert_eq!(stick.copies(), copied);
 }
 
 /// Cancel reaches a task that waits for a drive.

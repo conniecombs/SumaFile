@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.8.3] — Public Beta
+
+- Check nested cloud copies in both directions, interrupted moves, exact
+  retries and Undo after an unclear rename using disposable files.
+- Exercise the waiting and resumed transfer states, the 64 MiB cache
+  threshold and conflict decisions independently of implementation wording.
+- Clarify how staging, cancellation, removable drives and remote uploads
+  affect recovery. Transfer defaults and saved job formats are unchanged.
+  [Read the upgrade notes](RELEASE_0.8.3.md).
+
 ## [0.8.2] — Public Beta hotfix
 
 - Verify new copies after an unclear rename, even without a configured
@@ -68,7 +78,8 @@ SumaFile 1.x belongs to the original project. Its updater cannot switch to
 the Public Beta. Back up your profile and plugin data, keep a copy of your
 installer and download the beta manually.
 
-[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/conniecombs/SumaFile/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.3
 [0.8.2]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.2
 [0.8.1]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.1
 [0.8.0]: https://github.com/conniecombs/SumaFile/releases/tag/v0.8.0

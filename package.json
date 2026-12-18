@@ -17,6 +17,7 @@
     "check:workflows": "node scripts/check-github-workflows.mjs",
     "test:maintenance": "node --test scripts/tests/*.test.mjs",
     "validate:transfers": "node scripts/transfer-validation/run.mjs",
+    "validate:recovery": "node scripts/transfer-validation/run.mjs --modules integrity,operations,regressions,faults,concurrency,randomized,policy,crash --sweeps 3 --seed 4031 --keep-failed",
     "check:provider-surface": "node scripts/check-provider-surface.mjs",
     "check:windows-assets": "node scripts/check-windows-assets.mjs",
     "check:winui-packaging": "node scripts/check-winui-packaging.mjs",

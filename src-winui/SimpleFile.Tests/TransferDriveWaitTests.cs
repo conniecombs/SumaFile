@@ -110,7 +110,41 @@ public class TransferDriveWaitTests
         Assert.Equal("Paused", row.StatusLabel);
         Assert.Equal(1, manager.PausedCount);
 
+        // Resuming while the volume is absent must expose the original wait again.
+        row.ApplyProgress(Update("waiting", 0, @"E:\"));
+        Assert.False(row.IsPaused);
+        Assert.True(row.IsWaitingForDrive);
+        Assert.True(row.CanCancel);
+        Assert.Equal(0, manager.PausedCount);
+
         release.SetResult();
         await row.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+    });
+
+    [Fact]
+    public Task LateDriveEventsCannotChangeTheNextPassOrACompletedRow() => FakeUiThread.Run(async () =>
+    {
+        var (_, row, release) = Start(() => DateTimeOffset.UtcNow);
+        row.ApplyProgress(Update("waiting", 0, @"E:\"));
+        Assert.True(row.IsWaitingForDrive);
+
+        row.PassEnded();
+        Assert.False(row.IsWaitingForDrive);
+        row.SetOperationId("pass-2");
+        row.ApplyProgress(new ProgressUpdate
+        {
+            OperationId = "pass-2", OperationType = "copy", Status = "running",
+            Current = Mb, Total = 2 * Mb, CurrentItem = @"D:\Films\next.mkv",
+        });
+        row.ApplyProgress(Update("waiting", 0, @"E:\"));
+        Assert.Equal("Running", row.StatusLabel);
+        Assert.Equal("next.mkv", row.CurrentItemText);
+        Assert.Equal(50d, row.ProgressPercent);
+
+        release.SetResult();
+        await row.CompletionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        row.ApplyProgress(new ProgressUpdate { OperationId = "pass-2", Status = "waiting", CurrentItem = @"E:\" });
+        Assert.False(row.IsWaitingForDrive);
+        Assert.Equal(TransferOperationStatus.Completed, row.Status);
     });
 }

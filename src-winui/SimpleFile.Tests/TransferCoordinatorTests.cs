@@ -142,16 +142,59 @@ public sealed class TransferCoordinatorTests : IDisposable
         Assert.Empty(_ipc.ItemRetries);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BothCopiesAreReportedButUndoOnlyRemovesTheOwnedFile(bool interrupted)
+    {
+        var reconciled = Target("reconciled.jpg");
+        var owned = Target("owned.jpg");
+        _ipc.CopyWithProgressHandler = (_, _, id, _, _) =>
+        {
+            File.WriteAllText(reconciled, "matched after lost reply");
+            File.WriteAllText(owned, "owned");
+            // The service reports an empty set of changes when only the contents were confirmed.
+            var match = new TransferResult { Source = Source("reconciled.jpg"), Destination = reconciled, Changes = new() };
+            var copy = new TransferResult { Source = Source("owned.jpg"), Destination = owned, Revision = FileRevision.Read(owned) };
+            if (interrupted)
+                throw Interrupted(id, new() { Committed = [match, copy], Failed = [Failure("other.jpg", "uncertain")] });
+
+            _ipc.Emit(Protocol.TransferResultsEvent, new TransferResultChunk { OperationId = id!, Results = [match] });
+            return Task.FromResult(new[] { copy });
+        };
+        var recycled = Path.Combine(_root.FullName, "recycled");
+        _ipc.MoveToTrashHandler = (paths, _) =>
+        {
+            Assert.Equal(owned, Assert.Single(paths));
+            File.Move(owned, recycled);
+            return Task.FromResult(new[] { recycled });
+        };
+
+        string[] sources = [Source("reconciled.jpg"), Source("owned.jpg")];
+        var row = await RunAsync(interrupted ? [.. sources, Source("other.jpg")] : sources);
+
+        Assert.Equal(interrupted ? TransferOperationStatus.Failed : TransferOperationStatus.Completed, row.Status);
+        Assert.Equal(2, Assert.Single(row.Evidence!.Review(false).Counts).Committed);
+        if (interrupted) Assert.Equal(Source("other.jpg"), Assert.Single(row.FailedRetryItems!).Source);
+        Assert.Same(_workspace.Undo, Assert.Single(_ui.UndoUpdates));
+        await _workspace.Undo.UndoAsync();
+        Assert.False(_workspace.Undo.CanUndo);
+        Assert.Equal("owned", File.ReadAllText(recycled));
+        Assert.Equal("matched after lost reply", File.ReadAllText(reconciled));
+        Assert.Empty(_prompts.Calls);
+    }
+
     [Fact]
     public async Task APartialMoveNeverReplaysAnAmbiguousSourceOrItsParent()
     {
         _ipc.MoveWithProgressHandler = (_, _, id, _, _) => throw Interrupted(id, new()
         {
+            Committed = [Receipt("done")],
             Failed = [Failure("folder"), Failure(Path.Combine("folder", "b"), "uncertain"), Failure("c")],
             Pending = [Source("folder"), Source("other")],
         });
 
-        var row = await RunAsync([Source("folder"), Source("c"), Source("other")], move: true);
+        var row = await RunAsync([Source("done"), Source("folder"), Source("c"), Source("other")], move: true);
 
         Assert.True(row.HasUnconfirmedResults);
         Assert.True(row.CanRemove);
@@ -162,6 +205,21 @@ public sealed class TransferCoordinatorTests : IDisposable
         Assert.Equal(Target("c"), item.Destination);
         Assert.Equal("error", item.Action);
         Assert.False(item.AllowStreamLoss);
+
+        // If the one eligible retry also loses its reply, the new report has no replayable work.
+        _ipc.MoveItemsWithProgressHandler = (_, _, id, _) => throw Interrupted(id, new()
+        {
+            Failed = [Failure("c", "uncertain")],
+        });
+        var retried = await RetryAsync(row);
+        Assert.Equal(1, _ipc.MoveWithProgressCalls);
+        var sent = Assert.Single(Assert.Single(_ipc.ItemRetries));
+        Assert.Equal(Source("c"), sent.Source);
+        Assert.Equal(Target("c"), sent.Destination);
+        Assert.True(retried.HasUnconfirmedResults);
+        Assert.False(retried.CanRetry);
+        Assert.Empty(_prompts.Calls);
+        Assert.Equal(2, _ui.Passes.Count);
     }
 
     [Theory]

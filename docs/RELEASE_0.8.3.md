@@ -1,0 +1,78 @@
+# SumaFile 0.8.3 Release Notes — Public Beta
+
+**Windows 10 version 2004 or later and Windows 11, x64**
+
+This maintenance release adds checks for the recovery behavior introduced in
+0.8.2 and corrects the transfer guides. It keeps the same transfer defaults,
+saved jobs, plugin interfaces and update channel.
+
+## What to expect during a transfer
+
+- If a new copy loses its final rename reply, SumaFile can verify the
+  contents. Undo leaves that file alone when ownership is unclear.
+- Other independent files can continue. In **Transfers → Details → Review
+  results**, check both ends of any unconfirmed move. **Retry failed files**
+  excludes completed files and unconfirmed moves. A stopped sync needs a
+  fresh comparison.
+- If your cloud folder sits inside a mapped drive, add just the mount root
+  under **Settings → Transfers → Advanced options… → Mounted cloud folders**.
+  This applies in both directions. Verify the upload separately with the
+  provider before you remove originals.
+- Copies use temporary names by default. **Write directly** exposes eligible
+  new files before completion. Bypassing the Windows cache does not turn
+  on direct writing.
+
+## Updating from 0.8.0, 0.8.1 or 0.8.2
+
+Finish transfers, back up your profile and plugins, then close SumaFile for
+a manual upgrade. Keep the same package type and check **Settings → About**
+for **0.8.3 Public Beta** afterward.
+
+| Package | Upgrade |
+| --- | --- |
+| `SumaFile_0.8.3_x64-winui-setup.exe` | Use **Settings → Updates** or run Setup in the same installation folder and retain your plugin selections. |
+| `SumaFile_0.8.3_x64-winui.msi` | Run Windows Installer with the new MSI. |
+| `SumaFile_0.8.3_x64-winui-portable.zip` | Extract to a fresh folder. Keep the old folder until you have checked your plugins and data. |
+
+Setup updates use the signature in `latest-winui.json`. Windows may still
+show an unknown publisher warning. For a legacy 1.x installation, follow
+the [manual migration steps](https://github.com/conniecombs/SumaFile/blob/v0.8.3/README.md#switching-from-1x).
+
+## Known Limitations
+
+- The nested mount tests use simulated faults. Local read-back can fetch
+  online-only files and does not establish that an upload has finished.
+- Drive identification depends on the information supplied by Windows.
+  Keep the same device connected throughout the transfer.
+- A lost reply during a move or replacement can leave copies on both sides.
+  Preserve recovery files and compare the folders before acting.
+- Keep an independent backup when trying the beta.
+
+<details>
+<summary>Checks for testers and maintainers</summary>
+
+## SimpleFile Data Import
+
+SumaFile reads the `com.simplefile.desktop` profile automatically. Installed
+and portable copies under one Windows account share the profile. Use an
+isolated account for upgrade and recovery checks.
+
+## Dogfood 10-Step Script
+
+Use generated files and a disposable share and provider account.
+
+1. Keep the previous installer and a profile with a paused copy.
+2. Upgrade with the matching package and verify version and plugin choices.
+3. Open **Unfinished transfers** twice. Resume only the chosen copy.
+4. Check a paused and resumed job with removable test media. Cancel another.
+5. Copy a generated photo tree to a nested mount and back with its rule off.
+6. Repeat with the mount root listed and check remote contents separately.
+7. Simulate a lost rename reply alongside an unrelated, successful copy.
+8. Check the report and verify that Undo affects only the owned file.
+9. Retry a known failure. Confirm that completed files and uncertain moves stay untouched.
+10. Restart twice and check both folders, retained evidence and independent new work.
+
+Use `npm run smoke:winui-upgrade-from-ref` for the source-built upgrade.
+Check the last published installer separately. Use a signed test release before claiming in-app updater installation is proven.
+
+</details>

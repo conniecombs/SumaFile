@@ -63,6 +63,7 @@ cancelled or is stopped part-way.
 Held by:
 
 - `crates/simplefile-service/src/progress/crash.rs` — `one_small_file_copied_into_an_empty_folder`, `a_copy_that_keeps_both`, `a_hidden_source_file`
+- `crates/simplefile-service/src/progress/cloud.rs` — `a_changed_source_a_mismatch_or_a_cancel_cannot_clear_an_ambiguous_rename`
 - UI smoke — `transfer-cancellation`
 
 ## 3. A move never destroys the only copy of a file
@@ -97,6 +98,7 @@ A replacement through the Recycle Bin or a backup rename can temporarily leave t
 
 Held by:
 
+- `crates/simplefile-service/src/progress/execute.rs` — `unresolved_rules_never_grant_replacement`
 - `crates/simplefile-service/src/progress/crash.rs` — `three_files_copied_with_replace`, `three_files_copied_with_replace_through_the_bin`, `a_move_on_the_same_volume_with_replace_through_the_bin`
 - `crates/simplefile-service/src/progress/safety.rs` — `a_replace_that_cannot_finish_puts_the_original_back`, `a_refused_recycle_retains_both_originals`, `a_name_taken_meanwhile_leaves_the_original_in_the_bin_and_says_so`, `a_locked_recycle_is_retryable_and_keeps_the_original`
 - `crates/sumafile-transfer/src/recycle.rs` — `a_replaced_file_is_not_put_back_over_a_file_that_has_its_name`
@@ -153,15 +155,17 @@ Held by:
 - `crates/sumafile-transfer/src/saved_scan.rs` — `what_is_read_back_is_what_the_marks_say`, `a_file_cut_short_anywhere_says_what_its_whole_lines_say`, `a_damaged_file_is_read_without_a_panic`, `a_scan_that_says_it_began_at_no_time_is_not_used`, `the_ledger_tells_whole_and_finished_by_the_rule`, `a_folder_with_nothing_missing_is_finished_for_skip_alone`
 - `crates/simplefile-service/src/progress/scans.rs` — `a_scan_made_under_another_answer_is_not_gone_by`, `a_scan_of_a_folder_that_is_gone_is_not_gone_by`, `a_copy_of_what_is_missing_does_not_read_where_nothing_is_missing`
 
-## 9. A cancelled transfer leaves nothing of its own behind
+## 9. Cancellation cleans up only safely disposable work
 
-After Cancel, files that had their final names stay, and nothing is left
-under a temporary name: no partial file, no record, no large file kept to be
-continued ([Cancel](TRANSFER_TUNING.md#cancel)).
+[Cancel](TRANSFER_TUNING.md#cancel) removes unfinished files that belong
+to the task when it is safe to do so. Completed files stay. An unconfirmed
+rename or a possible last copy requires preserving the evidence. Closing the
+application keeps eligible interrupted jobs for manual recovery.
 
 Held by:
 
 - `crates/simplefile-service/src/progress/kept.rs` — `a_cancelled_pass_keeps_nothing`
+- `crates/simplefile-service/src/progress/cloud.rs` — `a_changed_source_a_mismatch_or_a_cancel_cannot_clear_an_ambiguous_rename`
 - UI smoke — `transfer-cancellation`
 
 ## 10. A large file is continued only from the file it was begun from
@@ -183,15 +187,17 @@ Held by:
 - `crates/simplefile-service/src/progress/kept.rs` — `a_source_that_changed_starts_the_file_again`, `a_file_whose_source_changed_is_deleted`, `a_file_flushed_after_its_last_checkpoint_is_kept_up_to_the_checkpoint`, `a_flush_between_two_checkpoints_leaves_the_block_its_fingerprint`
 - `crates/simplefile-service/src/progress/crash.rs` — `a_large_file_with_checkpoints`, `a_large_file_with_checkpoints_and_checksums`, `a_large_file_flushed_between_checkpoints`, `a_flush_between_two_checkpoints_writes_no_line`
 
-## 11. A drive that came back as another drive gets nothing written
+## 11. A detected drive swap stops further writes
 
-When a drive drops out and another comes back under its name (a different
-stick in the same socket), nothing more is written to it
-([A drive that drops out](TRANSFER_TUNING.md#a-drive-that-drops-out)).
+When the recorded volume changes, the service stops work on that drive
+and preserves any move source awaiting deletion. Tracked removable media
+must still supply the recorded serial at the safety checks.
+[Drive identification and polling limits](TRANSFER_TUNING.md#a-drive-that-drops-out)
 
 Held by:
 
-- `crates/simplefile-service/src/progress/control.rs` — `a_drive_swapped_between_two_files_gets_no_more_files`, `a_file_that_failed_on_a_swapped_drive_is_not_tried_on_the_other`
+- `crates/simplefile-service/src/progress/control.rs` — `a_drive_swapped_between_two_files_gets_no_more_files`, `a_file_that_failed_on_a_swapped_drive_is_not_tried_on_the_other`, `destination_swapped_before_retiring_a_move_preserves_the_source`, `resuming_while_the_drive_is_missing_reports_the_wait_again`
+- UI smoke — `transfer-drive-wait`
 
 ## 12. An archive's entry never lands outside the folder it is extracted into
 
@@ -351,12 +357,15 @@ Held by:
 
 ## 21. Undo leaves a later replacement or edit alone
 
-A successful copy supplies a receipt tied to the object it published.
+A copy that proves ownership supplies a receipt tied to the object it
+published. A content match after a lost reply cannot give Undo ownership.
 Undo checks identity and revision again. Directories require an identity
 check and protection for additions made after the original operation.
 
 Held by:
 
+- `crates/simplefile-service/src/progress/cloud.rs` — `nested_mount_copies_reconcile_lost_replies_but_keep_normal_conflicts_outside_the_rule`
+- `src-winui/SimpleFile.Tests/TransferCoordinatorTests.cs` — `BothCopiesAreReportedButUndoOnlyRemovesTheOwnedFile`
 - `src-winui/SimpleFile.Tests/UndoRobustnessTests.cs` — `UndoLeavesLaterAdditionsInACreatedFolder`, `UndoLeavesEditedCreatedAndRenamedFiles`, `UndoRefusesAnUnrelatedReplacementEvenAtTheSameSizeAndTime`, `TheServiceRevisionWinsOverAFileSwappedBeforeRegistration`, `RenamingAnEditedFileBackDoesNotAuthorizeUndoOfItsOriginalCopy`
 - `src-winui/SimpleFile.Tests/UndoStackTests.cs` — `UndoNeverRemovesAnEmptyReplacementFolder`, `MergeUndoAndRedoPreserveTheExistingTreeAndLaterAdditions`
 
@@ -370,6 +379,8 @@ window keeps its exclusive lease until it finishes with the job.
 Held by:
 
 - `src-winui/SimpleFile.Tests/TransferQueueStoreTests.cs` — `MatchingCannotBroadenRecoveryOrStartAnUnrelatedQueuedJob`, `QueuedAndPausedTransfersSurviveARestartButLiveJobsAreNotOfferedTwice`, `InterruptedExactTransfersRetainNamesAndDropDestructiveApprovals`, `FailedStagingCannotExposePartOfAJob`
+- `src-winui/SimpleFile.Tests/TransferQueueStoreTests.cs` — `DamagedSyncRecordsNeverBecomeRunnableCopiesOnRepeatedRecovery`, `LegacyMovesAndSyncPlansCanBeForgottenWithoutReplayingOrDeletingFiles`
+- `crates/simplefile-service/src/progress/cloud.rs` — `a_changed_source_on_lost_reply_neither_blocks_siblings_nor_repeats_review_at_start`, `a_lost_cloud_move_reply_keeps_the_source_and_review_record`
 - UI smoke — `restart-queue`
 
 ## What is not on this list

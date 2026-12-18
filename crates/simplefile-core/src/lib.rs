@@ -5,7 +5,7 @@
 
 /// User-facing SumaFile version shown in About, Settings, handshake, and updater.
 /// Cargo / MSBuild `<Version>` stay numeric for packaging APIs that require x.y.z.
-pub const APP_DISPLAY_VERSION: &str = "0.8.2";
+pub const APP_DISPLAY_VERSION: &str = "0.8.3";
 
 /// The application's identifier: the name of its data folder under
 /// `%APPDATA%`, and what the updater and the service's handshake report.

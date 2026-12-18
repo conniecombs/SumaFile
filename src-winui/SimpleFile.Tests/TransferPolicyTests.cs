@@ -25,6 +25,26 @@ public sealed class TransferPolicyTests
         Assert.Equal(expected, restored.VerifiesContents);
     }
 
+    [Theory]
+    [InlineData("""{"checkMode":"checksum"}""", false)]
+    [InlineData("""{"directIo":false}""", false)]
+    [InlineData("""{"directIo":true}""", true)]
+    public async Task CacheBypassRoundTripsIndependentlyOfDirectWrite(string json, bool expected)
+    {
+        var ipc = new ConfigurableIpc();
+        var backend = new FileOperationService(ipc);
+        ipc.Settings[TransferPolicyStore.DefaultKey] = json;
+        var policy = await TransferPolicyStore.LoadAsync(backend);
+        Assert.Equal(expected, policy.DirectIo);
+        Assert.False(policy.Inplace);
+
+        await TransferPolicyStore.SaveAsync(backend, policy);
+        using var saved = JsonDocument.Parse(ipc.Settings[TransferPolicyStore.DefaultKey]);
+        Assert.Equal(expected, saved.RootElement.GetProperty("directIo").GetBoolean());
+        Assert.False(saved.RootElement.GetProperty("inplace").GetBoolean());
+        Assert.Equal(policy, await TransferPolicyStore.LoadAsync(backend));
+    }
+
     [Fact]
     public void TheDefaultsAreTheServicesDefaults()
     {
@@ -60,7 +80,6 @@ public sealed class TransferPolicyTests
         Assert.Contains("recyclereplaced: true,", source);
         // Large files go past the Windows cache only when the user said so, on both sides.
         Assert.False(policy.DirectIo);
-        Assert.Contains("directio: false,", source);
         // A file server copies between its own folders unless the user said otherwise, on both sides.
         Assert.True(policy.ServerSideCopy);
         Assert.Contains("serversidecopy: true,", source);

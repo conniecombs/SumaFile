@@ -1,6 +1,6 @@
 # SumaFile documentation
 
-[Install SumaFile](../README.md#install) · [Public Beta release notes](RELEASE_0.8.2.md) · [Get help](SUPPORT.md)
+[Install SumaFile](../README.md#install) · [Public Beta release notes](RELEASE_0.8.3.md) · [Get help](SUPPORT.md)
 
 If you're coming from the original 1.x project, [back up your profile and
 plugins before switching](../README.md#switching-from-1x). The old updater

@@ -200,7 +200,8 @@ copied data, use content verification.
 If a drive or NAS share contains an rclone mount, add just that folder in
 **Settings → Transfers → Advanced options… → Mounted cloud folders** and
 choose **Save**. New transfers in either direction use one file at a time
-and verify the copy. See [mounted cloud folders](TRANSFER_GUIDE.md#mounted-cloud-folders)
+and verify the copy through the mount. Confirm the upload in the provider’s
+own app or website before deleting originals. See [mounted cloud folders](TRANSFER_GUIDE.md#mounted-cloud-folders)
 for examples and recovery advice.
 
 See the [transfer guide](TRANSFER_GUIDE.md) for queue controls and retries.
@@ -430,5 +431,5 @@ errors are optional. Edit any private information out of the preview before
 choosing a file. Saving writes a local text document. Review it before
 sharing. See [Support](SUPPORT.md) for the log locations.
 
-See the [Public Beta release notes](RELEASE_0.8.2.md) and
+See the [Public Beta release notes](RELEASE_0.8.3.md) and
 [remaining validation](VALIDATION.md#remaining-validation) for known limits.

@@ -281,6 +281,7 @@ pub(super) fn publish_new_copy(
 mod tests {
     use super::*;
     use crate::progress::{bench, execute::test_faults, kept::Copying};
+    use sumafile_transfer::interrupted::recover_interrupted;
 
     fn mounted(job: &Copying) -> Policy {
         Policy {
@@ -290,6 +291,131 @@ mod tests {
             verify_contents: Some(false),
             ..Copying::policy()
         }
+    }
+
+    // A mount below the share is indistinguishable from another folder by
+    // drive letter. Exercise both directions on one disposable volume. The
+    // rename faults simulate a provider reply, not a real upstream upload.
+    fn nested_photos(exercise: impl Fn(&Path, &Path, &Path, Policy)) {
+        for configured in [false, true] {
+            for upload in [false, true] {
+                let job = Copying::new("nested_photos");
+                let mount = job.root.join("sync").join("Sync");
+                let plain = job.root.join("Pics");
+                let cloud = mount.join("Pics");
+                fs::create_dir_all(&cloud).unwrap();
+                fs::create_dir(&plain).unwrap();
+                let (from, to) = if upload {
+                    (plain, cloud)
+                } else {
+                    (cloud, plain)
+                };
+                let mut policy = Copying::policy();
+                if configured {
+                    policy.mounted_cloud_folders = mount.to_string_lossy().into_owned();
+                    // The effective mount policy must still stage and verify.
+                    policy.inplace = true;
+                    policy.verify_contents = Some(false);
+                }
+                let lists = job.root.join("lists");
+                test_faults::lists_under(&to, &lists);
+                exercise(&from, &to, &lists, policy);
+            }
+        }
+    }
+
+    #[test]
+    fn nested_mount_copies_reconcile_lost_replies_but_keep_normal_conflicts_outside_the_rule() {
+        nested_photos(|from, to, lists, policy| {
+            let source = from.join("photo.jpg");
+            let target = to.join("photo.jpg");
+            fs::write(&source, b"original").unwrap();
+            test_faults::lose_first_rename_reply(&target);
+            let copy =
+                || bench::transfer("copy", vec![source.clone()], to, "error", policy.clone());
+
+            let receipts = copy().unwrap();
+            assert_eq!(receipts.len(), 1);
+            let receipt = &receipts[0];
+            assert_eq!(Path::new(&receipt.destination), target);
+            assert!(receipt.revision.is_none());
+            let changes = receipt.changes.as_ref().unwrap();
+            assert!(changes.files.is_empty() && changes.created_dirs.is_empty());
+            assert_eq!(fs::read(&target).unwrap(), b"original");
+            assert_eq!(fs::read_dir(to).unwrap().count(), 1);
+            assert!(recover_interrupted(lists).is_empty());
+
+            // Only an explicit mount rule changes a fresh selection with
+            // the ordinary conflict policy into a content comparison.
+            let stamp = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+            File::options()
+                .write(true)
+                .open(&target)
+                .unwrap()
+                .set_modified(stamp)
+                .unwrap();
+            if policy.mounted_cloud_folders.is_empty() {
+                assert!(copy().unwrap_err().outcome.failed[0].is_conflict());
+            } else {
+                assert!(copy().unwrap().is_empty());
+            }
+            assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), stamp);
+            fs::write(&target, b"competes").unwrap();
+            assert!(copy().unwrap_err().outcome.failed[0].is_conflict());
+            assert_eq!(fs::read(&target).unwrap(), b"competes");
+            assert_eq!(fs::read(&source).unwrap(), b"original");
+        });
+    }
+
+    #[test]
+    fn a_changed_source_on_lost_reply_neither_blocks_siblings_nor_repeats_review_at_start() {
+        nested_photos(|from, to, lists, policy| {
+            let sources = vec![from.join("one.jpg"), from.join("two.jpg")];
+            for path in &sources {
+                fs::write(path, b"before").unwrap();
+            }
+            // Change whichever file reaches publication first, after staging
+            // has finished. The subsequent rename succeeds but loses its reply.
+            let folder = from.to_owned();
+            test_faults::before_naming_under(to, move |target| {
+                fs::write(folder.join(target.file_name().unwrap()), b"edited").unwrap();
+            });
+            test_faults::lose_first_rename_reply(to);
+            let error = bench::transfer("copy", sources, to, "error", policy.clone()).unwrap_err();
+            let batch = error.outcome;
+            assert_eq!(batch.failed.len(), 1, "{batch:?}");
+            assert_eq!(batch.committed.len(), 1);
+            assert!(batch.pending.is_empty());
+            let failed = &batch.failed[0];
+            let sibling = &batch.committed[0];
+            assert_eq!(failed.kind, "uncertain");
+            assert_ne!(failed.destination, sibling.destination);
+            assert_eq!(fs::read(&sibling.source).unwrap(), b"before");
+            assert_eq!(fs::read(&sibling.destination).unwrap(), b"before");
+
+            // This pass ended and already reported the file. Consume its
+            // actual startup list without discarding the supporting record.
+            assert_eq!(fs::read_dir(lists).unwrap().count(), 1);
+            let record = fs::read_dir(to)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.to_string_lossy().ends_with(".sumafile-partial.state"))
+                .unwrap();
+            let evidence = fs::read(&record).unwrap();
+            for _ in 0..2 {
+                let report = recover_interrupted(lists);
+                assert!(report.is_empty(), "{report:?}");
+                assert_eq!(fs::read_dir(lists).unwrap().count(), 0);
+                assert_eq!(fs::read(&record).unwrap(), evidence);
+                assert_eq!(fs::read(&failed.source).unwrap(), b"edited");
+                assert_eq!(fs::read(&failed.destination).unwrap(), b"before");
+            }
+            let next = from.join("next.jpg");
+            fs::write(&next, b"new").unwrap();
+            bench::transfer("copy", vec![next], to, "error", policy).unwrap();
+            assert_eq!(fs::read(to.join("next.jpg")).unwrap(), b"new");
+            assert_eq!(fs::read(&record).unwrap(), evidence);
+        });
     }
 
     #[test]
@@ -346,6 +472,7 @@ mod tests {
         let job = Copying::new("cloud_move");
         test_faults::lists_under(&job.out(), &job.root.join("lists"));
         let source = job.source("incoming.bin", 4096);
+        let original = fs::read(&source).unwrap();
         test_faults::lose_first_rename_reply(&job.out());
         let error = bench::transfer(
             "move",
@@ -360,13 +487,38 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(
-            fs::read(source).unwrap(),
+            fs::read(&source).unwrap(),
             fs::read(job.there("incoming.bin")).unwrap()
         );
         assert!(fs::read_dir(job.out()).unwrap().flatten().any(|e| e
             .file_name()
             .to_string_lossy()
             .ends_with(".sumafile-partial.state")));
+
+        // Simulate a crash before the move could report its outcome. The
+        // first startup must flag the ambiguous item without offering to
+        // replay it. Later startups must leave both names alone silently.
+        use sumafile_transfer::open_list::{OpenList, Origin, TaskKind};
+        let lists = job.root.join("lists");
+        let origin = Origin::of_selection(&[source.to_string_lossy().into_owned()]);
+        let list = OpenList::begin(
+            &lists,
+            &error.outcome.operation_id,
+            TaskKind::Move,
+            &job.out(),
+            &origin,
+        )
+        .unwrap();
+        list.enter(&job.out());
+        list.settle();
+        drop(list);
+        let report = recover_interrupted(&lists);
+        assert_eq!(report.review_required, 1);
+        assert!(report.resumable.is_empty());
+        assert!(report.removed.is_empty() && report.restored.is_empty());
+        assert!(recover_interrupted(&lists).is_empty());
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(fs::read(job.there("incoming.bin")).unwrap(), original);
     }
 
     #[test]

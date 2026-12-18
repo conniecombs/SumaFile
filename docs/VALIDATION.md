@@ -1,8 +1,32 @@
 # SumaFile Public Beta validation
 
-**Status for 0.8.2** — Upgrade, automatic copy recovery, selective retry
-and live cloud mount checks are pending. Use copies of your files and
-keep an independent backup when trying the [Public Beta](RELEASE_0.8.2.md).
+**0.8.3 Public Beta** adds automated coverage for recovery and selective
+retry. Keep an independent backup when trying the [Public Beta](RELEASE_0.8.3.md).
+
+## Local 0.8.3 evidence
+
+The local Windows development build compiled in Debug. The focused .NET
+run passed 171 cases. The recovery run passed 73 cases across eight modules
+with seed 4031 and three simulated crash sweeps. Module counts include
+groups of underlying tests and should be reported separately. The Core
+checks covered recovery after reopening, legacy jobs, damaged records,
+selective retry and Undo. The Rust checks used disposable files, simulated
+drive identities and lost replies. Nested folders were tested in both
+directions with the mount rule enabled and disabled. These checks do not
+establish provider upload completion or behavior on physical media.
+
+In both directions between the 0.8.2 and 0.8.3 Core builds, the reader
+opened seven generated jobs twice across queue versions 1–3. The original
+writer could still reopen the jobs. These checks used synthetic paths,
+including exact targets, chosen folders and review-only jobs. A successful
+queue read does not verify installation or an application downgrade.
+
+In isolated copies, suppressing the waiting state, moving the cache
+threshold by one byte and allowing an unresolved conflict to replace a
+file each caused the relevant regression test to fail. The unmodified
+candidate passed those tests. See the [implementation plan](development/TECHNICAL_DEBT.md)
+for scope and the [field procedure](development/TRANSFER_VALIDATION.md#nested-mount-field-check)
+for the real-provider checks.
 
 ## Historical development evidence
 
@@ -36,6 +60,8 @@ not carry an Authenticode signature.
 - Run [transfer validation](development/TRANSFER_VALIDATION.md) on disposable SSD,
   HDD, USB, FAT32, exFAT and SMB or NAS storage. Check long stalls,
   disconnections, power loss and recovery against independent copies.
+- Repeat the nested mount check on an actual SMB share and rclone test
+  account. Check the provider separately after upload and restart twice.
 - Verify FTP, FTPS and SFTP with external test accounts. Check saved
   connections and Windows Credential Manager migration on a test machine.
 - Follow the [release runbook](../.github/RELEASE.md) in disposable Windows

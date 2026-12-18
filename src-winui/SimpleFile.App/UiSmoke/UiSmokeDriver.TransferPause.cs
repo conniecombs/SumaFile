@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
+using SimpleFile.Ipc;
 
 namespace SimpleFile.App;
 
@@ -43,6 +44,52 @@ internal sealed partial class UiSmokeDriver
         {
             await TransferPolicyStore.SaveAsync(backend, policy);
         }
+    }
+
+    // The service tests remove a simulated volume mid-copy. Replay its progress
+    // states in a real Transfers row without disconnecting the desktop's drive.
+    private async Task SmokeTransferDriveWaitAsync(string root, FrameworkElement view, List<object> results)
+    {
+        var manager = _transfers.Transfer!;
+        manager.ClearCompleted();
+        var source = Path.Combine(root, "pause-source", "part-0.bin");
+        var destination = Path.Combine(root, "pause-destination");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var row = manager.Enqueue([source], destination, false, async (_, token) =>
+        {
+            await release.Task.WaitAsync(token);
+            return TransferOperationStatus.Completed;
+        });
+        bool Shows(string text) => SmokeDescendants<TextBlock>(view).Any(line =>
+            ReferenceEquals(line.DataContext, row) && line.IsLoaded && SmokeShown(line, view)
+            && !string.IsNullOrEmpty(line.Text)
+            && (line.Text == text || (line.Text.Contains(TextFit.Ellipsis, StringComparison.Ordinal)
+                && AutomationProperties.GetName(line) == text)));
+        void Progress(string status, string item) => row.ApplyProgress(new ProgressUpdate
+        {
+            OperationId = "drive-wait", OperationType = "copy", Status = status, CurrentItem = item,
+            Current = 1024, Transferred = 1024, Total = 4096,
+        });
+
+        try
+        {
+            await SmokeWaitAsync(() => row.Status == TransferOperationStatus.Running, "a running transfer for the drive wait");
+            row.SetOperationId("drive-wait");
+            Progress("running", source);
+            await SmokeWaitAsync(() => Shows("Running") && Shows("part-0.bin"), "the initial file and status");
+            Progress("waiting", @"E:\");
+            await SmokeWaitAsync(() => Shows("Waiting for drive") && Shows(@"Waiting for E:\ to come back"),
+                "the waiting badge and the missing drive in the same row");
+            Progress("running", source);
+            await SmokeWaitAsync(() => Shows("Running") && Shows("part-0.bin") && !Shows("Waiting for drive"),
+                "the resumed row with its file in place of the missing drive");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await row.CompletionTask.WaitAsync(TimeSpan.FromSeconds(10));
+        results.Add(new { scenario = "transfer-drive-wait", waitingRendered = true, resumedRendered = true, passed = true });
     }
 
     private async Task SmokePauseAndResumeAsync(

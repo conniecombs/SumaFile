@@ -1,17 +1,35 @@
 # Roadmap
 
-The [Public Beta](RELEASE_0.8.2.md) focuses on reliable file operations
-on Windows 10 and 11. These milestones describe the work planned before
-1.0. See [remaining validation](VALIDATION.md#remaining-validation) for
-the checks still to run.
+The [Public Beta](RELEASE_0.8.3.md) focuses on reliable file operations
+on Windows 10 and 11. These targets depend on the results of the preceding
+work. See the [implementation plan](development/TECHNICAL_DEBT.md) and
+[remaining validation](VALIDATION.md#remaining-validation).
 
-## 0.8.x — Reliability
+## 0.8.3 — Recovery and transfer checks
 
-- Reproduce reported transfer failures with disposable data. Check both
-  folders after cancellation, a restart or a disconnected drive.
-- Verify that sync previews flag conflicts and deletions before a run.
-  Compare the final files with the reported results.
-- Check that users can bring their settings and plugin data into the beta.
+- Exercise drive waits, conditional replacement and cache bypass with
+  behavioral checks. Use generated files for nested mounts and repeated
+  recovery. Track live provider checks separately.
+- Document safe cancellation, source preservation and selective retry.
+
+## 0.8.4 — Retry and result handling
+
+Separate retry decisions from presentation in the transfer coordinator.
+Preserve exact destinations and limit Undo to verified ownership. Keep the
+existing queue, receipt and IPC formats.
+
+## 0.8.5 — Window, search and navigation
+
+Separate refresh scheduling, pane updates and service reconnection.
+Check selection, focus and responsiveness during delayed searches and
+rapid navigation. Keep pointer checks until real input covers each case.
+
+## 0.9.0 — Transfer engine
+
+Separate copy decisions, staging, publication and source removal in small
+reviewed changes. Compare performance with the previous revision and the
+fixed 0.8.2 baseline. Require recovery and interruption evidence for each
+affected operation.
 
 ## 0.9.x — Compatibility and usability
 

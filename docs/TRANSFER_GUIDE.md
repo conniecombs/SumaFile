@@ -130,11 +130,11 @@ Things to know about a pause:
 - A pause does not survive closing SumaFile. The next start offers the task to
   be continued (see [After an interruption](#7-after-an-interruption)).
 
-**Cancel** ends the task. Files that already have their final names stay at
-the destination; the files in progress are abandoned and their temporary files
-deleted. A cancelled copy never touches its sources. In a cancelled move, the
-files that were finished are at the destination only, and the rest are still
-at the source.
+**Cancel** stops remaining work and keeps completed files. SumaFile
+removes unfinished data it can safely identify as its own. If a rename or
+move was unconfirmed, keep the originals, temporary files and backups and
+compare both folders. A file can still exist on both sides. Closing the app
+instead preserves interrupted jobs for [recovery](#7-after-an-interruption).
 
 ### 3. When a name is taken
 
@@ -219,11 +219,11 @@ replaced by the transfer summary and **Retry failed files**.
 
 </details>
 
-**A drive that drops out** is not a failure. If a stick is pulled, an external
-disk loses power or a share goes offline, the task waits, and its row says
-"Waiting for drive" and names it ("Waiting for E:\ to come back"). When the
-drive answers again the task goes on. If a *different* drive comes back under
-the same letter, nothing more is written to it.
+**A drive that drops out** can interrupt a copy. If a retry is safe,
+**Waiting for drive** names the missing drive or share. Reconnect the same
+device. A detected change of volume stops further work on that drive.
+Some devices cannot be identified reliably, so avoid swapping media.
+[Drive checks and their limits](TRANSFER_TUNING.md#a-drive-that-drops-out)
 
 **A full destination** stops new work. Free up space, then check the
 failed files and any items that never started. Compare the folders before
@@ -323,9 +323,10 @@ SumaFile cleans up what the interrupted transfer left and offers to go on:
 
 ![The main window after a start: a message says that an interrupted transfer was cleaned up and that the copy was cut short and can be continued, with a Continue button](assets/screenshots/transfer-guide/interrupted.png)
 
-**Continue** starts the transfer again for everything that was selected. Files
-that are already at the destination are recognized and not copied again, so
-the transfer goes on roughly where it stopped.
+Check the paths before choosing **Continue** or opening **Unfinished
+transfers**. A saved copy checks the destination again. For an unconfirmed
+move, compare both folders first. A stopped sync needs a fresh comparison.
+**Forget** removes the saved request and leaves the files in place.
 
 **Large files go on where they stopped.** While a file of 64 MiB or more is
 copied, SumaFile notes every 15 seconds and 64 MiB how much of it is safely on
@@ -339,10 +340,11 @@ row whose task kept such files says so:
 
 - **Retry** resumes eligible work such as kept files. **Retry failed files**
   targets specific failures in a completed pass.
-- **Remove** takes the row out of the list and deletes what it kept. The
-  button's tooltip says so before you press it.
+- **Remove** can delete resumable data for an ordinary failed transfer.
+  Check the tooltip first. Removing an unconfirmed report leaves recovery
+  files in place.
 - **Clear completed** leaves such a row in the list.
-- A kept file that nobody continues is deleted after 7 days.
+- Ordinary resumable copies can expire after seven days. A possible last copy of a moved file stays protected.
 
 When kept files are found at a start, the message has a second button,
 **Delete kept files**, beside **Continue**.
@@ -430,7 +432,7 @@ example "2 active (1 paused), 3 queued".
 | Running | Copying. |
 | Paused in queue | Paused before the first file. It can resume or cancel without holding a place on the drive. |
 | Paused | The transfer has started and is paused. |
-| Waiting for drive | A drive of the task dropped out; it goes on when the drive is back. |
+| Waiting for drive | Reconnect the original drive or share. A detected change of volume stops the transfer. |
 | Cancelling | **Cancel** was pressed and the clean-up is still running. |
 | Complete, Cancelled, Failed, Skipped | How the task ended. |
 
@@ -538,6 +540,11 @@ also works outside listed mounts. A confirmed match lets the copy finish,
 but the check cannot prove who created the file. Undo leaves it in place.
 The same check cannot authorize a deletion or overwrite.
 
+For a mount inside a mapped drive, two folders on the same drive can use
+different storage. If `X:\Photos` is local to the share and
+`X:\Mounts\Cloud\Photos` is on the provider, list only `X:\Mounts\Cloud`.
+Try a small copy in each direction before a large batch.
+
 A successful read-back shows what the mount can return. Check the cloud
 provider separately before deleting your originals.
 
@@ -579,7 +586,7 @@ that starts refusing work is not pushed harder.
 | **Decide a file is already up to date by** | Size and modification time | | How a file that is already there is recognized as the same. See [How a file counts as up to date](#how-a-file-counts-as-up-to-date). |
 | **Write directly to the destination instead of a temporary file** | Off | | Available for individual copy tasks. New files appear under their final names while they copy. A file that replaces an existing one is still written under a temporary name first. Large files written this way cannot be continued after an interruption. |
 | **Pre-allocate disk space** | On | | Reserves a file's size at the destination before writing it, for files larger than one copy buffer. It is not a check for free space. |
-| **Flush to disk before finishing each file** | Off | | Off, a copy finishes each file as soon as Windows has taken its data. That is faster, and it is what Windows Explorer does, but if the power fails straight after a copy, a file can look complete and not be. On, Windows is asked to put each file's data on the disk before the file gets its final name, so a copy waits for the drive at the end of every file. Moves and verified copies always flush. With it off, a copy keeps no record of finished folders unless it is verified. |
+| **Flush to disk before finishing each file** | Off | | Off, a copy finishes each file as soon as Windows has taken its data. That is faster, and it is what Windows Explorer does, but if the power fails straight after a copy, a file can look complete and not be. On, the copy waits for Windows to flush the file before completion. For staged copies this happens before the final rename. Moves and verified copies always flush. With it off, a copy keeps no record of finished folders unless it is verified. |
 | **Bypass the Windows cache for large files** | Off | | A file of 64 MiB or more is read and written without the Windows cache, so a big copy does not fill memory and slow other programs. Whether the copy itself gets faster depends on the drives: measure before you leave it on. |
 | **Retry a failing file up to** | 10 | 1–50 | Tries one file gets in one round, the first included. Only files that fail are retried, each time waiting a little longer. |
 
@@ -707,31 +714,30 @@ another SumaFile window, and SumaFile shows one dialog at a time. The notice
 above the buttons of the Transfers window says which one. Answer it, or wait
 until it closes, then choose the button again.
 
-**Every run asks about files I know are the same.** Run
-**Compare with other pane…**. If the files are under "Same size, other time",
-the destination does not keep modification times; set "Decide a file is
-already up to date by" to **Size only**.
+**Every run asks about files I know are the same.** Compare contents
+when modification times differ. Two files can have the same size and
+different bytes. For an rclone mount, configure [Mounted cloud folders](#mounted-cloud-folders)
+and check the result with the provider.
 
 **There are hidden files ending in `.sumafile-partial` in my destination.**
-They are files in progress, or large files kept to be continued. SumaFile
-removes them itself: when the task ends, at the next start, or when something
-is next copied into that folder. A kept large file is deleted after 7 days.
-[What a transfer can leave in a destination folder](TRANSFER_TUNING.md#what-a-transfer-can-leave-in-a-destination-folder)
-says what each such file is and when it is safe to delete by hand.
+Keep partial files, backups and their records together. Ordinary resumable
+copies can expire after seven days. An interrupted move may have left its
+only remaining copy here. Read [What a transfer can leave in a destination folder](TRANSFER_TUNING.md#what-a-transfer-can-leave-in-a-destination-folder)
+before removing anything.
 
-**I closed SumaFile in the middle of a copy.** Start it again and press
-**Continue** in the message. If the message is gone, start the same copy
-again by hand: it does the same work.
+**I closed SumaFile in the middle of a copy.** Reopen **Unfinished
+transfers** and check the paths. Resume the intended copy. If no job is
+available, compare both folders before choosing what to copy again.
 
 **A file was replaced by mistake.** With "Send files that are replaced to the
 Recycle Bin" on (the default) and a drive that has a bin, the old file is in
 the Recycle Bin. On a network share or a memory stick there is no bin, and the
 old file is gone.
 
-**Can SumaFile make the destination equal to the source, deleting what the
-source no longer has?** No. Nothing is ever deleted at the destination to
-match the source. The comparison counts what only the destination has, and
-leaves it.
+**Can SumaFile delete files found only at the destination?** Ordinary
+copies leave them alone. [Mirror sync](USER_GUIDE.md#compare-a-project-with-its-backup)
+can remove them. Check the preview, the direction and the deletion count
+before running it. Keep an independent backup.
 
 **Where are the logs?** `%LOCALAPPDATA%\SumaFile\operations.jsonl` has a line
 for each pass that started and ended, with the files that failed.

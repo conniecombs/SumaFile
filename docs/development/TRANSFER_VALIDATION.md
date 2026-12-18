@@ -20,6 +20,51 @@ Quick runs integrity, operations, regressions, faults, concurrency and randomize
 
 The plan pins one commit for every job. Core, Windows storage, host, performance and endurance run independently on GitHub-hosted Windows 2025 machines. A failure in one group leaves the other groups running. Report collection rejects a missing group, a different commit, a different profile or seed, foreign runner evidence, missing module coverage and individual failures. Group artifacts are retained for 14 days and the combined report for 30.
 
+## Choosing local checks
+
+Keep the existing CI and release workflows. Choose extra local checks by
+what can change for the user.
+
+| Change | Minimum local evidence |
+| --- | --- |
+| Documentation or test maintenance | Relevant checks, working links and a failing control for a replaced assertion. Run the affected behavioral tests. |
+| Window or application logic | Focused Core tests, WinUI smoke with plugins enabled and disabled, and timing for affected interactions. |
+| Transfer engine, storage or recovery logic | Integrity and recovery scenarios, fault injection, affected storage checks and paired performance trials. Compare against the pinned baseline at milestones. |
+
+Use `npm run validate:recovery` on a Windows test machine for the local
+recovery check. It runs integrity, operations, regressions, faults,
+concurrency, randomized inputs, policy and crash checks with seed 4031
+and three crash sweeps. It stops at the first reported failure and keeps
+the generated fixture. Use `npm run validate:recovery -- --plan` to preview
+the modules. Keep the evidence separate from the normal user profile.
+
+Copy the retained tree, reports and journal together before replay. The
+reproduction JSON records inputs and options. It cannot reconstruct the
+exact failed filesystem state. Review paths and filenames before sharing
+reports. The release validation profile runs **before** packaging. Keep
+separate results for package installation, the last published beta upgrade
+and an in-app signed update.
+
+### Nested mount field check
+
+Use a disposable mapped test share containing an ordinary `Photos` folder
+and a sibling `Mounts\Cloud\Photos` folder backed by a test rclone account.
+Keep original files elsewhere. Never use a personal photo library.
+
+1. Generate unique names, identical copies with different timestamps and
+   files with the same size but different bytes. Record hashes independently.
+2. Copy both ways on the same drive letter, first with no rule and then with
+   only the cloud root listed. Reset to equivalent inputs between runs.
+   Check the selected policy and each conflict decision separately.
+3. On an isolated fault-capable setup, lose a final rename reply for one
+   fresh copy and allow another file to finish. Check the actual bytes,
+   per-file report, eligible retries and Undo. An uncertain move must
+   retain its source. Keep any staging files and backups for inspection.
+4. Reopen twice and start independent work on the same share. Check for
+   repeated prompts, broadened retries or changes to unrelated files.
+   Compare remote contents through a separate provider connection after
+   upload settles. Record any faults you could not induce as unverified.
+
 ## Running locally
 
 Use a Windows test machine with the [development prerequisites](../../README.md#development), an NTFS temporary directory, PowerShell 7 and Windows PowerShell. Run commands at the repository root. Plan mode and the maintenance tests also run on Linux with Node and the repository's npm dependencies.
@@ -27,8 +72,8 @@ Use a Windows test machine with the [development prerequisites](../../README.md#
 ```powershell
 npm ci --ignore-scripts
 npm run validate:transfers -- --profile release --plan
-npm run validate:transfers -- --profile quick
-npm run validate:transfers -- --modules operations,crash,faults --sweeps 3
+npm run validate:transfers -- --profile quick --keep-failed
+npm run validate:recovery
 npm run validate:transfers -- --modules randomized --cases 10000 --seed 4031
 npm run validate:transfers -- --modules performance-regression --size small --runs 5
 npm run validate:transfers -- --profile release --group performance --working-tree

@@ -11,6 +11,7 @@
 
 ## Validate a change
 
+- [Technical debt plan](TECHNICAL_DEBT.md) tracks the release sequence, evidence and remaining field checks.
 - [File integrity rules](../INTEGRITY_RULES.md) list the guarantees that tests must preserve.
 - [Desktop verification](WINUI_RUNTIME_VERIFICATION.md) covers the running app, UI scenarios and screenshots.
 - [Transfer validation](TRANSFER_VALIDATION.md) covers workloads, storage targets and performance comparisons.

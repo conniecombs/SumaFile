@@ -301,6 +301,9 @@ internal sealed partial class UiSmokeDriver
         await checkpoint("transfer-pause");
         await SmokeTransferPauseAsync(root, view, results);
 
+        await checkpoint("transfer-drive-wait");
+        await SmokeTransferDriveWaitAsync(root, view, results);
+
         // A row whose task kept a large file to be continued: what it says, and what its buttons do.
         await checkpoint("transfer-kept-files");
         await SmokeTransferKeptFilesAsync(root, view, results);

@@ -127,11 +127,13 @@ export function checkUi(report, mode) {
     longTextShortened: true,
   });
   expect('transfer-pause', { resumed: true, contentsMatch: true });
+  expect('transfer-drive-wait', { waitingRendered: true, resumedRendered: true, passed: true });
   expect('storage-pressure-recovery', { waitingRendered: true, originalProtected: true });
   expect('transfer-cancellation', { status: 'Cancelled' });
   expect('transfer-kept-files', { retryOffered: true, clearCompletedLeftIt: true });
   expect('dialog-visibility', { failedLooks: 0, findings: [], passed: true });
-  for (const key of ['conflict-comparison-dialog', 'transfer-preflight', 'interrupted-transfer'])
+  expect('conflict-comparison-dialog', { rules: true, choicesInViewInAShortWindow: true, passed: true });
+  for (const key of ['transfer-preflight', 'interrupted-transfer'])
     expect(key, { passed: true });
   for (const key of ['remote', 'sevenzip']) expect(key, { mode, passed: true });
   if (mode === 'with')
