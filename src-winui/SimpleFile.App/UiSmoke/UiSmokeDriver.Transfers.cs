@@ -312,7 +312,7 @@ internal sealed partial class UiSmokeDriver
         var bulkDestination = Path.Combine(root, "adaptive-bulk");
         Directory.CreateDirectory(bulkDestination);
         await checkpoint($"adaptive-bulk-copy-{Path.GetFileName(manyFiles)}");
-        var inputs = Directory.GetFiles(manyFiles);
+        var inputs = await Task.Run(() => Directory.GetFiles(manyFiles));
         var copiedFolder = Path.Combine(bulkDestination, Path.GetFileName(manyFiles));
         var expected = inputs.Select(path => Path.Combine(copiedFolder, Path.GetFileName(path))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         long firstCommitTicks = -1;
@@ -326,9 +326,19 @@ internal sealed partial class UiSmokeDriver
         var status = await _transfers.TransferWithConflictAsync([manyFiles], bulkDestination, move: false);
         clock.Stop();
         published.EnableRaisingEvents = false;
-        SmokeAssert(status == TransferOperationStatus.Completed && Directory.GetFiles(copiedFolder).Length == inputs.Length, "Bulk transfer count differs");
-        foreach (var file in inputs)
-            SmokeAssert(File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(Path.Combine(copiedFolder, Path.GetFileName(file)))), "Bulk file content differs");
+        SmokeAssert(status == TransferOperationStatus.Completed, $"Bulk transfer ended with {status}");
+        await checkpoint("verify-bulk-copy");
+        // Reading both copies of every file on the dispatcher stalls the UI timer we measure.
+        await Task.Run(() =>
+        {
+            SmokeAssert(Directory.GetFiles(copiedFolder).Length == inputs.Length, "Bulk transfer count differs");
+            foreach (var file in inputs)
+            {
+                var name = Path.GetFileName(file);
+                var copy = Path.Combine(copiedFolder, name);
+                SmokeAssert(File.ReadAllBytes(file).SequenceEqual(File.ReadAllBytes(copy)), $"Bulk file content differs for {name}");
+            }
+        });
         results.Add(new { scenario = "adaptive-bulk-copy", files = inputs.Length, elapsedMs = clock.Elapsed.TotalMilliseconds, firstPublishedMs = firstCommitTicks >= 0 ? firstCommitTicks * 1000.0 / Stopwatch.Frequency : (double?)null, contentsMatch = true });
     }
 }

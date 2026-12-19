@@ -729,29 +729,27 @@ public class PluginManagerTests : IAsyncLifetime
         Approve(HelloFixture.Id, folder);
         var manager = Manager();
         await manager.DiscoverAsync(CancellationToken.None);
-        using var release = new ManualResetEventSlim(false);
-        var plugin = new BlockingDeactivatePlugin(release);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var plugin = new BlockingDeactivatePlugin(release.Task);
         manager.InstanceFactory = _ => plugin;
         await manager.RunCommandAsync(
             PluginManager.HostCommandId(HelloFixture.Id, "greet"), Context("greet"), CancellationToken.None);
 
         try
         {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            // Task.Run: if deactivation blocked the caller, DisableAsync would not even return a task to bound.
-            await Task.Run(() => manager.DisableAsync(HelloFixture.Id, CancellationToken.None))
-                .WaitAsync(TimeSpan.FromSeconds(8));
-            sw.Stop();
+            // Bound the call even if DisableAsync blocks before returning a task. Start the
+            // deactivation deadline once the plugin enters, excluding time queued on the pool.
+            var disable = Task.Run(() => manager.DisableAsync(HelloFixture.Id, CancellationToken.None));
+            await plugin.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await disable.WaitAsync(TimeSpan.FromSeconds(6.5));
 
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(6.5), $"took {sw.Elapsed}");
-            Assert.True(plugin.DeactivateEntered);
             var record = Record(manager, HelloFixture.Id);
             Assert.Equal(PluginState.Faulted, record.State);
             Assert.Equal("plugin did not deactivate in time", record.Error);
         }
         finally
         {
-            release.Set();
+            release.TrySetResult();
         }
     }
 
@@ -3488,18 +3486,16 @@ public class PluginManagerTests : IAsyncLifetime
     }
 
     /// <summary>Blocks the calling thread inside DeactivateAsync, before returning any task.</summary>
-    private sealed class BlockingDeactivatePlugin(ManualResetEventSlim release) : IPlugin, ICommandHandler
+    private sealed class BlockingDeactivatePlugin(Task release) : IPlugin, ICommandHandler
     {
-        private volatile bool _deactivateEntered;
-
-        public bool DeactivateEntered => _deactivateEntered;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task ActivateAsync(IPluginHost host, CancellationToken ct) => Task.CompletedTask;
 
         public Task DeactivateAsync()
         {
-            _deactivateEntered = true;
-            release.Wait();
+            Entered.TrySetResult();
+            release.GetAwaiter().GetResult();
             return Task.CompletedTask;
         }
 

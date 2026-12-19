@@ -38,13 +38,44 @@ internal sealed partial class UiSmokeDriver
             var iconSize = workspace.IconSizeFor(PaneId.Primary);
             SmokeAssert(FileListThumbnailHost.ShouldUseThumbnails(_panes.PrimaryFiles[0], iconSize), "Thumbnails are off for the photo folder");
 
-            List<FileRow> Visible() => _panes.PrimaryFiles
-                .Where(row => _panes.PrimaryFileList.ContainerFromItem(row) is ListViewItem { ActualHeight: > 0 })
-                .ToList();
-            await SmokeWaitAsync(() => Visible().Count > 0, "visible photo rows");
-            await SmokeWaitAsync(() => Visible().All(row => FileListThumbnailHost.CachedThumbnail(row, iconSize) is not null), "viewport thumbnails");
+            // The wrap grid also measures tiles in its scroll cache. Wait for every tile
+            // in one nonempty viewport, even when a recycled container still has its old row.
+            var list = _panes.PrimaryFileList;
+            var viewportRows = 0;
+            var waitingFor = "tile layout";
+            bool ViewportReady()
+            {
+                waitingFor = "tile layout";
+                if (list.ItemsPanelRoot is not ItemsWrapGrid grid || _panes.PrimaryFiles.Count != expected) return false;
+                var first = grid.FirstVisibleIndex;
+                var last = grid.LastVisibleIndex;
+                if (first < 0 || last < first || last >= expected) return false;
+                for (var index = first; index <= last; index++)
+                {
+                    var row = _panes.PrimaryFiles[index];
+                    if (list.ContainerFromIndex(index) is not ListViewItem { IsLoaded: true, ActualHeight: > 0 } tile
+                        || !ReferenceEquals(tile.Content, row))
+                    {
+                        waitingFor = $"tile {index} to display {row.Name}";
+                        return false;
+                    }
+                    if (FileListThumbnailHost.CachedThumbnail(row, iconSize) is null)
+                    {
+                        waitingFor = $"the thumbnail for {row.Name} at icon size {iconSize}";
+                        return false;
+                    }
+                }
+                viewportRows = last - first + 1;
+                return true;
+            }
+
+            try { await SmokeWaitAsync(ViewportReady, "viewport thumbnails"); }
+            catch (TimeoutException error)
+            {
+                throw new TimeoutException($"{error.Message}. Waiting for {waitingFor}. " +
+                    $"{FileListThumbnailHost.ActiveRequests} thumbnail requests in flight.", error);
+            }
             var viewportMs = timer.Elapsed.TotalMilliseconds;
-            var viewportRows = Visible().Count;
 
             // Cold: every thumbnail the viewport did not ask for, one at a time through the same host the rows use.
             var remaining = _panes.PrimaryFiles.Where(row => FileListThumbnailHost.CachedThumbnail(row, iconSize) is null).ToList();

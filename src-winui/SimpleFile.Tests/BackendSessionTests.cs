@@ -131,8 +131,7 @@ public class BackendSessionTests
         var firstPipe = session.PipeName;
         var home = await session.GetHomeDirAsync();
 
-        session.KillServiceForTests();
-        await WaitUntilAsync(() => session.Client is not { IsConnected: true }, TimeSpan.FromSeconds(5));
+        await CrashAndWaitForDisconnectAsync(session);
 
         await session.ReconnectAsync();
         Assert.NotEqual(firstPipe, session.PipeName);
@@ -161,8 +160,7 @@ public class BackendSessionTests
             Assert.False(process.HasExited);
         }
 
-        session.KillServiceForTests();
-        await WaitUntilAsync(() => session.Client is not { IsConnected: true }, TimeSpan.FromSeconds(5));
+        await CrashAndWaitForDisconnectAsync(session);
         await session.ReconnectAsync();
         Assert.NotNull(session.ServiceProcessId);
         Assert.NotEqual(first, session.ServiceProcessId);
@@ -202,10 +200,11 @@ public class BackendSessionTests
         await session.StartAsync();
         Assert.Equal(0, changes);
         var first = session.Client;
-        session.KillServiceForTests();
+        await CrashAndWaitForDisconnectAsync(session);
 
-        // No RecoverAsync from a window: the request restarts the service by itself.
-        await session.HealthAsync();
+        // No RecoverAsync from a window. The request restarts the disconnected service itself.
+        Assert.True((await session.HealthAsync()).Ok);
+        Assert.Equal(1, session.ReconnectCount);
 
         Assert.NotSame(first, session.Client);
         Assert.Equal(1, Volatile.Read(ref changes));
@@ -221,11 +220,7 @@ public class BackendSessionTests
         await using var session = new BackendSession();
         await session.StartAsync();
         var first = session.Client;
-        var delayed = new TaskCompletionSource<BackendDisconnectedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-        session.Disconnected += (_, failure) => delayed.TrySetResult(failure);
-        session.KillServiceForTests();
-        var callback = await delayed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Same(first, callback.FailedClient);
+        var callback = await CrashAndWaitForDisconnectAsync(session);
 
         // Let on-demand users get the new client before the UI dispatches the notification.
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => session.HealthAsync()));
@@ -363,8 +358,7 @@ public class BackendSessionTests
 
         await using var session = new BackendSession();
         await session.StartAsync();
-        session.KillServiceForTests();
-        await WaitUntilAsync(() => session.Client is not { IsConnected: true }, TimeSpan.FromSeconds(5));
+        await CrashAndWaitForDisconnectAsync(session);
 
         var home = await session.GetHomeDirAsync();
         Assert.False(string.IsNullOrWhiteSpace(home));
@@ -372,20 +366,27 @@ public class BackendSessionTests
         Assert.True(session.Client?.IsConnected);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    private static async Task<BackendDisconnectedEventArgs> CrashAndWaitForDisconnectAsync(BackendSession session)
     {
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
+        // Process exit can precede the pipe reader observing EOF. Subscribe before the kill
+        // so even an immediate disconnect belongs to this client.
+        var client = Assert.IsAssignableFrom<ISimpleFileIpc>(session.Client);
+        var disconnected = new TaskCompletionSource<BackendDisconnectedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnDisconnect(object? sender, BackendDisconnectedEventArgs failure) => disconnected.TrySetResult(failure);
+
+        session.Disconnected += OnDisconnect;
+        try
         {
-            if (condition())
-            {
-                return;
-            }
-
-            await Task.Delay(50);
+            session.KillServiceForTests();
+            var failure = await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(client, failure.FailedClient);
+            Assert.False(client.IsConnected);
+            return failure;
         }
-
-        Assert.True(condition(), "Timed out waiting for IPC disconnect.");
+        finally
+        {
+            session.Disconnected -= OnDisconnect;
+        }
     }
 
     private static string FindCoreSource(string fileName)

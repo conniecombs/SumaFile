@@ -62,12 +62,17 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
             File.Move(path + ".tmp", path, overwrite: true);
         }
         var lastTick = clock.Elapsed.TotalMilliseconds;
+        var lastStage = currentStage;
+        var longestGap = (Ms: 0.0, Start: currentStage, End: currentStage);
         var heartbeat = _window.DispatcherQueue.CreateTimer();
         heartbeat.Interval = TimeSpan.FromMilliseconds(30);
         heartbeat.Tick += (_, _) =>
         {
             var now = clock.Elapsed.TotalMilliseconds;
-            gaps.Add(now - lastTick);
+            var gap = now - lastTick;
+            gaps.Add(gap);
+            if (gap > longestGap.Ms) longestGap = (gap, lastStage, currentStage);
+            lastStage = currentStage;
             lastTick = now;
         };
         heartbeat.Start();
@@ -577,7 +582,8 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
             results.Add(SmokeDialogVisibilityResult());
             gaps.Sort();
             var report = new { passed = failure is null, failure, stage = currentStage, results,
-                uiHeartbeat = new { samples = gaps.Count, maxGapMs = gaps.Count == 0 ? 0 : gaps[^1],
+                uiHeartbeat = new { samples = gaps.Count, maxGapMs = longestGap.Ms,
+                    maxGapStartStage = longestGap.Start, maxGapEndStage = longestGap.End,
                     p95GapMs = gaps.Count == 0 ? 0 : gaps[(int)((gaps.Count - 1) * .95)] } };
             await File.WriteAllTextAsync(Path.Combine(root, "report.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
             await _session.CleanupSessionAsync(saveWorkspace: false, unwatchDirectory: true);

@@ -130,6 +130,19 @@ public sealed class FileNameCatalogTests : IDisposable
         var catalog = new FileNameCatalog(Database);
         var tree = Tree;
         catalog.Refresh(tree, live: true);
+        // Keep one reader open across the handoff. Polling Find would repeatedly open and
+        // close the last WAL connection while the watcher is trying to publish a snapshot.
+        using var observer = new LocalDatabase(Database, readOnly: true);
+        long Version() => observer.Scalar("PRAGMA data_version");
+        var seen = Version();
+        Task UntilCommitted(Func<bool> matches) => Until(() =>
+        {
+            var current = Version();
+            if (current == seen) return false;
+            seen = current;
+            return matches();
+        });
+
         using var first = new FileNameMonitor(catalog) { Transferring = true };
         using var next = new FileNameMonitor(catalog);
         try
@@ -138,17 +151,18 @@ public sealed class FileNameCatalogTests : IDisposable
             await Until(() => File.Exists(catalog.LeasePath));
             File.WriteAllText(Path.Combine(tree, "watch-1.txt"), "new");
             await Task.Delay(750);
+            Assert.Equal(seen, Version());
             Assert.Empty(catalog.Find("watch").Items);
             first.Transferring = false;
-            await Until(() => catalog.Find("watch-1").Items.Count == 1);
+            await UntilCommitted(() => catalog.Find("watch-1").Items.Count == 1);
             var moved = Path.Combine(tree, "watch-2.txt");
             File.Move(Path.Combine(tree, "watch-1.txt"), moved);
-            await Until(() => catalog.Find("watch").Items is [{ Name: "watch-2.txt" }]);
+            await UntilCommitted(() => catalog.Find("watch").Items is [{ Name: "watch-2.txt" }]);
             next.Start();
             await Until(() => next.Status?.Contains("another window") == true);
             await first.StopAsync();
             File.Delete(moved);
-            await Until(() => catalog.Find("watch").Items.Count == 0);
+            await UntilCommitted(() => catalog.Find("watch").Items.Count == 0);
             catalog.SetLive(tree, false);
             Assert.False(Assert.Single(catalog.Locations()).Live);
             File.WriteAllText(moved, "new after stop");
