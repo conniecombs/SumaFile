@@ -269,9 +269,6 @@ public sealed class ContextMenuSettingsPageShapeTests
 
         Assert.Contains("<NavigationViewItem Content=\"Context menus\" Tag=\"Context menus\" />", xaml);
         Assert.Contains("<StackPanel x:Name=\"ContextMenusPanel\"", xaml);
-        Assert.Contains("case \"Context menus\": ContextMenusPanel.Visibility = Visibility.Visible; break;", window);
-        Assert.Contains("yield return (\"Context menus\", ContextMenusPanel);", window);
-        Assert.Contains("ContextMenusPanel.Visibility = Visibility.Collapsed;", window);
         Assert.Equal("Context menus", UiSettings.ContextMenusPage);
         Assert.Contains("InitializeContextMenuEditor();", window);
         Assert.Contains("ApplyContextMenuLayout(settings.CommandSurface);", state);

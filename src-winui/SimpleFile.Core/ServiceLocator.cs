@@ -2,10 +2,12 @@ namespace SimpleFile.Core;
 
 public static class ServiceLocator
 {
+    internal const string ExecutableName = "simplefile-service.exe";
+
     private static readonly string[] BuiltRelativePaths =
     [
-        Path.Combine("target", "debug", "simplefile-service.exe"),
-        Path.Combine("target", "release", "simplefile-service.exe"),
+        Path.Combine("target", "debug", ExecutableName),
+        Path.Combine("target", "release", ExecutableName),
     ];
 
     public static string? FindServiceExecutable()
@@ -39,7 +41,7 @@ public static class ServiceLocator
                 return built;
             }
 
-            var beside = Path.GetFullPath(Path.Combine(start, "simplefile-service.exe"));
+            var beside = Path.GetFullPath(Path.Combine(start, ExecutableName));
             if (File.Exists(beside))
             {
                 return beside;

@@ -14,30 +14,31 @@ public sealed class PaneResizeGrip : Grid
 {
     public PaneResizeGrip()
     {
-        Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         MinWidth = 8;
         ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
-        PointerEntered += (_, _) => SetLine(hover: true);
-        PointerExited += (_, _) => SetLine(hover: false);
+        ResizeGripLine.Attach(this, Orientation.Vertical);
     }
+}
 
-    private void SetLine(bool hover)
+internal static class ResizeGripLine
+{
+    internal static void Attach(Grid grip, Orientation direction)
     {
-        Brush? fill = null;
-        var key = hover ? "SfAccentBrush" : "SfBorderBrush";
-        if (Application.Current?.Resources.TryGetValue(key, out var value) == true)
-        {
-            fill = value as Brush;
-        }
+        grip.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        grip.PointerEntered += (_, _) => SetLine(hover: true);
+        grip.PointerExited += (_, _) => SetLine(hover: false);
 
-        foreach (var rect in Children.OfType<Rectangle>())
+        void SetLine(bool hover)
         {
-            if (fill is not null)
+            var key = hover ? "SfAccentBrush" : "SfBorderBrush";
+            var fill = Application.Current?.Resources.TryGetValue(key, out var value) == true ? value as Brush : null;
+            var thickness = hover ? 2 : 1;
+            foreach (var line in grip.Children.OfType<Rectangle>())
             {
-                rect.Fill = fill;
+                if (fill is not null) line.Fill = fill;
+                if (direction == Orientation.Vertical) line.Width = thickness;
+                else line.Height = thickness;
             }
-
-            rect.Width = hover ? 2 : 1;
         }
     }
 }

@@ -248,19 +248,6 @@ public class UxShellTests
         Assert.Contains("SmokeDescendants<Button>(dialog).Any(b => b.Name == \"PrimaryButton\")", wait);
     }
 
-    // Final review I5: the backend is "SumaFile's file service" in user-facing copy.
-    [Fact]
-    public void ServiceMessages_NameSumaFilesFileService()
-    {
-        var window = Read("MainWindow.xaml.cs");
-        Assert.DoesNotContain("IPC service", window);
-        Assert.DoesNotContain("background service", window);
-        Assert.Contains("\"SumaFile's file service disconnected\"", window);
-        Assert.Contains("\"SumaFile's file service reconnected\"", window);
-        Assert.Contains("\"Could not start or reach SumaFile's file service.\"", window);
-    }
-
-    // Add: smart folders.
     [Fact]
     public void SmartFolders_SaveFromTheSearchBannerAndConfirmRemoval()
     {

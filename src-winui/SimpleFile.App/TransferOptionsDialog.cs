@@ -7,8 +7,7 @@ using SimpleFile.Core;
 namespace SimpleFile.App;
 
 /// <summary>
-/// The controls of the transfer options, filled from a policy, and the policy they now describe. The Transfer
-/// defaults dialog and a task's own options show it in a dialog; Settings shows the same form on its Transfers page.
+/// Shared editor for Settings, Transfer defaults and a single task's overrides.
 /// </summary>
 internal sealed class TransferOptionsForm
 {
@@ -17,7 +16,6 @@ internal sealed class TransferOptionsForm
     private readonly Func<TransferPolicy> _read;
     private readonly Func<Action?, bool> _validate;
 
-    // The line about the tasks the defaults do not reach, under the note on when a change applies.
     private readonly TextBlock _tasksWithOwnOptions = new()
     {
         TextWrapping = TextWrapping.Wrap,
@@ -40,10 +38,7 @@ internal sealed class TransferOptionsForm
     /// <summary>True when the controls no longer describe <see cref="Seed"/>.</summary>
     public bool HasChanges => Read() != Seed;
 
-    /// <summary>
-    /// Says how many unfinished tasks have options of their own and so do not follow the defaults; with none,
-    /// the line is not shown. For the Transfer defaults dialog, which is opened beside those tasks.
-    /// </summary>
+    /// <summary>Show which unfinished tasks ignore changes to the defaults.</summary>
     public void ShowTasksWithOwnOptions(int count)
     {
         _tasksWithOwnOptions.Text = TransferOptionsText.TasksWithOwnOptions(count);
@@ -87,16 +82,12 @@ internal sealed class TransferOptionsForm
 
         var recycleReplaced = new CheckBox
         {
-            Content = "Send files that are replaced to the Recycle Bin",
+            Content = TransferFailureText.RecycleReplacedSetting,
             IsChecked = policy.RecycleReplaced,
         };
-        var recycleNote = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Margin = new Thickness(28, -8, 0, 0),
-            Text = "A file that a transfer replaces can then be restored. A drive without a Recycle Bin (a network share, a memory stick, a drive whose bin is turned off) has no recovery through the bin. If an available bin refuses a file (one larger than the bin holds, for example), that file is not replaced and the old one is kept; turn this off to replace it.",
-        };
+        var recycleNote = OptionNote(recycleReplaced, nameof(TransferPolicy.RecycleReplaced),
+            "If the Recycle Bin refuses the old file, SumaFile stops the replacement. "
+            + "On drives without a Recycle Bin, including many network shares and USB drives, replacing a file is permanent.");
 
         // In Custom each side can have its own number of folder scanners. The automatic modes tune each
         // side themselves, so the two boxes show in Custom only, like "Files at once".
@@ -154,13 +145,9 @@ internal sealed class TransferOptionsForm
             Content = "Write directly to the destination instead of a temporary file",
             IsChecked = policy.Inplace,
         };
-        var inplaceNote = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Margin = new Thickness(28, -8, 0, 0),
-            Text = "New files appear under their final names while they copy. A file that replaces an existing one is still copied under a temporary name first, so the existing file stays until the new one is complete.",
-        };
+        var inplaceNote = OptionNote(inplace, nameof(TransferPolicy.Inplace),
+            "Other apps can see a new file before it’s complete. An interrupted direct copy must start over. "
+            + "Replacements still use a temporary file.");
         var preallocate = new CheckBox
         {
             Content = "Pre-allocate disk space",
@@ -171,37 +158,25 @@ internal sealed class TransferOptionsForm
             Content = "Flush to disk before finishing each file",
             IsChecked = policy.FlushOnClose,
         };
-        var flushNote = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Margin = new Thickness(28, -8, 0, 0),
-            Text = "Off by default. Off, a copy finishes each file as soon as Windows has taken its data. That is faster, and it is what Windows Explorer does, but if the power fails straight after a copy, a file can look complete and not be. On, each file is written to the drive before it is finished, so a copy waits for the drive at the end of every file. A move, and a copy whose contents are verified, write each file to the drive first whatever this says.",
-        };
+        var flushNote = OptionNote(flushOnClose, nameof(TransferPolicy.FlushOnClose),
+            "Wait for Windows to flush each file to the drive. This can slow copies but reduces the risk of losing data if power fails. "
+            + "Verified copies and moves that copy data always wait for a flush.");
         var directIo = new CheckBox
         {
             Content = "Bypass the Windows cache for large files",
             IsChecked = policy.DirectIo,
         };
-        var directIoNote = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Margin = new Thickness(28, -8, 0, 0),
-            Text = "Off by default. A file of 64 MiB or more is read and written without the Windows cache, so a big copy does not fill memory and slow other programs down. Whether the copy itself gets faster depends on the drives: measure before you leave it on.",
-        };
+        var directIoNote = OptionNote(directIo, nameof(TransferPolicy.DirectIo),
+            "For files of 64 MiB or more, SumaFile can bypass the cache when the drive supports it. "
+            + "This can leave more memory for other apps. Try it on your drives to see how it affects speed.");
         var serverSideCopy = new CheckBox
         {
             Content = "Let a file server copy between its own folders",
             IsChecked = policy.ServerSideCopy,
         };
-        var serverSideCopyNote = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Margin = new Thickness(28, -8, 0, 0),
-            Text = "When both ends of a copy are on the same file server (a NAS), the server copies the file itself instead of sending it through this PC, as Windows' own copy does. A server that cannot is copied to the usual way. A copy whose contents are verified never uses it: this PC reads every byte. Turn it off if a server copies files wrongly.",
-        };
+        var serverSideCopyNote = OptionNote(serverSideCopy, nameof(TransferPolicy.ServerSideCopy),
+            "If both folders are on the same server, SumaFile can ask it to copy the data. "
+            + "Verified copies and copies on unsupported servers go through this PC.");
         var lowLevelRetries = Number("Retry a failing file up to", policy.LowLevelRetries, 1, 50);
         var highLevelRetries = Number("Retry rounds for the whole task", policy.HighLevelRetries, 1, 20);
         var retryWait = new NumberBox
@@ -219,10 +194,10 @@ internal sealed class TransferOptionsForm
         {
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
-            Text = "Automatic adjusts to measured speed, Conservative copies up to 4 files at once, Maximum copies more, and Custom uses your own limit.",
+            Text = "Automatic adjusts to measured speed. Conservative copies up to four files at once. "
+                + "Maximum throughput tries higher limits. Custom lets you set a limit.",
         };
 
-        // What changes how a transfer behaves.
         var advanced = new StackPanel { Spacing = 12 };
         var back = new Button { Content = "Back" };
         advanced.Children.Add(back);
@@ -244,13 +219,12 @@ internal sealed class TransferOptionsForm
         advanced.Children.Add(directIo);
         advanced.Children.Add(directIoNote);
 
-        // The numbers that only tune the engine: one level further down, and closed.
         var tuning = new StackPanel { Spacing = 12 };
         tuning.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
-            Text = "These rarely need changing. The automatic modes work within them.",
+            Text = "Keep the defaults unless you need to limit memory use or adjust how files are queued.",
         });
         tuning.Children.Add(checkers);
         tuning.Children.Add(checkersSource);
@@ -346,7 +320,7 @@ internal sealed class TransferOptionsForm
         if (!forOneTask && backend is not null)
         {
             var forget = new Button { Content = "Forget learned settings" };
-            // What Forget did is said beside it, and read out.
+            // Announce the result without moving focus away from the button.
             var forgetResult = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Visibility = Visibility.Collapsed };
             AutomationProperties.SetLiveSetting(forgetResult, AutomationLiveSetting.Polite);
             void ShowForgetResult(string text)
@@ -379,17 +353,15 @@ internal sealed class TransferOptionsForm
 
         if (!forOneTask)
         {
-            // When a change to the defaults takes effect, under both pages of the form. A task's own options say
-            // nothing of it: they are that task's. The note names what a user changes while a transfer runs and
-            // does not list every setting: the copy buffer budget and the folder scanners reach a running
-            // transfer as well, and the queue length, the order and the number of rounds are the few that are
-            // fixed once it copies.
-            content.Children.Add(new TextBlock
+            var timing = new TextBlock
             {
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 12,
-                Text = "Running transfers follow a change of Mode, of the numbers of files at once and of the bandwidth limit within a few seconds. Most other settings apply to files that start after the change: a file that is already being copied keeps the settings it started with. A few are fixed when a transfer starts copying.",
-            });
+                Text = "Changes to the mode, bandwidth limit and number of files copied at once usually take effect within a few seconds. "
+                    + "Most other changes apply to the next file. Start a new transfer to use a different order or list of mounted cloud folders.",
+            };
+            AutomationProperties.SetAutomationId(timing, "TransferDefaultsTiming");
+            content.Children.Add(timing);
             content.Children.Add(_tasksWithOwnOptions);
         }
 
@@ -433,7 +405,20 @@ internal sealed class TransferOptionsForm
         };
     }
 
-    /// <summary>A section heading of the options, which a screen reader announces as such.</summary>
+    private static TextBlock OptionNote(CheckBox option, string id, string text)
+    {
+        AutomationProperties.SetAutomationId(option, id);
+        AutomationProperties.SetHelpText(option, text);
+        return new TextBlock
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Margin = new Thickness(28, -8, 0, 0),
+        };
+    }
+
+    /// <summary>A section heading that a screen reader can navigate to.</summary>
     private static TextBlock Heading(string text)
     {
         var heading = new TextBlock { Text = text, FontSize = 18 };

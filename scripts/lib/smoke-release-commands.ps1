@@ -1,7 +1,7 @@
 #requires -Version 7.2
 # Called by verify-winui-packages.ps1 after it has identified the extracted
 # executable and its private profile. No keyboard or mouse injection.
-function Test-SumaFileCommands([Diagnostics.Process]$Application, [string]$Project) {
+function Test-SumaFileCommands([Diagnostics.Process]$Application, [string]$Project, [switch]$MissingService) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $element = [System.Windows.Automation.AutomationElement]
     $scope = [System.Windows.Automation.TreeScope]::Descendants
@@ -30,6 +30,27 @@ function Test-SumaFileCommands([Diagnostics.Process]$Application, [string]$Proje
     function Invoke-ReleaseButton([string]$Name, [string]$Id = '') {
         $button = Find-ReleaseControl $Name $Id
         $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+
+    if ($MissingService) {
+        $title = Find-ReleaseControl '' 'StartupFailureTitle'
+        $advice = Find-ReleaseControl '' 'StartupFailureAdvice'
+        $close = Find-ReleaseControl '' 'CloseStartupButton'
+        if (!$title.Current.Name -or $advice.Current.Name -notmatch 'ZIP' -or
+            $advice.Current.Name -notmatch 'MSI' -or !$close.Current.IsKeyboardFocusable) {
+            throw 'Expected repair instructions and a keyboard-accessible way to close the window.'
+        }
+        $match = [System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, 'OmnibarBox')
+        $address = $window.FindFirst($scope, $match)
+        if ($address -and !$address.Current.IsOffscreen) { throw 'Workspace input available after failed startup.' }
+        $expander = Find-ReleaseControl '' 'TechnicalDetails'
+        $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $details = (Find-ReleaseControl '' 'StartupFailureDetails').Current.Name
+        if ($details -notmatch 'FileNotFoundException' -or $details -match '[\\/]|SIMPLEFILE_') {
+            throw 'Expected a missing-file diagnostic without local paths or environment overrides.'
+        }
+        Invoke-ReleaseButton '' 'CloseStartupButton'
+        return
     }
 
     function Set-ReleaseField([string]$Id, [string]$Text) {

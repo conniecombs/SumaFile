@@ -12,31 +12,40 @@ In the commands below `<version>` is the new version without a leading `v`,
 and `v<version>` is its tag. See [Versioning](#versioning) for the accepted
 form.
 
-## First publication
+## Before publishing a beta
 
-The 0.8.0 build started the beta series. For **SumaFile 0.8.4 Public Beta**,
-review the [qualification record](../docs/development/QUALIFICATION_0.8.4.md)
-before promoting the draft. Repeat the flagged merge comparison on a
-physical test disk and check the signed upgrade separately.
-Keep the original project's 1.x
-tags and downloads separate.
+Use `conniecombs/SumaFile` for the 0.x series. Keep the original project’s
+1.x tags and downloads separate. Confirm the [signing setup](../docs/development/UPDATER_RELEASE.md#one-time-signing-setup)
+and keep a secure backup of the signing key.
 
-1. Confirm that `conniecombs/SumaFile` is the beta repository before
-   pushing `main`. The local project links, Windows installer metadata and
-   trusted updater URLs already use that address. The release workflow
-   checks that its destination matches the updater.
-2. Confirm the repository's [updater signing keys](../docs/development/UPDATER_RELEASE.md#one-time-signing-setup).
-   Store the private key only as an Actions secret. Keep a secure backup
-   for future releases. The original repository's Actions settings stay there.
-3. Publish `main` to the new repository. Use **Actions → Release → Run
-   workflow** with `main`, version `v0.8.4` and the draft option enabled.
-   Review the draft and confirm its tag targets the intended commit before
-   publishing it as the latest release.
-4. Confirm that **Latest** opens the Public Beta, all three downloads are
-   present and the updater manifest names this repository. Leave any older
-   draft unpublished.
+For a manual release, select **Actions → Release → Run workflow**. Use
+`main`, the version tag and the draft option. Check that the draft points
+to the commit you tested. Review the [validation record](../docs/VALIDATION.md),
+including repeated merge timings, and complete the checks below before
+promoting it. After publication, confirm that **Latest** opens the intended
+beta with all three packages and the correct updater metadata.
 
-For later releases, follow the version and merge steps below.
+### Manual release checks
+
+Use a disposable Windows account and generated files. Preserve the old
+installer, profile, plugins and an interrupted copy for the upgrade test.
+Record the version, storage type and outcome for each check.
+
+1. Upgrade from the previous published package and check About, the selected plugins and the existing `com.simplefile.desktop` profile.
+2. Open **Unfinished transfers** twice. Resume only the chosen copy.
+3. Switch between two populated folders in Details and List and rename an item. Check the selection and names.
+4. Replace a running search, switch folders and clear the results. Old results must stay out of the new view.
+5. Restart the test service. Create a file in the open folder and check that it appears once.
+6. Search Settings for “maximum cache size” and an unknown term. Use the keyboard to clear the query and check that nothing changed.
+7. Copy a generated photo tree to a nested mount and back, with and without the mount listed. Confirm contents independently at the provider.
+8. Interrupt a staged copy. Resume it and check both the result and any competing destination.
+9. Check Undo after a lost rename reply alongside a successful copy. Retry only eligible failures.
+10. Restart twice and check both folders, recovery records and independent new transfers.
+
+`npm run smoke:winui-upgrade-from-ref` exercises a source-built upgrade.
+Check the previously published installer separately. A signed candidate
+must pass [updater testing](../docs/development/UPDATER_RELEASE.md#testing)
+before claiming that installation from inside the app works.
 
 ## Prerequisites
 
@@ -81,40 +90,25 @@ With `--write` it rewrites these files and no others:
 | `src-winui/SimpleFile.App/app.manifest` | The `assemblyIdentity` version (`<numeric>.0`) |
 | `packaging/winui/sumafile-winui.nsi` | The `NUMERIC_VERSION` fallback |
 | Every `packages.lock.json` in the repository | The versions of `SimpleFile.*` project references; a lock file without such an entry is left unchanged |
-| [`README.md`](../README.md) | The version badge, the `Product version` table row, the `SumaFile_<version>_` artifact names, the `docs/RELEASE_<version>.md` links, and the sentence "SumaFile `<version>` is Windows-only." |
+| [`README.md`](../README.md) | The version badge, product label, Setup filename and links to the current release notes |
 
-The `release` recipe of the maintenance workflow runs the same command and may
-publish exactly these files (its allowlist is built from
-`scripts/lib/release-version.mjs`). Its pull request is never merged
-automatically: a release version needs a human review.
+Prepare the version locally. The automated maintenance recipe can stamp
+the version and lockfiles, but it cannot write the release notes or
+changelog. Its check will stop a version-only proposal.
 
-These are still written by hand:
+Write the new `docs/RELEASE_<version>.md` for people using SumaFile.
+This file becomes the public GitHub release body. Begin with
+`# SumaFile <version> Release Notes`. Summarize the visible changes, how to
+upgrade each package and any important limitations. Use links to files at
+the new tag so they continue to work on the release page. Leave internal
+checklists here.
 
-1. **Release notes**, in a new `docs/RELEASE_<version>.md`. Start from the
-   previous release's notes. `npm run check` fails until the file exists for
-   the version in `Directory.Build.props`, and it requires the file to:
-   - begin with `# SumaFile <version> Release ` (for example
-     `# SumaFile <version> Release Notes`);
-   - name the three artifacts `SumaFile_<version>_x64-winui-setup.exe`,
-     `SumaFile_<version>_x64-winui.msi` and
-     `SumaFile_<version>_x64-winui-portable.zip`;
-   - mention `latest-winui.json` and `smoke:winui-upgrade-from-ref`;
-   - contain the headings `## Dogfood 10-Step Script`,
-     `## SimpleFile Data Import` and `## Known Limitations`;
-   - contain the phrase
-     `signed test release before claiming in-app updater installation is proven`.
-
-   The release workflow publishes this file as the body of the GitHub release.
-2. **The changelog section** for the version in
-   [`docs/CHANGELOG.md`](../docs/CHANGELOG.md), below `## [Unreleased]`. Keep
-   the sections and notes files of earlier releases.
-3. **Other mentions of the previous version.** The command rewrites only the
-   README items in the table. Search `README.md` and `docs/` for the previous
-   version and update the text that describes the release.
-
-`npm run check` also requires `README.md` to contain `SumaFile <version>`,
-`docs/RELEASE_<version>.md`, the heading `## Known Limitations` and the
-sentence "No manual import is needed for normal SimpleFile-to-SumaFile use."
+Add the version below `## [Unreleased]` in the [changelog](../docs/CHANGELOG.md)
+and link to the new notes. Keep earlier notes intact. From current user
+guides, link to `../README.md#release-notes` so the link follows the next
+version. `npm run check` checks the release label, notes, three package
+names, `latest-winui.json`, profile location, migration and validation
+links. It also rejects outdated release links in the current guides.
 
 For a release that changes Windows drive enumeration, mapped network drive
 display, process launching, updater behavior, installer behavior or the
@@ -310,7 +304,7 @@ from the tagged commit. Anyone can check a downloaded file against it with
 the GitHub CLI:
 
 ```bash
-gh attestation verify SumaFile_0.8.4_x64-winui-setup.exe --repo conniecombs/SumaFile
+gh attestation verify SumaFile_0.8.5_x64-winui-setup.exe --repo conniecombs/SumaFile
 ```
 
 An attestation is not a code signature: Windows SmartScreen does not read it,
@@ -357,7 +351,7 @@ maintenance workflow and the merge gate.
 ## Versioning
 
 Starting at `v0.8.0`, publish Public Beta builds with a plain numeric tag
-such as `v0.8.4`. These are the primary releases for the 0.x series, so
+such as `v0.8.5`. These are the primary releases for the 0.x series, so
 GitHub Latest serves the beta installers and update manifest. A tag with
 a suffix, such as `-rc.1`, stays out of Latest. Legacy 1.x tags and
 downloads belong to the original project. Before leaving 0.x, plan the

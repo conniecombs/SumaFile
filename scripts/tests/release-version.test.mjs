@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { checkReleaseDocuments } from '../lib/release-documents.mjs';
 import { findNugetLocks, findPublishedRelease, parseVersion, planReleaseVersion, readReleaseVersion, readReleaseNotes, releaseLabel, requireUnpublished } from '../lib/release-version.mjs';
 
 const sourceRoot = resolve(import.meta.dirname, '../..');
@@ -86,7 +87,11 @@ test('release preview is read-only and applying it keeps every identity in sync'
     assert.doesNotMatch(readme, /badge\/version-[^)]*%2D/);
     // A later stable bump replaces the whole pre-release text.
     assert.match(planReleaseVersion(root, '1.2.3').changes.get('README.md'), /badge\/version-1\.2\.3-2563eb\)/);
-    assert.match(readme, /SumaFile_1\.2\.3-beta\.1_x64-winui/);
+    // Latest may point to a different build than this source revision.
+    const [install, notes] = readme.split('## Release notes');
+    assert.match(notes, /SumaFile_1\.2\.3-beta\.1_x64-winui-setup\.exe/);
+    assert.match(install, /\/SumaFile\/releases\/latest/u);
+    assert.doesNotMatch(install, /SumaFile_1\.2\.3-beta\.1_x64-winui/);
     // The link to the release notes follows the version, so no README line is edited by hand at a release.
     assert.match(readme, /\]\(docs\/RELEASE_1\.2\.3-beta\.1\.md\)/);
     assert.ok(!readme.includes(`docs/RELEASE_${original.display}.md`), 'the previous notes are no longer linked');
@@ -168,6 +173,42 @@ test('publication requires version-specific release notes with a matching headin
     assert.throws(() => readReleaseNotes(root, version), /heading/);
     writeFileSync(file, '# SumaFile 1.2.3 Release Notes\n\nReviewed changes.\n');
     assert.match(readReleaseNotes(root, version).source, /Reviewed changes/);
+  } finally { rmSync(root, { recursive: true }); }
+});
+
+test('the public guides can be reworded but cannot point at a previous release', () => {
+  const version = readReleaseVersion(sourceRoot);
+  const read = file => readFileSync(resolve(sourceRoot, file), 'utf8');
+  const changed = (file, text) => () => checkReleaseDocuments(sourceRoot, version,
+    path => path === file ? text : read(path));
+  const notes = `docs/RELEASE_${version.display}.md`;
+  const guide = 'docs/USER_GUIDE.md';
+  assert.equal(changed(guide, '[Changes](../README.md#release-notes)')(), notes);
+  assert.throws(changed(guide, '[Changes](RELEASE_0.1.0.md#updating)'), /outdated notes/);
+  assert.throws(changed('docs/SUPPORT.md', 'Run SumaFile_0.1.0_x64-winui-setup.exe'), /outdated package/);
+  assert.throws(changed('docs/CHANGELOG.md', `## [Unreleased]\n\n## [0.1.0]\n[Update](${notes})`), /newest release/);
+  const readme = read('README.md');
+  assert.throws(changed('README.md', readme.replaceAll('com.simplefile.desktop', 'new.profile')), /com\.simplefile\.desktop/);
+  assert.throws(changed('README.md', readme.replace('## Release notes', '## News')), /#release-notes/);
+});
+
+test('publication requires complete package names and versioned links in the notes', () => {
+  const version = readReleaseVersion(sourceRoot);
+  const { file, source } = readReleaseNotes(sourceRoot, version);
+  const root = mkdtempSync(join(tmpdir(), 'sumafile-publication-'));
+  try {
+    mkdirSync(join(root, 'docs'));
+    const check = text => {
+      writeFileSync(join(root, file), text);
+      return checkReleaseDocuments(root, version, path => readFileSync(resolve(sourceRoot, path), 'utf8'));
+    };
+    assert.equal(check(source), file);
+    for (const suffix of ['-setup.exe', '.msi', '-portable.zip']) {
+      const name = `SumaFile_${version.display}_x64-winui${suffix}`;
+      assert.throws(() => check(source.replaceAll(name, name.slice(0, -1))), /is missing/);
+    }
+    assert.throws(() => check(source.replaceAll('latest-winui.json', 'other.json')), /latest-winui/);
+    assert.throws(() => check(source.replaceAll(`/blob/${version.tag}/`, '/blob/main/')), /must link to documentation/);
   } finally { rmSync(root, { recursive: true }); }
 });
 

@@ -37,7 +37,12 @@ public class BackendSessionTests
         BackendSession.RequireServer(4321, launchedProcessId: 4321);
         BackendSession.RequireServer(null, launchedProcessId: 4321);
 
-        var refused = Assert.Throws<UnauthorizedAccessException>(() => BackendSession.RequireServer(999, launchedProcessId: 4321));
+        var refused = Assert.Throws<BackendSession.ServiceIdentityException>(() => BackendSession.RequireServer(999, launchedProcessId: 4321));
+        Assert.IsAssignableFrom<UnauthorizedAccessException>(refused);
+        var failure = StartupFailure.Describe(refused, serviceStarted: false);
+        Assert.Equal(StartupFailure.Describe(new IpcException(Protocol.ErrHandshake, ""), serviceStarted: false).Advice,
+            failure.Advice);
+        Assert.DoesNotContain("999", failure.Title + failure.Advice);
         Assert.Contains("999", refused.Message);
     }
 

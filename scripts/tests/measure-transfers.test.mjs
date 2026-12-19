@@ -13,6 +13,7 @@ import { parseWorkflow } from '../lib/workflow-policy.mjs';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const read = relative => readFileSync(path.join(root, relative), 'utf8');
 const script = () => read('scripts/measure-transfers.ps1');
+const benchmarks = () => read('docs/development/TRANSFER_BENCHMARKS.md');
 
 test('the script runs on the PowerShell every Windows has', () => {
   const text = script();
@@ -66,7 +67,7 @@ test('the large file with checkpoints is a row beside the large file without', (
   const text = script();
   assert.match(text, /\$checkpoints = '-checkpoints'/u);
   assert.match(text, /\$tool \+= ', a checkpoint every 64 MiB'/u);
-  assert.match(read('docs/TRANSFER_TUNING.md'), /\| `one-large-file-checkpoints` \|/u);
+  assert.match(benchmarks(), /\| `one-large-file-checkpoints` \|/u);
 });
 
 test('SumaFile without the Windows cache is a row beside robocopy /J', () => {
@@ -118,8 +119,11 @@ test('a workflow builds the benchmark as a program, with the script beside it', 
   assert.match(script(), /sumafile-transfer-benchmark\.exe/u, 'the script finds the program beside itself');
 });
 
-test('the transfer guide says how to measure on a PC', () => {
-  const guide = read('docs/TRANSFER_TUNING.md');
-  assert.match(guide, /measure-transfers\.ps1/u);
-  assert.match(guide, /Transfer benchmark kit/u);
+test('the transfer reference leads to a Windows kit with a runnable quick comparison', () => {
+  assert.match(read('docs/TRANSFER_TUNING.md'), /\(development\/TRANSFER_BENCHMARKS\.md[#)]/u);
+  const guide = benchmarks();
+  assert.match(guide, /Transfer benchmark kit/iu);
+  assert.match(guide, /\(\.\.\/\.\.\/scripts\/measure-transfers\.ps1\)/u);
+  assert.match(guide, /^\.\\measure-transfers\.ps1 -Source \S+ -Destination \S+/mu);
+  assert.ok(guide.includes('sumafile-transfer-report.md') && script().includes('sumafile-transfer-report.md'));
 });

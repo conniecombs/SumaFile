@@ -1,10 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { writeOrCheck } from './lib/generated-output.mjs';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const repoRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(import.meta.dirname, '..');
 const check = process.argv.includes('--check');
 
 const policyPath = path.join(repoRoot, 'ipc/schema/v1/open-with-policy.json');
@@ -82,26 +80,10 @@ ${rustArray('DENIED_EXECUTABLE_NAMES', deniedExecutableNames)}
 ${rustArray('DENIED_TARGET_EXTENSIONS', deniedTargetExtensions)}
 `;
 
-function writeOrCheck(relativePath, content) {
-  const absolutePath = path.join(repoRoot, relativePath);
-  const normalized = `${content.replace(/\r\n/g, '\n').replace(/\s+$/u, '')}\n`;
-  if (check) {
-    const current = fs.existsSync(absolutePath)
-      ? fs.readFileSync(absolutePath, 'utf8').replace(/\r\n/g, '\n')
-      : '';
-    if (current !== normalized) {
-      console.error(`${relativePath} is out of date. Run npm run generate:open-with-policy.`);
-      process.exitCode = 1;
-    }
-    return;
-  }
-
-  fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
-  fs.writeFileSync(absolutePath, normalized);
-}
-
-writeOrCheck('src-winui/SimpleFile.Core/OpenWithPolicy.Generated.cs', csharpContent);
-writeOrCheck('crates/simplefile-core/src/open_with_policy_generated.rs', rustContent);
+writeOrCheck({ repoRoot, check, command: 'generate:open-with-policy' }, {
+  'src-winui/SimpleFile.Core/OpenWithPolicy.Generated.cs': csharpContent,
+  'crates/simplefile-core/src/open_with_policy_generated.rs': rustContent,
+});
 
 if (!process.exitCode) {
   console.log(check ? 'Open With policy generated files are current.' : 'Open With policy generated files updated.');

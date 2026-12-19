@@ -1,5 +1,6 @@
 #if DEBUG
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
 
@@ -7,6 +8,44 @@ namespace SimpleFile.App;
 
 internal sealed partial class UiSmokeDriver
 {
+    private static void CheckTransferOptionHelp(TransferOptionsForm form, UIElement[] fields, bool copy, bool defaults)
+    {
+        var seed = form.Seed;
+        var options = new Dictionary<string, TransferPolicy>
+        {
+            [nameof(TransferPolicy.RecycleReplaced)] = seed with { RecycleReplaced = !seed.RecycleReplaced },
+            [nameof(TransferPolicy.FlushOnClose)] = seed with { FlushOnClose = !seed.FlushOnClose },
+            [nameof(TransferPolicy.DirectIo)] = seed with { DirectIo = !seed.DirectIo },
+            [nameof(TransferPolicy.ServerSideCopy)] = seed with { ServerSideCopy = !seed.ServerSideCopy },
+        };
+        if (copy) options.Add(nameof(TransferPolicy.Inplace), seed with { Inplace = !seed.Inplace });
+
+        var boxes = fields.OfType<CheckBox>().ToArray();
+        SmokeAssert(boxes.Any(box => AutomationProperties.GetAutomationId(box) == nameof(TransferPolicy.Inplace)) == copy,
+            "Direct writing must be available for individual copy tasks only.");
+        foreach (var (id, changed) in options)
+        {
+            var box = boxes.Single(b => AutomationProperties.GetAutomationId(b) == id);
+            var help = AutomationProperties.GetHelpText(box);
+            var adjacent = fields.ElementAtOrDefault(Array.IndexOf(fields, box) + 1);
+            SmokeAssert(!string.IsNullOrWhiteSpace(help) && adjacent is TextBlock
+                { TextWrapping: TextWrapping.Wrap, Visibility: Visibility.Visible } note && note.Text == help,
+                $"The visible note and accessible help for {id} must match.");
+            if (id == nameof(TransferPolicy.RecycleReplaced))
+                SmokeAssert(Equals(box.Content, TransferFailureText.RecycleReplacedSetting),
+                    "The failure instructions must name the replacement option.");
+            var original = box.IsChecked;
+            box.IsChecked = original != true;
+            SmokeAssert(form.HasChanges && form.Read() == changed, $"{id} changed the wrong transfer setting.");
+            box.IsChecked = original;
+            SmokeAssert(!form.HasChanges, $"Resetting {id} left the form dirty.");
+        }
+        var timing = fields.OfType<TextBlock>().SingleOrDefault(text =>
+            AutomationProperties.GetAutomationId(text) == "TransferDefaultsTiming");
+        SmokeAssert(defaults ? !string.IsNullOrWhiteSpace(timing?.Text) : timing is null,
+            "Only the defaults editor explains when changes apply to other transfers.");
+    }
+
     // Exercise every editor in the real copy form, including the collapsed tuning
     // section. The visible dialog walk separately exercises focus, switching and Save.
     private static async Task SmokePolicyFieldsAsync(ISettingsBackend backend, List<object> results)
@@ -28,6 +67,7 @@ internal sealed partial class UiSmokeDriver
 
         var form = new TransferOptionsForm(new TransferPolicy(), backend, forOneTask: true);
         var fields = Fields(form.Content).ToArray();
+        CheckTransferOptionHelp(form, fields, copy: true, defaults: false);
         var choices = new Dictionary<string, int>
         {
             ["Mode"] = 3, ["Transfer speed"] = 1, ["Transfer order"] = 3,
@@ -75,15 +115,17 @@ internal sealed partial class UiSmokeDriver
             await TransferPolicyStore.SaveAsync(backend, read);
             var loaded = await TransferPolicyStore.LoadAsync(backend);
             SmokeAssert(loaded == (expected with { Inplace = false }), "Default policy round trip or task isolation failed");
-            foreach (var editor in new[] { new TransferOptionsForm(loaded, backend, false),
-                new TransferOptionsForm(loaded, backend, true, copyTask: false) })
+            foreach (var defaults in new[] { true, false })
             {
-                SmokeAssert(Fields(editor.Content).OfType<CheckBox>().Count() == 6 && editor.Read() == loaded,
+                var editor = new TransferOptionsForm(loaded, backend, forOneTask: !defaults, copyTask: false);
+                var controls = Fields(editor.Content).ToArray();
+                SmokeAssert(controls.OfType<CheckBox>().Count() == 6 && editor.Read() == loaded,
                     "In-place writing must be available only for one copy task");
+                CheckTransferOptionHelp(editor, controls, copy: false, defaults);
             }
         }
         finally { await TransferPolicyStore.SaveAsync(backend, previous); }
-        results.Add(new { scenario = "transfer-policy-controls", fields = 25, passed = true });
+        results.Add(new { scenario = "transfer-policy-controls", fields = 25, optionHelp = true, passed = true });
     }
 }
 #endif

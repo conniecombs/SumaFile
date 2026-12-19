@@ -50,5 +50,9 @@ test('the window asks the service, and stops asking when it lets go of the queue
 
 test('the guide says how many tasks a drive takes', () => {
   const guide = read('docs/TRANSFER_TUNING.md');
-  assert.match(guide, /\*\*Tasks at a time, by drive\.\*\*/u);
+  const limits = guide.split(/^## Limits$/mu)[1]?.split(/^## /mu)[0];
+  assert.ok(limits, 'the reference has a limits section');
+  assert.match(limits, /(?:four|4)\s+local tasks/iu);
+  assert.match(limits, /hard disks[^.]*removable[^.]*optical[^.]*\b(?:one|1)\b/iu);
+  assert.match(limits, /other volumes[^.]*\b(?:two|2)\b/iu);
 });

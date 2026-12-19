@@ -15,7 +15,7 @@ Unicode True
   !error "VERSION must be defined."
 !endif
 !ifndef NUMERIC_VERSION
-  !define NUMERIC_VERSION "0.8.4"
+  !define NUMERIC_VERSION "0.8.5"
 !endif
 !ifndef OUTFILE
   !error "OUTFILE must be defined."

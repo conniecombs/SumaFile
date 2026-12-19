@@ -103,6 +103,27 @@ export async function network(c) {
   if (!(c.options.filesystem === 'smb' && c.options.modules.includes('filesystem'))) await share(c);
 }
 
+const settingsPages = ['Transfers', 'Behavior', 'Appearance', 'Backup', 'Diagnostics'];
+export const settingsScreenshots = [...settingsPages, 'transfers-advanced', 'no-matches']
+  .map(page => `settings-${page.toLowerCase()}-polish.png`);
+
+export function checkSettingsPages(result) {
+  assert.equal(result.searchRecovery, true, 'settings-pages searchRecovery');
+  assert.equal(result.actionsWrapped, true, 'settings-pages actionsWrapped');
+  assert(Array.isArray(result.pages), 'expected Settings pages');
+  for (const page of settingsPages) assert(result.pages?.includes(page), 'missing Settings page ' + page);
+  const { settingsFile, numberedNames } = result;
+  assert(settingsFile?.exportedLength > 0 && settingsFile.applied > 0 && settingsFile.undone === true,
+    'Settings export, import and Undo must complete');
+  assert.equal(numberedNames?.serviceSorted, true, 'expected a service-backed listing');
+  const { byValue, byCharacter } = numberedNames;
+  assert(Array.isArray(byValue) && Array.isArray(byCharacter), 'missing file orderings');
+  assert.deepEqual([...byValue].sort(), [...byCharacter].sort(), 'sorting changed the file list');
+  assert.notDeepEqual(byValue, byCharacter, 'numeric sorting had no effect');
+  const numeric = new Intl.Collator('en', { numeric: true });
+  assert.deepEqual(byValue, [...byCharacter].sort(numeric.compare), 'unexpected numeric sorting order');
+}
+
 export function checkUi(report, mode) {
   assert.equal(report.passed, true);
   const row = key => {
@@ -115,7 +136,10 @@ export function checkUi(report, mode) {
     const value = row(key);
     for (const [name, v] of Object.entries(props)) assert.deepEqual(value[name], v, key + ' ' + name);
   };
-  expect('transfer-policy-controls', { fields: 25, passed: true });
+  expect('transfer-policy-controls', { fields: 25, optionHelp: true, passed: true });
+  // The no-plugin run uses an empty plugin root. The separate safe-start flag can remain false.
+  expect('plugins', { mode });
+  checkSettingsPages(row('settings-pages'));
   expect('adaptive-bulk-copy', { files: 10000, contentsMatch: true });
   expect('adaptive-transfer-ui', {
     hashesMatch: true,
@@ -180,6 +204,10 @@ export async function ui(c) {
       mkdirSync(dest);
       cpSync(path, join(dest, 'report.json'));
       cpSync(join(src, 'last-passed'), join(dest, 'screenshots'), { recursive: true });
+      for (const name of settingsScreenshots) {
+        const capture = statSync(join(src, 'last-passed', name));
+        assert(capture.isFile() && capture.size > 0 && capture.mtimeMs >= start - 2000, 'missing or stale ' + name);
+      }
       const result = checkUi(JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')), mode);
       if (result.heartbeat.p95GapMs > 120 || result.heartbeat.maxGapMs > 1000)
         c.warn('WinUI heartbeat gap, see ui-' + mode);

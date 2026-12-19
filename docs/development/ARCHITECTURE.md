@@ -118,7 +118,7 @@ creates the per-window presenters. Keep WinUI types, dispatch and dialog lifetim
 Run `npm run check:window-dependencies` for project boundaries and
 `npm run check:window-architecture` for the Roslyn checks. The latter counts handwritten
 Release lines in every `MainWindow` declaration regardless of filename. It reports smoke code
-separately and rejects smoke declarations that reach Release. The current ceiling is **15,400**
+separately and rejects smoke declarations that reach Release. The current ceiling is **15,325**
 lines. Lower the limit in `tools/WindowArchitecture/limits.json` after extracting code.
 
 The checks also flag methods over 150 lines, reject methods over 250 lines without a reviewed
@@ -745,8 +745,9 @@ lists what must hold for a user's files with the tests that hold each rule. The 
 `sumafile_transfer::tuning` holds the decisions as pure functions (the starting concurrency, how
 throughput and write latency are read, when to try more or fewer simultaneous files), and
 `progress/adaptive.rs` and `progress/tuning.rs` supply the drive kinds, the clock, the stored
-policy (re-read every 5 s) and the remembered routes. [TRANSFER_TUNING.md](../TRANSFER_TUNING.md)
-describes the modes and limits.
+policy (re-read every 5 s) and the remembered routes. See the
+[transfer settings](../TRANSFER_TUNING.md) for the available modes and
+[engine reference](TRANSFER_ENGINE.md#route-limits) for route limits.
 
 ### Saved transfers and history
 
@@ -912,7 +913,7 @@ session loop; the data folder keeps its identifier; the startup limits hold. Thr
 | Video thumbnails | [The video process](#the-video-process): `crates/sumafile-video`, `ipc/schema/v1/media-formats.json` (`video`) | `npm run check`, `npm run check:rust`, `npm run check:winui`, then the real-PC check |
 | A picture format SumaFile decodes itself | [The media process](#the-media-process): `ipc/schema/v1/media-formats.json`, `crates/sumafile-media/src/decoders` | `npm run check`, `npm run check:rust`, `npm run check:winui` |
 | How a request is scheduled, streamed or cancelled | `crates/simplefile-service/src/session`, `dispatch`, `scheduler.rs` | `npm run check:rust` |
-| Transfers | `crates/simplefile-service/src/progress*`, `crates/sumafile-transfer`; in the app `TransferManagerViewModel` (the queue), `TransferPolicy` (options) and `TransferConflictSession` (conflicts); [TRANSFER_TUNING.md](../TRANSFER_TUNING.md) | `npm run check:rust`, `npm run check:winui` |
+| Transfers | `crates/simplefile-service/src/progress*`, `crates/sumafile-transfer`; in the app `TransferManagerViewModel` (the queue), `TransferPolicy` (options) and `TransferConflictSession` (conflicts). [Engine reference](TRANSFER_ENGINE.md) | `npm run check:rust`, `npm run check:winui` |
 | Navigation, tabs, selection, sorting | `SimpleFile.Core/WorkspaceControllers`, `ExplorerWorkspace.*.cs` | `npm run check:winui` |
 | Anything on screen | `SimpleFile.App` | `npm run check:winui`, `npm run smoke:winui-ui` |
 | A command, shortcut or context menu item | `AppCommandCatalog.cs`, `CommandIds.cs`, `KeyboardShortcutMap.cs`, `ContextMenuBuilder.cs`. List new IDs in [the parity checklist](PARITY_GATE.md) | `npm run check`, `npm run check:winui` |

@@ -338,7 +338,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            CustomPathStatusText.Text = exception.Message;
+            CustomPathStatusText.Text = $"Couldn’t choose a start folder. {exception.Message}";
             CustomPathStatusText.Visibility = Visibility.Visible;
         }
         finally
@@ -353,6 +353,7 @@ public sealed partial class SettingsWindow
     private void OnEnableThumbnailCacheToggled(object sender, RoutedEventArgs e)
     {
         CacheOptionsPanel.Visibility = EnableThumbnailCacheSwitch.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        RerunSettingsSearch();
     }
 
     private void OnCacheSizeSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -394,7 +395,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            ThumbnailCachePathStatusText.Text = exception.Message;
+            ThumbnailCachePathStatusText.Text = $"Couldn’t choose a thumbnail cache folder. {exception.Message}";
             ThumbnailCachePathStatusText.Visibility = Visibility.Visible;
         }
         finally

@@ -39,7 +39,7 @@ gate, so every option adds to a run or changes when its jobs run, and none takes
 | On the form | What it does | What it costs |
 | --- | --- | --- |
 | Open a pull request with new pictures for the transfer guide | After the WinUI host job passed, the job **Guide pictures as a pull request** downloads this run's `sumafile-winui-runtime` artifact, brings its pictures into `docs/assets/screenshots/transfer-guide/` with `scripts/update-transfer-guide-screenshots.ps1`, runs the guide's test, and opens a pull request into the branch the run is of with the pictures that changed and the guide's note of which run took them (`scripts/publish-guide-pictures.mjs`). No picture changed: no pull request | That job may write contents and pull requests. Nothing reaches the branch until the pull request is merged |
-| Build the transfer benchmark kit | The job **Transfer benchmark kit** builds the benchmark as a program and uploads it as the `sumafile-transfer-benchmark` artifact; see [Measuring a transfer](../TRANSFER_TUNING.md#measuring-a-transfer) | One more job, which builds the file service's tests in release mode |
+| Build the transfer benchmark kit | The job **Transfer benchmark kit** builds the benchmark as a program and uploads it as the `sumafile-transfer-benchmark` artifact; see [Measuring a transfer](TRANSFER_BENCHMARKS.md#measuring-a-transfer) | One more job, which builds the file service's tests in release mode |
 | Run every job even after an earlier one failed | Build and WinUI host run although a job they wait for failed, and in WinUI host the steps after the tests run although a step before them failed. One run then shows every failure: without it, a failing Rust test hides what the app's tests and the UI smoke would have said. The Rust quality gate runs every step after a failure in every run | A failing run takes as long as a passing one. The run fails all the same: CI required is as it is |
 | Tests with made-up input | The tests that make their input from a case's number (saved scans, ownership records, frames, manifests) make 20 or 100 times their usual number of cases. Rust and C# read `SUMAFILE_FUZZ_CASES` | Longer test steps |
 | Crash tests (3 on NTFS and 1 per FAT disk by default, or 10 on each) | The crash tests make 10 sweeps on each of NTFS, exFAT and FAT32 (`SUMAFILE_CRASH_SWEEPS`), which can show an order of the engine's threads that three sweeps missed | About a minute per sweep on the primary drive. The virtual disks each have a 35-minute timeout for this option |
@@ -285,9 +285,11 @@ current main:
 | `version` | The version for `release` |
 | `pr` | The Dependabot pull request number for `nuget-locks`; the run fails without it |
 
-The `release` recipe does not currently work: `release:prepare` edits files
-that are not in the recipe's allowlist, so publication is refused. Prepare a
-release locally as the release runbook describes.
+Prepare releases [locally](../../.github/RELEASE.md#1-prepare-the-version).
+The `release` recipe stamps versions and lockfiles. The following
+`npm run check` also requires the new release notes and changelog entry.
+The recipe cannot supply those documents, so a version-only change stops
+before publication.
 
 ### What a repair may change
 

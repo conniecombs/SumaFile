@@ -1017,18 +1017,8 @@ public class RemoteManagerViewModelTests
         Assert.InRange(clock.Elapsed, wait - TimeSpan.FromMilliseconds(50), wait + TimeSpan.FromSeconds(2));
         Assert.Null(backend.DisconnectedSessionId);
         Assert.NotNull(vm.CurrentSession);
-        long[] attempts;
-        lock (backend.DisconnectAttempts)
-        {
-            attempts = backend.DisconnectAttempts.ToArray();
-        }
-
-        Assert.InRange(attempts.Length, 1, (int)(wait.TotalMilliseconds / 200) + 1);
-        for (var i = 1; i < attempts.Length; i++)
-        {
-            var gap = System.Diagnostics.Stopwatch.GetElapsedTime(attempts[i - 1], attempts[i]);
-            Assert.True(gap >= TimeSpan.FromMilliseconds(190), $"Two disconnect attempts were {gap.TotalMilliseconds} ms apart.");
-        }
+        // The transfer consumed the whole deadline. There is no time for a retry.
+        Assert.Single(backend.DisconnectAttempts);
     }
 
     [Fact]
@@ -1041,9 +1031,7 @@ public class RemoteManagerViewModelTests
             Session = new RemoteSession { SessionId = "session", ProfileId = "test", RootPath = "/" },
             Listing = new RemoteDirectoryListing { Path = "/" },
         };
-        // The transfer answers at once on cancel, but the backend keeps the session locked for the next two disconnect
-        // attempts. Counted, not timed: a 500 ms window let a loaded runner's first attempt land after it had closed
-        // (CI run 42736768287).
+        // The transfer stops immediately, but the backend refuses the next two disconnects.
         backend.CancellableTransferHandler = async (_, ct) =>
         {
             try
@@ -1070,9 +1058,7 @@ public class RemoteManagerViewModelTests
         var running = vm.UploadLocalFilesAsync([@"C:\a.bin"]);
         Assert.True(vm.CanCancelTransfer);
 
-        var closed = await vm.CloseSessionAsync(TimeSpan.FromSeconds(5));
-
-        Assert.True(closed);
+        await AssertBusyRetriesAsync(vm, backend);
         await running.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.Equal("session", backend.DisconnectedSessionId);
         Assert.Null(vm.CurrentSession);
@@ -1086,7 +1072,6 @@ public class RemoteManagerViewModelTests
         var ended = Interlocked.Read(ref transferEnded);
         Assert.NotEqual(0, ended);
         Assert.True(firstAttempt >= ended, "The first disconnect ran before the cancelled transfer released the session.");
-        AssertBusyRetries(backend, expectedAttempts: 3);
     }
 
     [Fact]
@@ -1100,8 +1085,7 @@ public class RemoteManagerViewModelTests
         var vm = Create(backend);
         await vm.LoadProfilesAsync();
         await vm.ConnectSelectedProfileAsync();
-        // No transfer runs, but another call (a listing, say) holds the session for the first two disconnect attempts.
-        // Counted, not timed, so a loaded runner cannot skip the busy phase.
+        // Another operation holds the session for the first two disconnects.
         var refusals = 0;
         backend.DisconnectHandler = _ =>
         {
@@ -1111,12 +1095,37 @@ public class RemoteManagerViewModelTests
             }
         };
 
-        var closed = await vm.CloseSessionAsync(TimeSpan.FromSeconds(5));
-
-        Assert.True(closed);
+        await AssertBusyRetriesAsync(vm, backend);
         Assert.Equal("session", backend.DisconnectedSessionId);
         Assert.Null(vm.CurrentSession);
-        AssertBusyRetries(backend, expectedAttempts: 3);
+    }
+
+    [Fact]
+    public async Task CloseSessionAsync_CancelledBetweenAttempts_LeavesTheSessionOpen()
+    {
+        var backend = new FakeRemoteBackend([new RemoteProfile { Id = "test" }])
+        {
+            Session = new RemoteSession { SessionId = "session", ProfileId = "test", RootPath = "/" },
+            Listing = new RemoteDirectoryListing { Path = "/" },
+            DisconnectHandler = _ => throw new InvalidOperationException(BusyText),
+        };
+        var vm = Create(backend);
+        await vm.LoadProfilesAsync();
+        await vm.ConnectSelectedProfileAsync();
+        using var cancel = new CancellationTokenSource();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var close = vm.CloseSessionCoreAsync(TimeSpan.FromSeconds(5), cancel.Token, (_, token) =>
+        {
+            waiting.SetResult();
+            return Task.Delay(Timeout.Infinite, token);
+        });
+
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => close.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Single(backend.DisconnectAttempts);
+        Assert.Null(backend.DisconnectedSessionId);
+        Assert.Same(backend.Session, vm.CurrentSession);
     }
 
     [Theory]
@@ -1155,22 +1164,40 @@ public class RemoteManagerViewModelTests
         Assert.NotNull(vm.CurrentSession);
     }
 
-    private static void AssertBusyRetries(FakeRemoteBackend backend, int expectedAttempts)
+    private static async Task AssertBusyRetriesAsync(RemoteManagerViewModel vm, FakeRemoteBackend backend)
     {
-        long[] attempts;
-        lock (backend.DisconnectAttempts)
+        // Hold each requested pause until we have checked the attempt count. Windows timer
+        // granularity makes elapsed time an unreliable way to verify a 200 ms request.
+        var pauses = Enumerable.Range(0, 2).Select(_ => (
+            Requested: new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously),
+            Resume: new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))).ToArray();
+        var index = 0;
+        Task Pause(TimeSpan interval, CancellationToken token)
         {
-            attempts = backend.DisconnectAttempts.ToArray();
+            var pause = pauses[index++];
+            pause.Requested.SetResult(interval);
+            return pause.Resume.Task.WaitAsync(token);
         }
 
-        // Refused as busy until the last attempt, which disconnected; each retry waited about 200 ms.
-        Assert.True(
-            attempts.Length == expectedAttempts,
-            $"Expected {expectedAttempts} disconnect attempts (busy refusals, then success), saw {attempts.Length}.");
-        for (var i = 1; i < attempts.Length; i++)
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var close = vm.CloseSessionCoreAsync(TimeSpan.FromSeconds(5), stop.Token, Pause);
+        try
         {
-            var gap = System.Diagnostics.Stopwatch.GetElapsedTime(attempts[i - 1], attempts[i]);
-            Assert.True(gap >= TimeSpan.FromMilliseconds(190), $"Two disconnect attempts were {gap.TotalMilliseconds} ms apart.");
+            for (var i = 0; i < pauses.Length; i++)
+            {
+                var interval = await pauses[i].Requested.Task.WaitAsync(stop.Token);
+                Assert.Equal(TimeSpan.FromMilliseconds(200), interval);
+                Assert.Equal(i + 1, backend.DisconnectAttempts.Count);
+                Assert.False(close.IsCompleted);
+                pauses[i].Resume.SetResult();
+            }
+
+            Assert.True(await close.WaitAsync(stop.Token));
+            Assert.Equal(3, backend.DisconnectAttempts.Count);
+        }
+        finally
+        {
+            stop.Cancel();
         }
     }
 

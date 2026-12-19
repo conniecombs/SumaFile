@@ -1,7 +1,7 @@
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { checkFolderRun, summarizeFolderRun } from './lib/folder-performance.mjs';
+import { checkFolderRun, folderConditions, summarizeFolderRun } from './lib/folder-performance.mjs';
 import { folderReport } from './lib/folder-performance-html.mjs';
 
 const usage = `Usage: node scripts/report-folder-performance.mjs [options] <run directory or report.json> ...
@@ -46,10 +46,12 @@ function main() {
       throw new Error(path + ' — ' + error.message);
     }
   });
-  for (const { number, view, theme, visits, populatedPeer, first, p95, p99, maximum, stress, errors } of runs) {
+  for (const run of runs) {
+    const { number, view, theme, visits, populatedPeer, first, p95, p99, maximum, stress, errors } = run;
     const label = `#${number} ${view} / ${theme} / ${populatedPeer ? 'full' : 'empty'} peer`;
     console.log(`${label} | ${visits} returns | median ${first.toFixed(2)} ms | p95 ${p95.toFixed(2)} ms`
       + ` | p99 ${p99.toFixed(2)} ms | max ${maximum.toFixed(2)} ms`);
+    console.log(`  ${folderConditions(run)}`);
     if (stress) console.log(`  ${stress.visits} switches, ${stress.checkedRows} rows checked, ${stress.created} new controls`);
     if (errors.length) {
       process.exitCode = 1;

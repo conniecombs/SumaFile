@@ -1,5 +1,7 @@
 #if DEBUG
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
 
@@ -7,6 +9,105 @@ namespace SimpleFile.App;
 
 internal sealed partial class UiSmokeDriver
 {
+    private async Task SmokeSettingsSearchAsync(SettingsWindow settings, FrameworkElement page, string root)
+    {
+        var navigation = (NavigationView)page.FindName("SettingsNavigation");
+        var content = (Grid)page.FindName("SettingsContentGrid");
+        var categories = navigation.MenuItems.OfType<NavigationViewItem>().ToArray();
+        var seen = new HashSet<string>();
+        foreach (var item in categories)
+        {
+            SmokeAssert(settings.SmokeShowPage((string)item.Tag), $"Missing category {item.Tag}.");
+            var visible = content.Children.OfType<Panel>().Single(panel => panel.Visibility == Visibility.Visible);
+            SmokeAssert(seen.Add(visible.Name), $"Two categories both show {visible.Name}.");
+        }
+
+        var viewport = (Grid)page.FindName("SettingsViewport");
+        var search = (TextBox)page.FindName("SearchBox");
+        var empty = (FrameworkElement)page.FindName("NoSettingsMatches");
+        var clear = (Button)page.FindName("ClearSettingsSearchButton");
+        var appearance = (FrameworkElement)page.FindName("AppearancePanel");
+        var cache = (ToggleSwitch)page.FindName("EnableThumbnailCacheSwitch");
+        var size = (Slider)page.FindName("CacheSizeSlider");
+        var initial = cache.IsOn;
+        var megabytes = size.Value;
+        SmokeAssert(!string.IsNullOrWhiteSpace(AutomationProperties.GetName(size)), "The cache slider needs an accessible name.");
+
+        // Search control labels, button text and combo box choices on other pages.
+        var columns = (ComboBox)page.FindName("ColumnPresetComboBox");
+        var choice = columns.Items.OfType<ComboBoxItem>().Single(option => Equals(option.Tag, "review"));
+        var hidden = (ToggleSwitch)page.FindName("ShowHiddenSwitch");
+        var export = (Button)page.FindName("ExportSettingsButton");
+        foreach (var (text, control) in new (object, Control)[] { (choice.Content, columns), (hidden.Header, hidden), (export.Content, export) })
+        {
+            settings.SmokeSearch((string)text);
+            await SmokeWaitAsync(() => ReferenceEquals(settings.SmokeFirstSearchMatch, control) && SmokeShown(control, page)
+                && navigation.SelectedItem is NavigationViewItem { Visibility: Visibility.Visible }
+                && categories.Any(item => item.Visibility == Visibility.Collapsed), $"find {control.Name} in Settings");
+        }
+
+        // Keep the query in place while the toggle changes. A stale target would
+        // make Enter focus a hidden slider or take the user back to the switch.
+        foreach (var enabled in new[] { !initial, initial })
+        {
+            settings.SmokeSearch("  maximum CACHE size  ");
+            await SmokeWaitAsync(() => ReferenceEquals(settings.SmokeFirstSearchMatch, cache.IsOn ? size : cache),
+                "initial target of a cache search");
+            cache.IsOn = enabled;
+            FrameworkElement target = enabled ? size : cache;
+            await SmokeWaitAsync(() => ReferenceEquals(settings.SmokeFirstSearchMatch, target) && SmokeShown(target, page),
+                "search to reveal the cache control");
+            await SmokePressKeyAsync(search, SmokeVkEnter, "Settings search", settleFocus: true);
+            await SmokeWaitAsync(() => ReferenceEquals(FocusManager.GetFocusedElement(page.XamlRoot), target),
+                "Enter to focus the matching control");
+            search.Focus(FocusState.Keyboard);
+            settings.SmokeSearch("coffee grinder");
+            await SmokeWaitAsync(() => empty.Visibility == Visibility.Visible && SmokeShown(clear, page), "clear search after no matches");
+            await SmokeDrainAsync(SmokeRemoteWait, turns: 2);
+            var at = clear.TransformToVisual(viewport).TransformPoint(default);
+            SmokeAssert(at.Y >= 0 && at.Y + clear.ActualHeight <= viewport.ActualHeight
+                && at.X >= 0 && at.X + clear.ActualWidth <= viewport.ActualWidth,
+                $"Clear search is outside the Settings viewport at {at}.");
+            SmokeAssert(!settings.SmokeResetPageEnabled && settings.SmokeFirstSearchMatch is null,
+                "An empty search could reset a hidden page or focus a stale result.");
+            if (enabled == initial)
+            {
+                await SmokeCaptureAsync(page, Path.Combine(root, "settings-no-matches-polish.png"));
+                SmokeInvoke(clear);
+            }
+            else await SmokePressKeyAsync(search, SmokeVkEscape, "Settings search", settleFocus: true);
+            await SmokeWaitAsync(() => empty.Visibility == Visibility.Collapsed && SmokeShown(appearance, page)
+                && settings.SmokeResetPageEnabled && categories.All(item => item.Visibility == Visibility.Visible),
+                "clear search to restore Appearance and every category");
+        }
+        SmokeAssert(cache.IsOn == initial && size.Value == megabytes && !settings.HasUnsavedChanges,
+            "Searching changed a setting.");
+    }
+
+    private async Task SmokeWrappedSettingsActionsAsync(FrameworkElement page)
+    {
+        var first = (Button)page.FindName("ExportSettingsButton");
+        var row = (SettingsActionRow)first.Parent;
+        var buttons = row.Children.OfType<Button>().ToArray();
+        var width = row.Width;
+        try
+        {
+            // Force one button per line using this display's actual font size.
+            row.Width = Math.Ceiling(buttons.Max(button => button.ActualWidth)) + 1;
+            await SmokeWaitAsync(() => row.ActualHeight >= buttons.Sum(button => button.ActualHeight),
+                "narrow settings buttons to wrap");
+            double bottom = 0;
+            foreach (var button in buttons)
+            {
+                var at = button.TransformToVisual(row).TransformPoint(default);
+                SmokeAssert(at.Y >= bottom && at.X + button.ActualWidth <= row.ActualWidth + 1,
+                    $"Settings action {button.Name} overlaps or extends beyond its row.");
+                bottom = at.Y + button.ActualHeight;
+            }
+        }
+        finally { row.Width = width; }
+    }
+
     private async Task SmokeDiagnosticReportAsync(string root, List<object> results)
     {
         var showing = _files.FileOperationDialogs.ShowSettingsAsync("Diagnostics");
@@ -253,6 +354,18 @@ internal sealed partial class UiSmokeDriver
             // The opening page shows Advanced options…; Mode is on the advanced page, which is shown only once the
             // button is pressed. That page, and its Engine tuning, are held to the same rules as the others.
             var host = settings.SmokeTransferOptionsHost;
+            var timing = SmokeDescendants<TextBlock>(host).Single(text =>
+                AutomationProperties.GetAutomationId(text) == "TransferDefaultsTiming");
+            void CheckHelp(string id)
+            {
+                var box = SmokeDescendants<CheckBox>(host).Single(c => AutomationProperties.GetAutomationId(c) == id);
+                var help = AutomationProperties.GetHelpText(box);
+                SmokeAssert(!string.IsNullOrWhiteSpace(help) && SmokeShown(box, host)
+                    && SmokeDescendants<TextBlock>(host).Any(text => text.Text == help && SmokeShown(text, host)),
+                    $"Missing visible transfer help for {id}");
+            }
+            SmokeAssert(SmokeShown(timing, host), "Missing timing guidance on the main Transfers page");
+            CheckHelp(nameof(TransferPolicy.RecycleReplaced));
             Button Labelled(string label) =>
                 SmokeDescendants<Button>(host).Single(button => Equals(button.Content, label));
             ComboBox Mode() => SmokeDescendants<ComboBox>(host).Single(box => Equals(box.Header, "Mode"));
@@ -266,6 +379,9 @@ internal sealed partial class UiSmokeDriver
                 () => SmokeShown(Mode(), host) && SmokeShown(Labelled("Back"), host),
                 "the advanced transfer options in Settings");
             await Task.Delay(400);
+            SmokeAssert(SmokeShown(timing, host), "Missing timing guidance on the advanced Transfers page");
+            CheckHelp(nameof(TransferPolicy.FlushOnClose));
+            CheckHelp(nameof(TransferPolicy.DirectIo));
             var (advancedCutOff, advancedHeld) = SmokeFindings(page, content: null);
             SmokeAssert(advancedHeld >= 12, $"Only {advancedHeld} controls of Settings > Transfers > Advanced options were held to the rules");
             SmokeAssert(advancedCutOff.Count == 0, "Settings > Transfers > Advanced options cuts off: " + string.Join("; ", advancedCutOff));
@@ -275,6 +391,7 @@ internal sealed partial class UiSmokeDriver
                 () => SmokeDescendants<NumberBox>(host).Any(box => Equals(box.Header, "Folder scanners") && SmokeShown(box, host)),
                 "the engine tuning in Settings");
             await Task.Delay(400);
+            CheckHelp(nameof(TransferPolicy.ServerSideCopy));
             var (tuningCutOff, _) = SmokeFindings(page, content: null);
             SmokeAssert(tuningCutOff.Count == 0, "Settings > Transfers > Engine tuning cuts off: " + string.Join("; ", tuningCutOff));
             tuning.IsExpanded = false;
@@ -296,10 +413,12 @@ internal sealed partial class UiSmokeDriver
                 await SmokeCaptureAsync(page, Path.Combine(root, $"settings-{tag.ToLowerInvariant()}-polish.png"));
                 var canReset = tag != "Backup";
                 SmokeAssert(settings.SmokeResetPageEnabled == canReset, $"Reset this page is {(canReset ? "off" : "on")} on {tag}");
+                if (tag == "Backup") await SmokeWrappedSettingsActionsAsync(page);
                 pages.Add(tag);
             }
 
             SmokeAssert(!settings.HasUnsavedChanges, "Showing the pages changed a setting");
+            await SmokeSettingsSearchAsync(settings, page, root);
         }
         finally
         {
@@ -367,6 +486,8 @@ internal sealed partial class UiSmokeDriver
         results.Add(new
         {
             scenario = "settings-pages",
+            searchRecovery = true,
+            actionsWrapped = true,
             pages,
             numberedNames = new { byValue, byCharacter, serviceSorted },
             settingsFile = new { exportedLength = exported.Length, applied, undone },

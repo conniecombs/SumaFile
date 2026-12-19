@@ -14,10 +14,14 @@ internal sealed class FakeEntryFactsBackend : IExplorerBackend, IEntryFactsBacke
     private readonly object _lock = new();
     private readonly Dictionary<string, TaskCompletionSource<int>> _pending = new(StringComparer.Ordinal);
 
+    private readonly List<(string Id, string[] Paths, string[] Kinds)> _requests = [];
+    private readonly List<string> _cancelled = [];
+    private readonly List<EntryFact> _put = [];
+
     public FakeExplorerBackend Listings { get; } = new();
-    public List<(string Id, string[] Paths, string[] Kinds)> Requests { get; } = [];
-    public List<string> Cancelled { get; } = [];
-    public List<EntryFact> Put { get; } = [];
+    public IReadOnlyList<(string Id, string[] Paths, string[] Kinds)> Requests { get { lock (_lock) return _requests.ToArray(); } }
+    public IReadOnlyList<string> Cancelled { get { lock (_lock) return _cancelled.ToArray(); } }
+    public IReadOnlyList<EntryFact> Put { get { lock (_lock) return _put.ToArray(); } }
 
     /// <summary>When set, every (path, kind) of a request is answered with it right away; null leaves the pair unsettled.</summary>
     public Func<string, string, EntryFact?>? Answer { get; set; }
@@ -79,12 +83,17 @@ internal sealed class FakeEntryFactsBackend : IExplorerBackend, IEntryFactsBacke
         IReadOnlyList<string> kinds,
         CancellationToken cancellationToken = default)
     {
+        var answer = Answer;
+        TaskCompletionSource<int>? pending = null;
         lock (_lock)
         {
-            Requests.Add((requestId, [.. paths], [.. kinds]));
+            // Once the test can see this request it must already be possible to complete it.
+            if (answer is null)
+                _pending[requestId] = pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _requests.Add((requestId, [.. paths], [.. kinds]));
         }
 
-        if (Answer is { } answer)
+        if (answer is not null)
         {
             var facts = paths
                 .SelectMany(path => kinds.Select(kind => answer(path, kind)))
@@ -100,21 +109,15 @@ internal sealed class FakeEntryFactsBackend : IExplorerBackend, IEntryFactsBacke
             return facts.Length;
         }
 
-        var pending = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_lock)
-        {
-            _pending[requestId] = pending;
-        }
-
-        using var registration = cancellationToken.Register(() => pending.TrySetCanceled(cancellationToken));
-        return await pending.Task.ConfigureAwait(false);
+        using var registration = cancellationToken.Register(() => pending!.TrySetCanceled(cancellationToken));
+        return await pending!.Task.ConfigureAwait(false);
     }
 
     public Task CancelEntryFactsAsync(string requestId, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
-            Cancelled.Add(requestId);
+            _cancelled.Add(requestId);
         }
 
         Complete(requestId, 0);
@@ -125,7 +128,7 @@ internal sealed class FakeEntryFactsBackend : IExplorerBackend, IEntryFactsBacke
     {
         lock (_lock)
         {
-            Put.AddRange(facts);
+            _put.AddRange(facts);
         }
 
         return Task.CompletedTask;

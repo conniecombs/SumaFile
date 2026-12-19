@@ -691,7 +691,11 @@ public sealed class RemoteManagerViewModel : ObservableObject
     /// <paramref name="transferWait"/> even when the backend hangs. Returns true once the session is gone (or none was
     /// open), false when the deadline passed first; the session then ends with the backend.
     /// </summary>
-    public async Task<bool> CloseSessionAsync(TimeSpan transferWait, CancellationToken ct = default)
+    public Task<bool> CloseSessionAsync(TimeSpan transferWait, CancellationToken ct = default) =>
+        CloseSessionCoreAsync(transferWait, ct, Task.Delay);
+
+    internal async Task<bool> CloseSessionCoreAsync(
+        TimeSpan transferWait, CancellationToken ct, Func<TimeSpan, CancellationToken, Task> delay)
     {
         var deadline = Stopwatch.GetTimestamp() + (long)(Math.Max(0, transferWait.TotalSeconds) * Stopwatch.Frequency);
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -750,7 +754,7 @@ public sealed class RemoteManagerViewModel : ObservableObject
                 }
             }
 
-            await Task.Delay(CloseRetryInterval, ct);
+            await delay(CloseRetryInterval, ct);
         }
     }
 

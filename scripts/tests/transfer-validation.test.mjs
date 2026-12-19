@@ -9,7 +9,7 @@ import { assess, growth, workloads, corpus, metrics } from '../transfer-validati
 import { execFileSync } from 'node:child_process';
 import { dimensions, pairwise } from '../transfer-validation/policy.mjs';
 import { modules, settings, matrix, parse, planComparison } from '../transfer-validation/options.mjs';
-import { checkUi, rustResults } from '../transfer-validation/platform.mjs';
+import { checkSettingsPages, checkUi, rustResults } from '../transfer-validation/platform.mjs';
 import { combine, failed, failure, writeReport, schema } from '../transfer-validation/report.mjs';
 import { parseWorkflow } from '../lib/workflow-policy.mjs';
 
@@ -167,6 +167,18 @@ function planFixture(t) {
   return { dir, git, commit };
 }
 
+test('a local working-tree plan compares with HEAD on the first and subsequent commits', t => {
+  const { dir, git, commit } = planFixture(t);
+  const parsed = parse(['--plan', '--strict', '--modules', 'performance-regression', '--working-tree'], {});
+  for (let revision = 0; revision < 2; revision++) {
+    if (revision) commit('Next release');
+    const { options } = planComparison(parsed.options, dir, parsed.workingTree);
+    assert.equal(options.baseline, git('rev-parse', 'HEAD'));
+    assert.deepEqual(options.modules, ['benchmark', 'performance-regression']);
+    assert.equal(parsed.options.baseline, 'HEAD^');
+  }
+});
+
 test('first release verifies all candidate workloads and omits only the unavailable comparison', t => {
   const { dir, git, commit } = planFixture(t);
   const release = settings({ profile: 'release' });
@@ -314,6 +326,38 @@ test('a successful process without actual Rust or UI coverage is insufficient', 
       'none',
     ),
   );
+});
+
+test('a successful UI report still needs a live Settings search in the requested plugin mode', () => {
+  const controls = { scenario: 'transfer-policy-controls', fields: 25, optionHelp: true, passed: true };
+  assert.throws(() => checkUi({ passed: true, results: [{ ...controls, optionHelp: false }] }, 'none'),
+    /transfer-policy-controls optionHelp/);
+  const check = (settings, mode = 'none') => () => checkUi({
+    passed: true, results: [controls, { scenario: 'plugins', mode }, { scenario: 'settings-pages', ...settings }],
+  }, 'none');
+  assert.throws(check({}, 'with'), /plugins mode/);
+  assert.throws(check({ actionsWrapped: true }), /settings-pages searchRecovery/);
+  assert.throws(check({ searchRecovery: true }), /settings-pages actionsWrapped/);
+});
+
+test('the Settings report includes the checked pages, an import round trip and both file orderings', () => {
+  const good = {
+    searchRecovery: true,
+    actionsWrapped: true,
+    pages: ['Diagnostics', 'Backup', 'Appearance', 'Behavior', 'Transfers'],
+    settingsFile: { exportedLength: 1024, applied: 2, undone: true },
+    numberedNames: { serviceSorted: true, byValue: ['a2', 'a10'], byCharacter: ['a10', 'a2'] },
+  };
+  checkSettingsPages(good);
+  assert.throws(() => checkSettingsPages({ ...good, pages: good.pages.slice(1) }), /Diagnostics/);
+  for (const change of [{ exportedLength: 0 }, { applied: 0 }, { undone: false }]) {
+    assert.throws(() => checkSettingsPages({ ...good, settingsFile: { ...good.settingsFile, ...change } }), /import/);
+  }
+  for (const change of [{ serviceSorted: false }, { byValue: ['a2'] }, { byValue: good.numberedNames.byCharacter },
+    { byValue: good.numberedNames.byCharacter, byCharacter: good.numberedNames.byValue }]) {
+    assert.throws(() => checkSettingsPages({ ...good, numberedNames: { ...good.numberedNames, ...change } }),
+      /service-backed|sorting/);
+  }
 });
 
 test('validation is read-only on hosted jobs and blocks release packaging', () => {

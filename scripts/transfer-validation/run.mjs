@@ -46,7 +46,7 @@ const serviceModules = [
 
 async function run({ group, options, driver, keep, out: output, workingTree, notice }) {
   const sha = git('rev-parse', 'HEAD');
-  if (workingTree) options.baseline = sha;
+  if (workingTree) assert.equal(options.baseline, sha, 'HEAD changed while planning the comparison');
   const out = resolve(output ?? join(root, 'test-results', 'transfer-validation', String(Date.now())));
   mkdirSync(dirname(out), { recursive: true });
   mkdirSync(out); // Never mix stale evidence into the current run.
@@ -213,7 +213,7 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
 }
 
 const args = parse(process.argv.slice(2));
-const comparison = args.workingTree ? { options: args.options } : planComparison(args.options, root);
+const comparison = planComparison(args.options, root, args.workingTree);
 if (comparison.notice) console.warn(comparison.notice);
 if (args.plan) {
   const jobs = comparison.notice ? matrix(comparison.options) : args.jobs;

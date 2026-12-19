@@ -1,10 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { writeOrCheck } from './lib/generated-output.mjs';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const repoRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(import.meta.dirname, '..');
 const check = process.argv.includes('--check');
 
 const schemaPath = path.join(repoRoot, 'ipc/schema/v1/media-formats.json');
@@ -123,26 +121,10 @@ ${videoExtensions.map((value) => `    ${JSON.stringify(value)},`).join('\n')}
 ];
 `;
 
-function writeOrCheck(relativePath, content) {
-  const absolutePath = path.join(repoRoot, relativePath);
-  const normalized = `${content.replace(/\r\n/g, '\n').replace(/\s+$/u, '')}\n`;
-  if (check) {
-    const current = fs.existsSync(absolutePath)
-      ? fs.readFileSync(absolutePath, 'utf8').replace(/\r\n/g, '\n')
-      : '';
-    if (current !== normalized) {
-      console.error(`${relativePath} is out of date. Run npm run generate:media-formats.`);
-      process.exitCode = 1;
-    }
-    return;
-  }
-
-  fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
-  fs.writeFileSync(absolutePath, normalized);
-}
-
-writeOrCheck('src-winui/SimpleFile.Core/MediaFormats.Generated.cs', csharpContent);
-writeOrCheck('crates/sumafile-imaging/src/formats_generated.rs', rustContent);
+writeOrCheck({ repoRoot, check, command: 'generate:media-formats' }, {
+  'src-winui/SimpleFile.Core/MediaFormats.Generated.cs': csharpContent,
+  'crates/sumafile-imaging/src/formats_generated.rs': rustContent,
+});
 
 if (!process.exitCode) {
   console.log(check ? 'Media format generated files are current.' : 'Media format generated files updated.');

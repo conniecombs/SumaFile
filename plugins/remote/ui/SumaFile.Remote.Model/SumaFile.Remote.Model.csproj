@@ -8,6 +8,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="SimpleFile.Tests" />
     <!-- Compile-only (spec §12): the SDK comes from the host at run time. -->
     <ProjectReference Include="..\..\..\..\src-winui\SimpleFile.PluginSdk\SimpleFile.PluginSdk.csproj">
       <Private>false</Private>

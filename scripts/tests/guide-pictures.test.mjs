@@ -149,18 +149,43 @@ test('a repository that does not let workflows open pull requests is told which 
     /Allow GitHub Actions to create and approve pull requests.*settings\/actions.*guide-pictures\/run-48400000001/su);
 });
 
-test('the guide says which run took its pictures, and a new run changes that and nothing else', () => {
+const startNote = '<!-- guide-picture-sources -->';
+const endNote = '<!-- /guide-picture-sources -->';
+
+test('refreshing the actual guide replaces just the picture sources and is idempotent', () => {
   const guide = readFileSync(resolve(root, GUIDE), 'utf8');
-  const stamped = stampGuide(guide, { run: '48400000001', head });
-  assert.notEqual(stamped, guide);
-  assert.match(stamped, /were taken by CI run 48400000001, at commit\s+`af2dde9`/u);
-  // Everything else is as it was: the two differ in that sentence alone.
-  const sentence = /were taken by CI run \d+, at commit\s+`[0-9a-f]{7,40}`/u;
-  assert.equal(stamped.replace(sentence, ''), guide.replace(sentence, ''));
-  assert.equal(stampGuide(stamped, { run: '48400000001', head }), stamped, 'the same run again changes nothing');
-  // A guide that no longer has the sentence is an error, not a guide left saying nothing.
-  assert.throws(() => stampGuide('# A guide without the note\n', { run: '1', head }), /which run took its pictures/u);
+  const run = '48400000001';
+  const stamped = stampGuide(guide, { run, head });
+  const before = guide.slice(0, guide.indexOf(startNote) + startNote.length);
+  const after = guide.slice(guide.indexOf(endNote));
+  assert.ok(stamped.startsWith(before) && stamped.endsWith(after));
+  const note = stamped.slice(before.length, -after.length).trim();
+  assert.match(note, /CI run 48400000001, at commit `af2dde9`/u);
+  assert.equal(stampGuide(stamped, { run, head }), stamped);
   assert.throws(() => stampGuide(guide, { run: 'x', head }), /Invalid/u);
+  assert.throws(() => stampGuide(guide, { run, head: 'bad' }), /Invalid/u);
+});
+
+test('a full refresh removes old local credits and preserves CRLF and unrelated run references', () => {
+  const before = `# CI run 123\r\n\r\n${startNote}\r\n`;
+  const after = `\r\n${endNote}\r\n\r\n![Photo](a.png)\r\n`;
+  const text = before + 'Local captures.\r\nThe rest came from CI run 456.' + after;
+  const stamped = stampGuide(text, { run: '789', head });
+  assert.ok(stamped.startsWith(before) && stamped.endsWith(after));
+  assert.doesNotMatch(stamped, /Local captures|run 456/u);
+  assert.match(stamped, /CI run 789.*af2dde9/u);
+  assert.doesNotMatch(stamped, /(?<!\r)\n/u);
+});
+
+test('missing or ambiguous source markers cannot erase another part of the guide', () => {
+  const note = `${startNote}\nLocal screenshots.\n${endNote}`;
+  for (const text of [
+    'No note', startNote, endNote, endNote + startNote, note + note, startNote + note, note + endNote,
+    `${startNote}\n${endNote}`, `${startNote}\nFirst\n\nNext\n${endNote}`,
+    `${startNote}\nFirst\n## Next\n${endNote}`, `${startNote}\n![Keep this](a.png)\n${endNote}`,
+  ]) {
+    assert.throws(() => stampGuide(text, { run: '1', head }), /markers/u);
+  }
 });
 
 test('what changed in the checkout is read from git: the pictures, those that are gone, and anything else', () => {
@@ -197,7 +222,7 @@ function sandbox(t) {
   git('init', '--quiet', '--initial-branch=WorkingBranch');
   git('config', 'user.email', 'test@example.invalid');
   git('config', 'user.name', 'Test');
-  writeFileSync(join(dir, 'work', GUIDE), '# Guide\n\nThe pictures in the repository now were taken by CI run 1, at commit\n`abc1234`, in its smoke.\n');
+  writeFileSync(join(dir, 'work', GUIDE), `# Guide\n\n${startNote}\nLocal screenshots.\n${endNote}\n`);
   writeFileSync(join(dir, 'work', PICTURES, 'defaults.png'), png(1));
   writeFileSync(join(dir, 'work', PICTURES, 'gone.png'), png(2));
   git('add', '.');

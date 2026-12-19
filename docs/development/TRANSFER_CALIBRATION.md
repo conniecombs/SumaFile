@@ -32,7 +32,7 @@ Each workload uses three timed passes per concurrency level. The small workload 
 
 The experiment begins with one file at a time and tries two and four only within its safety and policy limits. Rotating, optical and unidentified media stay at one. Constrained routes and copies within one server stop at two. Existing route limits can lower these ceilings. A higher setting must improve median throughput by at least 8% without excessive 95th-percentile file latency. A failed check, a change in the observed route, or the two-minute cooperative time budget suppresses the recommendation. An operating system call already in progress may take longer to return.
 
-Timings go to standard error. On success, standard output contains a JSON suggestion using the lower of the two workload recommendations. The sample includes warm caches and checksum work. It cannot establish sustained device speed, server-side copy behavior or recovery correctness. Use the [paired transfer measurements](../TRANSFER_TUNING.md#paired-windows-and-synology-measurements) for deeper comparisons.
+Timings go to standard error. On success, standard output contains a JSON suggestion using the lower of the two workload recommendations. The sample includes warm caches and checksum work. It cannot establish sustained device speed, server-side copy behavior or recovery correctness. Use the [paired transfer measurements](TRANSFER_BENCHMARKS.md#paired-windows-and-synology-measurements) for deeper comparisons.
 
 ## Reviewing a cap
 

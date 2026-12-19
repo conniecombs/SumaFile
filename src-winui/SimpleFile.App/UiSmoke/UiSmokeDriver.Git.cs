@@ -582,7 +582,7 @@ internal sealed partial class UiSmokeDriver
                 () => Volatile.Read(ref changed) > 0 && manager.Plugins.FirstOrDefault(item => item.Id == SmokeGitId) is { BackendRunning: true },
                 () => $"Changed after the backend restart ({Volatile.Read(ref changed)}) and the backend running "
                     + $"({manager.Plugins.FirstOrDefault(item => item.Id == SmokeGitId)?.BackendRunning})");
-            await SmokeGitDrainAsync();
+            await SmokeDrainAsync(SmokeGitUiWait, turns: 2);
             SmokeGitAssertToggleRemoved(layout, "After the backend restart");
 
             await manager.DisableAsync(SmokeGitId, CancellationToken.None).WaitAsync(SmokeGitUiWait);
@@ -595,7 +595,7 @@ internal sealed partial class UiSmokeDriver
                     && ToolbarActionCatalog.All.Any(action => action.Id == SmokeGitPanelCommand)
                     && _pluginUi.PluginPanels.Any(panel => panel.PluginId == SmokeGitId),
                 () => $"Git's contributions after the re-enable: {manager.Plugins.FirstOrDefault(item => item.Id == SmokeGitId)?.State}");
-            await SmokeGitDrainAsync();
+            await SmokeDrainAsync(SmokeGitUiWait, turns: 2);
             SmokeGitAssertToggleRemoved(layout, "After a disable, a save and an enable");
             var saved = CommandSurfaceLayout.FromJson(await fileOps.GetSettingAsync(CommandSurfaceLayout.SettingsKey).WaitAsync(SmokeGitUiWait));
             SmokeAssert(SmokeGitToolbarPosition(saved) < 0, $"The saved layout holds the removed {SmokeGitPanelCommand} again");
@@ -847,17 +847,6 @@ internal sealed partial class UiSmokeDriver
         {
             SmokeAssert(condition(), describe());
             await Task.Delay(50);
-        }
-    }
-
-    /// <summary>Lets the UI thread run what it queued (a Changed handler's contribution render) before an assertion.</summary>
-    private async Task SmokeGitDrainAsync()
-    {
-        for (var pass = 0; pass < 2; pass++)
-        {
-            var drained = new TaskCompletionSource();
-            _window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => drained.TrySetResult());
-            await drained.Task.WaitAsync(SmokeGitUiWait);
         }
     }
 

@@ -31,8 +31,12 @@ test('every setting of the transfer options dialog is described', () => {
   const dialog = read(`${app}/TransferOptionsDialog.cs`);
   const numbers = all(dialog, /Number\("([^"]+)"/gu);
   const headers = all(dialog, /Header = "([^"]+)"/gu);
-  // A check box and the button to forget what was learned. A sentence (the dialog's "not available yet") is no label.
   const contents = all(dialog, /Content = "([^"]+)"/gu).filter(label => !label.endsWith('.'));
+  // The replacement setting and the error that names it share one label.
+  if (dialog.includes('Content = TransferFailureText.RecycleReplacedSetting')) {
+    const source = read('src-winui/SimpleFile.Core/TransferFailureText.cs');
+    contents.push(...all(source, /const string RecycleReplacedSetting = "([^"]+)"/gu));
+  }
   // The choices of the three pickers.
   const choices = all(dialog, /ItemsSource = new\[\]\s*\{([^}]+)\}/gu)
     .flatMap(list => all(list.replace(/\/\/.*$/gmu, ''), /"([^"]+)"/gu));
@@ -53,27 +57,43 @@ test('every setting of the transfer options dialog is described', () => {
   assertNamed(unique([...numbers, ...headers, ...contents, ...choices, ...buttons, ...titles]), 'a setting');
 });
 
-test('every setting has its default and its range in the table of settings', () => {
-  const text = guide();
-  const start = text.indexOf('\n## Every setting');
-  assert.ok(start > 0, 'the guide has a chapter "Every setting"');
-  const chapter = text.slice(start, text.indexOf('\n## ', start + 4));
+test('numeric settings match the dialog ranges and the saved policy defaults', () => {
   const dialog = read(`${app}/TransferOptionsDialog.cs`);
-  // Number("Header", policy.Field, minimum, maximum), or with Math.Max(n, policy.Field): the limits the dialog
-  // itself holds a value to. The guide's table and the transfer reference's table give the same range.
-  const tuning = read('docs/TRANSFER_TUNING.md').split('\n');
-  let boxes = 0;
-  for (const [, header, minimum, maximum] of dialog.matchAll(/Number\("([^"]+)", (?:Math\.Max\(\d+, )?policy\.\w+\)?, ([\d_]+), ([\d_]+)\)/gu)) {
-    boxes += 1;
-    const row = chapter.split('\n').find(line => line.startsWith(`| ${bold(header)} |`));
-    assert.ok(row, `"${header}" has a row in the table`);
-    const range = `${Number(minimum.replaceAll('_', '')).toLocaleString('en-US')}–${Number(maximum.replaceAll('_', '')).toLocaleString('en-US')}`;
-    assert.ok(row.includes(range), `the row of "${header}" gives its range as ${range}: ${row}`);
-    const reference = tuning.find(line => line.startsWith(`| ${header} |`));
-    if (reference) assert.ok(reference.includes(range), `TRANSFER_TUNING's row of "${header}" gives its range as ${range}: ${reference}`);
+  const policy = read('src-winui/SimpleFile.Core/TransferPolicy.cs');
+  const number = text => Number(text.replaceAll('_', ''));
+  // An integer property without an initializer defaults to zero. A zero bandwidth cap means unlimited.
+  const defaults = new Map([...policy.matchAll(/public int (\w+) \{ get; init; \}(?: = ([\d_]+);)?$/gmu)]
+    .map(([, name, value]) => [name, number(value ?? '0')]));
+  const rows = text => new Map(text.split(/\r?\n/u).filter(line => line.startsWith('| '))
+    .map(line => {
+      const [, label, initial, range] = line.split('|').map(cell => cell.trim().replaceAll('**', ''));
+      return [label, [initial, range]];
+    }));
+  const chapter = guide().split(/^## Every setting$/mu)[1]?.split(/^## /mu)[0];
+  assert.ok(chapter, 'the transfer reference links to #every-setting');
+  const settings = rows(chapter);
+  const reference = rows(read('docs/TRANSFER_TUNING.md'));
+  const format = value => value.toLocaleString('en-US');
+  const check = (label, initial, minimum, maximum) => {
+    const expected = [format(initial), `${format(minimum)}–${format(maximum)}`];
+    assert.deepEqual(settings.get(label), expected, `guide entry for ${label}`);
+    if (reference.has(label)) assert.deepEqual(reference.get(label), expected, `reference entry for ${label}`);
+  };
+  const boxes = [...dialog.matchAll(/Number\("([^"]+)", (?:Math\.Max\(\d+, )?policy\.(\w+)\)?, ([\d_]+), ([\d_]+)\)/gu)];
+  assert.equal(boxes.length, 13);
+  for (const [, label, field, min, max] of boxes) {
+    assert.ok(defaults.has(field), `missing default for ${field}`);
+    const value = defaults.get(field);
+    check(label, field === 'BandwidthMib' && value === 0 ? 'Unlimited' : value, number(min), number(max));
   }
-  assert.ok(boxes >= 13, `${boxes} number boxes were found`);
-  assert.ok(tuning.some(line => line.startsWith('| Bandwidth limit (MiB/s) |')), 'the bandwidth box has a row in TRANSFER_TUNING');
+  // This control takes fractional seconds. Its stored value is in milliseconds.
+  const wait = /Header = "([^"]+)",\s+Value = policy\.RetrySleepMs \/ 1000\.0,\s+Minimum = ([\d.]+),\s+Maximum = ([\d.]+)/u.exec(dialog);
+  assert.ok(wait, 'locate the retry delay control');
+  check(wait[1], defaults.get('RetrySleepMs') / 1000, number(wait[2]), number(wait[3]));
+  for (const label of ['Bandwidth limit (MiB/s)', 'Files at once', 'Most files at once in automatic modes',
+    'Folder scanners', 'Stream buffer size (KiB)', 'Copy buffer budget (MiB)']) {
+    assert.ok(reference.has(label), `document ${label} in the tuning reference`);
+  }
 });
 
 test('the guide names no Checksum mode, which the dialog no longer offers', () => {
@@ -227,24 +247,30 @@ test('the scenario is in the list of what the smoke runs, and described', () => 
   assert.match(section, /last-passed/u);
 });
 
-test('the guide is reached from the README and from the reference, and says where its pictures come from', () => {
+test('the README, transfer guide and reference lead to each other and to the capture instructions', () => {
   assert.match(read('README.md'), /\(docs\/TRANSFER_GUIDE\.md\)/u);
   assert.match(read('docs/TRANSFER_TUNING.md'), /\(TRANSFER_GUIDE\.md\)/u);
   const text = guide();
   assert.match(text, /\(TRANSFER_TUNING\.md[#)]/u, 'the guide points to the reference for what it leaves out');
-  assert.match(text, /^## Where the pictures come from$/mu);
-  // Every link into the reference names a heading that is there.
-  const reference = read('docs/TRANSFER_TUNING.md');
-  const anchors = new Set([...reference.matchAll(/^#{1,6} (.+)$/gmu)].map(([, heading]) => heading
-    .toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').trim().replaceAll(' ', '-')));
-  for (const anchor of unique(all(text, /\(TRANSFER_TUNING\.md#([^)]+)\)/gu))) {
-    assert.ok(anchors.has(anchor), `TRANSFER_TUNING.md has the heading the guide links to: #${anchor}`);
-  }
-  // And every link within the guide.
-  const own = new Set([...text.matchAll(/^#{1,6} (.+)$/gmu)].map(([, heading]) => heading
-    .toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').trim().replaceAll(' ', '-')));
-  for (const anchor of unique(all(text, /\]\(#([^)]+)\)/gu))) {
-    assert.ok(own.has(anchor), `the guide has the heading it links to: #${anchor}`);
+  assert.match(text, /development\/WINUI_RUNTIME_VERIFICATION\.md#refresh-the-transfer-guides-pictures/u);
+  assert.match(read('docs/TRANSFER_TUNING.md'), /\(TRANSFER_GUIDE\.md#every-setting\)/u);
+});
+
+test('local links between transfer guides, engine notes and benchmarks resolve to existing headings', () => {
+  const headings = new Map();
+  for (const file of [guideFile, 'docs/TRANSFER_TUNING.md', 'docs/development/TRANSFER_BENCHMARKS.md',
+    'docs/development/TRANSFER_ENGINE.md']) {
+    for (const [, target, anchor] of read(file).matchAll(/\]\(([\w./-]*\.md)?(?:#([^)]+))?\)/gu)) {
+      const destination = target ? path.posix.join(path.posix.dirname(file), target) : file;
+      assert.ok(destination.startsWith('docs/') && existsSync(path.join(root, destination)), `${file} links to ${destination}`);
+      if (!anchor) continue;
+      if (!headings.has(destination)) {
+        const slugs = all(read(destination), /^#{1,6} (.+)$/gmu).map(heading =>
+          heading.trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replaceAll(' ', '-'));
+        headings.set(destination, new Set(slugs));
+      }
+      assert.ok(headings.get(destination).has(anchor), `${file} links to ${destination}#${anchor}`);
+    }
   }
 });
 
@@ -426,8 +452,15 @@ test('Write directly is described where the dialog offers it', () => {
   assert.match(read('crates/simplefile-service/src/progress/tuning.rs'), /policy\.inplace = false;/u);
   const tuning = read('docs/TRANSFER_TUNING.md');
   assert.doesNotMatch(tuning, /refuses? renaming/u);
-  assert.match(tuning, /is offered only in \*\*Task transfer options\*\* of a copy task/u);
-  assert.match(tuning, /\| Write directly to the destination instead of a temporary file \| Off \| \| Only in Task transfer options of a copy\./u);
+  const direct = tuning.split(/^### Write directly to the destination$/mu)[1]?.split(/^## /mu)[0];
+  assert.ok(direct?.includes('**Task transfer options**'));
+  assert.match(direct, /\bonly\b[^.]*\bcopy tasks?\b/iu);
+  assert.match(direct, /(?:cannot|can't)\s+resume[^.]*checkpoint/iu);
+  const label = 'Write directly to the destination instead of a temporary file';
+  assert.ok(direct.includes(bold(label)));
+  const row = guide().split(/\r?\n/u).find(line => line.includes(bold(label)));
+  assert.equal(row?.split('|')[2].trim(), 'Off');
+  assert.match(row, /\bcopy task only\b/iu);
 });
 
 test('the Public Beta changelog describes the transfer safeguards', () => {

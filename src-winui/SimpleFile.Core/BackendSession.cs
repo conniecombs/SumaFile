@@ -316,11 +316,13 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     {
         if (serverProcessId is { } server && server != launchedProcessId)
         {
-            throw new UnauthorizedAccessException(
+            throw new ServiceIdentityException(
                 $"The file service's pipe is served by process {server}, not by the file service SumaFile started "
                 + $"({launchedProcessId}).");
         }
     }
+
+    internal sealed class ServiceIdentityException(string message) : UnauthorizedAccessException(message);
 
     /// <summary>The process serving <paramref name="pipe"/>; null where Windows cannot be asked.</summary>
     private static int? ServerProcessId(NamedPipeClientStream pipe)
@@ -349,8 +351,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
         var timer = new StartupTimer("BackendSession.Start");
         timer.Mark("begin");
         ServicePath = ServiceLocator.FindServiceExecutable()
-            ?? throw new FileNotFoundException(
-                "simplefile-service.exe was not found. Build it with `cargo build -p simplefile-service`, or set SIMPLEFILE_SERVICE_PATH.");
+            ?? throw new FileNotFoundException("SumaFile could not find its file service.", ServiceLocator.ExecutableName);
         timer.Mark("service-located", ServicePath);
 
         _authToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();

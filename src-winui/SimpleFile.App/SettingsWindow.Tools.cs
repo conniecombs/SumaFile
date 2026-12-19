@@ -20,13 +20,27 @@ public sealed partial class SettingsWindow
     private async void OnManageMemory(object sender, RoutedEventArgs e)
     {
         if (Content?.XamlRoot is { } root && ManageMemory is { } show)
-            await _uiActions.RunAsync("Memory and performance", () => show(root));
+        {
+            MemoryStatusText.Visibility = Visibility.Collapsed;
+            await _uiActions.RunAsync("Memory and performance", () => show(root),
+                message => ShowStorageError(MemoryStatusText, $"Couldn’t open memory settings. {message}"));
+        }
     }
 
     private async void OnManageIndex(object sender, RoutedEventArgs e)
     {
         if (Content?.XamlRoot is { } root && ManageIndex is { } show)
-            await _uiActions.RunAsync("Manage indexed locations", () => show(root, PickPluginFolderAsync));
+        {
+            IndexStatusText.Visibility = Visibility.Collapsed;
+            await _uiActions.RunAsync("Manage indexed locations", () => show(root, PickPluginFolderAsync),
+                message => ShowStorageError(IndexStatusText, $"Couldn’t open indexed locations. {message}"));
+        }
+    }
+
+    private static void ShowStorageError(TextBlock status, string message)
+    {
+        status.Text = message;
+        status.Visibility = Visibility.Visible;
     }
 
     public Func<XamlRoot, Func<Task<string?>>, Task>? ManageIndex { get; set; }
@@ -82,7 +96,7 @@ public sealed partial class SettingsWindow
         {
             CurrentVersionText.Text = "Version unavailable";
             AboutVersionText.Text = "Version unavailable";
-            UpdateStatusText.Text = $"Unable to load version: {exception.Message}";
+            UpdateStatusText.Text = $"Couldn’t read the installed version. {exception.Message}";
         }
     }
 
@@ -126,7 +140,7 @@ public sealed partial class SettingsWindow
         CheckUpdatesButton.IsEnabled = false;
         InstallUpdateButton.Visibility = Visibility.Collapsed;
         _checkedUpdateIsInstallable = false;
-        UpdateStatusText.Text = "Checking for updates...";
+        UpdateStatusText.Text = "Checking for updates…";
         try
         {
             var update = await _fileOps.CheckForUpdateAsync().ConfigureAwait(true);
@@ -145,7 +159,7 @@ public sealed partial class SettingsWindow
             }
             else
             {
-                UpdateStatusText.Text = "You have the latest version.";
+                UpdateStatusText.Text = "No newer version found.";
             }
 
             s_lastUpdateCheck = DateTimeOffset.Now;
@@ -157,7 +171,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            UpdateStatusText.Text = exception.Message;
+            UpdateStatusText.Text = $"Couldn’t check for updates. {exception.Message}";
         }
         finally
         {
@@ -179,8 +193,8 @@ public sealed partial class SettingsWindow
         var installerStarted = false;
         InstallUpdateButton.IsEnabled = false;
         UpdateStatusText.Text = _checkedUpdateIsInstallable
-            ? "Downloading and verifying installer..."
-            : "Opening the download page...";
+            ? "Downloading and verifying the installer…"
+            : "Opening the download page…";
         try
         {
             if (_checkedUpdateIsInstallable)
@@ -276,7 +290,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            AboutStatusText.Text = exception.Message;
+            AboutStatusText.Text = $"Couldn’t open GitHub. {exception.Message}";
             AboutStatusText.Visibility = Visibility.Visible;
         }
         finally

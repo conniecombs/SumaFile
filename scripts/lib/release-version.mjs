@@ -116,12 +116,9 @@ export function planReleaseVersion(root, input) {
     // shields.io splits a static badge on single dashes: a dash in the text is written "--" and an underscore "__"
     // ("%2D" gives "404 badge not found").
     .replace(/(img\.shields\.io\/badge\/version-).+?(?=-2563eb\))/, `$1${encodeURIComponent(next.display).replaceAll('-', '--').replaceAll('_', '__')}`)
-    .replace(/(\| Product version \| `)[^`]+(` \|)/, `$1${next.display}$2`)
     .replace(`<strong>${releaseLabel(current)}</strong>`, `<strong>${releaseLabel(next)}</strong>`)
     .replaceAll(`SumaFile_${current.display}_`, `SumaFile_${next.display}_`)
-    // The README links the current version's release notes (check-sumafile-identity.mjs requires it).
-    .replaceAll(`docs/RELEASE_${current.display}.md`, `docs/RELEASE_${next.display}.md`)
-    .replace(`SumaFile ${current.display} is Windows-only.`, `SumaFile ${next.display} is Windows-only.`));
+    .replaceAll(`docs/RELEASE_${current.display}.md`, `docs/RELEASE_${next.display}.md`));
   return { version: next, changes };
 }
 

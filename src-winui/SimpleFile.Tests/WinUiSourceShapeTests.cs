@@ -131,28 +131,21 @@ public class WinUiSourceShapeTests
         && Path.GetFileName(path) == "UiSmokeDriver.Remote.cs";
 
     [Fact]
-    public void MainWindow_ReportsTheRowsOnScreenForTheirLazyColumns()
+    public void LazyColumns_WinUiWiresTheViewportMenuAndWindowsPropertyReaders()
     {
-        var root = FindRepoRoot();
-        var mainWindow = ReadMainWindowSource(Path.Combine(root, "SimpleFile.App"));
-
-        // The first-32-folders pass is gone: the rows on screen are reported (debounced) and their lazy columns read.
+        // Keep only the App bindings that the headless workspace tests cannot invoke.
+        var mainWindow = ReadMainWindowSource(Path.Combine(FindRepoRoot(), "SimpleFile.App"));
         Assert.Contains("ViewportReportDelayMilliseconds = 120", mainWindow);
         Assert.Contains("timer.Interval = TimeSpan.FromMilliseconds(ViewportReportDelayMilliseconds)", mainWindow);
         Assert.Contains("_workspace.ReportViewport(pane, range.First, range.Last);", mainWindow);
         Assert.Contains("CancelViewportReport();", mainWindow);
-        Assert.Contains("workspace.FactFallback = ReadFactWithWindowsAsync;", mainWindow);
+        Assert.Contains("workspace.FactFallback =", mainWindow);
         Assert.Contains("GetVideoPropertiesAsync()", mainWindow);
         Assert.Contains("GetMusicPropertiesAsync()", mainWindow);
-        Assert.Contains("SemaphoreSlim WindowsPropertyReads = new(2, 2);", mainWindow);
         Assert.Contains("workspace.ReadColumnForFolder(pane, kind)", mainWindow);
-        Assert.Contains("Text = \"Read as rows appear\"", mainWindow);
-        Assert.Contains("SetStatusText(fill.Fill.Total == 0", mainWindow);
-        Assert.Contains("$\"Preparing to read {label}…\"", mainWindow);
-        Assert.Contains("$\"Reading {label}… {fill.Fill.Done:N0} of {fill.Fill.Total:N0}\"", mainWindow);
-        Assert.Contains("$\"Stopped reading {label} after {fill.Fill.Done:N0} of {fill.Fill.Total:N0}\"", mainWindow);
-        Assert.DoesNotContain("QueueColumnEnrichment", mainWindow);
-        Assert.DoesNotContain("FillFolderMetricsAsync", mainWindow);
+        Assert.Contains("workspace.CancelColumnFill(pane)", mainWindow);
+        Assert.Contains("workspace.SetLazyColumnMode(", mainWindow);
+        Assert.Contains("SetStatusText(fill.StatusText)", mainWindow);
     }
 
     [Fact]

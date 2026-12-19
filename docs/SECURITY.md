@@ -20,6 +20,11 @@ from source. If the original tag is absent, the pinned baseline commit
 must be an ancestor of the build. A download failure for an existing public
 release stops the workflow. Keep the same updater signing key across versions.
 
+A numeric 0.x Public Beta uses the primary download feed. A release
+candidate links to its own versioned Setup asset and stays off that
+feed. Both require the same signature and package checks. See
+[updater metadata](development/UPDATER_RELEASE.md#what-a-release-publishes-for-the-updater).
+
 ## Sensitive Files
 
 Do not commit:

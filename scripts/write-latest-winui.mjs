@@ -2,7 +2,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseVersion } from './lib/release-version.mjs';
+import { parseVersion, releaseLabel } from './lib/release-version.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -23,22 +23,24 @@ const named = Object.fromEntries(
     }),
 );
 
-let version;
+let release;
 try {
-  version = parseVersion(named.version?.trim() ?? '').display;
+  release = parseVersion(named.version?.trim() ?? '');
 } catch (error) {
   fail(error.message);
 }
+const { display: version, prerelease, tag } = release;
 const setupName = named.setup?.trim();
 const outDir = named.out ? path.resolve(named.out) : path.join(repoRoot, 'dist', 'winui');
 const signature = (named.signature ?? '').trim();
 const sha256 = (named.sha256 ?? '').trim().toLowerCase();
 const size = Number(named.size ?? '0');
-const channel = (named.channel ?? (version.startsWith('0.') ? 'beta' : 'stable')).trim();
+const defaultChannel = prerelease ? 'prerelease' : version.startsWith('0.') ? 'beta' : 'stable';
+const channel = (named.channel ?? defaultChannel).trim();
 const requireInstallable = named['require-installable'] === 'true';
-const notes = named.notes ?? (channel === 'beta'
-  ? `SumaFile ${version} Public Beta. Back up important files before testing.`
-  : 'SumaFile WinUI 3 host + Rust IPC service.');
+const notes = named.notes ?? (defaultChannel === 'stable'
+  ? `${releaseLabel(release)} for Windows.`
+  : `${releaseLabel(release)}. Back up important files before testing.`);
 
 if (setupName !== `SumaFile_${version}_x64-winui-setup.exe`) {
   fail('--setup must name the SumaFile x64 WinUI setup for the given version.');
@@ -102,7 +104,10 @@ const payload = {
       signature,
       sha256,
       size,
-      url: `https://github.com/conniecombs/SumaFile/releases/latest/download/${setupName}`,
+      // Version-suffixed builds never become Latest in the release workflow.
+      url: prerelease
+        ? `https://github.com/conniecombs/SumaFile/releases/download/${tag}/${setupName}`
+        : `https://github.com/conniecombs/SumaFile/releases/latest/download/${setupName}`,
     },
   },
 };

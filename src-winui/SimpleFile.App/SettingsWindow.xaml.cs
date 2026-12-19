@@ -181,42 +181,15 @@ public sealed partial class SettingsWindow : Window
 
     private void ShowCategory(string category)
     {
-        HideCategoryPanels();
+        var current = TopLevelCategory(category);
+        var enteringStorage = current == "Storage & Cache" && StoragePanel.Visibility != Visibility.Visible;
+        foreach (var (name, panel) in CategoryPanels())
+            panel.Visibility = name == current ? Visibility.Visible : Visibility.Collapsed;
 
-        switch (category)
-        {
-            case "Appearance": AppearancePanel.Visibility = Visibility.Visible; break;
-            case "Navigation": NavigationPanel.Visibility = Visibility.Visible; break;
-            case "Behavior": BehaviorPanel.Visibility = Visibility.Visible; break;
-            case "Transfers": TransfersPanel.Visibility = Visibility.Visible; break;
-            case "Backup": BackupPanel.Visibility = Visibility.Visible; break;
-            case "Diagnostics": DiagnosticsPanel.Visibility = Visibility.Visible; break;
-            case "Storage & Cache":
-                StoragePanel.Visibility = Visibility.Visible;
-                _ = RefreshVideoThumbnailStatusAsync();
-                break;
-            case "Shortcuts": ShortcutsPanel.Visibility = Visibility.Visible; break;
-            case "Toolbar": ToolbarPanel.Visibility = Visibility.Visible; break;
-            case "Context menus": ContextMenusPanel.Visibility = Visibility.Visible; break;
-            case "Tools": ToolsPanel.Visibility = Visibility.Visible; break;
-            case "Plugins":
-                PluginsPanel.Visibility = Visibility.Visible;
-                ShowPluginPage(null);
-                break;
-            case "Updates": UpdatesPanel.Visibility = Visibility.Visible; break;
-            case "About": AboutPanel.Visibility = Visibility.Visible; break;
-            default:
-                // A plugin's own item under Plugins: "Plugins/<plugin id>".
-                if (category.StartsWith(PluginSettingsPanelBuilder.PluginCategoryPrefix, StringComparison.Ordinal))
-                {
-                    PluginsPanel.Visibility = Visibility.Visible;
-                    ShowPluginPage(category[PluginSettingsPanelBuilder.PluginCategoryPrefix.Length..]);
-                }
-
-                break;
-        }
-
-        ResetPageButton.IsEnabled = PageHasDefaults(TopLevelCategory(category));
+        if (enteringStorage) _ = RefreshVideoThumbnailStatusAsync();
+        if (category == "Plugins") ShowPluginPage(null);
+        else if (current == "Plugins") ShowPluginPage(category[PluginSettingsPanelBuilder.PluginCategoryPrefix.Length..]);
+        ResetPageButton.IsEnabled = PageHasDefaults(current);
     }
 
     private FrameworkElement? _firstSearchMatch;
@@ -246,7 +219,7 @@ public sealed partial class SettingsWindow : Window
     /// </summary>
     private void OnSearchTextChanged(object sender, TextChangedEventArgs e) => ApplySettingsSearch();
 
-    /// <summary>Runs the current query again when it is not empty: a plugin settings page was inserted after it ran.</summary>
+    /// <summary>A plugin page or a newly visible control can change the first match.</summary>
     private void RerunSettingsSearch()
     {
         if (SearchBox.Text.Trim().Length > 0)
@@ -262,6 +235,7 @@ public sealed partial class SettingsWindow : Window
         var navItems = SettingsNavigation.MenuItems.OfType<NavigationViewItem>().ToList();
         if (query.Length == 0)
         {
+            ShowSearchResults(true);
             foreach (var item in navItems)
             {
                 item.Visibility = Visibility.Visible;
@@ -296,6 +270,10 @@ public sealed partial class SettingsWindow : Window
             else
             {
                 hit = SearchableElements(panel).FirstOrDefault(Matches);
+                // Let a search for a disabled cache option lead to the switch that reveals it.
+                if (hit is null && panel == StoragePanel && !EnableThumbnailCacheSwitch.IsOn
+                    && (Matches(CacheSizeLabel) || Matches(ThumbnailCachePathBox)))
+                    hit = EnableThumbnailCacheSwitch;
             }
 
             if (hit is not null)
@@ -323,14 +301,21 @@ public sealed partial class SettingsWindow : Window
         var target = selectedTop is not null && matches.ContainsKey(CategoryName(selectedTop))
             ? selectedTop
             : navItems.FirstOrDefault(item => matches.ContainsKey(CategoryName(item)));
+        ShowSearchResults(target is not null);
         if (target is null)
         {
             SettingsNavigation.SelectedItem = null;
-            HideCategoryPanels();
+            ShowCategory("");
             return;
         }
 
-        var firstMatch = matches[CategoryName(target)];
+        // The slider labels sit beside live values, outside the controls' visual trees.
+        var firstMatch = matches[CategoryName(target)] switch
+        {
+            TextBlock { Name: nameof(IconSizeLabel) } => DefaultIconSizeSlider,
+            TextBlock { Name: nameof(CacheSizeLabel) } => CacheSizeSlider,
+            var element => element,
+        };
         if (ReferenceEquals(target, PluginsNavItem) && matchedPluginId is not null && firstMatch is not null
             && PluginNavigationItem(matchedPluginId) is { } pluginItem)
         {
@@ -349,16 +334,39 @@ public sealed partial class SettingsWindow : Window
         if (_firstSearchMatch is { } match)
         {
             // Wait for the newly shown panel to lay out before scrolling to the control.
-            DispatcherQueue.TryEnqueue(() => match.StartBringIntoView(new BringIntoViewOptions
+            DispatcherQueue.TryEnqueue(() =>
             {
-                AnimationDesired = true,
-                VerticalAlignmentRatio = 0.15,
-            }));
+                if (IsClosed || !ReferenceEquals(_firstSearchMatch, match)) return;
+                match.StartBringIntoView(new BringIntoViewOptions
+                {
+                    AnimationDesired = true,
+                    VerticalAlignmentRatio = 0.15,
+                });
+            });
         }
+    }
+
+    private void ShowSearchResults(bool hasResults)
+    {
+        SettingsScroller.Visibility = hasResults ? Visibility.Visible : Visibility.Collapsed;
+        NoSettingsMatches.Visibility = hasResults ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnClearSettingsSearch(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Text = "";
+        SearchBox.Focus(FocusState.Keyboard);
     }
 
     private void OnSearchBoxKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key == VirtualKey.Escape && SearchBox.Text.Length > 0)
+        {
+            SearchBox.Text = "";
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key != VirtualKey.Enter || _firstSearchMatch is null)
         {
             return;
@@ -460,24 +468,6 @@ public sealed partial class SettingsWindow : Window
             ContentControl { Content: string text } => text,
             _ => "",
         };
-    }
-
-    private void HideCategoryPanels()
-    {
-        AppearancePanel.Visibility = Visibility.Collapsed;
-        NavigationPanel.Visibility = Visibility.Collapsed;
-        BehaviorPanel.Visibility = Visibility.Collapsed;
-        TransfersPanel.Visibility = Visibility.Collapsed;
-        BackupPanel.Visibility = Visibility.Collapsed;
-        DiagnosticsPanel.Visibility = Visibility.Collapsed;
-        StoragePanel.Visibility = Visibility.Collapsed;
-        ShortcutsPanel.Visibility = Visibility.Collapsed;
-        ToolbarPanel.Visibility = Visibility.Collapsed;
-        ContextMenusPanel.Visibility = Visibility.Collapsed;
-        ToolsPanel.Visibility = Visibility.Collapsed;
-        PluginsPanel.Visibility = Visibility.Collapsed;
-        UpdatesPanel.Visibility = Visibility.Collapsed;
-        AboutPanel.Visibility = Visibility.Collapsed;
     }
 
     private KeyboardShortcutAssignment[] _workflowKeys = [];
@@ -802,7 +792,7 @@ public sealed partial class SettingsWindow : Window
         }
         catch (Exception exception)
         {
-            ShortcutSummaryText.Text = exception.Message;
+            ShortcutSummaryText.Text = $"Couldn’t import shortcuts. {exception.Message}";
         }
         finally
         {
@@ -845,7 +835,7 @@ public sealed partial class SettingsWindow : Window
         }
         catch (Exception exception)
         {
-            ShortcutSummaryText.Text = exception.Message;
+            ShortcutSummaryText.Text = $"Couldn’t export shortcuts. {exception.Message}";
         }
         finally
         {
@@ -973,7 +963,7 @@ public sealed partial class SettingsWindow : Window
         }
         catch (Exception exception)
         {
-            RecentHistoryStatusText.Text = exception.Message;
+            RecentHistoryStatusText.Text = $"Couldn’t clear recent history. {exception.Message}";
             RecentHistoryStatusText.Visibility = Visibility.Visible;
         }
         finally

@@ -1,6 +1,126 @@
 # SumaFile Public Beta validation
 
-Keep an independent backup when trying the [Public Beta](RELEASE_0.8.4.md).
+Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
+
+## Local 0.8.5 evidence
+
+**18 December 2026.** These runs used the 0.8.5 working tree based on
+`0dd72e8` (0.8.4), Windows 11 Pro x64 build 26300, separate profiles
+and generated files on RAM-backed NTFS. Counts overlap between suites.
+
+| Check | Result |
+| --- | --- |
+| Automated tests | 4,234 .NET tests passed twice, including on four logical processors. 2,339 Rust and 446 Node.js tests passed. The main runs skipped eight opt-in Rust tests and 12 platform-specific Node.js tests. |
+| Transfers | 173 cases passed with seed 4031, including 10,000 generated inputs and three simulated crash sweeps. The separate IPC run passed 768 tests. |
+| Sustained use | 16,648 verified copy and move cycles in 15 minutes. Cancellation, retries, resource limits and recovery after the run passed. |
+| Windows app | 57 scenarios passed with plugins and 54 without. Both runs checked all 14 Settings pages, clearing a failed search, transfer checkbox help and the contents of a 10,000-file copy. A separate light theme run passed 55 scenarios. |
+| Large folders | Details and List each completed two runs of 1,000 switches between two 100,000-entry folders. All 72,000 visible names matched. The repeat created more row controls, as shown below. |
+| Compatibility | Each version wrote seven unfinished jobs. The other version reopened them twice, then the writer read them back. Both refused to replay moves and syncs that required review. |
+| Packages | The portable ZIP matched all 622 expected files. Setup and MSI matched 629 each. The portable app passed the split and two-way sync checks. A missing or mismatched file service brought up repair instructions without exposing workspace controls. |
+
+### Large folders
+
+The first 0.8.5 build preceded the final wording and test changes. The
+same checks then ran on the final build and a separate copy of 0.8.4.
+Each run used an optimized Debug app, a Release service, 100 timed
+returns and 1,000 switches. The times measure layout of the first row.
+
+| Version and view | Returns in foreground | Idle frames/s | Median | 95th percentile | New row controls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.8.5 Details, first run | 100 | 238.8 | 16.97 ms | 19.79 ms | 0 |
+| 0.8.5 Details, final | 0 | 28.3 | 25.48 ms | 50.32 ms | 94 |
+| 0.8.4 Details, repeat | 0 | 29.9 | 36.39 ms | 49.82 ms | 44 |
+| 0.8.5 List, first run | 100 | 240.2 | 14.66 ms | 16.42 ms | 0 |
+| 0.8.5 List, final | 0 | 27.8 | 36.17 ms | 50.25 ms | 248 |
+| 0.8.4 List, repeat | 0 | 31.4 | 35.41 ms | 50.48 ms | 83 |
+
+The idle frame rate is a separate sample. It does not measure every
+switch. Both versions took about 50 ms at the 95th percentile in the
+background. The 0.8.5 run created more row controls in both views.
+Both builds exceeded the optional limit of zero new controls when running in the background.
+Repeat under matched rendering conditions before attributing the
+difference to a particular change.
+
+On the final 0.8.5 build the number of new controls matched the number
+of cache misses in each view. At most 54 rows were waiting or available
+in any recorded cache sample. The new control count covers allocations
+across all 1,000 switches.
+
+### Failure handling and upgrades
+
+A .NET run exposed two timing assumptions. Split file tests
+now check stale inputs and changed contents independently. The remote
+session tests hold each retry until the requested delay and attempt
+count have been checked. The four affected cases each passed eight consecutive runs.
+
+The release-mode filter test checked the result count after 32 changes
+in a 250,000-entry list. The duplicate scan found the same 80 groups
+in five runs with different cache and delay settings.
+
+A folder filter saved in 0.8.4 opened in 0.8.5. The edited name and
+filter expression survived a restart and a return to the older app.
+
+The plugin staging checks and local SDK packaging passed.
+The updater accepted the local Setup file over loopback using a
+disposable signing key. It checked the signature, hash, size and version.
+The test stopped before installation. A signed upgrade and rollback
+still need a clean Windows test.
+
+### Transfer timings
+
+All ten standard workloads passed both full runs of the
+[paired comparison](development/TRANSFER_VALIDATION.md#interpreting-performance)
+against 0.8.4. The runner alternated order across seven pairs and checked
+each copy against the original. The 364 measurements include three extra
+comparisons of two workloads. The medium files came close to the 5%
+warning threshold. Merges varied widely, so both tests were repeated.
+Each number gives the median throughput loss across seven pairs.
+Positive values mean the candidate was slower.
+
+| Workload | First run | Repeat 1 | Same build | Repeat 2 | Rebuilt harness |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5,000 files of 64 KiB | +4.88% | −0.14% | −2.61% | +2.24% | −3.29% |
+| Merge 10,000 files of 1 KiB, replacing half | +1.96% | −10.25% | +3.59% | −11.33% | −23.47% |
+
+Individual merges took up to 10.87 seconds on 0.8.4 and 16.06 seconds
+on 0.8.5. Keep the recovery journal writes in place and repeat on
+physical storage before claiming a speed change.
+
+<details>
+<summary>Local build identifiers and test limits</summary>
+
+The script suite used Node.js 24.24.0. The performance runner used
+26.15.1. Builds used Rust 1.100.1 and .NET SDK 10.0.405. The offline Rust
+audit used the 24 November advisory snapshot and omitted yanked packages.
+Repeat the online checks before publishing. Seven of the eight opt-in Rust
+tests ran separately. The FTPS fixture requires pyftpdlib, which was
+unavailable. The skipped Node.js tests use a Unix shell or POSIX symlinks.
+
+The standalone Rust benchmark previously reported success for an empty
+case list. It now rejects empty and unknown names before creating files.
+The corrected run produced 22 measurements across 11 workloads with
+flushing on and off. It used reduced input sizes. The paired comparison
+uses a separate runner.
+
+The first and last runs each rebuilt 0.8.4 from Git. The two repeats
+used the local binary from [0.8.4 qualification](development/QUALIFICATION_0.8.4.md)
+and the original 0.8.5 binary. The same-build run used 0.8.5 for both
+sides. Those three extra runs used the same measurements, content checks
+and thresholds in advisory mode. The last full run used the harness
+rebuilt after the standalone case selection fix.
+
+These SHA-256 hashes identify the local test builds only. Recheck the
+published files against their own release metadata.
+
+| File | SHA-256 |
+| --- | --- |
+| 0.8.5 transfer benchmark | `12c2ac737fd5e7eae0d27de81ad05436e9596e123260721e6d6c287fb6f91d95` |
+| Rebuilt 0.8.5 benchmark | `5c57d2ea887b2070dbde00f8980089bea5e8b35a4f15cb253b18d7cc30264fdb` |
+| Portable ZIP | `87c72e09b7a936a5b6f9138f646770bc028ad784c383fd3987c342d8e379208c` |
+| Setup | `b6fa8ba864a087e36bb85606613c839284d7b12dac0abb1ac430ccdc9d032e1a` |
+| MSI | `a252e9abdf8648073c450a31ddf87628189eb4d51f9c22d70d8453f5a6f8d019` |
+
+</details>
 
 ## Local 0.8.4 evidence
 

@@ -1,6 +1,6 @@
 # Transfer Engine Validation
 
-[Workflow](../../.github/workflows/transfer-validation.yml) · [Runner](../../scripts/transfer-validation/run.mjs) · [Existing hardware benchmark kit](../TRANSFER_TUNING.md)
+[Workflow](../../.github/workflows/transfer-validation.yml) · [Runner](../../scripts/transfer-validation/run.mjs) · [Windows benchmark kit](TRANSFER_BENCHMARKS.md)
 
 Use **Actions → Transfer Engine Validation → Run workflow** to choose a profile or specific modules. Select the branch to check. A push runs the quick profile independently of the normal CI workflow. GitHub exposes manual dispatch and schedules once the workflow is on the default branch.
 
@@ -178,7 +178,7 @@ npm run validate:transfers -- --replay C:\validation\FailureReproduction.json --
 
 Replay repeats the selected work with the original inputs. A randomized failure also carries the failing epoch's seed, step count and sequence. Pass that seed and count to `--modules randomized` for a shorter reproduction. Timing and process scheduling can vary. A manifest mismatch records expected and observed entries. Retained fixtures are local only and may be large.
 
-## Adding Option C later
+## Testing physical drives and network shares
 
 Keep the hosted gate and add a separately authorized hardware workflow for physical drives and a NAS. Run it only on trusted revisions. Provision dedicated disposable roots, capacity limits, credentials and cleanup on that runner. The existing [benchmark kit](../../.github/workflows/transfer-benchmark.yml) can supply the Windows binaries.
 

@@ -5,7 +5,7 @@ function requireSample(condition, message) {
 }
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
-const duration = n => Number.isFinite(n) && n > 0;
+const positive = n => Number.isFinite(n) && n > 0;
 const ordered = values => [...values].sort((a, b) => a - b);
 const median = sorted => (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
 const percentile = (sorted, p) => sorted[Math.ceil(sorted.length * p / 100) - 1];
@@ -36,6 +36,11 @@ export function summarizeFolderRun(report) {
   };
   const requested = single('window-theme', true);
   const theme = requested ? requested.theme : 'system';
+  const cadence = single('idle-cadence', true);
+  if (cadence) {
+    requireSample(positive(cadence.fps) && count(cadence.frames) && cadence.frames > 0
+      && typeof cadence.foreground === 'boolean', 'Invalid idle rendering sample');
+  }
   const warm = single('warm-median');
   const { view, visits, populatedPeer } = warm;
   requireSample(['light', 'dark', 'system'].includes(theme) && ['list', 'details'].includes(view)
@@ -44,7 +49,7 @@ export function summarizeFolderRun(report) {
   requireSample(count(visits) && visits >= 5 && visits <= 100 && opens.length === visits + 1,
     'Expected one initial open and all return visits');
   for (const [i, row] of opens.entries()) {
-    requireSample(row.run === i && row.total === 100000 && duration(row.first) && duration(row.ready)
+    requireSample(row.run === i && row.total === 100000 && positive(row.first) && positive(row.ready)
       && row.ready >= row.first && count(row.allocated) && typeof row.foreground === 'boolean',
       'Invalid measured-open sample at visit ' + i);
   }
@@ -56,15 +61,23 @@ export function summarizeFolderRun(report) {
     p95: percentile(sorted, 95), p99: percentile(sorted, 99), maximum: sorted.at(-1),
   };
   for (const [key, value] of Object.entries(distribution)) {
-    requireSample(duration(warm[key]) && Math.abs(warm[key] - value) <= 1e-6,
+    requireSample(positive(warm[key]) && Math.abs(warm[key] - value) <= 1e-6,
       'Return visit summary disagrees with raw samples for ' + key);
   }
   return {
     theme, view, visits, populatedPeer, initial: opens[0].first, times, ...distribution,
     foreground: returns.filter(row => row.foreground).length,
+    idle: cadence ? { fps: cadence.fps, foreground: cadence.foreground } : null,
     allocated: Math.round(returns.reduce((sum, row) => sum + row.allocated, 0) / visits),
     stress: summarizeSwitches(single('stress-switch', true), warm),
   };
+}
+
+// The idle sample is a separate observation. Focus can change after the timed returns.
+export function folderConditions({ foreground, visits, idle }) {
+  const focus = `${foreground} of ${visits} returns in the foreground`;
+  if (!idle) return focus;
+  return `${focus} · idle sample ${idle.fps.toFixed(1)} fps (${idle.foreground ? 'foreground' : 'background'})`;
 }
 
 // Timing limits are machine-specific. Requiring a switch count also

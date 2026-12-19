@@ -10,7 +10,9 @@ public static class TransferFailureText
     public const string RecycleReplacedSetting = "Send files that are replaced to the Recycle Bin";
 
     private const string BinRefused =
-        "Replacement stopped: the Recycle Bin did not take the old file, so it was kept. To replace it without the bin, turn off \"" + RecycleReplacedSetting + "\" (this task's Options in the Transfers window, or Settings > Transfers), then retry.";
+        "Replacement stopped. The Recycle Bin refused the old file, so SumaFile kept it. Choose Keep both or use another name. "
+        + "Replacing without recycling can permanently delete the old file. Back it up before turning off \""
+        + RecycleReplacedSetting + "\" in Settings > Transfers or an active task's Options.";
     private const string BinDeleted =
         "Replacement stopped: the old file was deleted, and the Recycle Bin of its drive keeps no files, so it is not there. Retry to copy the new file.";
     private const string Unrecorded = "Replacement stopped because the old file could not be kept recoverable.";

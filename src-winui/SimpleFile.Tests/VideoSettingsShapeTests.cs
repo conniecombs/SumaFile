@@ -52,9 +52,7 @@ public class VideoSettingsShapeTests
         var state = Read("SettingsWindow.SettingsState.cs").ReplaceLineEndings("\n");
         var refresh = Slice(state, "private async Task RefreshVideoThumbnailStatusAsync()", "\n    }\n");
 
-        Assert.Contains("case \"Storage & Cache\":", window);
-        var page = Slice(window, "case \"Storage & Cache\":", "case \"Shortcuts\":");
-        Assert.Contains("RefreshVideoThumbnailStatusAsync()", page);
+        Assert.Contains("RefreshVideoThumbnailStatusAsync()", window);
         Assert.Contains("await fileOps.GetMediaStatusAsync(", refresh);
         Assert.Contains("MediaStatusText.Counts(status)", refresh);
         Assert.Contains("MediaStatusText.LastProcessorDecode(status)", refresh);

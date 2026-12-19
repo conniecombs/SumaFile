@@ -16,10 +16,10 @@ const key = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toSt
 const signature = sign(null, bytes, privateKey).toString('base64');
 const signed = { signature, sha256, size: bytes.length, 'require-installable': true };
 
-function write(t, overrides, publicKey = key, content = bytes) {
+function write(t, overrides, publicKey = key, content = bytes, fixture = setup) {
   const out = mkdtempSync(join(tmpdir(), 'sumafile-manifest-'));
   t.after(() => rmSync(out, { recursive: true, force: true }));
-  if (content) writeFileSync(join(out, setup), content);
+  if (content) writeFileSync(join(out, fixture), content);
   const options = { out, version, setup, ...overrides };
   const args = Object.entries(options).map(([name, value]) => '--' + name + '=' + value);
   const env = { ...process.env, SIMPLEFILE_UPDATER_PUBLIC_KEY: publicKey };
@@ -39,6 +39,21 @@ test('the public beta feed identifies itself and keeps the numeric package versi
   assert.equal(result.manifest.version, '0.8.0');
 });
 
+test('signed release candidates refer to their own tag and leave the Public Beta feed alone', t => {
+  for (const label of ['0.8.5', '0.8.6-rc.1', '1.0.0-rc.1']) {
+    const name = `SumaFile_${label}_x64-winui-setup.exe`;
+    const result = write(t, { ...signed, version: label, setup: name }, key, bytes, name);
+    const beta = label === '0.8.5';
+    const path = beta ? 'latest/download' : `download/v${label}`;
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.manifest.install_ready, true);
+    assert.equal(result.manifest.channel, beta ? 'beta' : 'prerelease');
+    assert.equal(result.manifest.notes.includes('Public Beta'), beta);
+    assert.equal(result.manifest.platforms['windows-x86_64'].url,
+      `https://github.com/conniecombs/SumaFile/releases/${path}/${name}`);
+  }
+});
+
 test('only a setup verified against the updater public key is marked installable', t => {
   const result = write(t, signed);
   assert.equal(result.status, 0, result.stderr);
@@ -53,6 +68,7 @@ test('only a setup verified against the updater public key is marked installable
 test('local and nightly manifests stay non-installable without a verified signature', t => {
   for (const result of [
     write(t, { size: 0, signature: '', sha256: '' }, '', null),
+    write(t, { version: '0.8.6-nightly.20261218.g1234567', setup: 'SumaFile_0.8.6-nightly.20261218.g1234567_x64-winui-setup.exe' }, '', null),
     write(t, { size: bytes.length, sha256 }),
     write(t, { size: bytes.length, sha256, signature }, ''),
   ]) {

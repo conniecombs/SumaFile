@@ -13,20 +13,31 @@ export const PICTURES = 'docs/assets/screenshots/transfer-guide';
 const limits = { files: 60, pictureBytes: 5 * 1024 * 1024, guideBytes: 2 * 1024 * 1024 };
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PICTURE = new RegExp(`^${PICTURES}/[a-z][a-z0-9-]*\\.png$`);
-// The guide's note of where its pictures are from: "... were taken by CI run 48348296171, at commit `f7d4481`".
-const TAKEN_BY = /(were taken by CI run )\d+(, at commit\s+`)[0-9a-f]{7,40}(`)/u;
+const noteStart = '<!-- guide-picture-sources -->';
+const noteEnd = '<!-- /guide-picture-sources -->';
 
 const validRun = run => /^\d{1,20}$/.test(String(run ?? ''));
 const validHead = head => /^[a-f0-9]{40}$/.test(head ?? '');
 
-/**
- * `text`, the guide, saying that `run` took its pictures at the commit `head`. Only that sentence changes. A guide
- * without the sentence is an error: it would go on saying nothing while its pictures change.
- */
+// A full refresh replaces the attribution for any earlier mix of local and CI captures.
+// Keep everything outside the marked paragraph byte-for-byte, including line endings.
 export function stampGuide(text, { run, head }) {
   if (!validRun(run) || !validHead(head)) throw new Error('Invalid run or commit');
-  if (!TAKEN_BY.test(text)) throw new Error(`${GUIDE} no longer says which run took its pictures ("were taken by CI run N, at commit \`abc1234\`")`);
-  return text.replace(TAKEN_BY, `$1${run}$2${head.slice(0, 7)}$3`);
+  const start = text.indexOf(noteStart);
+  const end = text.indexOf(noteEnd);
+  if (start < 0 || end < start || start !== text.lastIndexOf(noteStart) || end !== text.lastIndexOf(noteEnd)) {
+    throw new Error(`${GUIDE} needs one pair of guide-picture-sources markers`);
+  }
+  const from = start + noteStart.length;
+  const note = text.slice(from, end);
+  const newline = note.startsWith('\r\n') ? '\r\n' : '\n';
+  const lines = note.split(newline);
+  if (lines.length < 3 || lines[0] || lines.at(-1)
+    || lines.slice(1, -1).some(line => !line.trim() || /^(?:#|!\[|<!--)/u.test(line.trimStart()))) {
+    throw new Error(`${GUIDE} needs a single paragraph between the picture source markers`);
+  }
+  const attribution = `These screenshots were taken by CI run ${run}, at commit \`${head.slice(0, 7)}\`.`;
+  return text.slice(0, from) + newline + attribution + newline + text.slice(end);
 }
 
 /**

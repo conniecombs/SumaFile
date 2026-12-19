@@ -206,7 +206,7 @@ function Get-ComparisonNotes([string]$Operation, [string[]]$Cases, [bool]$SameDr
     if ($Cases -contains 'small-selected-files') {
         [void]$notes.Add('small-selected-files uses a SumaFile request for individual files. The command builds the selection before the engine timer starts.')
     }
-    [void]$notes.Add('The 5% and 10% thresholds in docs/TRANSFER_TUNING.md compare SumaFile with SumaFile on the same drives, not SumaFile with robocopy or Explorer.')
+    [void]$notes.Add('The 5% and 10% thresholds in docs/development/TRANSFER_BENCHMARKS.md compare SumaFile with SumaFile on the same drives, not SumaFile with robocopy or Explorer.')
     [void]$notes.Add('A cold run creates SumaFile''s empty settings database inside its time.')
     return $notes
 }

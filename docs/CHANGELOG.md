@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.8.5] — Public Beta
+
+- Recover from an empty Settings search, reach the right cache control
+  and keep action buttons visible in narrow windows.
+- Add screen reader help to transfer checkboxes. Explain how to keep
+  both files when replacement fails and when a save may still finish.
+- Distinguish loading from empty results in searches, Flat view and
+  collections. Remove folder creation advice from the Recycle Bin.
+- Give installed users startup and recovery guidance. Keep technical
+  details separate from the instructions.
+- Test competing folder reads, media read limits, column results and
+  release links independently of the wording in the interface.
+- Separate the illustrated transfer walkthrough, settings reference and
+  developer benchmarks. [Read the upgrade notes](RELEASE_0.8.5.md).
+
 ## [0.8.4] — Public Beta
 
 - Coalesce folder updates per window, preserve selection through chained

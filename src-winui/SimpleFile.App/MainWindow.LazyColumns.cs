@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
-using SimpleFile.Ipc;
 using Windows.Storage;
 
 namespace SimpleFile.App;
@@ -13,13 +12,12 @@ namespace SimpleFile.App;
 /// </summary>
 public sealed partial class MainWindow
 {
-    /// <summary>Windows property reads at a time; each opens the file through the shell.</summary>
-    private static readonly SemaphoreSlim WindowsPropertyReads = new(2, 2);
+    private static readonly MediaDurationReader MediaDurations = new(ReadDurationAsync);
 
     private void ConfigureLazyColumns(ExplorerWorkspace workspace)
     {
         LazyColumnHost.Configure((pane, path, kind) => workspace.RequestFact(pane, path, kind));
-        workspace.FactFallback = ReadFactWithWindowsAsync;
+        workspace.FactFallback = MediaDurations.ReadAsync;
     }
 
     /// <summary>Reports the rows on screen of each Details pane shortly after the last scroll or row change.</summary>
@@ -151,39 +149,8 @@ public sealed partial class MainWindow
         }
 
         _shownLazyColumnFill = fill;
-        var label = LazyColumnLabel(fill.Kind);
-        if (!fill.Done)
-        {
-            SetStatusText(fill.Fill.Total == 0
-                ? $"Preparing to read {label}…"
-                : $"Reading {label}… {fill.Fill.Done:N0} of {fill.Fill.Total:N0}");
-        }
-        else if (fill.Cancelled)
-        {
-            SetStatusText($"Stopped reading {label} after {fill.Fill.Done:N0} of {fill.Fill.Total:N0}");
-        }
-        else if (fill.Fill.Skipped > 0)
-        {
-            SetStatusText($"Read {label} for {fill.Fill.Done:N0} items. {fill.Fill.Skipped:N0} remain. Use Calculate to retry.");
-        }
-        else
-        {
-            SetStatusText($"Read {label} for {fill.Fill.Done:N0} items");
-        }
+        SetStatusText(fill.StatusText);
     }
-
-    private static string LazyColumnLabel(string kind) => kind switch
-    {
-        LazyColumns.FolderSize => "folder sizes",
-        LazyColumns.ItemCount => "item counts",
-        LazyColumns.Dimensions => "dimensions",
-        LazyColumns.Duration => "durations",
-        LazyColumns.DateTaken => "dates taken",
-        LazyColumns.Camera => "cameras",
-        LazyColumns.Pages => "page counts",
-        LazyColumns.Names => "numbers of names",
-        _ => kind,
-    };
 
     /// <summary>
     /// A lazy column's own items in its header menu: read it for the whole folder, stop a fill, and whether it reads as
@@ -199,7 +166,7 @@ public sealed partial class MainWindow
         }
 
         flyout.Items.Add(new MenuFlyoutSeparator());
-        var label = LazyColumnLabel(kind);
+        var label = LazyColumns.Label(kind);
         var calculate = new MenuFlyoutItem { Text = $"Calculate {label} for this folder" };
         calculate.Click += (_, _) => workspace.ReadColumnForFolder(pane, kind);
         flyout.Items.Add(calculate);
@@ -226,48 +193,12 @@ public sealed partial class MainWindow
         flyout.Items.Add(automatic);
     }
 
-    /// <summary>
-    /// The Windows property system's answer for a duration the service's readers do not cover (AVI, WMV, MPEG, ASF),
-    /// read through the shell at most two at a time. Null when it has none either.
-    /// </summary>
-    private static async Task<EntryFact?> ReadFactWithWindowsAsync(string path, string kind, CancellationToken cancellationToken)
+    private static async Task<TimeSpan> ReadDurationAsync(string path, CancellationToken token)
     {
-        if (kind != LazyColumns.Duration)
-        {
-            return null;
-        }
-
-        await WindowsPropertyReads.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var file = await StorageFile.GetFileFromPathAsync(path).AsTask(cancellationToken).ConfigureAwait(false);
-            var duration = (await file.Properties.GetVideoPropertiesAsync().AsTask(cancellationToken).ConfigureAwait(false)).Duration;
-            if (duration <= TimeSpan.Zero)
-            {
-                duration = (await file.Properties.GetMusicPropertiesAsync().AsTask(cancellationToken).ConfigureAwait(false)).Duration;
-            }
-
-            if (duration <= TimeSpan.Zero)
-            {
-                return null;
-            }
-
-            return new EntryFact
-            {
-                Path = path,
-                Kind = kind,
-                State = EntryFact.Ready,
-                Text = LazyColumns.FormatDuration(duration),
-                Sort = Math.Floor(duration.TotalSeconds),
-            };
-        }
-        catch
-        {
-            return null;
-        }
-        finally
-        {
-            WindowsPropertyReads.Release();
-        }
+        var file = await StorageFile.GetFileFromPathAsync(path).AsTask(token).ConfigureAwait(false);
+        var video = await file.Properties.GetVideoPropertiesAsync().AsTask(token).ConfigureAwait(false);
+        if (video.Duration > TimeSpan.Zero) return video.Duration;
+        var music = await file.Properties.GetMusicPropertiesAsync().AsTask(token).ConfigureAwait(false);
+        return music.Duration;
     }
 }

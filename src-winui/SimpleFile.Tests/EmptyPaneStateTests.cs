@@ -1,4 +1,5 @@
 using SimpleFile.Core;
+using SimpleFile.Ipc;
 using Xunit;
 
 namespace SimpleFile.Tests;
@@ -40,6 +41,76 @@ public class EmptyPaneStateTests
         var noPath = EmptyPaneState.Resolve(0, 0, false, false, null, "", true, "");
         Assert.Equal("Select a folder", noPath.Title);
     }
+
+    [Fact]
+    public void RecycleBinDoesNotSuggestCreationOrOverrideErrorsAndFilters()
+    {
+        var bin = PathRules.RecycleBinPath;
+        var empty = EmptyPaneState.Resolve(0, 0, false, false, null, "", true, bin);
+        Assert.True(empty.Visible);
+        Assert.Equal("The Recycle Bin is empty", empty.Title);
+        Assert.Empty(empty.Hint);
+        Assert.Equal("Can't open this folder", EmptyPaneState.Resolve(0, 0, false, false, "Denied", "", true, bin).Title);
+        Assert.Equal("No items match this filter", EmptyPaneState.Resolve(0, 1, false, false, null, "xyz", true, bin).Title);
+    }
+
+    [Theory]
+    [InlineData(false, "Searching…", "No search results")]
+    [InlineData(true, "Reading subfolders…", "No items in Flat view")]
+    public async Task EmptyResultsLeaveTheBusyStateOnCompletionAndWhenRefreshIsCancelled(
+        bool flat, string pending, string settled)
+    {
+        var ipc = new ConfigurableIpc();
+        var workspace = new ExplorerWorkspace(FakeExplorerBackend.Typical(), new FileOperationService(ipc));
+        await workspace.InitializeAsync();
+        var view = new SearchViewModel(workspace) { Query = "report", ContentSearch = true };
+        var done = new TaskCompletionSource<SearchResult[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ipc.SearchFilesHandler = (_, _, _, _) => done.Task;
+
+        var run = flat ? view.StartFlatViewAsync(PaneId.Primary, action => action())
+            : view.StartAsync(PaneId.Primary, action => action());
+        Assert.Equal(pending, ResultsState(view).Title);
+        done.SetResult([]);
+        await run;
+        Assert.Equal(settled, ResultsState(view).Title);
+        Assert.Equal(settled, ResultsState(view, loadingFolder: true).Title);
+
+        done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refresh = view.RefreshResultsAsync(action => action());
+        Assert.Equal(pending, ResultsState(view).Title);
+        await view.CancelActiveAsync();
+        Assert.Equal(settled, ResultsState(view).Title);
+        done.SetResult([new() { Name = "late" }]);
+        await refresh;
+        Assert.Equal(settled, ResultsState(view).Title);
+    }
+
+    [Fact]
+    public async Task AnUnavailableCollectionAndFilteredResultsHaveDistinctEmptyStates()
+    {
+        var workspace = new ExplorerWorkspace(FakeExplorerBackend.Typical());
+        var view = new SearchViewModel(workspace);
+        var collection = FileCollection.Create("Files", [@"C:\missing.txt"]);
+        var titles = new List<string>();
+        view.ResultsChanged += (_, _) => titles.Add(ResultsState(view).Title);
+        await view.OpenCollectionAsync(PaneId.Primary, collection, reader: new CollectionReader
+        {
+            Probe = _ => throw new FileNotFoundException(),
+        });
+        Assert.Equal("Opening collection…", titles[0]);
+        Assert.Equal("No items to show in this collection", ResultsState(view).Title);
+
+        await view.OpenCollectionAsync(PaneId.Primary, collection, reader: new CollectionReader
+        {
+            Probe = path => new SearchResult { Name = "missing.txt", Path = path },
+        });
+        Assert.False(ResultsState(view).Visible);
+        await view.ApplyProjectionAsync(new(ResultKind.Folders));
+        Assert.Equal("No items match these filters", ResultsState(view).Title);
+    }
+
+    private static EmptyPaneState ResultsState(SearchViewModel view, bool loadingFolder = false) => EmptyPaneState.Resolve(
+        view.ResultCount, 0, loadingFolder, view.IsActiveForPane(PaneId.Primary), null, "", true, @"C:\", resultView: view);
 
     [Fact]
     public void NoPathHintSaysSidebar()

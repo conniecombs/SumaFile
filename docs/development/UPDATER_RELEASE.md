@@ -68,10 +68,13 @@ signed with the private key that matches the key it was built with.
 4. It writes `latest-winui.json` with `scripts/write-latest-winui.mjs`. The
    manifest holds the version (`<InformationalVersion>` from
    `src-winui/Directory.Build.props`; the release tag is `v` followed by it),
-   the channel (`beta` for 0.x, otherwise `stable`), and one `windows-x86_64` entry with the setup's
-   download URL under
-   `https://github.com/conniecombs/SumaFile/releases/latest/download/`, its
-   size, SHA-256 and signature.
+   the channel, and a `windows-x86_64` entry with Setup’s URL, size,
+   SHA-256 and signature. A plain 0.x release uses `beta`. A plain
+   1.0 or later release uses `stable`. Both use
+   `https://github.com/conniecombs/SumaFile/releases/latest/download/`.
+   Versions with a suffix use `prerelease` and link directly to
+   `releases/download/v<version>/`. The nightly workflow publishes no
+   updater manifest.
 
 The release workflow passes `-RequireUpdaterSignature`. The build then fails
 when the private or public key is missing, when they do not match, or when the

@@ -2,7 +2,8 @@ import { identityInputs } from './lib/identity-inputs.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readReleaseVersion, readReleaseNotes } from './lib/release-version.mjs';
+import { readReleaseVersion } from './lib/release-version.mjs';
+import { checkReleaseDocuments } from './lib/release-documents.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -70,41 +71,23 @@ for (const relativePath of identityInputs(repoRoot)) {
   }
 }
 
-const readme = readText('README.md');
-const packageJson = readText('package.json');
-const version = readReleaseVersion(repoRoot);
-const { file: releasePath, source: releaseNotes } = readReleaseNotes(repoRoot, version);
+const scripts = JSON.parse(readText('package.json')).scripts;
+checkReleaseDocuments(repoRoot, readReleaseVersion(repoRoot));
 const upgradeFromRef = readText('scripts/smoke-winui-upgrade-from-ref.ps1');
 const ipcLib = readText('crates/simplefile-ipc/src/lib.rs');
 const coreLib = readText('crates/simplefile-core/src/lib.rs');
 const settingsStore = readText('crates/simplefile-core/src/settings_store.rs');
 const updater = readText('crates/simplefile-core/src/updater.rs');
 
-for (const snippet of [
-  `SumaFile ${version.display}`,
-  releasePath,
-  '## Known limitations',
-  'No manual import is needed for normal SimpleFile-to-SumaFile use.',
-]) {
-  requireSnippet(readme, 'README.md', snippet);
+if (!scripts['smoke:winui-upgrade-from-ref']?.includes('scripts/smoke-winui-upgrade-from-ref.ps1')) {
+  fail('The source upgrade command must invoke the Windows upgrade check.');
+}
+const runbook = readText('.github/RELEASE.md');
+for (const target of ['smoke:winui-upgrade-from-ref', 'smoke:winui-upgrade:required',
+  '../docs/development/UPDATER_RELEASE.md#testing', 'com.simplefile.desktop']) {
+  requireSnippet(runbook, '.github/RELEASE.md', target);
 }
 
-for (const snippet of [
-  `# SumaFile ${version.display} Release `,
-  `SumaFile_${version.display}_x64-winui-setup.exe`,
-  `SumaFile_${version.display}_x64-winui.msi`,
-  `SumaFile_${version.display}_x64-winui-portable.zip`,
-  'latest-winui.json',
-  '## Dogfood 10-Step Script',
-  'smoke:winui-upgrade-from-ref',
-  '## SimpleFile Data Import',
-  '## Known Limitations',
-  'signed test release before claiming in-app updater installation is proven',
-]) {
-  requireSnippet(releaseNotes, releasePath, snippet);
-}
-
-requireSnippet(packageJson, 'package.json', 'smoke:winui-upgrade-from-ref');
 for (const snippet of [
   'SUMAFILE_PREVIOUS_REF',
   'git @("-c", "core.longpaths=true", "worktree", "add", "--detach"',
@@ -120,6 +103,9 @@ for (const snippet of [
 // store and the updater use.
 const appIdentifier = extractStringConst(ipcLib, 'crates/simplefile-ipc/src/lib.rs', 'APP_IDENTIFIER');
 const coreIdentifier = extractStringConst(coreLib, 'crates/simplefile-core/src/lib.rs', 'APP_IDENTIFIER');
+if (appIdentifier !== 'com.simplefile.desktop') {
+  fail('The shared profile identifier changed. Existing installations must still find their settings.');
+}
 if (coreIdentifier !== appIdentifier) {
   fail(`crates/simplefile-core/src/lib.rs APP_IDENTIFIER "${coreIdentifier}" must match simplefile-ipc "${appIdentifier}".`);
 }

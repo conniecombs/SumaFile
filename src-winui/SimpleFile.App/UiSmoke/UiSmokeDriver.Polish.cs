@@ -120,7 +120,7 @@ internal sealed partial class UiSmokeDriver
         var conflict = new ConflictDialog { XamlRoot = _layout.RootGrid.XamlRoot };
         conflict.SetConflict(new(false, 1, existingFolder, null, ["report.txt"]));
         conflict.SetComparisons(comparisons);
-        var dialogTask = conflict.ShowAsync().AsTask();
+        var dialogTask = DialogHost.ShowAsync(conflict);
         try
         {
             // Opened, or failed to: a dialog that could not open says why here, instead of as a capture of nothing below.
@@ -165,7 +165,7 @@ internal sealed partial class UiSmokeDriver
         var ruleConflict = new ConflictDialog { XamlRoot = _layout.RootGrid.XamlRoot };
         ruleConflict.SetConflict(new(false, 1, existingFolder, null, ["report.txt"]));
         ruleConflict.SetComparisons(comparisons);
-        var ruleTask = ruleConflict.ShowAsync().AsTask();
+        var ruleTask = DialogHost.ShowAsync(ruleConflict);
         try
         {
             await SmokeWaitAsync(() => ruleConflict.IsLoaded || ruleTask.IsCompleted, "the conflict dialog to open for a rule");
@@ -282,7 +282,7 @@ internal sealed partial class UiSmokeDriver
         var dialog = new ConflictDialog { XamlRoot = _layout.RootGrid.XamlRoot, ThumbnailLoader = _prompts.LoadConflictThumbnailAsync };
         dialog.SetConflict(new(false, 1, existingFolder, null, [name]));
         dialog.SetComparisons(comparisons);
-        var shown = dialog.ShowAsync().AsTask();
+        var shown = DialogHost.ShowAsync(dialog);
         try
         {
             await SmokeWaitAsync(() => dialog.IsLoaded || shown.IsCompleted, "the conflict dialog to open in a short window");

@@ -1095,24 +1095,13 @@ public sealed partial class MainWindow
             return;
         }
 
-        SetEmptyState(
-            PrimaryEmptyState,
-            PrimaryEmptyTitle,
-            PrimaryEmptyHint,
-            PrimaryFiles.Count,
-            _workspace.Primary,
-            _search?.IsActiveForPane(PaneId.Primary) == true);
-        SetEmptyState(
-            SecondaryEmptyState,
-            SecondaryEmptyTitle,
-            SecondaryEmptyHint,
-            SecondaryFiles.Count,
-            _workspace.Secondary,
-            _search?.IsActiveForPane(PaneId.Secondary) == true);
+        SetEmptyState(PrimaryEmptyState, PrimaryEmptyTitle, PrimaryEmptyHint, PrimaryFiles.Count, _workspace.Primary);
+        SetEmptyState(SecondaryEmptyState, SecondaryEmptyTitle, SecondaryEmptyHint, SecondaryFiles.Count, _workspace.Secondary);
     }
 
-    private void SetEmptyState(FrameworkElement host, TextBlock title, TextBlock hint, int count, ExplorerPane pane, bool searching)
+    private void SetEmptyState(FrameworkElement host, TextBlock title, TextBlock hint, int count, ExplorerPane pane)
     {
+        var searching = _search?.IsActiveForPane(pane.Id) == true;
         var view = pane.Id == PaneId.Primary ? PrimaryPane : SecondaryPane;
         view.ShowNavigationState(pane, searching);
         var problem = searching ? null : pane.OpenProblem;
@@ -1128,7 +1117,8 @@ public sealed partial class MainWindow
             pane.Path,
             newFolderShortcut: ShortcutLabelFor("new-folder") ?? "",
             toggleHiddenShortcut: ShortcutLabelFor("toggle-hidden") ?? "",
-            activeLabelFilter: ActiveLabelName());
+            activeLabelFilter: ActiveLabelName(),
+            resultView: searching ? _search : null);
         host.Visibility = state.Visible ? Visibility.Visible : Visibility.Collapsed;
         if (!state.Visible)
         {

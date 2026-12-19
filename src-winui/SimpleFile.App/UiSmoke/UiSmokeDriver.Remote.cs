@@ -1,5 +1,8 @@
 #if DEBUG
 using System.Diagnostics;
+using Microsoft.UI.Input;
+using Windows.System;
+using Windows.UI.Core;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -364,15 +367,13 @@ internal sealed partial class UiSmokeDriver
             await SmokeRemoteAnswerNamePromptAsync(root, "New remote folder", "key-folder");
             await SmokeRemoteWaitAsync(() => SmokeRow(remoteList(), "key-folder") is not null, () => "the key-folder row");
             await SmokeRemoteEnabledButtonAsync(root, "Remote.Rename");
-            await SmokeSelectRowAsync(remoteList, "key-folder");
-            await SmokePressRowKeyAsync(remoteList()!, "key-folder", SmokeVkF2);
+            await SmokeRemoteCommandKeyAsync(remoteList()!, "key-folder", SmokeVkF2);
             const string keyRenamed = "key folder 2";
             await SmokeRemoteAnswerNamePromptAsync(root, "Rename remote item", keyRenamed);
             await SmokeRemoteWaitAsync(() => SmokeRow(remoteList(), keyRenamed) is not null && SmokeRow(remoteList(), "key-folder") is null,
                 () => $"the '{keyRenamed}' row in place of key-folder after F2");
             await SmokeRemoteEnabledButtonAsync(root, "Remote.DeleteEntries");
-            await SmokeSelectRowAsync(remoteList, keyRenamed);
-            await SmokePressRowKeyAsync(remoteList()!, keyRenamed, SmokeVkDelete);
+            await SmokeRemoteCommandKeyAsync(remoteList()!, keyRenamed, SmokeVkDelete);
             var keyDelete = await SmokeOpenDialogAsync(root.XamlRoot!, "Delete remote item");
             SmokeInvoke(SmokeDialogButton(keyDelete, "CloseButton"));
             await SmokeRemoteWaitAsync(() => SmokeOpenDialog(root.XamlRoot!) is null, () => "the Delete confirmation to close after Cancel");
@@ -864,6 +865,26 @@ internal sealed partial class UiSmokeDriver
     /// </summary>
     private Task SmokeActivateRowAsync(ListViewBase list, string name) => SmokePressRowKeyAsync(list, name, SmokeVkEnter);
 
+    // A deferred listing can replace the row after a rename or creation. Settle it
+    // before selecting. Post the key once, then distinguish delivery from command handling.
+    private async Task SmokeRemoteCommandKeyAsync(ListViewBase list, string name, int key)
+    {
+        await SmokeDrainAsync(SmokeRemoteWait);
+        await SmokeSelectRowAsync(() => list, name);
+        var row = SmokeRow(list, name)!;
+        var root = list.XamlRoot.Content;
+        var received = false;
+        void Observe(object sender, KeyRoutedEventArgs e) => received |= (int)e.Key == key;
+        root.PreviewKeyDown += Observe;
+        try
+        {
+            await SmokePressKeyAsync(row, key, $"the selected '{name}' row", settleFocus: true);
+            await SmokeRemoteWaitAsync(() => received,
+                () => $"key {key:X} at the remote window for '{name}', selected {row.IsSelected}, loaded {row.IsLoaded}");
+        }
+        finally { root.PreviewKeyDown -= Observe; }
+    }
+
     /// <summary>Presses one key on the row named <paramref name="name"/>, once it is realized.</summary>
     private async Task SmokePressRowKeyAsync(ListViewBase list, string name, int virtualKey)
     {
@@ -877,7 +898,7 @@ internal sealed partial class UiSmokeDriver
     /// Gives <paramref name="target"/> the keyboard focus and posts one press of <paramref name="virtualKey"/> to its
     /// window's focused input HWND, which XAML routes to the focused element as a real key.
     /// </summary>
-    private async Task SmokePressKeyAsync(Control target, int virtualKey, string what)
+    private async Task SmokePressKeyAsync(Control target, int virtualKey, string what, bool settleFocus = false)
     {
         var owner = SmokeOwnerWindow(target) ?? throw new InvalidOperationException($"No window hosts {what}");
         var top = WinRT.Interop.WindowNative.GetWindowHandle(owner);
@@ -887,18 +908,20 @@ internal sealed partial class UiSmokeDriver
         }
 
         target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
-        await SmokeRemoteWaitAsync(
-            () =>
-            {
-                if (!ReferenceEquals(FocusManager.GetFocusedElement(target.XamlRoot), target))
-                {
-                    target.Focus(FocusState.Keyboard);
-                }
-
-                return ReferenceEquals(FocusManager.GetFocusedElement(target.XamlRoot), target);
-            },
-            () => $"keyboard focus on {what}, focus is on {FocusManager.GetFocusedElement(target.XamlRoot)?.GetType().Name ?? "nothing"}");
-        var input = SmokeFocusedInputWindow(top);
+        nint input = 0;
+        static bool Down(VirtualKey key) =>
+            InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+        bool Focused() => target.IsLoaded && ReferenceEquals(FocusManager.GetFocusedElement(target.XamlRoot), target);
+        await SmokeWaitWithinAsync(async () =>
+        {
+            if (!Focused()) target.Focus(FocusState.Keyboard);
+            if (!Focused()) return false;
+            input = SmokeFocusedInputWindow(top, settleFocus);
+            if (!settleFocus) return true;
+            await SmokeDrainAsync(SmokeRemoteWait);
+            return Focused() && GetFocus() == input && target is not SelectorItem { IsSelected: false }
+                && !Down(VirtualKey.Control) && !Down(VirtualKey.Shift) && !Down(VirtualKey.Menu);
+        }, SmokeRemoteWait, () => $"stable keyboard focus on {what}, loaded {target.IsLoaded}, native input {GetFocus() == input}");
         const uint WM_KEYDOWN = 0x0100;
         const uint WM_KEYUP = 0x0101;
         // Home, the arrows, Delete and the menu key are extended keys.
@@ -1037,9 +1060,10 @@ internal sealed partial class UiSmokeDriver
             .SelectMany(popup => SmokeDescendants<MenuFlyoutItem>(popup.Child))
             .ToArray();
 
-    /// <summary>The main window or the remote plugin window whose content shares the list's XamlRoot.</summary>
+    /// <summary>Find the window that owns the control before posting a key to it.</summary>
     private Window? SmokeOwnerWindow(UIElement element) =>
         new Window[] { _window }.Concat(_transfers.TransferProgressWindow is { IsClosed: false } transfers ? [transfers] : Array.Empty<Window>())
+            .Concat(_files.FileOperationDialogs.OpenSettingsWindow is { IsShown: true } settings ? [settings] : Array.Empty<Window>())
             .Concat(_pluginUi.PluginWindowHostFor(SmokeRemoteId)?.OpenWindows ?? [])
             .FirstOrDefault(window => window.Content is UIElement content && ReferenceEquals(content.XamlRoot, element.XamlRoot));
 
@@ -1047,10 +1071,10 @@ internal sealed partial class UiSmokeDriver
     /// The HWND that has keyboard focus inside <paramref name="top"/>: the thread's focus window when it lies in that
     /// window, otherwise the window's XAML input site, which is then given the focus.
     /// </summary>
-    private static nint SmokeFocusedInputWindow(nint top)
+    private static nint SmokeFocusedInputWindow(nint top, bool requireChild)
     {
         var focus = GetFocus();
-        if (focus != 0 && (focus == top || IsChild(top, focus)))
+        if (focus != 0 && ((!requireChild && focus == top) || IsChild(top, focus)))
         {
             return focus;
         }

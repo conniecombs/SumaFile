@@ -104,9 +104,14 @@ export function settings(raw = {}, defaultSeed = 42) {
   };
 }
 
-// Inspect the commit object itself. A depth-one checkout hides a real parent from
-// rev-list, but the raw headers still name it and the performance job fetches it.
-export function planComparison(options, cwd) {
+export function planComparison(options, cwd, workingTree = false) {
+  if (workingTree) {
+    // Show the same reference in --plan and in the report, including for root commits.
+    const baseline = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+    return { options: { ...options, baseline } };
+  }
+  // A depth-one checkout hides a real parent from rev-list, but the commit
+  // headers still name it and the performance job fetches it.
   if (options.baseline !== 'HEAD^' || !options.modules.includes('performance-regression')) return { options };
   const commit = execFileSync('git', ['cat-file', 'commit', 'HEAD'], { cwd, encoding: 'utf8' });
   const headers = commit.split('\n\n', 1)[0];

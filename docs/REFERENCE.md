@@ -157,13 +157,13 @@ The [user guide](USER_GUIDE.md) walks through the same tools with sample files.
   for the consequences of power loss or an unplugged drive.
 - Four transfer modes (Automatic, Conservative, Maximum throughput, Custom),
   a bandwidth limit, checksum verification, and automatic retries of files that
-  fail, under Transfers → Transfer defaults and Settings → Behavior
+  fail, under **Settings → Transfers**
 - Recycle Bin delete and permanent delete
 - Undo/redo for create, rename, copy, move, and Recycle Bin delete flows
 - Clipboard history for recent copy/cut sets
 - Operation journal written to `%LOCALAPPDATA%\SumaFile\operations.jsonl`
 
-The [illustrated transfer guide](TRANSFER_GUIDE.md) uses the 1.3 interface.
+The [illustrated transfer guide](TRANSFER_GUIDE.md) walks through copies, moves and conflict choices.
 The [transfer reference](TRANSFER_TUNING.md) covers automatic modes,
 failed or cancelled transfers and recovery. FTP, FTPS and
 SFTP transfers run in the FTP/SFTP plugin with the plugin's own settings.
@@ -438,21 +438,26 @@ covers conflicts, selective settings import and restoring changes.
 
 ## Settings and Data Locations
 
-Use the Settings search box to find a control by name.
+In **Settings**, type a control name or an option in **Search settings**.
+Press `Enter` to focus the first match. If the search finds nothing,
+choose **Clear search** or press `Escape` in the search box.
 
 | Section | Controls |
 | --- | --- |
-| Appearance | Theme (Windows default, Dark, Light), default display style, default icon size, default file list columns, hidden files |
-| Navigation | Start location (Home folder, Restore last session, Custom folder), new-tab behavior, sidebar sections, recent history |
-| Behavior | Recycle Bin prompt, folders on top, folder sizes, rendered previews, video playback, preview collapse, and transfer options |
-| Storage & cache | Thumbnail cache enablement, cache size, and cache location |
-| Shortcuts | Searchable shortcut list with edit, reset, import, and export |
-| Toolbar | Button labels, command order, separators, removed commands, and reset |
-| Tools | Archive support summary |
-| Plugins | [Installed plugins](#plugins), marketplace, file installation, rescan, approvals and per-plugin settings |
-| Backup & reset | Export, review, import and restore settings |
-| Updates | Version, update check, install action |
-| About | Product, version, repository, and build metadata |
+| Appearance | Theme, view style, icon size, columns, hidden files, file sizes and date formats |
+| Navigation | Start location, tabs, mouse actions, sidebar sections and recent history |
+| Behavior | Recycle Bin prompt, sorting, folder sizes, previews and single-click opening |
+| Transfers | [Transfer defaults](TRANSFER_GUIDE.md), including speed, verification, retries and advanced options |
+| Storage & cache | Indexed locations, memory use, thumbnail cache, background downloads and video thumbnails |
+| Shortcuts | Find, edit, reset, import or export keyboard shortcuts |
+| Toolbar | Button labels, commands, separators and order |
+| Context menus | Add, remove or reorder commands and submenus |
+| Tools | Archive formats supported by the app and its plugins |
+| Plugins | [Installed plugins](#plugins), marketplace, installation from a file, rescanning, approvals and plugin settings |
+| Backup & reset | Export, review or import settings and undo the last import |
+| Diagnostics | File service log level, diagnostic report, log folder and restart without plugins |
+| Updates | Current version, update checks, installer or download page |
+| About | Version, third-party notices and GitHub repository |
 
 Startup can open Home, the last used workspace, or a custom path. Last-used
 state persists panes, active pane, tabs, view mode, icon size, sort, and filter
@@ -596,8 +601,8 @@ To write a plugin, start with the [plugin guide](PLUGINS.md) and the
 
 ## Development
 
-See [prerequisites](../README.md#prerequisites) before building. To work
-from a source archive, follow the [backup instructions](../README.md#run-from-a-source-backup).
+See the [build instructions](development/README.md#build-from-source) and
+[how to run from a source backup](development/README.md#run-from-a-source-backup).
 
 ### Run Locally
 
@@ -653,7 +658,7 @@ Run these from the repository root.
 | `npm run check:winui-release-hash` | Verify production release artifact hashing |
 | `npm run check:winui-startup-budget` | Check the startup timings the last run recorded against the startup budget |
 | `npm run smoke:desktop` | Exercise the Public Beta workflows on a Windows desktop with private profiles and generated files |
-| `npm run check:packages` | Verify the portable ZIP and both installers against the staged files, including the extra plugin files for setup. Add `-- -TestLauncher` to open a disposable local copy, or `-- -TestCommands` for a desktop check of Home, search and two-way sync. Requires PowerShell 7.2+ and 7-Zip |
+| `npm run check:packages` | Verify the portable ZIP and both installers against the staged files, including the extra plugin files for setup. Add `-- -TestLauncher` to open a disposable local copy, or `-- -TestCommands` to check Home, search, file splitting, two-way sync and recovery instructions for a missing service. Requires PowerShell 7.2+ and 7-Zip |
 | `npm run smoke:winui-ui` | Check rendering, large folders, layout, navigation, plugins and cancellation in the real app |
 | `npm run validate:transfers -- --plan` | Preview the transfer validation plan without running it |
 | `npm run smoke:winui` | Launch smoke for the built payload |

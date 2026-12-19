@@ -382,6 +382,13 @@ Removing entries from inside the archive rewrites it permanently.
 SumaFile asks for confirmation even if ordinary Recycle Bin prompts
 are off. Select archive entries separately from ordinary files.
 
+## Find a setting
+
+Search in **Settings** for a control such as **Maximum cache size**. If
+the thumbnail cache is off, the search takes you to the switch that
+reveals the slider. Press **Escape** or choose **Clear search** when
+there are no matches. Searching does not save or reset your preferences.
+
 ## Move settings between profiles
 
 Use **Settings → Shortcuts** to search for a command or chord. Record
@@ -431,5 +438,5 @@ errors are optional. Edit any private information out of the preview before
 choosing a file. Saving writes a local text document. Review it before
 sharing. See [Support](SUPPORT.md) for the log locations.
 
-See the [Public Beta release notes](RELEASE_0.8.3.md) and
+See the [Public Beta release notes](../README.md#release-notes) and
 [remaining validation](VALIDATION.md#remaining-validation) for known limits.

@@ -103,14 +103,18 @@ test('the guide says what is kept, how it is continued and what it costs', () =>
   ]) {
     assert.ok(guide.includes(`\n### ${heading}\n`), heading);
   }
-  // The three numbers are the engine's.
+  // Verify both thresholds together, independently of the wording or line breaks.
   const resume = read('crates/sumafile-transfer/src/resume.rs');
   assert.match(resume, /RESUMABLE_FROM: u64 = 64 \* 1024 \* 1024/u);
   assert.match(resume, /CHECKPOINT_AFTER: Duration = Duration::from_secs\(15\)/u);
   assert.match(resume, /CHECKPOINT_BYTES: u64 = 64 \* 1024 \* 1024/u);
-  assert.match(guide, /A file of 64 MiB or more that stops part-way/u);
-  assert.match(guide, /whenever 15 seconds\s+have passed and 64 MiB were written/u);
-  assert.match(guide, /cleaned up 7 days after its\s+last checkpoint/u);
+  assert.match(resume, /KEEP_FOR: Duration = Duration::from_secs\(7 \* 24 \* 60 \* 60\)/u);
+  const section = guide.split('## Large files are continued\n')[1].split('\n## ')[0].replaceAll('**', '');
+  assert.match(section.split('\n### ')[0], /(?:at least 64 MiB|64 MiB or (?:more|larger))/iu);
+  const checkpoints = section.split('### Checkpoints\n')[1].split('\n### ')[0];
+  assert.match(checkpoints, /\b15 seconds\b[^.]*\band\b[^.]*\b64 MiB\b/iu);
+  assert.match(section, /\b7 days\b[^.]*\blast checkpoint\b/iu);
+  assert.match(section, /last copy[^.]*\b(?:protected|preserved|kept)\b/iu);
   // What the app says is quoted as the app says it.
   const text = read('src-winui/SimpleFile.Core/TransferKeptFiles.cs');
   assert.match(text, /files can be continued \(\{TransferProgressFormatter\.FormatBytes\(bytes\)\} kept\)/u);

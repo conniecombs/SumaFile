@@ -194,53 +194,40 @@ public sealed record TransferPolicy : IJsonOnDeserializing
 /// </summary>
 public static class TransferOptionsText
 {
-    /// <summary>
-    /// The line of the Transfer defaults dialog about the unfinished tasks that have options of their own, which
-    /// the defaults do not reach: queued, paused and running ones alike. Empty when there is none.
-    /// </summary>
+    // The count includes queued and paused transfers.
     public static string TasksWithOwnOptions(int count) => count switch
     {
         <= 0 => "",
-        1 => "1 transfer that is not finished has options of its own and does not follow these defaults.",
-        _ => $"{count} transfers that are not finished have options of their own and do not follow these defaults.",
+        1 => "1 unfinished transfer uses its own settings and ignores these defaults.",
+        _ => $"{count} unfinished transfers use their own settings and ignore these defaults.",
     };
 
-    /// <summary>
-    /// What the Transfers window says when the transfer options were asked for while a dialog is open, or waits
-    /// to open, in another window: SumaFile shows one dialog at a time, so the options would wait unseen behind
-    /// it. That dialog can be a question or one that shows work in progress, and the options do not open on
-    /// their own when it closes, so the sentence says to choose the button again.
-    /// <paramref name="title"/> is that dialog's title, quoted when it has one;
-    /// <paramref name="forOneTask"/> is true for a task's Options and false for Transfer defaults.
-    /// </summary>
+    // A progress dialog can also block the request. The options won't open automatically.
     public static string WaitsBehindAnotherDialog(string? title, bool forOneTask)
     {
-        var open = string.IsNullOrWhiteSpace(title)
-            ? "A dialog is open in another SumaFile window."
-            : $"A dialog is open in another SumaFile window: \"{title.Trim()}\".";
-        return open + " SumaFile shows one dialog at a time: answer it, or wait until it closes, then choose "
-            + (forOneTask ? "Options" : "Transfer defaults") + " again.";
+        var dialog = string.IsNullOrWhiteSpace(title)
+            ? "the other SumaFile dialog"
+            : $"the \"{title.Trim()}\" dialog in the other SumaFile window";
+        var button = forOneTask ? "Options" : "Transfer defaults";
+        return $"Wait for {dialog} to close, then choose {button} again.";
     }
 
-    /// <summary>
-    /// The file service did not answer a read or a save of the settings in the <paramref name="seconds"/> the
-    /// Transfers window gives it. A save that was asked for is still made if the service answers later.
-    /// </summary>
-    public static string NoAnswer(int seconds, bool saving) => saving
-        ? $"SumaFile's file service did not answer within {seconds} seconds. The change is saved if it answers later."
-        : $"SumaFile's file service did not answer within {seconds} seconds.";
+    // The timeout ends the wait without cancelling the request.
+    public static string NoAnswer(int seconds, bool saving)
+    {
+        var duration = seconds == 1 ? "1 second" : $"{seconds} seconds";
+        var message = $"The file service hasn't responded after {duration}.";
+        return saving ? $"{message} The save may still finish." : message;
+    }
 
-    /// <summary>The settings could not be read, so the options did not open.</summary>
     public static string NotRead(string reason) =>
-        $"The transfer settings could not be read, so the options were not opened: {reason}";
+        $"Couldn't load transfer settings. No settings changed. Try again.\n{reason}";
 
-    /// <summary>The options could not be put on screen.</summary>
     public static string NotShown(string reason) =>
-        $"The transfer options could not be shown: {reason}";
+        $"Couldn't open transfer options. No settings changed. Try again.\n{reason}";
 
-    /// <summary>The options were shown and applied, and the change could not be stored.</summary>
     public static string NotSaved(string reason) =>
-        $"The transfer settings could not be saved: {reason}";
+        $"Couldn't confirm the save. Check your transfer settings before trying again.\n{reason}";
 }
 
 public static class TransferPolicyStore

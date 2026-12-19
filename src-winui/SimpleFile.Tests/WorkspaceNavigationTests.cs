@@ -101,43 +101,51 @@ public class WorkspaceNavigationTests
         Assert.True(changes > 0);
     }
 
-    /// <summary>
-    /// A chunk of a folder arrives while a newer navigation takes the pane: the newer one has counted the
-    /// pane's token on and waits for nothing but the gate to clear the pane. The chunk must find that out under
-    /// the gate. Looking before it took the gate, it went on to write the old folder's path and rows into the
-    /// pane after the newer navigation had begun.
-    /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task PaneNavigator_AChunkThatLostToANewerNavigationIsNotApplied(bool refresh)
+    public async Task PaneNavigator_AReadBlockedOnThePaneGateCannotOverwriteANewerNavigation(bool refresh)
     {
         var backend = FakeExplorerBackend.Typical();
         backend.EmitChunks = true;
         var gate = new object();
-        var pane = new ExplorerPane(PaneId.Primary) { Path = @"C:\Users\test" };
-        var navigator = new PaneNavigator(backend, gate, () => { });
+        var pane = new ExplorerPane(PaneId.Primary) { Path = backend.Home };
+        var publications = 0;
+        var navigator = new PaneNavigator(backend, gate, () => publications++);
         var token = pane.NextNavigationToken();
-        Task<PaneNavigationResult> listing;
+        var watchdog = TimeSpan.FromSeconds(5);
+        using var reading = new ManualResetEventSlim();
+        Thread? reader = null;
+        backend.ListDirectoryHandler = (_, _) =>
+        {
+            reader = Thread.CurrentThread;
+            reading.Set();
+            // The fake now delivers its preview (or final refresh) synchronously on this thread.
+            return null;
+        };
 
+        Task<PaneNavigationResult> listing;
         lock (gate)
         {
-            // The chunk arrives on another thread and has to wait for the gate, which is held here.
             listing = Task.Run(() => refresh
-                ? navigator.RefreshAsync(pane, @"C:\Users\test", token, CancellationToken.None)
-                : navigator.NavigateAsync(pane, @"C:\Users\test", token, CancellationToken.None));
-            Thread.Sleep(300);
-            // The newer navigation: the token first, then the pane under the gate.
+                ? navigator.RefreshAsync(pane, backend.Home, token, CancellationToken.None)
+                : navigator.NavigateAsync(pane, backend.Home, token, CancellationToken.None));
+            Assert.True(reading.Wait(watchdog), "The provider did not start.");
+            // Confirm actual contention. A token check made before taking the gate would already have passed.
+            Assert.True(SpinWait.SpinUntil(() => listing.IsCompleted
+                || (reader!.ThreadState & ThreadState.WaitSleepJoin) != 0, watchdog), "The read never reached the gate.");
+            Assert.False(listing.IsCompleted);
             pane.NextNavigationToken();
             pane.Path = @"C:\Other";
-            pane.Entries = [];
+            pane.Entries = [new FileEntry { Name = "current.txt", Path = @"C:\Other\current.txt" }];
         }
 
-        var result = await listing;
+        var result = await listing.WaitAsync(watchdog);
 
         Assert.True(result.IsAbandoned);
+        Assert.Equal(0, publications);
         Assert.Equal(@"C:\Other", pane.Path);
-        Assert.Empty(pane.Entries);
+        Assert.Equal("current.txt", Assert.Single(pane.Entries).Name);
     }
 
     [Fact]

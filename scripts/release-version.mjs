@@ -1,7 +1,8 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { checkReleaseDocuments } from './lib/release-documents.mjs';
 import { githubApi } from './lib/github.mjs';
-import { findPublishedRelease, planReleaseVersion, readReleaseVersion, readReleaseNotes, releaseLabel, requireUnpublished } from './lib/release-version.mjs';
+import { findPublishedRelease, planReleaseVersion, readReleaseVersion, releaseLabel, requireUnpublished } from './lib/release-version.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
@@ -11,7 +12,7 @@ if (args.includes('--resolve')) {
     throw new Error('The updater must point at the publishing repository. See .github/RELEASE.md before tagging.');
   }
   const version = readReleaseVersion(root);
-  const notes = readReleaseNotes(root, version).file;
+  const notes = checkReleaseDocuments(root, version);
   const requested = process.env.RELEASE_VERSION?.trim()
     || (process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : '') || version.tag;
   if (requested !== version.tag) throw new Error(`Version mismatch: requested=${requested}, repository=${version.tag}`);

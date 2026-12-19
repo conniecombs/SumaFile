@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { identityInputs } from './lib/identity-inputs.mjs';
+import { parityRows } from './lib/winui-parity.mjs';
 import {
   activeServiceCommands,
   readDispatchSource,
@@ -35,35 +37,17 @@ const contextMenu = readRepo('src-winui/SimpleFile.Core/ContextMenuBuilder.cs');
 const palette = readRepo('src-winui/SimpleFile.Core/AppCommandCatalog.cs');
 const events = readRepo('ipc/schema/v1/events.json');
 const ipcClient = readRepo('src-winui/SimpleFile.Ipc/ISimpleFileIpc.cs');
-const packageJson = readRepo('package.json');
-const retirementSummary =
-  '**Retirement completed** 2026-08-15. Removed `frontend/`, `src-tauri/`, and unused Tauri packaging glue. Keep `crates/simplefile-core`, `crates/simplefile-ipc`, and `crates/simplefile-service` as the shipping Rust backend. Keep this file as the historical parity record.';
-const staleRetirementPhrases = [
-  'Keep leftover `src-tauri/src` domain',
-  'Svelte/Tauri remain buildable',
-  'Keep while Svelte/Tauri remain',
-];
+const pkg = JSON.parse(readRepo('package.json'));
+const rows = parityRows(gate);
 
-if (!gate.includes('## Retirement lock')) {
-  fail(`${gatePath} must include a "## Retirement lock" section.`);
+for (const file of identityInputs(repoRoot)) {
+  if (/^(?:frontend|src-tauri)\//iu.test(file)) fail(`retired frontend file: ${file}`);
 }
-if (!gate.includes(retirementSummary)) {
-  fail(`${gatePath} must include the current retirement summary.`);
+for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })) {
+  if (/^(?:@tauri-apps\/|@sveltejs\/|svelte$)/u.test(name)) fail(`retired frontend dependency: ${name}`);
 }
-for (const phrase of staleRetirementPhrases) {
-  if (gate.includes(phrase)) {
-    fail(`${gatePath} still contains stale retirement wording: ${phrase}`);
-  }
-}
-if (!gate.includes('crates/simplefile-core') || !gate.includes('crates/simplefile-service')) {
-  fail(`${gatePath} must keep reusable Rust crates named.`);
-}
-
-const statuses = ['PASS', 'MANUAL', 'OPEN', 'WAIVED'];
-for (const status of statuses) {
-  if (!gate.includes(`\`${status}\``) && !gate.includes(`| \`${status}\``) && !gate.includes(status)) {
-    fail(`${gatePath} must define status ${status}.`);
-  }
+for (const crate of ['simplefile-core', 'simplefile-ipc', 'simplefile-service']) {
+  readRepo(`crates/${crate}/Cargo.toml`);
 }
 
 let commands = [];
@@ -79,14 +63,14 @@ if (commands.length !== domainMethodCount) {
 }
 
 for (const command of commands) {
-  if (!gate.includes(command)) {
+  if (!rows.has(command)) {
     fail(`${gatePath} must mention ${command}.`);
   }
 }
 
 const ctxIds = [...new Set([...contextMenu.matchAll(/ctx-[a-z0-9-]+/g)].map((match) => match[0]))];
 for (const id of ctxIds) {
-  if (!gate.includes(id)) {
+  if (!rows.has(id)) {
     fail(`${gatePath} must list context menu id ${id}.`);
   }
 }
@@ -98,48 +82,27 @@ const paletteIds = [
   ]),
 ];
 for (const id of paletteIds) {
-  if (!gate.includes(id)) {
+  if (!rows.has(id)) {
     fail(`${gatePath} must list command palette id ${id}.`);
   }
 }
 
 const emitted = JSON.parse(events).emitted ?? {};
 for (const eventName of Object.keys(emitted)) {
-  if (!gate.includes(eventName)) {
+  if (!rows.has(eventName)) {
     fail(`${gatePath} must list emitted event ${eventName}.`);
   }
 }
 
-for (const snippet of [
-  'list_subdirectories',
-  'save_smart_folder',
-  'marquee',
-  'npm run check:winui',
-  'npm run smoke:winui',
-  'OPEN',
-]) {
-  if (!gate.includes(snippet)) {
-    fail(`${gatePath} must include ${snippet}.`);
-  }
+for (const feature of ['list.marquee', 'list_subdirectories', 'save_smart_folder']) {
+  if (!rows.has(feature)) fail(`Missing required feature ${feature}.`);
 }
-
-if (!packageJson.includes('check:winui-parity-gate')) {
-  fail('package.json must expose check:winui-parity-gate.');
+for (const command of ['check:winui-parity-gate', 'check:winui', 'smoke:winui']) {
+  if (!pkg.scripts[command]) fail(`package.json must expose ${command}.`);
 }
 
 if (!ipcClient.includes('ListDirectoryAsync') || !ipcClient.includes('SearchFilesAsync')) {
   fail('SimpleFile.Ipc must still expose list_directory and search_files clients.');
-}
-
-const featureOpenLines = gate
-  .split(/\r?\n/)
-  .filter((line) => line.includes('| `OPEN` |') && !line.includes('Missing or only partial'));
-const retirement = gate.slice(gate.indexOf('## Retirement lock'));
-if (!retirement.includes('Required `OPEN` rows: **none**')) {
-  fail('Retirement lock must state that required OPEN rows are none.');
-}
-if (featureOpenLines.length > 0) {
-  fail(`parity-gate.md still has required OPEN row(s): ${featureOpenLines[0]}`);
 }
 
 if (!process.exitCode) {

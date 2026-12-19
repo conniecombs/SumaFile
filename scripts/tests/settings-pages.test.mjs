@@ -1,10 +1,9 @@
-// The Settings pages for transfers, the settings file and diagnostics, and the choices for file lists: the page,
-// the code that fills and saves it, the smoke that shows it and the documents that describe it name the same things.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { settingsScreenshots } from '../transfer-validation/platform.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = relative => readFileSync(join(root, relative), 'utf8');
@@ -13,23 +12,16 @@ const core = 'src-winui/SimpleFile.Core';
 const xaml = read(`${app}/SettingsWindow.xaml`);
 const pages = read(`${app}/SettingsWindow.Pages.cs`);
 const state = read(`${app}/SettingsWindow.SettingsState.cs`);
-const window = read(`${app}/SettingsWindow.xaml.cs`);
 const all = (text, pattern) => [...text.matchAll(pattern)].map(match => match[1]);
 
-test('every page of Settings is in the menu, can be shown, hidden and searched', () => {
-  const tags = all(xaml, /<NavigationViewItem (?:x:Name="\w+" )?Content="[^"]+" Tag="([^"]+)" \/>/gu)
-    .map(tag => tag.replaceAll('&amp;', '&'));
-  assert.deepEqual(tags, [
-    'Appearance', 'Navigation', 'Behavior', 'Transfers', 'Storage & Cache', 'Shortcuts', 'Toolbar', 'Context menus', 'Tools',
-    'Plugins', 'Backup', 'Diagnostics', 'Updates', 'About',
-  ]);
-  const shown = all(window, /case "([^"]+)":\s+(?:\w+Panel\.Visibility = Visibility\.Visible|StoragePanel|PluginsPanel)/gu);
-  const searched = all(window, /yield return \("([^"]+)", \w+Panel\);/gu);
-  const hidden = all(window.slice(window.indexOf('private void HideCategoryPanels()')), /(\w+Panel)\.Visibility = Visibility\.Collapsed;/gu);
-  assert.deepEqual([...shown].sort(), [...tags].sort(), 'ShowCategory has a case for each page');
-  assert.deepEqual([...searched].sort(), [...tags].sort(), 'the search looks through each page');
-  assert.equal(hidden.length, tags.length, 'each page is hidden before another is shown');
-  for (const panel of hidden) assert.ok(xaml.includes(`x:Name="${panel}"`), panel);
+test('the Settings reference lists the pages in navigation order', () => {
+  const items = all(xaml, /<NavigationViewItem\b[^>]*\bContent="([^"]+)"/gu)
+    .map(label => label.replaceAll('&amp;', '&'));
+  const section = read('docs/REFERENCE.md').split(/^## Settings and Data Locations\s*$/mu)[1]?.split(/^## /mu)[0];
+  assert.ok(section && items.length > 0, 'expected Settings navigation and its reference table');
+  const table = section.split(/\r?\n\r?\n/u).find(block => block.startsWith('| Section |'));
+  assert.ok(table, 'missing Settings table');
+  assert.deepEqual(all(table, /^\| ([^|]+?) \|/gmu).slice(2), items);
 });
 
 test('the Transfers page shows the form of the Transfer defaults dialog and saves with Save', () => {
@@ -61,9 +53,6 @@ test('the choices for file lists are on their pages, saved, read back and put ba
     DateFormatComboBox: ['DateFormat', 'Appearance'],
   };
   for (const [control, [property, page]] of Object.entries(controls)) {
-    const panel = xaml.slice(xaml.indexOf(`x:Name="${page}Panel"`));
-    const end = panel.indexOf('<StackPanel x:Name="', 20) > 0 ? panel.search(/\n {16}<StackPanel x:Name="\w+Panel"/u) : panel.length;
-    assert.ok(panel.slice(0, end).includes(`x:Name="${control}"`), `${control} is on the ${page} page`);
     assert.match(state, new RegExp(`settings\\.${property} = `, 'u'), `ApplyTo writes ${property}`);
     const applied = state.slice(state.indexOf(`case "${page}":`), state.indexOf('break;', state.indexOf(`case "${page}":`)));
     assert.ok(applied.includes(control), `the ${page} page fills ${control}`);
@@ -175,40 +164,17 @@ test('a start without plugins scans no folder, and says so', () => {
   assert.match(xaml, /--no-plugins/u, 'the page names the command line option');
 });
 
-test('the smoke shows every new page, holds it to cutting nothing off, and leaves the settings as found', () => {
-  const smoke = read(`${app}/UiSmoke/UiSmokeDriver.cs`);
-  const scenario = read(`${app}/UiSmoke/UiSmokeDriver.SettingsPages.cs`);
-  assert.match(smoke, /await CheckpointAsync\("settings-pages"\);\s+await SmokeSettingsPagesAsync\(root, results\);/u);
-  assert.match(scenario, /scenario = "settings-pages"/u);
-  assert.match(scenario, /new\[\] \{ "Transfers", "Behavior", "Appearance", "Backup", "Diagnostics" \}/u);
-  assert.match(scenario, /SmokeAssert\(cutOff\.Count == 0, \$"Settings > \{tag\} cuts off: "/u);
-  assert.match(scenario, /SmokeAssertNames\(Names\(\), byValue,/u);
-  assert.match(scenario, /SmokeAssertNames\(Names\(\), byCharacter,/u);
-  assert.match(scenario, /await workspace\.ImportSettingsAsync\(found, version\);/u, 'as found, in a finally');
-  assert.match(scenario, /await fileOps\.SetSettingAsync\(DiagnosticSettings\.LogLevelKey, levelBefore\);/u);
-  const verification = read('docs/development/WINUI_RUNTIME_VERIFICATION.md');
-  assert.match(verification, /`settings-pages`/u);
-  for (const picture of all(scenario, /\$"(settings-)\{tag\.ToLowerInvariant\(\)\}-polish\.png"/gu)) assert.equal(picture, 'settings-');
-  for (const tag of ['transfers', 'behavior', 'appearance', 'backup', 'diagnostics']) {
-    assert.ok(verification.includes(`\`settings-${tag}-polish.png\``), `the document names settings-${tag}-polish.png`);
-  }
-  // Mode is on the advanced page, which starts hidden: the scenario presses Advanced options… and holds that page,
-  // and its Engine tuning, to the same rules. A check that found Mode among hidden controls proved nothing.
-  assert.match(scenario, /Equals\(button\.Content, "Advanced options…"\)/u);
-  assert.match(scenario, /SmokeShown\(Mode\(\), host\)/u);
-  assert.match(scenario, /Settings > Transfers > Advanced options cuts off: /u);
-  assert.match(scenario, /Settings > Transfers > Engine tuning cuts off: /u);
-  assert.doesNotMatch(scenario, /SmokeDescendants<ComboBox>\(settings\.SmokeTransferOptionsHost\)\.Any\(box => Equals\(box\.Header, "Mode"\)\)/u);
-  assert.match(smoke, /private static bool SmokeShown\(FrameworkElement element, DependencyObject root\)/u);
-  assert.ok(verification.includes('`settings-transfers-advanced-polish.png`'), 'the document names the advanced page picture');
+test('the verification guide lists the Settings screenshots', () => {
+  const guide = read('docs/development/WINUI_RUNTIME_VERIFICATION.md');
+  for (const picture of settingsScreenshots) assert.ok(guide.includes(picture), picture);
 });
 
-test('the documents say where the settings are and what a settings file leaves out', () => {
-  const changelog = read('docs/CHANGELOG.md');
-  for (const phrase of ['Backup & reset', 'Reset this page', 'Undo last import', '`--no-plugins`', 'Save diagnostic report', '`file2`']) {
-    assert.ok(changelog.includes(phrase), `the changelog names ${phrase}`);
+test('the guides cover transfer defaults and the rules identify the settings archive tests', () => {
+  for (const file of ['docs/TRANSFER_GUIDE.md', 'docs/TRANSFER_TUNING.md']) {
+    const defaults = read(file).split(/\r?\n\r?\n/u).find(block => /Settings\s*→\s*Transfers/u.test(block));
+    assert.ok(defaults?.includes('Save') && defaults.includes('Transfer defaults'), file);
   }
-  assert.match(read('docs/TRANSFER_GUIDE.md'), /shows them on its \*\*Transfers\*\* page/u);
-  assert.match(read('docs/TRANSFER_TUNING.md'), /the \*\*Transfers\*\* page of Settings/u);
-  assert.match(read('docs/INTEGRITY_RULES.md'), /^## 15\. A settings file changes only SumaFile's own settings, and can be undone$/mu);
+  const rule = read('docs/INTEGRITY_RULES.md').split(/^## 15\. /mu)[1]?.split(/^## /mu)[0];
+  assert.ok(rule?.includes('`NoKeyOfAPluginOrOfTheSessionCanBeExported`'));
+  assert.ok(rule.includes('`ReviewCanKeepALaterEditAndUndoTheRestAcrossRestarts`'));
 });

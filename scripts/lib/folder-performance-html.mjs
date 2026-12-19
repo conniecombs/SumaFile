@@ -1,3 +1,5 @@
+import { folderConditions } from './folder-performance.mjs';
+
 // Only validated numeric observations and enum values are included.
 // Host paths, fixture names and other report details stay on the test PC.
 const number = n => n.toLocaleString('en-US');
@@ -42,7 +44,7 @@ function panel(run, max) {
     <dl>${[['Median',run.first],['95th',run.p95],['99th',run.p99],['Maximum',run.maximum]]
       .map(([name, value]) => `<div><dt>${name}</dt><dd>${ms(value)}<small> ms</small></dd></div>`).join('')}</dl>
     ${graph(run, max)}
-    <p>First open ${ms(run.initial)} ms · ${run.foreground} of ${run.visits} returns in the foreground<br>
+    <p>First open ${ms(run.initial)} ms · ${folderConditions(run)}<br>
     Average managed allocation per return ${number(run.allocated)} bytes</p>
     <details><summary>View return times in milliseconds</summary><ol>${run.times.map(t => `<li>${t.toFixed(2)}</li>`).join('')}</ol></details>
     ${switchTable(run.stress)}

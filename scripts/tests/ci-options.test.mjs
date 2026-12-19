@@ -187,10 +187,11 @@ test('the options are described where CI is, and the benchmark is started the wa
     assert.ok(maintenance.includes(input.description.split(':')[0]), `the form's own words are the document's: ${input.description}`);
   }
   // A workflow file that is not on the default branch has no "Run workflow" button: the kit is started through CI.
-  const tuning = readScript('docs/TRANSFER_TUNING.md');
-  assert.match(tuning, /Actions, \*\*CI\*\*, \*\*Run workflow\*\*/u);
-  assert.match(tuning, /Build the transfer benchmark kit/u);
-  assert.doesNotMatch(tuning, /Actions, "Transfer benchmark kit", Run workflow/u);
+  const kit = readScript('docs/development/TRANSFER_BENCHMARKS.md');
+  const instructions = kit.split(/\r?\n\r?\n/u).find(block => block.includes(inputs.benchmark_kit.description));
+  assert.ok(instructions, 'the Windows benchmark instructions name the dispatch option');
+  assert.match(instructions, /Actions\b[^.]*\bCI\b[^.]*\bRun workflow\b/u);
+  assert.doesNotMatch(kit, /Actions\W+Transfer benchmark kit\W+Run workflow/u);
 });
 
 test('changing the aggregate, installer event or dependencies alone fails workflow validation', () => {

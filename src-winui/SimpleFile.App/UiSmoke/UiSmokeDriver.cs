@@ -1336,9 +1336,7 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         await _pluginUi.ShowPluginPanelAsync(SmokeHelloId, panelId);
         var shownChrome = _pluginUi.PluginPanelChromes[PluginPanelLayout.Key(_pluginUi.ShownPluginPanel!)];
         await _pluginUi.LoadPluginPanelBodyAsync(shownChrome, shownChrome.Presentation, detached: false);
-        var drained = new TaskCompletionSource();
-        _window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => drained.TrySetResult());
-        await drained.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await SmokeDrainAsync(TimeSpan.FromSeconds(10));
         SmokeAssert(DockedBodies() == bodiesBefore && ReferenceEquals(RightBody(), bodyBefore),
             $"A second show or body load of the same presentation built another body: panel.txt has {DockedBodies()} docked "
             + $"bodies, expected {bodiesBefore}; body replaced {!ReferenceEquals(RightBody(), bodyBefore)}");
@@ -1965,6 +1963,17 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         catch (TimeoutException)
         {
             throw new TimeoutException($"UI smoke timed out after {timeout.TotalSeconds:0} s: {what} is {row.Status} at {row.ProgressPercent}%");
+        }
+    }
+
+    private async Task SmokeDrainAsync(TimeSpan timeout, int turns = 1)
+    {
+        for (var pass = 0; pass < turns; pass++)
+        {
+            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            SmokeAssert(_window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                () => drained.TrySetResult()), "Window closed while waiting for UI work.");
+            await drained.Task.WaitAsync(timeout);
         }
     }
 

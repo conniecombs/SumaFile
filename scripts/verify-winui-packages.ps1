@@ -49,6 +49,19 @@ function Assert-PayloadMatches([string]$Label, [string]$Path, [switch]$Nsis) {
     Write-Host "$Label matches all $($actual.Count) payload files."
 }
 
+function New-PortableProcessInfo([string]$File, [string]$Arguments, [string]$Folder) {
+    $info = [Diagnostics.ProcessStartInfo]::new($File, $Arguments)
+    $info.WorkingDirectory = $Folder
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    foreach ($name in @($info.Environment.Keys)) {
+        if ($name -match '^(SUMAFILE|SIMPLEFILE)_') { [void]$info.Environment.Remove($name) }
+    }
+    $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+    $info.Environment['GIT_CONFIG_GLOBAL'] = 'NUL'
+    return $info
+}
+
 function Test-LocalLauncher([string]$Project) {
     . "$PSScriptRoot\lib\smoke-processes.ps1"
     Copy-Item -LiteralPath "$root\Run SumaFile.cmd" -Destination $Project
@@ -59,15 +72,7 @@ function Test-LocalLauncher([string]$Project) {
     $app = $null
     try {
         # No profile overrides here. The launcher must set all its own paths.
-        $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c "Run SumaFile.cmd"')
-        $info.WorkingDirectory = $Project
-        $info.UseShellExecute = $false
-        $info.CreateNoWindow = $true
-        foreach ($name in @($info.Environment.Keys)) {
-            if ($name -match '^(SUMAFILE|SIMPLEFILE)_') { [void]$info.Environment.Remove($name) }
-        }
-        $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
-        $info.Environment['GIT_CONFIG_GLOBAL'] = 'NUL'
+        $info = New-PortableProcessInfo $env:ComSpec '/d /c "Run SumaFile.cmd"' $Project
         $child = [Diagnostics.Process]::Start($info)
         try {
             if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'The local launcher stalled.' }
@@ -80,7 +85,7 @@ function Test-LocalLauncher([string]$Project) {
                     Where-Object { $_.Path -eq $exe } | Select-Object -First 1
             }
             if ($app -and $app.HasExited) { throw 'The local copy exited before it was ready.' }
-            if ($app -and $app.MainWindowHandle -and
+            if ($app -and $app.MainWindowHandle -ne [IntPtr]::Zero -and
                 (Test-Path -LiteralPath "$profile\metadata.db") -and
                 (Test-Path -LiteralPath "$data\plugins.log") -and
                 (Test-Path -LiteralPath "$profile\startup-timing.log") -and
@@ -95,7 +100,6 @@ function Test-LocalLauncher([string]$Project) {
         }
         Write-Host 'Project launcher opened the portable app with local settings, optional plugins and log.'
         if ($TestCommands) {
-            . "$PSScriptRoot\lib\smoke-release-commands.ps1"
             Test-SumaFileCommands -Application $app -Project $Project
         }
     } finally {
@@ -112,7 +116,53 @@ function Test-LocalLauncher([string]$Project) {
         }
     }
     Assert-PayloadMatches 'Portable files after closing' $folder
+    if ($TestCommands) { Test-MissingService $Project $folder }
 }
+
+function Test-MissingService([string]$Project, [string]$Source) {
+    # Model an incomplete extraction without changing the verified ZIP contents.
+    $folder = "$Project\incomplete"
+    $state = "$Project\incomplete-state"
+    New-Item -ItemType Directory -Path $folder, $state | Out-Null
+    foreach ($item in Get-ChildItem -LiteralPath $Source -Force) {
+        if ($item.Name -ne 'simplefile-service.exe') {
+            Copy-Item -LiteralPath $item.FullName -Destination $folder -Recurse
+        }
+    }
+    # ServiceLocator also checks parent directories in development checkouts.
+    for ($dir = [IO.DirectoryInfo]::new($folder); $dir; $dir = $dir.Parent) {
+        foreach ($exe in 'simplefile-service.exe', 'target\debug\simplefile-service.exe', 'target\release\simplefile-service.exe') {
+            if (Test-Path -LiteralPath (Join-Path $dir.FullName $exe) -PathType Leaf) {
+                throw 'The missing-service check needs a TEMP directory outside any SumaFile build.'
+            }
+        }
+    }
+    $info = New-PortableProcessInfo "$folder\SumaFile.exe" '--no-plugins' $folder
+    $info.Environment['SIMPLEFILE_APP_DATA_DIR'] = $state
+    $info.Environment['SIMPLEFILE_METADATA_DB'] = "$state\metadata.db"
+    $info.Environment['SUMAFILE_PLUGIN_PACKAGE_ROOT'] = "$state\plugins"
+    $info.Environment['SUMAFILE_PLUGIN_LOG_PATH'] = "$state\plugins.log"
+    $app = [Diagnostics.Process]::Start($info)
+    try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($app.MainWindowHandle -eq [IntPtr]::Zero) {
+            if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 20) { throw 'No startup error window.' }
+            Start-Sleep -Milliseconds 80
+            $app.Refresh()
+        }
+        Test-SumaFileCommands -Application $app -Project $Project -MissingService
+        if (!$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'The startup error did not close cleanly.' }
+        Write-Host 'An incomplete portable copy showed repair instructions and closed without opening the workspace.'
+    } finally {
+        if (!$app.HasExited) {
+            [void]$app.CloseMainWindow()
+            if (!$app.WaitForExit(8000)) { $app.Kill(); [void]$app.WaitForExit(5000) }
+        }
+        $app.Dispose()
+    }
+}
+
+if ($TestCommands) { . "$PSScriptRoot\lib\smoke-release-commands.ps1" }
 
 $expected = Read-Payload $payload
 if (-not $expected.ContainsKey('SumaFile.exe') -or -not $expected.ContainsKey('simplefile-service.exe')) {

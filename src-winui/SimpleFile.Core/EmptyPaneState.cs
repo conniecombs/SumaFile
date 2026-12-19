@@ -19,21 +19,23 @@ public sealed class EmptyPaneState
         string? path,
         string newFolderShortcut = "Ctrl+Shift+N",
         string toggleHiddenShortcut = "Ctrl+H",
-        string? activeLabelFilter = null)
+        string? activeLabelFilter = null,
+        SearchViewModel? resultView = null)
     {
         if (visibleCount > 0)
         {
             return Hidden;
         }
 
+        // The folder can keep loading behind a search, Flat view or collection.
+        if (searching)
+        {
+            return EmptyResults(resultView);
+        }
+
         if (listingInProgress)
         {
             return VisibleState("Loading…", "Reading this folder");
-        }
-
-        if (searching)
-        {
-            return VisibleState("No search results", "Try a different query or path");
         }
 
         if (!string.IsNullOrWhiteSpace(errorMessage))
@@ -67,11 +69,41 @@ public sealed class EmptyPaneState
                     : $"Press {toggleHiddenShortcut} to show hidden files");
         }
 
+        if (PathRules.IsRecycleBinPath(path))
+        {
+            return VisibleState("The Recycle Bin is empty", "");
+        }
+
         return VisibleState(
             "This folder is empty",
             string.IsNullOrWhiteSpace(newFolderShortcut)
                 ? "Drop files here, or use New to create a folder"
                 : $"Drop files here, or press {newFolderShortcut} to create a folder");
+    }
+
+    private static EmptyPaneState EmptyResults(SearchViewModel? view)
+    {
+        if (view?.CanCancel == true)
+        {
+            return VisibleState(view.Source switch
+            {
+                ResultSource.Collection => "Opening collection…",
+                ResultSource.FlatView => "Reading subfolders…",
+                _ => "Searching…",
+            }, "");
+        }
+
+        if (view is { SourceCount: > 0, ResultCount: 0 })
+        {
+            return VisibleState("No items match these filters", "Clear the result filter and choose All items");
+        }
+
+        return view?.Source switch
+        {
+            ResultSource.Collection => VisibleState("No items to show in this collection", "Refresh to check the files again"),
+            ResultSource.FlatView => VisibleState("No items in Flat view", "Try another folder"),
+            _ => VisibleState("No search results", "Try a different query or path"),
+        };
     }
 
     private static EmptyPaneState VisibleState(string title, string hint)

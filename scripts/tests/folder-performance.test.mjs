@@ -25,7 +25,28 @@ test('first visit is excluded and default theme does not need a theme checkpoint
   assert.deepEqual(run.times, [8, 6, 4, 2, 9, 1]);
   assert.deepEqual([run.initial, run.first, run.ready, run.allocated, run.foreground], [700, 5, 7, 120, 1]);
   assert.equal(run.theme, 'system');
+  assert.equal(run.idle, null);
   assert.equal(run.stress.samples.at(-1).visit, 101);
+});
+
+test('an optional idle sample is independent of the timed returns and contains no host details', () => {
+  const report = example();
+  const idle = { scenario: 'idle-cadence', fps: 28.32, foreground: false, frames: 31, path: 'private-path' };
+  report.results.push(idle);
+  const run = summarizeFolderRun(report);
+  assert.deepEqual(run.idle, { fps: 28.32, foreground: false });
+  assert.equal(run.foreground, 1);
+  const html = folderReport([{ ...run, number: 1, errors: [] }], {});
+  assert.ok(html.includes('28.3 fps (background)'));
+  assert.doesNotMatch(html, /private-path/u);
+
+  for (const invalid of [{ fps: 0 }, { fps: '<script>' }, { frames: -1 }, { foreground: 'false' }]) {
+    const bad = example();
+    bad.results.push({ ...idle, ...invalid });
+    assert.throws(() => summarizeFolderRun(bad), /Invalid idle rendering sample/u);
+  }
+  report.results.push(idle);
+  assert.throws(() => summarizeFolderRun(report), /Expected one idle-cadence/u);
 });
 
 test('nearest rank percentiles use all returns, even if timings arrived out of order', () => {
@@ -90,11 +111,15 @@ test('command accepts run roots or JSON, reports a missed budget and never overw
   const path = join(folder, 'reports', 'Performance', 'report.json');
   const output = join(folder, 'test.html');
   mkdirSync(join(folder, 'reports', 'Performance'), { recursive: true });
-  writeFileSync(path, '\uFEFF' + JSON.stringify(example()));
+  const report = example();
+  report.results.push({ scenario: 'idle-cadence', fps: 239.47, frames: 258, foreground: true });
+  writeFileSync(path, '\uFEFF' + JSON.stringify(report));
   const script = fileURLToPath(new URL('../report-folder-performance.mjs', import.meta.url));
   const invoke = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', windowsHide: true });
   const ok = invoke(folder, '--max-p95-ms', '9');
   assert.equal(ok.status, 0, ok.stderr);
+  assert.ok(ok.stdout.includes('1 of 6 returns in the foreground'));
+  assert.ok(ok.stdout.includes('239.5 fps (foreground)'));
   const bad = invoke(path, '--html', output, '--max-controls', '0');
   assert.equal(bad.status, 1, bad.stderr);
   assert.match(bad.stderr, /more than 0/);

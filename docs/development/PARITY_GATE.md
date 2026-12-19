@@ -1,24 +1,25 @@
 # WinUI parity gate
 
-**Last reviewed:** 2026-11-20 (retirement completed 2026-08-15)  
-The live service method count is in `ipc/schema/v1/commands.json`.
-**Hosts:** WinUI 3 + `simplefile-service` is the shipping app. Svelte/Tauri UI and packaging glue have been retired.
+The WinUI desktop replaced the Svelte and Tauri front end on 2026-08-15.
+This record maps each feature to the Windows implementation and its
+automated or manual check. The original wiring review was on 2026-11-20.
 
-This file is the record of parity between the WinUI application and the retired Svelte/Tauri application. `npm run check:winui-parity-gate` keeps it current for service commands, context menu ids, command palette ids and emitted events: a new one fails the check until it is named here. The test and wiring cells are not checked by a script; they were last reviewed against the code on 2026-11-20.
+`npm run check:winui-parity-gate` checks the IDs in the tables against
+the Rust dispatcher, context menu, command palette and emitted events.
+Each ID needs one row with a status. Manual checks and the descriptions
+of what a test covers still need human review.
 
-This is the **retirement lock**. Required `OPEN` rows are none. `MANUAL` rows stay as human smoke coverage. The domain code of the retired `src-tauri/` now lives in `crates/simplefile-core`, with copy and move with progress, search and the file watcher in `crates/simplefile-service` and the transfer primitives in `crates/sumafile-transfer`. Git moved to the plugin backend `plugins/git/backend`.
-
-Inspected for this gate: `src-winui/SimpleFile.Ipc/Protocol.cs`, `crates/simplefile-service/src/dispatch/`, `src-winui/**`, `ipc/schema/v1/`, `package.json`, `.github/workflows/*`.
-
----
+The backend includes `crates/simplefile-core`, `crates/simplefile-ipc`,
+`crates/simplefile-service` and `crates/sumafile-transfer`. See the
+[architecture](ARCHITECTURE.md) for plugin and process boundaries.
 
 ## Status legend
 
 | Status | Meaning |
 | --- | --- |
 | `PASS` | Implemented in WinUI/IPC and covered by an automated check that still runs. |
-| `MANUAL` | Implemented; no automated UI driver. Must be exercised with the smoke plan before retirement. |
-| `OPEN` | Missing or only partial vs Svelte. Blocks deleting legacy UI. |
+| `MANUAL` | Exercise this feature with the desktop checklist. |
+| `OPEN` | Required feature with unresolved work. Fails the parity check. |
 | `WAIVED` | Explicitly not required for WinUI (contract-only, unused event, or host-owned replacement). Reason is in the row. |
 
 Required = every row except those marked `WAIVED`.
@@ -31,7 +32,7 @@ Required = every row except those marked `WAIVED`.
 # Automated (CI + local)
 npm run check                 # ipc-generated, open-with-policy, ipc-schema, identity, updater, workflows, provider-surface, windows-assets, packaging, parity-gate, dotnet-packages
 npm run check:winui           # xUnit (SimpleFile.Tests): workspace, IPC, transfers, menus, plugins
-npm run check:ipc-schema      # 82-command schema vs Rust/C#
+npm run check:ipc-schema      # Compare the schema with Rust and C#
 npm run check:winui-packaging
 cargo test --locked --all-features
 
@@ -62,7 +63,7 @@ Manual host: `npm run dev:winui` or `dist\winui\payload\SumaFile.exe`.
 
 ---
 
-## 2. IPC commands (92)
+## 2. IPC commands
 
 Each command must appear here. Service registry is `crates/simplefile-service/src/dispatch/`. C# names are `SimpleFile.Ipc.Protocol` + `ISimpleFileIpc`.
 
@@ -537,7 +538,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `pkg.winui-nsis` | `x64-winui-setup.exe` | NSIS script | Packaging check + `smoke:winui-installer` on CI | — | `PASS` |
 | `pkg.winui-msi` | `x64-winui.msi` | WiX `Product.wxs` | Packaging check + `smoke:winui-msi` on CI | — | `PASS` |
 | `pkg.winui-upgrade` | Previous NSIS to new NSIS | `smoke-winui-upgrade.ps1` | `smoke:winui-upgrade` on CI | — | `PASS` |
-| `pkg.legacy-keep` | Retired Svelte/Tauri packagers | Removed after gate close; retirement completed | Retirement lock | — | `WAIVED` |
+| `pkg.legacy-keep` | Retired Svelte/Tauri packagers | Removed after gate close; retirement completed | Retirement record | — | `WAIVED` |
 
 ---
 
@@ -557,7 +558,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 
 ---
 
-## 10. Manual smoke script (required before retirement)
+## 10. Manual desktop checks
 
 Use a clean folder with mixed files (txt, png, zip), a git repo, and a large folder if possible.
 
@@ -572,21 +573,9 @@ Use a clean folder with mixed files (txt, png, zip), a git repo, and a large fol
 9. Search current folder; cancel; Escape clears search.
 10. Right-click: Open, Open With, Quick Look, Compress, Extract, Pack, tags.
 11. Preview pane: text, image, checksums, compare two files.
-12. Settings: theme light/dark, show hidden, start last/custom, the archive support text on the Tools page, Check for updates (expect "You have the latest version." or an offered version).
+12. Settings: theme light/dark, show hidden, start last/custom, the archive support text on the Tools page, Check for updates. Confirm the offered version or the “No newer version found” result.
 13. Smart folder: save current search, open it, delete it.
 14. ``Ctrl+` `` terminal; F1 help; Ctrl+Shift+P command palette.
 15. Watcher: create a file in Explorer; list refreshes.
 16. Close app; confirm `simplefile-service` exits.
 17. FTP/SFTP plugin (`com.sumafile.remote`), the four `MANUAL` rows of §2.6: `remote.ftp` (plain FTP after the consent, and anonymous login, against a real FTP server), `remote.ftps` (the same steps against a real FTPS server), `remote.sftp-key` (connect with a private key file; with a saved passphrase, reconnect without retyping it) and `remote.sftp-agent` (connect through a running OpenSSH agent or Pageant).
-
----
-
-## Retirement lock
-
-Required `OPEN` rows: **none**. Remaining `MANUAL` rows are implemented and listed above for human smoke.
-
-**Retirement completed** 2026-08-15. Removed `frontend/`, `src-tauri/`, and unused Tauri packaging glue. Keep `crates/simplefile-core`, `crates/simplefile-ipc`, and `crates/simplefile-service` as the shipping Rust backend. Keep this file as the historical parity record.
-
-As of 2026-11-20 the shipped Rust code is five crates (`crates/simplefile-core`, `crates/simplefile-ipc`, `crates/simplefile-service`, `crates/sumafile-transfer` and `crates/sumafile-plugin`) and three plugin backends (`plugins/sevenzip/backend`, `plugins/remote/backend` and `plugins/git/backend`).
-
-Gate check: `npm run check:winui-parity-gate`.

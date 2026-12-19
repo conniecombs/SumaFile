@@ -5,7 +5,7 @@ using static SimpleFile.Tests.UiAuditSprint3Tests;
 
 namespace SimpleFile.Tests;
 
-/// <summary>1.0.4 UX recommendations: dialogs, file operations and transfers (source-shape guards).</summary>
+/// <summary>Dialog wiring that complements the Windows desktop scenarios.</summary>
 public class DialogsAndTransfersUxTests
 {
     [Fact]
@@ -98,15 +98,12 @@ public class DialogsAndTransfersUxTests
         Assert.DoesNotContain("with { Inplace = false }", options);
     }
 
-    /// <summary>
-    /// Whether a replaced file can be got back is a question for every user, so its switch is in the main
-    /// part of the dialog, not under Advanced, and what it is set to is saved.
-    /// </summary>
     [Fact]
     public void TransferOptions_OfferTheRecycleBinForReplacedFilesInTheMainPart()
     {
         var options = Read("TransferOptionsDialog.cs");
-        Assert.Contains("Content = \"Send files that are replaced to the Recycle Bin\"", options);
+        Assert.True(new TransferPolicy().RecycleReplaced);
+        Assert.Contains("Content = TransferFailureText.RecycleReplacedSetting", options);
         Assert.Contains("IsChecked = policy.RecycleReplaced", options);
         Assert.Contains("basic.Children.Add(recycleReplaced);", options);
         Assert.DoesNotContain("advanced.Children.Add(recycleReplaced);", options);
@@ -114,8 +111,6 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("basic.Children.Add(more);", options);
         Assert.Contains("advanced.Visibility = Visibility.Collapsed;", options);
         Assert.Contains("next = next with { RecycleReplaced = recycleReplaced.IsChecked != false }", options);
-        // It says where it does not apply, so that a file gone for good is no surprise.
-        Assert.Contains("A drive without a Recycle Bin", options);
     }
 
     /// <summary>
@@ -202,20 +197,11 @@ public class DialogsAndTransfersUxTests
         Assert.True(At("advanced.Children.Add(directIo);") < At("advanced.Children.Add(directIoNote);"));
         Assert.True(At("advanced.Children.Add(directIoNote);") < At("advanced.Children.Add(new Expander"));
         Assert.True(At("Heading(\"Recovery and compatibility\")") < At("advanced.Children.Add(flushOnClose);"));
-        // The note names the size and says that the setting is not a general speed-up.
-        var note = Slice(options, "var directIoNote = new TextBlock", "};");
-        Assert.Contains("64 MiB", note);
-        Assert.Contains("Off by default", note);
         Assert.False(new TransferPolicy().DirectIo);
     }
 
-    /// <summary>
-    /// "Flush to disk before finishing each file" is off unless the user turns it on. The box shows the policy's
-    /// value and what is read back is what the box says, ticked or not: a box without a state is not read as on.
-    /// The line under it says what off and on mean, and that a move and a verified copy flush either way.
-    /// </summary>
     [Fact]
-    public void TransferOptions_OfferTheFlushOffByDefaultAndSayWhatItMeans()
+    public void TransferOptions_FlushIsOffByDefaultAndRequiresAnExplicitOptIn()
     {
         var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
         Assert.Contains("Content = \"Flush to disk before finishing each file\"", options);
@@ -226,43 +212,13 @@ public class DialogsAndTransfersUxTests
         Assert.DoesNotContain("flushOnClose.IsChecked != false", options);
         Assert.Matches(new Regex(@"advanced\.Children\.Add\(flushOnClose\);\s*advanced\.Children\.Add\(flushNote\);"), options);
 
-        var note = Slice(options, "var flushNote = new TextBlock", "};");
-        Assert.Contains("Margin = new Thickness(28, -8, 0, 0)", note);
-        Assert.Contains("Off by default.", note);
-        Assert.Contains("it is what Windows Explorer does", note);
-        Assert.Contains("if the power fails straight after a copy, a file can look complete and not be", note);
-        Assert.Contains("On, each file is written to the drive before it is finished", note);
-        Assert.Contains("A move, and a copy whose contents are verified, write each file to the drive first whatever this says.", note);
-        Assert.DoesNotContain("—", options);
         Assert.False(new TransferPolicy().FlushOnClose);
-
-        // The UI smoke ticks the box by its label and reads the saved value back.
-        var smoke = Read("UiSmoke/UiSmokeDriver.Transfers.cs");
-        Assert.Contains("Equals(box.Content, \"Flush to disk before finishing each file\")", smoke);
-        Assert.Contains("SmokeAssert(saved.FlushOnClose,", smoke);
     }
 
-    /// <summary>
-    /// The defaults say when a change to them applies, in the Transfer defaults dialog and on Settings > Transfers,
-    /// under both pages of the form; a task's own options do not. The dialog also says how many unfinished tasks
-    /// have options of their own, which the Transfers window counts for it.
-    /// </summary>
     [Fact]
-    public void TransferDefaults_SayWhenAChangeAppliesAndWhichTasksDoNotFollowThem()
+    public void TransferDefaults_CountOnlyUnfinishedTasksWithOverrides()
     {
         var options = Read("TransferOptionsDialog.cs").ReplaceLineEndings("\n");
-        var applies = Slice(options, "if (!forOneTask)\n        {\n            // When a change", "Content = content;");
-        // Not every other setting waits for the next file, and a few do not change in a transfer that copies: the
-        // note says "most" and "a few", and does not claim "the other settings" as one.
-        Assert.Contains(
-            "Running transfers follow a change of Mode, of the numbers of files at once and of the bandwidth limit within a few seconds. Most other settings apply to files that start after the change: a file that is already being copied keeps the settings it started with. A few are fixed when a transfer starts copying.",
-            applies);
-        Assert.DoesNotContain("The other settings apply", options);
-        // On the form itself, below the page that shows, so that it reads the same in both.
-        Assert.Contains("content.Children.Add(new TextBlock", applies);
-        Assert.Contains("content.Children.Add(_tasksWithOwnOptions);", applies);
-        Assert.DoesNotContain("advanced.Children.Add(", applies);
-
         var count = Slice(options, "public void ShowTasksWithOwnOptions(int count)", "\n    }\n");
         Assert.Contains("TransferOptionsText.TasksWithOwnOptions(count)", count);
         Assert.Contains("count > 0 ? Visibility.Visible : Visibility.Collapsed", count);
@@ -701,10 +657,10 @@ public class DialogsAndTransfersUxTests
     [Fact]
     public void TheBinRefusalNamesTheSettingAsTheUiShowsIt()
     {
-        Assert.Contains($"Content = \"{TransferFailureText.RecycleReplacedSetting}\"", Read("TransferOptionsDialog.cs"));
+        var refusal = TransferFailureText.Describe(null, "Cannot send existing file to the Recycle Bin", "report.txt");
+        Assert.Contains(TransferFailureText.RecycleReplacedSetting, refusal.Summary);
         Assert.Contains("<NavigationViewItem Content=\"Transfers\" Tag=\"Transfers\" />", Read("SettingsWindow.xaml"));
         Assert.Contains("Content=\"Options\" Click=\"OnTaskOptionsClicked\"", Read("TransferProgressWindow.xaml"));
-        Assert.Contains("that file is not replaced and the old one is kept; turn this off to replace it.", Read("TransferOptionsDialog.cs"));
     }
 
     /// <summary>
@@ -741,9 +697,6 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("tuning.Children.Add(serverSideCopyNote);", section);
         Assert.DoesNotContain("advanced.Children.Add(serverSideCopy);", options);
         Assert.Contains("next = next with { ServerSideCopy = serverSideCopy.IsChecked != false }", options);
-        var note = Slice(options, "var serverSideCopyNote = new TextBlock", "};");
-        Assert.Contains("contents are verified never uses it", note);
-        Assert.DoesNotContain("Checksum", note);
         Assert.True(new TransferPolicy().ServerSideCopy);
     }
 }

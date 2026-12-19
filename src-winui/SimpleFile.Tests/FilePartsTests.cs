@@ -59,16 +59,28 @@ public sealed class FilePartsTests : IDisposable
     public void DetectsCorruptPartAndNamesItWithoutPublishing()
     {
         var plan = Split();
+        var original = File.ReadAllBytes(PathOf(plan.Name));
         var item = plan.Inputs[1].Path;
+        var written = File.GetLastWriteTimeUtc(item);
         var bytes = File.ReadAllBytes(item);
         bytes[0] ^= 1;
         File.WriteAllBytes(item, bytes);
-        Assert.Throws<IOException>(() => Run(plan, Out("stale.bin")));
+
+        // A same-length rewrite can land in the same filesystem clock tick as the split.
+        File.SetLastWriteTimeUtc(item, written.AddMinutes(1));
+        Assert.NotEqual(plan.Inputs[1].Revision, FileRevision.Read(item));
+        var stale = Assert.Throws<IOException>(() => Run(plan, Out("stale.bin")));
+        Assert.Contains(plan.PartName(1), stale.Message);
+
+        // Inspect again so the revision matches but the manifest still describes the original bytes.
         var current = FilePartsPlan.Inspect(item, default);
         var error = Assert.Throws<InvalidDataException>(() => Run(current, Out("corrupt.bin")));
-        Assert.Contains(".002", error.Message);
-        Assert.False(File.Exists(PathOf("corrupt.bin")));
-        Assert.False(File.Exists(PathOf("stale.bin")));
+        Assert.Contains("SHA-256", error.Message);
+        Assert.Contains(plan.PartName(1), error.Message);
+        Assert.Equal(original, File.ReadAllBytes(PathOf(plan.Name)));
+        Assert.Equal(bytes, File.ReadAllBytes(item));
+        Assert.Equal(PathExistence.Missing, NativePath.Existence(PathOf("corrupt.bin")));
+        Assert.Equal(PathExistence.Missing, NativePath.Existence(PathOf("stale.bin")));
         Assert.Empty(Directory.EnumerateDirectories(_folder, ".sumafile-*"));
     }
 

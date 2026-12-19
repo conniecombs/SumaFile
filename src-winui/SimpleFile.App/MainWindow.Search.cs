@@ -16,7 +16,6 @@ public sealed partial class MainWindow
         if (e.Results.Count == 0) SyncFromWorkspace();
         else ApplyColumnWidths();
         ApplySearchRows();
-        UpdatePaneContextBars();
     }
 
     private void OnSearchCleared(object? sender, EventArgs e)
@@ -44,6 +43,9 @@ public sealed partial class MainWindow
         else if (e.PropertyName is nameof(SearchViewModel.CanCancel) or nameof(SearchViewModel.Pane))
         {
             UpdateSearchCancelButtons();
+            // The final empty batch arrives before CanCancel changes. Cancellation may send no further rows.
+            UpdateEmptyStates();
+            return;
         }
         UpdatePaneContextBars();
     }

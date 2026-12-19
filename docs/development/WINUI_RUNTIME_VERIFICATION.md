@@ -142,6 +142,12 @@ resource samples for the individual readings. The first visit in a new
 process is separate. The chart does not assume a cold filesystem cache.
 The system theme label means no theme was forced.
 
+Check the foreground return count in both the console and HTML reports.
+When available, the idle sample shows the rendering rate and window
+focus at a separate point in the run. When rendering slows down, WinUI may have
+fewer opportunities to detach rows between switches. Compare similar
+conditions before treating extra row allocations as a regression.
+
 The command recalculates the median and nearest-rank percentiles from
 the raw visits. A failed run, missing visit or inconsistent summary
 returns exit code 2. For repeated checks on a fixed test machine, set
@@ -456,6 +462,13 @@ run folder by hand.
   `settings-transfers-advanced-polish.png`,
   `settings-behavior-polish.png`, `settings-appearance-polish.png`,
   `settings-backup-polish.png` and `settings-diagnostics-polish.png`.
+  In the same window, search for the maximum cache size with the cache
+  on and off. Check the target control and its accessible name. A query
+  with no matches must disable the page reset command. Clear the search
+  with Escape and the button. Verify that Appearance opens with no
+  unsaved changes. Constrain the width of the backup action row and check
+  that the three buttons wrap without overlapping. The empty
+  state is captured in `settings-no-matches-polish.png`.
 - The conflict prompt keeps its choices in view. It is shown for two
   versions of a picture under long names (each card then has a thumbnail,
   which leaves its path less width and more lines) in a window 620 units
@@ -489,6 +502,31 @@ run folder by hand.
   run captures `workspace-polish.png`, `conflict-polish.png`, and
   `rename-polish.png` alongside the JSON report. The plugins-on run also
   captures the connected FTP/SFTP manager as `remote-manager-polish.png`.
+
+## Startup failure checks
+
+Run `npm run check:packages -- -TestCommands` after building all three packages.
+It opens the extracted app, exercises file commands and starts another
+copy without the service. Windows UI Automation checks for repair advice,
+a keyboard-accessible close button and an expandable error code. Use a
+temporary directory outside the checkout to avoid service discovery.
+
+For manual checks, use a disposable profile and a copy of the Release payload outside any
+checkout. Leave the original payload and your installation intact.
+
+1. In the test copy, omit `simplefile-service.exe`. Clear the service
+   override for the test process. Confirm that no ancestor contains a
+   service [that the app could discover](ARCHITECTURE.md). Launch the
+   copy with `--no-plugins` and check for the missing service message.
+2. Expand **Technical details**. Check the build version, startup step
+   and error code. Paths, pipe names and service output should be absent.
+   Choose **Close window** and confirm that the process exits.
+3. In a fresh test profile, set `SIMPLEFILE_SERVICE_PATH` for that process
+   to the service from a previous trusted beta. The app must reject the
+   mismatch and offer repair instructions. Expect an IPC handshake error
+   in **Technical details**.
+4. Start an intact, matching copy with its own profile and verify that
+   navigation and a small copy work.
 
 ## Manual folder merge checks
 
@@ -589,15 +627,18 @@ To bring the pictures of a CI run in by hand instead:
    pwsh scripts/update-transfer-guide-screenshots.ps1 -From <unpacked>\last-passed
    ```
 
-Either way, look at every picture at full size before committing it. The
-smoke checks that a picture has something drawn in it, not that it shows what
-the guide says: the first set had a leftover message above the panes and a
-transfer pictured before it had moved a byte.
+Review each picture at full size. Check the visible text, private paths,
+earlier notifications and whether a transfer has actually started.
+The automated check can detect blank pictures but cannot judge the contents.
 
-`scripts/tests/transfer-guide.test.mjs` holds the guide to the app: every
-setting, button and answer is named in it as the app names it, each picture
-it shows is one the smoke takes, and the pictures in the repository are all
-of the guide's or none.
+For a manual update, edit the one paragraph between the two
+`guide-picture-sources` comments in the guide. Identify any pictures
+retained from another run. When the CI job refreshes the whole set,
+it replaces that paragraph with the new run and commit.
+
+The [guide tests](../../scripts/tests/transfer-guide.test.mjs) check links,
+settings and the set of pictures. The [refresh tests](../../scripts/tests/guide-pictures.test.mjs)
+check which files and which part of the guide a refresh can change.
 
 ## Refresh the README screenshots
 

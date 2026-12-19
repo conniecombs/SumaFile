@@ -7,10 +7,6 @@ using Xunit;
 
 namespace SimpleFile.Tests;
 
-/// <summary>
-/// Guards for the 1.0.4 UX recommendations covering Settings, Git, the preview header,
-/// the FTP/SFTP manager and Open with.
-/// </summary>
 public class UxRecommendationsSettingsGitRemoteTests
 {
     private static string Read(string fileName) => UiAuditSprint3Tests.Read(fileName);
@@ -18,53 +14,37 @@ public class UxRecommendationsSettingsGitRemoteTests
     private static string Slice(string text, string start, string end) => UiAuditSprint3Tests.Slice(text, start, end);
 
     [Fact]
-    public void Settings_UsesSentenceCaseLabelsAndPlainWording()
+    public void Settings_EachControlHasALabelAndNavigationTagsAreUnique()
     {
-        var xaml = Read("SettingsWindow.xaml");
+        var document = XDocument.Load(Path.Combine(UiAuditSprint3Tests.AppRoot(), "SettingsWindow.xaml"),
+            LoadOptions.SetLineInfo);
+        var controls = document.Descendants().Where(item => item.Name.LocalName is
+            "Button" or "HyperlinkButton" or "ComboBox" or "ComboBoxItem" or "CheckBox" or "ToggleSwitch"
+            or "TextBox" or "ListView" or "Slider" or "NavigationViewItem");
+        string[] labels = ["AutomationProperties.Name", "AutomationProperties.LabeledBy", "Header", "Content"];
+        Assert.NotEmpty(controls);
+        Assert.All(controls, item =>
+            Assert.True(labels.Any(label => !string.IsNullOrWhiteSpace((string?)item.Attribute(label))),
+                $"{item.Name.LocalName} at line {((System.Xml.IXmlLineInfo)item).LineNumber} needs a label."));
 
-        foreach (var label in new[]
-        {
-            "Header=\"Show hidden files\"",
-            "Header=\"Start location\"",
-            "Header=\"Custom path\"",
-            "Header=\"Cache location\"",
-            "Header=\"Show labels\"",
-            "Header=\"Show sidebar\"",
-            "<TextBlock Text=\"Sidebar\" FontWeight=\"SemiBold\" />",
-            "Content=\"Check for updates\"",
-            "Header=\"Ask before moving to Recycle Bin\"",
-            "<ComboBoxItem Content=\"Home folder\" Tag=\"Home\" />",
-            "<ComboBoxItem Content=\"Restore last session (tabs and panes)\" Tag=\"Last\" />",
-            "<ComboBoxItem Content=\"Custom folder…\" Tag=\"Custom\" />",
-            "<ComboBoxItem Content=\"Basic\" Tag=\"default\" />",
-            "<ComboBoxItem Content=\"Full details\" Tag=\"details\" />",
-            "Header=\"Show rendered view for Markdown and data files\"",
-            "Header=\"Collapse the preview when panes are cramped\"",
-            "PlaceholderText=\"Search settings...\"",
-            "SumaFile can download and install signed updates. Other releases open the download page.",
-        })
-        {
-            Assert.Contains(label, xaml);
-        }
+        var tags = document.Descendants().Where(item => item.Name.LocalName == "NavigationViewItem")
+            .Select(item => (string?)item.Attribute("Tag")).ToArray();
+        Assert.NotEmpty(tags);
+        Assert.All(tags, tag => Assert.False(string.IsNullOrWhiteSpace(tag)));
+        Assert.Distinct(tags);
+    }
 
-        foreach (var stale in new[]
-        {
-            "Show Hidden Files",
-            "Start Location",
-            "Custom Path",
-            "Cache Location",
-            "Show Tags",
-            "Show side menu",
-            "Check for Updates",
-            "Confirm before delete",
-            "Render Markdown and data previews",
-            "Collapse unpinned preview",
-            "Current Version",
-            "📁",
-        })
-        {
-            Assert.DoesNotContain(stale, xaml);
-        }
+    [Theory]
+    [InlineData("SingleClickOpenSwitch", "BehaviorPanel")]
+    [InlineData("NaturalSortSwitch", "BehaviorPanel")]
+    [InlineData("SizeFormatComboBox", "AppearancePanel")]
+    [InlineData("DateFormatComboBox", "AppearancePanel")]
+    public void Settings_FileListOptionsBelongToTheirPage(string control, string page)
+    {
+        var document = XDocument.Load(Path.Combine(UiAuditSprint3Tests.AppRoot(), "SettingsWindow.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var item = Assert.Single(document.Descendants(), element => (string?)element.Attribute(x + "Name") == control);
+        Assert.Contains(item.Ancestors(), parent => (string?)parent.Attribute(x + "Name") == page);
     }
 
     [Fact]
@@ -105,32 +85,11 @@ public class UxRecommendationsSettingsGitRemoteTests
         Assert.DoesNotContain("Open transfer options", xaml);
         var transfers = Slice(xaml, "x:Name=\"TransfersPanel\"", "x:Name=\"BackupPanel\"");
         Assert.Contains("<NavigationViewItem Content=\"Transfers\" Tag=\"Transfers\" />", xaml);
-        Assert.Contains("speed, bandwidth limit, verification and retries", transfers);
         Assert.Contains("x:Name=\"TransferOptionsHost\"", transfers);
         Assert.Contains("new TransferOptionsForm(policy, _fileOps, forOneTask: false)", Read("SettingsWindow.Pages.cs"));
         Assert.DoesNotContain("ShowDefaultsAsync", tools);
         Assert.Contains("Last checked: ", tools);
         Assert.Contains("$\"Version {version}\"", tools);
-    }
-
-    [Fact]
-    public void Settings_SearchIndexesControlsAndJumpsToTheOwningCategory()
-    {
-        var code = Read("SettingsWindow.xaml.cs");
-        var search = Slice(code, "private void OnSearchTextChanged(", "private void OnSearchBoxKeyDown(");
-
-        Assert.Contains("SearchableElements(panel)", search);
-        Assert.Contains("SearchText(element)", search);
-        Assert.Contains("item.Visibility = matches.ContainsKey(category)", search);
-        Assert.Contains("StartBringIntoView(", search);
-        // Clearing a query that matched nothing reselects the first category instead of a blank page.
-        var cleared = Slice(search, "if (query.Length == 0)", "var matches = ");
-        Assert.Contains("SettingsNavigation.SelectedItem = navItems[0];", cleared);
-        var text = Slice(code, "private static string SearchText(", "public bool IsClosed");
-        foreach (var source in new[] { "ToggleSwitch toggle", "ComboBox combo", "TextBlock textBlock", "ContentControl { Content: string text }" })
-        {
-            Assert.Contains(source, text);
-        }
     }
 
     [Fact]

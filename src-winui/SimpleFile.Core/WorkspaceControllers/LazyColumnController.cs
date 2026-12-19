@@ -19,7 +19,7 @@ internal sealed class LazyColumnController
     // A status refresh can re-sort the entire pane. Don't do one per service batch in a large folder.
     private static readonly TimeSpan UpdateInterval = TimeSpan.FromMilliseconds(350);
 
-    private readonly Dictionary<PaneId, ViewportRequest?> _viewportRequests = new();
+    private readonly Dictionary<PaneId, Request> _viewportRequests = new();
     private readonly Dictionary<PaneId, CancellationTokenSource> _fills = new();
     private readonly Dictionary<string, Request> _requests = new(StringComparer.Ordinal);
     private int _sequence;
@@ -38,8 +38,6 @@ internal sealed class LazyColumnController
         public CancellationTokenSource Cancellation { get; } = new();
     }
 
-    private sealed record ViewportRequest(Request Request, int First, int Last);
-
     /// <summary>The Details list shows rows <paramref name="first"/> to <paramref name="last"/> of <paramref name="pane"/>.</summary>
     public void ReportViewport(ExplorerWorkspace workspace, PaneId pane, int first, int last)
     {
@@ -50,7 +48,7 @@ internal sealed class LazyColumnController
         }
 
         Request? replaced;
-        Request? request;
+        Request request;
         lock (workspace.Gate)
         {
             var id = workspace.Normalize(pane);
@@ -63,15 +61,15 @@ internal sealed class LazyColumnController
                 if (first < 0 || last < first) return;
             }
             var wanted = state.PathIsNetwork ? [] : MissingFacts(workspace.VisibleEntriesFor(id), first, last, kinds);
-            replaced = _viewportRequests.GetValueOrDefault(id)?.Request;
             if (wanted.Count == 0)
             {
                 // Everything on screen is known: the request under way (for an earlier range) may finish.
                 return;
             }
 
+            replaced = _viewportRequests.GetValueOrDefault(id);
             request = Register(state, wanted);
-            _viewportRequests[id] = new ViewportRequest(request, first, last);
+            _viewportRequests[id] = request;
         }
 
         if (replaced is not null && !replaced.Cancellation.IsCancellationRequested)
@@ -416,7 +414,11 @@ internal sealed class LazyColumnController
             if (fallbacks.Length > 0 && request.Current)
             {
                 await Parallel.ForEachAsync(fallbacks,
-                    new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = request.Cancellation.Token },
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = MediaDurationReader.MaxConcurrentReads,
+                        CancellationToken = request.Cancellation.Token,
+                    },
                     async (item, ct) => await RunFallbackAsync(workspace, request, item.Entry, item.Fact, ct).ConfigureAwait(false))
                     .ConfigureAwait(false);
             }
@@ -430,13 +432,9 @@ internal sealed class LazyColumnController
         lock (workspace.Gate)
         {
             _requests.Remove(request.Id);
-            foreach (var (pane, viewport) in _viewportRequests.ToList())
-            {
-                if (ReferenceEquals(viewport?.Request, request))
-                {
-                    _viewportRequests[pane] = null;
-                }
-            }
+            // Late completion of an old range must leave its replacement cancellable.
+            if (ReferenceEquals(_viewportRequests.GetValueOrDefault(request.Pane.Id), request))
+                _viewportRequests.Remove(request.Pane.Id);
 
             if (completed && request.Current)
             {
@@ -567,4 +565,26 @@ internal sealed class LazyColumnController
 public sealed record LazyColumnFill(int Total, int Done, int Skipped);
 
 /// <summary>The fill under way, or just finished, for a pane: what it reads and how far it is.</summary>
-public sealed record LazyColumnFillStatus(PaneId Pane, string Kind, LazyColumnFill Fill, bool Done, bool Cancelled);
+public sealed record LazyColumnFillStatus(PaneId Pane, string Kind, LazyColumnFill Fill, bool Done, bool Cancelled)
+{
+    internal string StatusText
+    {
+        get
+        {
+            var label = LazyColumns.Label(Kind);
+            if (!Done)
+                return Fill.Total == 0
+                    ? $"Preparing to read {label}…"
+                    : $"Reading {label}… {Fill.Done:N0} of {Fill.Total:N0}";
+            if (Cancelled) return $"Stopped reading {label} after {Fill.Done:N0} of {Fill.Total:N0}";
+            if (Fill.Skipped > 0)
+                return $"Read {label} for {Fill.Done:N0} of {Fill.Total:N0}. {Fill.Skipped:N0} left. Use Calculate to retry.";
+            return Fill.Done switch
+            {
+                0 => $"No {label} to read",
+                1 => $"Read {label} for 1 item",
+                _ => $"Read {label} for {Fill.Done:N0} items",
+            };
+        }
+    }
+}

@@ -71,8 +71,10 @@ test('the guides describe it', () => {
   const guide = read('docs/TRANSFER_TUNING.md');
   // Keep the anchor used by integrity rule 11. The Rust drive-swap tests and
   // the Transfers smoke exercise the guarantee and its visible status.
-  assert.match(guide, /^## A drive that drops out$/mu);
-  assert.match(guide, /^## Pause and resume$/mu);
-  assert.match(guide, /\*\*Pause\*\*/u);
-  assert.match(guide, /\*\*Resume\*\*/u);
+  const drive = guide.split(/^## A drive that drops out$/mu)[1]?.split(/^## /mu)[0];
+  assert.ok(drive?.includes('Waiting for drive'), 'drive waits have a visible status');
+  assert.match(drive, /original\W+(?:drive|device)/iu, 'reconnect the same device');
+  const pause = guide.split(/^## Pause and resume$/mu)[1]?.split(/^## /mu)[0];
+  assert.ok(pause?.includes('Pause') && pause.includes('Resume'));
+  assert.match(pause, /files\W+(?:stay|remain)\s+open/iu, 'pause does not release open files');
 });

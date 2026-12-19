@@ -73,7 +73,10 @@ test('F07: Undo says why it has nothing for a transfer that could replace files,
   assert.match(transfer, /"Nothing to undo: a transfer that was allowed to replace files is not recorded for Undo"/u);
   assert.doesNotMatch(transfer, /replaced files can't be restored/u, 'nothing need have been replaced');
   const guide = read('docs/TRANSFER_GUIDE.md');
-  assert.match(guide, /A transfer that was allowed to replace files records nothing for Undo, also\s+not the files it only added/u);
+  const undo = guide.split(/\r?\n\r?\n/u).find(block => block.startsWith('**Undo**'));
+  assert.ok(undo, 'explain Undo next to the transfer commands');
+  assert.match(undo, /(?:allows?|allowed to)\s+replace\w*[^.]*Undo[^.]*\b(?:excludes?|nothing)\b[^.]*transfer/iu);
+  assert.match(undo, /(?:including|even)\s+(?:new files|additions)/iu, 'the limit applies even to added files');
 });
 
 test('F57, F64: an import and its undo ask before unsaved changes go, and the Undo button comes back after a failure', () => {

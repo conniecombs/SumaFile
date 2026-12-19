@@ -8,7 +8,7 @@
 //! cargo test -p simplefile-service --release -- --ignored --nocapture transfer_benchmark
 //! ```
 //!
-//! See "Measuring a transfer" in `docs/TRANSFER_TUNING.md` for the cases, the
+//! See `docs/development/TRANSFER_BENCHMARKS.md` for the cases, the
 //! settings and how to compare a run with another version or with robocopy.
 
 use super::tuning::{self, Mode, Policy};
@@ -669,8 +669,57 @@ fn skipped_move_benchmark_retains_all_sample_files() {
     fs::remove_dir_all(root).unwrap();
 }
 
+// Validate the whole selection before creating any benchmark files. An empty
+// variable or a typo used to let the benchmark pass with missing measurements.
+fn selected_cases(selection: Option<&str>) -> Result<Vec<Case>, String> {
+    let mut available = cases();
+    let Some(selection) = selection else {
+        return Ok(available);
+    };
+    let names: Vec<_> = selection.split(',').map(str::trim).collect();
+    for &name in &names {
+        if name.is_empty() {
+            return Err("empty case name. Unset SUMAFILE_BENCH_CASES to run all cases".into());
+        }
+        if !available.iter().any(|case| case.name == name) {
+            return Err(format!("unknown case {name:?}"));
+        }
+    }
+    available.retain(|case| names.contains(&case.name));
+    Ok(available)
+}
+
+#[test]
+fn benchmark_rejects_empty_or_unknown_cases_before_copying() {
+    for list in [
+        "",
+        " ",
+        "small-one-folder,",
+        "typo",
+        "small-one-folder, typo",
+    ] {
+        assert!(selected_cases(Some(list)).is_err(), "{list:?}");
+    }
+}
+
+#[test]
+fn benchmark_selects_each_requested_case_once() {
+    let names = |selection| {
+        selected_cases(selection)
+            .unwrap()
+            .into_iter()
+            .map(|case| case.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(None).len(), cases().len());
+    assert_eq!(
+        names(Some(" medium-files, small-one-folder, medium-files ")),
+        ["small-one-folder", "medium-files"]
+    );
+}
+
 /// Times whole transfers. Not run with the other tests; see the top of this
-/// file and `docs/TRANSFER_TUNING.md`.
+/// file and `docs/development/TRANSFER_BENCHMARKS.md`.
 ///
 /// - `SUMAFILE_BENCH_ROOT`: where the source is built and copied to, on the
 ///   drive to measure. The system temporary folder when not set.
@@ -687,6 +736,10 @@ fn skipped_move_benchmark_retains_all_sample_files() {
 #[test]
 #[ignore = "a benchmark: run it on purpose, with --ignored"]
 fn transfer_benchmark() {
+    let selection =
+        std::env::var_os("SUMAFILE_BENCH_CASES").map(|s| s.to_string_lossy().into_owned());
+    let chosen = selected_cases(selection.as_deref())
+        .unwrap_or_else(|error| panic!("SUMAFILE_BENCH_CASES: {error}"));
     let root = std::env::var_os("SUMAFILE_BENCH_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -722,11 +775,6 @@ fn transfer_benchmark() {
     super::adaptive::schedule_by_the_drives_of_this_machine();
     let runs = env_usize("SUMAFILE_BENCH_RUNS", 3).max(1);
     let scale = Scale::from_env();
-    let chosen: Option<Vec<String>> = std::env::var("SUMAFILE_BENCH_CASES").ok().map(|list| {
-        list.split(',')
-            .map(|name| name.trim().to_string())
-            .collect()
-    });
     let mode = std::env::var("SUMAFILE_BENCH_MODE").unwrap_or_default();
     let policy = |flush: bool, past_the_cache: bool, checksum: bool| {
         let mut policy = Policy {
@@ -750,13 +798,7 @@ fn transfer_benchmark() {
         destination_root.display(),
         if mode.is_empty() { "automatic" } else { &mode }
     );
-    for case in cases() {
-        if chosen
-            .as_ref()
-            .is_some_and(|names| !names.iter().any(|name| name == case.name))
-        {
-            continue;
-        }
+    for case in chosen {
         let data = root.join("data").join(case.name);
         let mut sources = (case.build)(&data, scale);
         let (files, bytes) = size_of(&sources);

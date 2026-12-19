@@ -658,60 +658,82 @@ public sealed class TransferPolicyTests
         Assert.True(changed >= 22, $"Only {changed} fields of the policy were tried.");
     }
 
-    /// <summary>
-    /// The tasks counted are the ones that are not finished, queued and paused ones too, so the line does not
-    /// call them running.
-    /// </summary>
     [Fact]
-    public void TheDefaultsSayHowManyUnfinishedTransfersHaveOptionsOfTheirOwn()
+    public void DefaultsOmitTheOverrideNoticeWhenNoTaskHasItsOwnSettings()
     {
-        Assert.Equal("", TransferOptionsText.TasksWithOwnOptions(0));
-        Assert.Equal("", TransferOptionsText.TasksWithOwnOptions(-1));
-        Assert.Equal(
-            "1 transfer that is not finished has options of its own and does not follow these defaults.",
-            TransferOptionsText.TasksWithOwnOptions(1));
-        Assert.Equal(
-            "3 transfers that are not finished have options of their own and do not follow these defaults.",
-            TransferOptionsText.TasksWithOwnOptions(3));
+        Assert.Empty(TransferOptionsText.TasksWithOwnOptions(0));
+        Assert.Empty(TransferOptionsText.TasksWithOwnOptions(-1));
     }
 
-    /// <summary>
-    /// The Transfers window says which dialog keeps the options from opening, by its title when it has one, and
-    /// which button to choose again. The dialog may be one that shows work in progress, so it is not called a
-    /// question, and nothing in the sentence says that the options open by themselves afterwards.
-    /// </summary>
-    [Fact]
-    public void TheTransfersWindowSaysWhichDialogKeepsTheOptionsFromOpening()
+    [Theory]
+    [InlineData(1, "1 unfinished transfer uses", "its own", "ignores")]
+    [InlineData(3, "3 unfinished transfers use", "their own", "ignore")]
+    public void DefaultsIdentifyUnfinishedTransfersWithTheirOwnSettings(int count, string subject, string own, string verb)
     {
-        Assert.Equal(
-            "A dialog is open in another SumaFile window: \"Replace or skip files\". SumaFile shows one dialog at a time: answer it, or wait until it closes, then choose Transfer defaults again.",
-            TransferOptionsText.WaitsBehindAnotherDialog(" Replace or skip files ", forOneTask: false));
-        Assert.Equal(
-            "A dialog is open in another SumaFile window. SumaFile shows one dialog at a time: answer it, or wait until it closes, then choose Transfer defaults again.",
-            TransferOptionsText.WaitsBehindAnotherDialog(null, forOneTask: false));
-        Assert.Equal(
-            "A dialog is open in another SumaFile window. SumaFile shows one dialog at a time: answer it, or wait until it closes, then choose Options again.",
-            TransferOptionsText.WaitsBehindAnotherDialog("  ", forOneTask: true));
-        Assert.Equal(
-            "A dialog is open in another SumaFile window: \"Delete\". SumaFile shows one dialog at a time: answer it, or wait until it closes, then choose Options again.",
-            TransferOptionsText.WaitsBehindAnotherDialog("Delete", forOneTask: true));
-        foreach (var forOneTask in new[] { false, true })
-        {
-            var said = TransferOptionsText.WaitsBehindAnotherDialog("Copying", forOneTask);
-            Assert.DoesNotContain("question", said);
-            Assert.DoesNotContain("opens once", said);
-            Assert.DoesNotContain("open once", said);
-        }
+        var notice = TransferOptionsText.TasksWithOwnOptions(count);
+        Assert.StartsWith(subject + " ", notice);
+        Assert.Contains(own, notice);
+        Assert.Contains($"{verb} these defaults", notice);
+        Assert.DoesNotContain("running", notice, StringComparison.OrdinalIgnoreCase);
+    }
 
-        // A read that failed is not called a save that failed.
-        Assert.Equal("The transfer settings could not be read, so the options were not opened: pipe closed", TransferOptionsText.NotRead("pipe closed"));
-        Assert.Equal("The transfer options could not be shown: no window", TransferOptionsText.NotShown("no window"));
-        Assert.Equal("The transfer settings could not be saved: disk full", TransferOptionsText.NotSaved("disk full"));
-        // A file service that does not answer is a failure of its own; a save that was asked for is not lost.
-        Assert.Equal("SumaFile's file service did not answer within 15 seconds.", TransferOptionsText.NoAnswer(15, saving: false));
-        Assert.Equal(
-            "SumaFile's file service did not answer within 15 seconds. The change is saved if it answers later.",
-            TransferOptionsText.NoAnswer(15, saving: true));
+    [Theory]
+    [InlineData(" Replace or skip files ", false)]
+    [InlineData(null, false)]
+    [InlineData("  ", true)]
+    [InlineData("Delete", true)]
+    [InlineData("Copying", true)]
+    [InlineData("Copying", false)]
+    public void BlockedOptionsIdentifyTheDialogAndTheButtonToChooseAgain(string? title, bool forOneTask)
+    {
+        var notice = TransferOptionsText.WaitsBehindAnotherDialog(title, forOneTask);
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            Assert.Contains("other SumaFile dialog", notice);
+            Assert.DoesNotContain("\"", notice);
+        }
+        else
+        {
+            Assert.Contains($"\"{title.Trim()}\"", notice);
+        }
+        Assert.Contains(forOneTask ? "Options again" : "Transfer defaults again", notice);
+        Assert.DoesNotContain(forOneTask ? "Transfer defaults" : "Options", notice);
+        Assert.DoesNotContain("question", notice);
+        Assert.DoesNotContain("opens once", notice);
+        Assert.DoesNotContain("open once", notice);
+    }
+
+    [Fact]
+    public void OnlyFailuresBeforeEditingSayNoSettingsChanged()
+    {
+        var read = TransferOptionsText.NotRead("pipe closed");
+        var show = TransferOptionsText.NotShown("no window");
+        var save = TransferOptionsText.NotSaved("disk full");
+
+        Assert.Contains("load", read);
+        Assert.Contains("No settings changed", read);
+        Assert.EndsWith("pipe closed", read);
+        Assert.Contains("open", show);
+        Assert.Contains("No settings changed", show);
+        Assert.EndsWith("no window", show);
+        Assert.Contains("save", save);
+        Assert.Contains("Check", save);
+        Assert.DoesNotContain("No settings changed", save);
+        Assert.EndsWith("disk full", save);
+    }
+
+    [Theory]
+    [InlineData(1, "1 second")]
+    [InlineData(15, "15 seconds")]
+    public void OnlyASaveTimeoutAllowsForALateChange(int seconds, string duration)
+    {
+        var read = TransferOptionsText.NotRead(TransferOptionsText.NoAnswer(seconds, saving: false));
+        var save = TransferOptionsText.NotSaved(TransferOptionsText.NoAnswer(seconds, saving: true));
+        Assert.Contains($"{duration}.", read);
+        Assert.Contains($"{duration}.", save);
+        Assert.DoesNotContain("save", read, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("may still", save);
+        Assert.DoesNotContain("No settings changed", save);
     }
 
     /// <summary>

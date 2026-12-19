@@ -103,7 +103,7 @@ public sealed partial class SettingsWindow
             _transferForm = null;
             _loadedTransferPolicy = null;
             TransferOptionsHost.Children.Clear();
-            TransferOptionsStatusText.Text = $"The transfer defaults could not be read: {exception.Message}";
+            TransferOptionsStatusText.Text = $"Couldn’t load transfer defaults. {exception.Message}";
             TransferOptionsStatusText.Visibility = Visibility.Visible;
         }
 
@@ -121,13 +121,8 @@ public sealed partial class SettingsWindow
         RestartWithoutPluginsButton.IsEnabled = RestartWithoutPluginsAction is not null && !StartedWithoutPlugins;
         if (StartedWithoutPlugins)
         {
-            WithoutPluginsText.Text =
-                "SumaFile was started without plugins: none was read or run. Close it and start it as usual to have them back.";
-        }
-
-        if (StartedWithoutPlugins)
-        {
-            ShowPluginsStatus("SumaFile was started without plugins: none was read or run. Close it and start it as usual to have them back.");
+            WithoutPluginsText.Text = "SumaFile started without loading plugins. Restart normally to use them again.";
+            ShowPluginsStatus(WithoutPluginsText.Text);
         }
 
         await RefreshUndoImportAsync(backend, cancellationToken).ConfigureAwait(true);
@@ -248,7 +243,7 @@ public sealed partial class SettingsWindow
         {
             if (HasUnsavedChanges)
             {
-                ShowSettingsFileStatus("Save or discard the changes on these pages first: the file holds the settings as they are saved.");
+                ShowSettingsFileStatus("Save or discard the changes before exporting. The file includes only saved settings.");
                 return;
             }
 
@@ -274,7 +269,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            ShowSettingsFileStatus($"The settings could not be exported: {exception.Message}");
+            ShowSettingsFileStatus($"Couldn’t export settings. {exception.Message}");
         }
         finally
         {
@@ -325,7 +320,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            ShowSettingsFileStatus($"The settings could not be imported: {exception.Message}");
+            ShowSettingsFileStatus($"Couldn’t import settings. {exception.Message}");
             // What was written was put back where it could be: the pages show what the app runs with now.
             await ShowSettingsAgainSafelyAsync();
         }
@@ -439,7 +434,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            ShowSettingsFileStatus($"The import could not be undone: {exception.Message}");
+            ShowSettingsFileStatus($"Couldn’t undo the import. {exception.Message}");
             await ShowSettingsAgainSafelyAsync();
         }
         finally
@@ -652,7 +647,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            ShowDiagnosticsStatus(exception.Message);
+            ShowDiagnosticsStatus($"Couldn’t open the log folder. {exception.Message}");
         }
     }
 
@@ -668,8 +663,8 @@ public sealed partial class SettingsWindow
             var dialog = new ContentDialog
             {
                 Title = "Restart without plugins?",
-                Content = "SumaFile closes and starts again with no plugin read or run. Changes on these pages that are not saved are lost. "
-                    + "Your plugins and their settings are not changed: the next ordinary start has them back.",
+                Content = "Restarting will discard unsaved changes in Settings. SumaFile will skip plugins for this session only. "
+                    + "Your plugins and their settings will stay intact.",
                 PrimaryButtonText = "Restart",
                 CloseButtonText = "Cancel",
                 DefaultButton = ContentDialogButton.Close,
@@ -685,7 +680,7 @@ public sealed partial class SettingsWindow
         }
         catch (Exception exception)
         {
-            ShowDiagnosticsStatus($"SumaFile could not be restarted: {exception.Message}");
+            ShowDiagnosticsStatus($"Couldn’t restart SumaFile. {exception.Message}");
         }
     }
 }

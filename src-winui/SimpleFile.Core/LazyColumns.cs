@@ -78,6 +78,19 @@ public static class LazyColumns
         return normalized;
     }
 
+    internal static string Label(string kind) => kind switch
+    {
+        FolderSize => "folder sizes",
+        ItemCount => "item counts",
+        Dimensions => "dimensions",
+        Duration => "durations",
+        DateTaken => "capture dates",
+        Camera => "camera details",
+        Pages => "page counts",
+        Names => "hard link counts",
+        _ => kind,
+    };
+
     /// <summary>A duration as the service writes it: h:mm:ss over an hour, else m:ss, seconds rounded down.</summary>
     public static string FormatDuration(TimeSpan duration)
     {
@@ -89,4 +102,34 @@ public static class LazyColumns
     }
 
     private static bool IsMode(string? mode) => mode is Automatic or OnRequest;
+}
+
+/// <summary>
+/// Shared by all windows. Several panes and individual cell clicks can start separate requests,
+/// but at most two files should be open through the Windows property system at once.
+/// </summary>
+internal sealed class MediaDurationReader(Func<string, CancellationToken, Task<TimeSpan>> readDuration)
+{
+    internal const int MaxConcurrentReads = 2;
+    private readonly SemaphoreSlim _slots = new(MaxConcurrentReads, MaxConcurrentReads);
+
+    internal async Task<EntryFact?> ReadAsync(string path, string kind, CancellationToken token)
+    {
+        if (kind != LazyColumns.Duration) return null;
+        await _slots.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var duration = await readDuration(path, token).ConfigureAwait(false);
+            if (duration <= TimeSpan.Zero) return null;
+            return new EntryFact
+            {
+                Path = path,
+                Kind = kind,
+                State = EntryFact.Ready,
+                Text = LazyColumns.FormatDuration(duration),
+                Sort = Math.Floor(duration.TotalSeconds),
+            };
+        }
+        finally { _slots.Release(); }
+    }
 }

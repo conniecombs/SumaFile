@@ -13,6 +13,7 @@ test('merge verification replays the real generators and rejects altered proposa
   const git = args => execFileSync('git', args, { encoding: 'utf8', cwd: root }).trim();
   try {
     for (const file of [...generatedFiles, 'scripts/generate-ipc-bindings.mjs', 'scripts/generate-open-with-policy.mjs',
+      'scripts/lib/generated-output.mjs',
       ...['commands', 'events', 'protocol', 'open-with-policy'].map(name => `ipc/schema/v1/${name}.json`)]) {
       mkdirSync(dirname(join(root, file)), { recursive: true });
       writeFileSync(join(root, file), readFileSync(join(repositoryRoot, file), 'utf8').replaceAll('\r\n', '\n'));

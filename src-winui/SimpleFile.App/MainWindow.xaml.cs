@@ -182,10 +182,8 @@ public sealed partial class MainWindow : Window
         _fileOperationDialogs.StartedWithoutPlugins = StartedWithoutPlugins;
         _fileOperationDialogs.RestartWithoutPlugins = RestartWithoutPlugins;
         _fileOperationDialogs.PluginContextMenus = () => _pluginIntegration.Menus;
-        _fileOperationDialogs.ManageMemory = root =>
-            RunUiActionAsync("Memory and performance", () => ShowMemoryAsync(root));
-        _fileOperationDialogs.ManageIndex = (root, choose) =>
-            RunUiActionAsync("Filename index", () => FindEverywhereAsync("", root, choose, showLocations: true));
+        _fileOperationDialogs.ManageMemory = ShowMemoryAsync;
+        _fileOperationDialogs.ManageIndex = (root, choose) => FindEverywhereAsync("", root, choose, showLocations: true);
         _fileOperationDialogs.UnfinishedTransfers = () => (_transfer?.ActiveCount ?? 0, _transfer?.QueuedCount ?? 0);
         _fileOperationDialogs.SaveBeforeUpdate = SaveBeforeUpdateAsync;
         // As in OnClosed: the service, told nothing, keeps the large files it was copying when the setup ends it.
@@ -269,13 +267,10 @@ public sealed partial class MainWindow : Window
     {
         var timer = new StartupTimer("MainWindow.Connect");
         timer.Mark("begin");
-        // On the thread pool while the file service starts: reads and judges every plugin (manifests, bundled.json, the
-        // approvals file, signatures), so the plugins-* span below (spec §5.2's 50 ms budget) reads and hashes nothing.
+        var serviceStarted = false;
+        // Scan plugins off-thread and warm the renderer while the service starts.
+        // Low priority queues the first render too late to help startup.
         var pluginScan = PreparePluginScan();
-        // Carry-over (h): while the file service starts, the UI thread is idle; warm the first-use JIT of the
-        // contribution render so the plugins-* span below does not pay it. Normal priority, queued before the first
-        // await, so it runs before the backend-started continuation: at Low priority it only ran after ready (measured
-        // in the phase 4 Task 4 report), when it can no longer help.
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () => WarmPluginRendering());
         try
         {
@@ -285,6 +280,7 @@ public sealed partial class MainWindow : Window
             _backend = backend;
             await backend.StartAsync();
             if (_pluginIntegration.IsClosing) return;
+            serviceStarted = true;
             timer.Mark("backend-started", backend.ServicePath);
             var client = backend.Client
                 ?? throw new InvalidOperationException("SumaFile's file service started without an active client.");
@@ -349,7 +345,8 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            timer.Mark("failed", exception.Message);
+            var failure = StartupFailure.Describe(exception, serviceStarted);
+            timer.Mark("failed", failure.Details);
             await CleanupSessionAsync(saveWorkspace: false, unwatchDirectory: true);
 #if DEBUG
             if (UiSmokeRoot() is { } smokeRoot)
@@ -360,17 +357,13 @@ public sealed partial class MainWindow : Window
                 return;
             }
 #endif
-            ShowMessage(
-                "Could not start or reach SumaFile's file service.",
-                exception.Message
-                    + Environment.NewLine
-                    + Environment.NewLine
-                    + "Build the service first:"
-                    + Environment.NewLine
-                    + "  cargo build -p simplefile-service"
-                    + Environment.NewLine
-                    + "or set SIMPLEFILE_SERVICE_PATH to simplefile-service.exe.",
-                InfoBarSeverity.Error);
+            if (_pluginIntegration.IsClosing) return;
+            // Cleanup detached the workspace. Its commands must stay out of the tab order
+            // and the automation tree, even when the Home dashboard was visible.
+            var view = new StartupFailureView(failure, Close);
+            Grid.SetRow(view, 1);
+            ExplorerShell.Visibility = HomeSurface.Visibility = CommandPaletteOverlay.Visibility = Visibility.Collapsed;
+            RootGrid.Children.Add(view);
         }
     }
 
@@ -546,13 +539,18 @@ public sealed partial class MainWindow : Window
 
         public void Reconnected()
         {
-            owner.ShowMessage("SumaFile's file service reconnected", "SumaFile's file service is running again.", InfoBarSeverity.Success);
+            owner.ShowMessage("File service reconnected", "Check Transfers for interrupted work.", InfoBarSeverity.Success);
             // Recovery can wake a drive. Keep the window responsive while it runs.
             _ = owner.ReportInterruptedTransfersAsync(owner._workspace!);
         }
 
-        public void RecoveryFailed(Exception error) =>
-            owner.ShowMessage("SumaFile's file service disconnected", error.Message, InfoBarSeverity.Error);
+        public void RecoveryFailed(Exception error)
+        {
+            owner._uiActions.RecordFailure(error);
+            owner.ShowMessage("SumaFile couldn’t restore your workspace",
+                "Check for active transfers before restarting SumaFile. Before retrying a transfer, see which files reached the destination.",
+                InfoBarSeverity.Error);
+        }
     }
 
     private void InvalidateWatch()
@@ -568,17 +566,12 @@ public sealed partial class MainWindow : Window
         CancelNetworkReconnectPrompt();
         CancelUtilityOperation();
         CancelArchiveOperation();
-        // Not Reset(): that empties the list and cancels every row, a plugin's FTP, SFTP or Git work among
-        // them, which the file service's restart does not touch. The Transfers window stays open on what is left.
+        // FTP, SFTP and Git run in plugins and survive a file service restart.
         _transfer?.ResetForServiceRestart();
         ClearSearchState();
         SyncFromWorkspace();
-        ShowMessage(
-            "SumaFile's file service disconnected",
-            error is null
-                ? "SumaFile's file service stopped responding. Reconnecting..."
-                : $"SumaFile's file service stopped responding: {error.Message}{Environment.NewLine}Reconnecting...",
-            InfoBarSeverity.Warning);
+        if (error is not null) _uiActions.RecordFailure(error);
+        ShowMessage("File service disconnected", "SumaFile is reconnecting…", InfoBarSeverity.Warning);
     }
 
     private void OnClientReplaced()
@@ -1404,10 +1397,8 @@ public sealed partial class MainWindow : Window
         _folderBranch?.Hide();
         CancelUtilityOperation();
         CancelArchiveOperation();
-        // Closing stops the transfers; it does not cancel them. Resetting the queue cancels every task's
-        // token, which told the file service to cancel, and a cancelled transfer deletes what it wrote. Told
-        // nothing, the service sees the app go, stops its transfers, and keeps the large files they were
-        // copying: the next start offers to continue them.
+        // Detach before cancelling the queue. Explicit cancellation discards partial
+        // files, while a service shutdown preserves eligible transfers for recovery.
         _workspace?.FileOps?.StopTransfersOnClose();
         _transfer?.Reset();
         CloseTransferProgressWindow();

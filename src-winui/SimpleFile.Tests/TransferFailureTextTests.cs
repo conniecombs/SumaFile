@@ -6,7 +6,6 @@ namespace SimpleFile.Tests;
 public class TransferFailureTextTests
 {
     [Theory]
-    [InlineData("error", "Could not send the existing file to the Recycle Bin", BinSummary)]
     [InlineData("access_denied", null, "Can't write to report.txt. Access was denied.")]
     [InlineData(null, "Access to the path is DENIED", "Can't write to report.txt. Access was denied.")]
     [InlineData(null, "Permission error", "Can't write to report.txt. Access was denied.")]
@@ -29,25 +28,35 @@ public class TransferFailureTextTests
         Assert.Equal(expected, summary);
     }
 
-    private const string BinSummary =
-        "Replacement stopped: the Recycle Bin did not take the old file, so it was kept. To replace it without the bin, turn off \"Send files that are replaced to the Recycle Bin\" (this task's Options in the Transfers window, or Settings > Transfers), then retry.";
-
     private const string UnrecordedSummary = "Replacement stopped because the old file could not be kept recoverable.";
 
-    // A file the bin does not take (one larger than the bin holds, say) is not replaced; the summary says how to
-    // replace it without the bin, with the setting named as the UI shows it.
-    [Fact]
-    public void ABinRefusalSaysHowToReplaceWithoutTheBin()
+    [Theory]
+    [InlineData("Could not send the existing file to the Recycle Bin", @"C:\Docs\report.txt", false)]
+    [InlineData(@"Could not send the existing file to the Recycle Bin [C:\VMs\disk.vhdx]: windows error: the item is too large for the Recycle Bin", @"C:\VMs\disk.vhdx", false)]
+    [InlineData(@"Could not send the existing file to the Recycle Bin [C:\Docs\report.txt]: C:\Docs\report.txt: the Recycle Bin did not take the file", @"C:\Docs\report.txt", true)]
+    public void BinRefusalOffersSafeChoicesBeforeExplainingHowToDisableRecycling(string raw, string path, bool move)
     {
-        var summary = TransferFailureText.Describe(
-            "error",
-            @"Could not send the existing file to the Recycle Bin [C:\VMs\disk.vhdx]: windows error: the item is too large for the Recycle Bin",
-            @"C:\VMs\disk.vhdx").Summary;
+        var (summary, details) = TransferFailureText.Describe("error", raw, path, move);
+        Assert.Equal(raw, details);
+        Assert.True(TransferFailureText.ShowsDetailsInRow(summary));
         Assert.StartsWith("Replacement stopped", summary);
-        Assert.Contains(TransferFailureText.RecycleReplacedSetting, summary);
+        Assert.Contains("kept", summary);
+        Assert.Contains($"\"{TransferFailureText.RecycleReplacedSetting}\"", summary);
         Assert.Contains("Settings > Transfers", summary);
-        Assert.Contains("this task's Options", summary);
-        // A Replace that could not record where the old file goes is no matter of the setting.
+        Assert.Contains("task's Options", summary);
+
+        var disable = summary.IndexOf("turning off", StringComparison.Ordinal);
+        Assert.True(disable > 0);
+        var advice = summary[..disable];
+        Assert.Contains("Keep both", advice);
+        Assert.Contains("another name", advice);
+        Assert.Contains("permanently delete", advice);
+        Assert.Contains("Back it up", advice);
+    }
+
+    [Fact]
+    public void FailureToRecordAReplacementDoesNotSuggestDisablingRecycling()
+    {
         Assert.Equal(
             UnrecordedSummary,
             TransferFailureText.Describe("error", @"Could not record the recoverable replacement [C:\Docs\report.txt]: in use; the existing file was left as it was", @"C:\Docs\report.txt").Summary);
@@ -94,9 +103,6 @@ public class TransferFailureTextTests
         Assert.Equal(
             "Replacement stopped because the existing file is open in another program. Close it, then retry.",
             TransferFailureText.Describe("busy", @"Send existing file to the Recycle Bin [C:\Docs\report.txt]: The process cannot access the file because it is being used by another process. (os error 32)", @"C:\Docs\report.txt").Summary);
-        Assert.Equal(
-            BinSummary,
-            TransferFailureText.Describe("error", @"Could not send the existing file to the Recycle Bin [C:\Docs\report.txt]: C:\Docs\report.txt: the Recycle Bin did not take the file", @"C:\Docs\report.txt").Summary);
     }
 
     // A bin that turned out to keep no files deleted the old file: the summary must not say it was kept.
@@ -150,7 +156,6 @@ public class TransferFailureTextTests
             Assert.True(TransferFailureText.ShowsDetailsInRow(Summary("Copy the alternate data streams of [x]: y", move)));
             Assert.True(TransferFailureText.ShowsDetailsInRow(Summary("would store an encrypted file as plaintext", move)));
         }
-        Assert.True(TransferFailureText.ShowsDetailsInRow(BinSummary));
         Assert.True(TransferFailureText.ShowsDetailsInRow(UnrecordedSummary));
         Assert.True(TransferFailureText.ShowsDetailsInRow("Replacement stopped because the existing file is open in another program. Close it, then retry."));
         Assert.True(TransferFailureText.ShowsDetailsInRow("The original was kept. Check the destination before retrying."));

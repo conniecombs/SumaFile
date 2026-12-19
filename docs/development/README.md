@@ -1,24 +1,104 @@
 # Developer documentation
 
-[Documentation home](../README.md) · [Build instructions](../../README.md#development) · [Contributor guide](../CONTRIBUTING.md)
+[Documentation home](../README.md) · [Project home](../../README.md) · [Contributor guide](../CONTRIBUTING.md)
+
+## Build from source
+
+Use x64 Windows with the Windows SDK (10.0.19041 or later) and MSVC build tools.
+Install the pinned versions of [Node.js](../../.node-version), [Rust](../../rust-toolchain.toml)
+and the [.NET SDK](../../global.json). Run these commands from the repository root in PowerShell.
+
+```powershell
+npm ci --ignore-scripts
+npm run check
+npm run dev
+```
+
+### Run from a source backup
+
+To run a build without installing it, from a checkout or a restored source
+archive, use the commands below. If you’re working from an archive, extract
+the whole project to a short, writable path first, including `third_party`
+and the hidden configuration folders. Archives don’t include build output,
+settings or recovery data.
+
+```powershell
+npm ci --ignore-scripts
+npm run check
+npm run release:build -- -SkipInstaller
+& '.\Run SumaFile.cmd'
+```
+
+[Run SumaFile.cmd](../../Run%20SumaFile.cmd) keeps a
+[separate profile](../USER_GUIDE.md#run-from-this-project) in
+`.sumafile-local`, but it still works on real files.
+
+### Build installers and verify packages
+
+Install NSIS and WiX v3 (3.14.1 or later) with `WixUtilExtension` and
+`WixUIExtension`. Package verification also requires PowerShell 7.2 or later
+and `7z.exe` on `PATH`.
+
+```powershell
+npm run release:build -- -RequireInstaller
+npm run check:packages -- -WriteHashes
+```
+
+To exercise the extracted Windows app, run
+`npm run check:packages -- -TestCommands` on an interactive desktop.
+This also [checks the missing service instructions](WINUI_RUNTIME_VERIFICATION.md#startup-failure-checks).
+
+Outputs go to `dist/winui/`. Local unsigned builds can’t install updates from
+inside the app. Run install, upgrade and uninstall tests in a disposable Windows
+environment. See the [test commands](../REFERENCE.md#testing-and-verification)
+and [release runbook](../../.github/RELEASE.md).
 
 ## Understand the application
 
 - [Architecture](ARCHITECTURE.md) describes the WinUI host, Rust service, data stores and process boundaries.
-- [Commands and events](PARITY_GATE.md) maps UI commands to service methods, tests and manual checks.
-- [Plugins](../PLUGINS.md) describes the SDK, example project and package layout.
-- [Transfer engine](../TRANSFER_TUNING.md) details copy strategies, retries and recovery. [Route calibration](TRANSFER_CALIBRATION.md) explains how to inspect routing decisions.
+- [Look up service methods and tests by command or event](PARITY_GATE.md).
+- [Plugin development](../PLUGINS.md) covers the SDK, example project and package layout.
+- [Transfer engine](TRANSFER_ENGINE.md) details copy strategies, retries and recovery. [Route calibration](TRANSFER_CALIBRATION.md) explains how to inspect routing decisions.
 
 ## Validate a change
 
-- [Technical debt plan](TECHNICAL_DEBT.md) tracks the release sequence, evidence and remaining field checks.
+- [Engineering plan](TECHNICAL_DEBT.md) tracks remaining work and links to the earlier implementation record.
 - [File integrity rules](../INTEGRITY_RULES.md) list the guarantees that tests must preserve.
 - [Desktop verification](WINUI_RUNTIME_VERIFICATION.md) covers the running app, UI scenarios and screenshots.
 - [Transfer validation](TRANSFER_VALIDATION.md) covers workloads, storage targets and performance comparisons.
+- [Windows benchmarks](TRANSFER_BENCHMARKS.md) compare transfer settings on your own hardware.
 - [Validation status](../VALIDATION.md) distinguishes earlier evidence from open checks for the beta.
+
+## Troubleshoot a development build
+
+- **No window opens.** Check [the startup logs](../SUPPORT.md#logs).
+  A packaged build needs `resources.pri` and the compiled `.xbf` files.
+  The release script stages them in `dist/winui/payload`.
+- **Service missing or incompatible.** Run `cargo build --locked -p simplefile-service`
+  in the same checkout. Check that `SIMPLEFILE_SERVICE_PATH` is unset or
+  points to the matching binary. See [service discovery](ARCHITECTURE.md)
+  and [development overrides](../REFERENCE.md#run-locally).
+- **Checks fail.** Include the result of `npm run check`. For a
+  [desktop smoke test](WINUI_RUNTIME_VERIFICATION.md), check `progress.json`
+  for the last scenario and `report.json` for the failure under
+  `test-results/ui-smoke/<run>/`. Include the run URL if it failed in CI.
+  Remove private details before sharing reports.
+
+### Find the relevant code
+
+| Symptom | Start reading in |
+| --- | --- |
+| Drive names, mapped network shares, offline drives | [`crates/simplefile-core/src/drives.rs`](../../crates/simplefile-core/src/drives.rs) |
+| A folder opens in Windows Explorer instead of in the pane | [`src-winui/SimpleFile.Core/WorkspaceControllers/WorkspaceNavigationController.cs`](../../src-winui/SimpleFile.Core/WorkspaceControllers/WorkspaceNavigationController.cs), then [`crates/simplefile-service/src/shell.rs`](../../crates/simplefile-service/src/shell.rs) |
+| A folder lists slowly, rows are missing or stale | [`crates/simplefile-service/src/listing_views.rs`](../../crates/simplefile-service/src/listing_views.rs), [`src-winui/SimpleFile.Core/PaneNavigator.cs`](../../src-winui/SimpleFile.Core/PaneNavigator.cs) |
+| Settings or layout are not kept | [`src-winui/SimpleFile.Core/WorkspaceSettingsStore.cs`](../../src-winui/SimpleFile.Core/WorkspaceSettingsStore.cs), [`crates/simplefile-core/src/settings_store.rs`](../../crates/simplefile-core/src/settings_store.rs) |
+| Archives | [`crates/simplefile-core/src/archive/`](../../crates/simplefile-core/src/archive/) and 7-Zip formats in [`plugins/sevenzip/`](../../plugins/sevenzip/) |
+| Copy and move | [`crates/simplefile-service/src/progress/`](../../crates/simplefile-service/src/progress/), [`crates/sumafile-transfer/src/`](../../crates/sumafile-transfer/src/) |
+| Git status, FTP/SFTP | [`plugins/git/`](../../plugins/git/), [`plugins/remote/`](../../plugins/remote/) |
+| Updates and releases | [`.github/RELEASE.md`](../../.github/RELEASE.md), [updater](UPDATER_RELEASE.md) |
 
 ## Build and publish
 
 - [CI and maintenance](CI_MAINTENANCE.md) covers automated checks and nightly builds.
-- [Release process](../../.github/RELEASE.md) covers the first publication, tags and Windows packages.
+- [Release process](../../.github/RELEASE.md) covers draft releases, tags and Windows packages.
 - [Updater signing](UPDATER_RELEASE.md) explains keys, manifest fields and installer verification.
