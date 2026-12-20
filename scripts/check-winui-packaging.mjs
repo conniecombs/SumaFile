@@ -252,6 +252,14 @@ for (const snippet of buildSnippets) {
   requireSnippet(buildScript, 'scripts/build-winui-release.ps1', snippet);
 }
 
+// Both release workflows rely on this group. The manual build can turn off all three together.
+const basicSmoke = buildScript.match(/^if \(-not \$SkipSmoke\) \{[\s\S]*?^\}/m)?.[0] ?? '';
+const smokeScripts = ['startup', 'file-ops', 'msi'].map(name => `smoke-winui-${name}.ps1`);
+const calls = buildScript.replace(/^\s*#.*$/gm, '').match(/\bsmoke-winui-(?:startup|file-ops|msi)\.ps1\b|\bsmoke:winui(?:-file-ops|-msi)?(?![\w:-])/gi) ?? [];
+if (calls.length !== smokeScripts.length || smokeScripts.some(script => !calls.includes(script) || !basicSmoke.includes(script))) {
+  fail('scripts/build-winui-release.ps1 must run startup, packaged file operations and MSI smoke once each inside the -SkipSmoke guard.');
+}
+
 // BackendSessionTests starts a real service. Testing before the Cargo
 // build silently skipped those tests on a clean checkout and picked up a
 // stale protocol on incremental builds. Pin the same file we package.
@@ -367,14 +375,12 @@ const workflowSnippets = [
   ['release.yml', releaseYml, 'latest-winui.json'],
   ['release.yml', releaseYml, 'SumaFile_*_x64-winui-portable.zip'],
   ['release.yml', releaseYml, 'x64-winui-portable.zip'],
-  ['release.yml', releaseYml, 'build-winui-release.ps1'],
   ['release.yml', releaseYml, 'RequireUpdaterSignature'],
   ['release.yml', releaseYml, 'SIMPLEFILE_UPDATER_PUBLIC_KEY'],
   ['release.yml', releaseYml, 'smoke:winui-upgrade:required'],
-  ['release.yml', releaseYml, 'smoke:winui-file-ops'],
   ['release-build.yml', releaseBuildYml, 'dist/winui'],
   ['release-build.yml', releaseBuildYml, 'SumaFile_*_x64-winui-portable.zip'],
-  ['release-build.yml', releaseBuildYml, 'smoke:winui-file-ops'],
+  ['release-build.yml', releaseBuildYml, 'build-winui-release.ps1'],
   ['release-build.yml', releaseBuildYml, 'smoke:winui-upgrade'],
   ['installer-smoke.yml', installerSmokeYml, 'smoke:winui'],
   ['installer-smoke.yml', installerSmokeYml, 'smoke:winui-file-ops'],

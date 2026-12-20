@@ -2,6 +2,73 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Release checks and dialog visibility
+
+**20 December 2026 UTC.** Windows x64, local changes on top of `b8f5c55`,
+disposable profiles and generated files on RAM-backed NTFS.
+
+- Both [new regression tests](../src-winui/SimpleFile.Tests/DialogVisibilityTests.cs)
+  failed with the old observation rule. All 16 visibility tests passed
+  with the fix. An 8 ms timer caught the 44-unit opening offset in all
+  five Search everywhere runs. Three recorded repeated samples at the
+  same time. All five passed. A test build holding the list 44 units
+  above the viewport failed. The normal timer remains 250 ms.
+- [The four manual combinations](../.github/RELEASE.md#manual-release-build)
+  passed with PowerShell recording the actual build arguments and basic
+  smoke commands. The tests also check the installer step conditions
+  and reject skipped publishing checks or duplicate file operations.
+- Two unsigned builds used the manual workflow's PowerShell step. With
+  `run_smoke` cleared, none of the three basic checks ran. With it set,
+  each ran once. The 622 payload files had identical paths and SHA-256
+  hashes in both builds. The outer package hashes differed. Each ZIP
+  matched all 622 files and each NSIS and MSI package matched all 629.
+- A separate build with a disposable signing key passed the three basic
+  checks and the updater's loopback verification of the setup. All three
+  packages matched their payloads. Windows UI Automation exercised
+  portable Help, filters, search, split and two-way sync. The split and
+  sync hashes matched. All 622 packaged files stayed unchanged. A copy
+  missing its service displayed repair instructions and closed.
+- 4,251 .NET tests passed. Four Windows Search integrations skipped
+  because neither disposable location had an available index. All
+  2,354 default Rust tests, formatting, Clippy and the audit passed.
+  The eight opt-in Rust tests also ran, covering duplicate scans,
+  filtering, queue and transfer benchmarks, paired copies, the validation
+  driver, loopback FTPS and signed setup verification.
+  Node.js passed 459 tests including 32 workflow tests. Windows skipped
+  11 tests that use a script in place of the GitHub CLI and one filesystem
+  case. Repository checks, plugin staging, release hashing and local
+  packaging of the SDK and plugin crates passed.
+- All 173 core release validation cases passed with 10,000 generated
+  inputs, seed 4031 and three crash sweeps. The separate Sync scale run
+  compared two trees with two million files each and confirmed all
+  2,000,300 entries were unchanged after saving the matches.
+- The 15-minute endurance run completed 14,352 mixed operations.
+  Retained private memory grew by 3,391,488 bytes with no increase in
+  handles or threads. Four post-load checks passed.
+- The [desktop suite](development/WINUI_RUNTIME_VERIFICATION.md) passed
+  176 observations across 13 reports, including Index, queue restart and
+  loopback SFTP and FTP. No dialog checks failed or reported clipping.
+- The release host selection passed all 787 transfer and IPC tests.
+  WinUI passed 58 observations with plugins and 54 without them.
+  Both runs verified the contents of the 10,000-file copy. With four
+  plugins, startup met its budget at 400 ms.
+- The separate 10,000 and 100,000-entry runs passed 52 observations in
+  standard mode, 60 with plugins and 56 without plugins. The larger
+  folder rendered 36, 33 and 36 rows respectively. All three runs had
+  zero dialog findings. The plugin run met the startup budget at 367 ms.
+- All 50 alternating transfer pairs against `b8f5c55` passed manifest
+  verification. With other tests and builds running, the median paired
+  throughput loss reached 5.3% for small files and 52.8% for merges.
+  After the other jobs finished, nine more pairs per workload measured
+  −0.1% and 3.4% respectively. Both fell below the 5% warning threshold.
+  The Rust sources and dependencies were unchanged. Individual merge
+  times varied widely in both runs, so the repeat cannot establish a
+  consistent speed difference.
+
+These local runs used no mouse injection. Installation, upgrade,
+uninstallation and the dedicated EFS, VHD and SMB fixtures remain for
+disposable Windows runners. No tag or release was created.
+
 ## Window, queue and transfer decisions
 
 **20 December 2026 UTC.** Local [priorities 4–6](development/TECHNICAL_DEBT.md#4-simplify-the-window-and-sync-dialog)
@@ -63,7 +130,7 @@ RAM-backed NTFS. The checks overlap.
   everywhere. Three unchanged reruns passed. A diagnostic build sampling
   every 8 ms reproduced two observations of the same opening frame at the
   same timestamp, 44 units above the viewport. The list moved into view
-  as the panel opened. The check can still fail intermittently.
+  as the panel opened. See [the subsequent fix and retest](#release-checks-and-dialog-visibility).
 - Startup, packaged operations and administrative MSI extraction passed.
   All 622 portable ZIP files and all 629 files in each of the setup and MSI
   packages matched their payloads. Nothing was installed or published.

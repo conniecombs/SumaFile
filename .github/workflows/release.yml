@@ -198,9 +198,6 @@ jobs:
           SIMPLEFILE_UPDATER_PUBLIC_KEY: ${{ vars.SIMPLEFILE_UPDATER_PUBLIC_KEY }}
         run: cargo test --locked --release -p simplefile-core --lib updater::tests::signed_setup_passes_the_installed_updater -- --exact --ignored
 
-      - name: Smoke WinUI packaged file operations
-        run: npm run smoke:winui-file-ops
-
       - name: Smoke WinUI NSIS install, launch, and uninstall
         run: npm run smoke:winui-installer
 

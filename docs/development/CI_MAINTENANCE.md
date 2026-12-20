@@ -104,7 +104,20 @@ latest published release when available and from the original Public Beta.
 If the `v0.8.0` tag is absent, the baseline build uses the pinned 0.8.0
 ancestor of the current checkout.
 [WinUI runtime verification](WINUI_RUNTIME_VERIFICATION.md) describes the UI
-smoke.
+smoke. Installer smoke passes `-SkipSmoke` and runs its checks as separate steps.
+
+**Release checks.** [Release](../../.github/workflows/release.yml) waits for
+both quality checks and [release transfer validation](TRANSFER_VALIDATION.md).
+The latter runs filtered transfer and IPC tests and exercises WinUI with and
+without plugins. CI's WinUI host job owns the full `npm run check:winui` run.
+The signed build runs startup, packaged file operations and MSI extraction
+and launch once in [the build script](../../scripts/build-winui-release.ps1).
+The workflow verifies the updater signature and runs the installer lifecycle
+and required upgrade tests before staging.
+
+The separate [manual release build](../../.github/RELEASE.md#manual-release-build)
+lets maintainers switch the script's basic checks and the workflow's
+installer tests on or off independently. Both default to on.
 
 `npm run check:workflows`, part of `npm run check`, parses the workflow files
 and `.github/dependabot.yml` and fails when a trigger, job dependency,

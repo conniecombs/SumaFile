@@ -436,13 +436,14 @@ run folder by hand.
   - a button with a plain text on one line must have room for it: its width
     less its padding and border, against the width of the text.
 
-  A finding counts after two looks in a row at one dialog made it, since a
-  section that slides open passes through places it does not stay in. The
-  run fails at its end with every finding in the message, each as the
-  dialog's title and what is cut off by how many units, and it fails too
-  when fewer than 5 dialogs or 20 controls were looked at. The rules are
-  SimpleFile.Core's `DialogVisibility`, with tests of their own; the report
-  has the dialogs' titles, and the script prints them.
+  A finding must appear in at least two looks in a row at the same
+  dialog and persist for 100 ms. This keeps a timer tick and the opening
+  check from counting one animation frame twice. A clean observation
+  resets that finding immediately. Coverage also requires looks at least
+  100 ms apart. The failure report names the dialog, the clipped control
+  and the amount cut off. The standard UI smoke also fails if it covers
+  fewer than five dialogs or 20 controls. SimpleFile.Core's `DialogVisibility`
+  implements these rules and has its own tests.
   Running text is not held to anything, and nothing is looked for inside a
   field, a list box, a switch or a slider.
 - The duplicate checker works with the real file service (the

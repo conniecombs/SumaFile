@@ -11,7 +11,7 @@ namespace SimpleFile.App;
 internal sealed partial class UiSmokeDriver
 {
     // Every dialog the smoke has open is looked at, whichever scenario opened it: SimpleFile.Core's
-    // DialogVisibility has the rules and counts a finding once two looks in a row made it.
+    // DialogVisibility requires the finding to persist across separate observations.
     private static readonly DialogVisibility.Looks SmokeDialogLooks = new();
     private static readonly List<XamlRoot> SmokeDialogRoots = [];
     private static int _smokeDialogLookErrors;
@@ -31,8 +31,7 @@ internal sealed partial class UiSmokeDriver
     /// </summary>
     private void SmokeLookAtOpenDialogs()
     {
-        // Each dialog once in a look, also when two of the roots are one window's: a finding counts when two
-        // looks in a row made it, and they have to be two looks at two moments.
+        // Each dialog once per tick, even if two roots belong to the same window.
         var open = new List<ContentDialog>();
         var roots = new List<XamlRoot>(SmokeDialogRoots);
         try

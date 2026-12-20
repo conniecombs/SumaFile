@@ -1,8 +1,10 @@
 # SumaFile engineering plan
 
-**Priorities 1–6 are implemented locally.** The next proposed change is
-[release check ownership](#7-give-each-release-check-one-owner).
-See [validation for 4–6](../VALIDATION.md#window-queue-and-transfer-decisions)
+**Priorities 1–7 are implemented locally.** Choose
+[further extractions](#8-choose-the-next-extraction-from-evidence) from
+recurring maintenance problems. See
+[validation for 7](../VALIDATION.md#release-checks-and-dialog-visibility),
+[validation for 4–6](../VALIDATION.md#window-queue-and-transfer-decisions)
 and [validation for 1–3](../VALIDATION.md#service-contract-transfer-receipts-and-test-reliability)
 for measured results, skips and open timing questions.
 
@@ -14,6 +16,7 @@ for measured results, skips and open timing questions.
 | [4. Window ownership](#4-simplify-the-window-and-sync-dialog) | Only the current sync page and folder picker can act. Settings can reopen after a failed launch. |
 | [5. Transfer queue](#5-give-the-queue-one-admission-rule) | The same decision chooses the first eligible job and explains the wait for each blocked job. |
 | [6. Rust transfer decisions](#6-split-rust-transfer-decisions-from-file-operations) | Stopped batches, retry rounds, directory scans and progress accounting have independent tests. |
+| [7. Release automation](#7-give-each-release-check-one-owner) | Each selected check runs once. The manual build controls basic checks and installer tests independently. |
 
 The [0.8.5 record](#085-public-beta) and [earlier work](#previous-work)
 describe previous changes and local tests. Preserve the existing WinUI,
@@ -22,14 +25,8 @@ defaults, saved jobs, journal formats, IPC v1 and the plugin SDK.
 
 ## Remaining work
 
-The suggested order assumes one maintainer. The lead column identifies the
-area responsible for review. Small items fit one focused pull request. Medium
-items need separate test and implementation reviews. Large items are a series
-of independently reversible changes.
-
 | Order | Work and lead | Size | Start when | Finish when |
 | --- | --- | --- | --- | --- |
-| 7 | [Release automation](#7-give-each-release-check-one-owner) · Build maintainer | Medium | Document now, change automation separately | Each build mode runs exactly its intended checks once |
 | 8 | [Further extractions](#8-choose-the-next-extraction-from-evidence) · Feature owner | As needed | After reviewing the first results | Each chosen change removes a demonstrated maintenance cost |
 
 Start the [field checks](#field-and-release-checks) early because they need
@@ -216,29 +213,23 @@ workers, channel shutdown and receipt publication. Preserve the
 
 ## 7. Give each release check one owner
 
-First reconcile the [release runbook](../../.github/RELEASE.md) with
-[release.yml](../../.github/workflows/release.yml). The release build waits
-for both quality checks and a separate transfer validation workflow. Its
-release profile runs filtered .NET tests and WinUI with and without plugins.
-Full `check:winui` remains a CI responsibility. Keep the distinction visible
-in [CI maintenance](CI_MAINTENANCE.md).
+[The build script](../../scripts/build-winui-release.ps1) owns startup,
+packaged file operations and MSI extraction and launch. Both release
+workflows used to repeat the same file operations on `dist/winui/payload`.
+[The manual build](../../.github/workflows/release-build.yml) now passes
+`-SkipSmoke` when `run_smoke` is false. The installer and upgrade tests
+depend only on `full_installer_smoke`. See the [switch combinations](../../.github/RELEASE.md#manual-release-build).
 
-[build-winui-release.ps1](../../scripts/build-winui-release.ps1) runs
-startup, packaged file operations and MSI smoke by default. Both release
-workflows also call packaged file operations explicitly. In
-[release-build.yml](../../.github/workflows/release-build.yml),
-`run_smoke=false` only suppresses the extra call.
+[Publishing](../../.github/workflows/release.yml) requires both quality
+checks and the release transfer profile before building. The basic group,
+updater verification and installer tests are mandatory. [CI](CI_MAINTENANCE.md#ci)
+owns full `check:winui` coverage. The release transfer profile exercises
+the transfer and IPC subset and WinUI with and without plugins.
 
-- Keep the build script responsible for the basic smoke group. Remove
-  duplicate invocations after verifying they target the same payload.
-  Connect the manual basic smoke switch to `-SkipSmoke` and clarify its
-  description. Keep the full installer and upgrade group on its own switch.
-- Test all four combinations of the two manual switches in
-  [workflow policy tests](../../scripts/tests/workflow-policy.test.mjs).
-  The publishing workflow must always retain the basic checks, signature
-  verification, transfer validation and installer lifecycle checks.
-  Exercise a nonpublishing build and compare the steps and package contents.
-  Do not push a release tag to test this change.
+[Workflow tests](../../scripts/tests/workflow-policy.test.mjs) exercise the
+PowerShell arguments and basic checks for all four manual choices and reject
+duplicate calls and skipped release checks. When changing the steps, compare
+the manual builds with `npm run check:packages` before publishing.
 
 ## 8. Choose the next extraction from evidence
 

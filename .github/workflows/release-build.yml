@@ -8,12 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       run_smoke:
-        description: 'Run release executable, MSI, and NSIS smoke tests'
+        description: 'Test payload startup, packaged file operations and MSI extraction and launch'
         required: true
         default: true
         type: boolean
       full_installer_smoke:
-        description: 'Run the full NSIS install, launch, and uninstall smoke test'
+        description: 'Test NSIS and MSI installation, upgrades and uninstallation'
         required: true
         default: true
         type: boolean
@@ -74,15 +74,12 @@ jobs:
         shell: pwsh
         env:
           CLEAN_OUTPUT: ${{ inputs.clean }}
+          RUN_SMOKE: ${{ inputs.run_smoke }}
         run: |
-          # "Clean previous release output before building": passed on only when it is chosen.
-          $clean = @()
-          if ($env:CLEAN_OUTPUT -eq 'true') { $clean += '-Clean' }
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller @clean
-
-      - name: Smoke WinUI packaged file operations
-        if: inputs.run_smoke
-        run: npm run smoke:winui-file-ops
+          $options = @()
+          if ($env:CLEAN_OUTPUT -eq 'true') { $options += '-Clean' }
+          if ($env:RUN_SMOKE -eq 'false') { $options += '-SkipSmoke' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller @options
 
       - name: Smoke WinUI NSIS install, launch, and uninstall
         if: inputs.full_installer_smoke
