@@ -2,6 +2,128 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Window, queue and transfer decisions
+
+**20 December 2026 UTC.** Local [priorities 4–6](development/TECHNICAL_DEBT.md#4-simplify-the-window-and-sync-dialog)
+on top of `e80ed22`, Windows x64, isolated profiles and generated files on
+RAM-backed NTFS. The checks overlap.
+
+- Repository checks, generated bindings, plugin staging and packaging the
+  SDK and Rust crates passed. Node.js passed 453 tests and skipped 12 on
+  Windows. Eleven use a script in place of the GitHub CLI. The other needs
+  filenames that Windows cannot represent.
+- The [window check](../tools/WindowArchitecture/limits.json) counted
+  15,101 handwritten Release lines across 65 declarations, 20 unguarded
+  async handlers and none in Sync. Eleven existing long-method warnings
+  remain. The full .NET run passed 4,249 tests. Four live Windows Search
+  tests skipped because neither disposable test location could use the index.
+- In a disposable copy, renaming private Settings and breadcrumb members
+  preserved all 193 focused .NET tests, 32 Node.js tests and both the Desktop
+  and Help scenarios. The new failed-launch case reproduced the original
+  Settings error before the fix. Changing the shared service capacity to
+  seven made both the C# and Rust tests fail. Restoring eight let both pass.
+  Making Save depend on the cancelled Settings launch token reproduced a
+  lost save after a service restart. The restored build passed the same
+  check against both the visible settings and the stored value.
+- All 2,354 default Rust tests passed with all features, along with
+  formatting, Clippy and the dependency audit. The [recovery suite](development/TRANSFER_VALIDATION.md)
+  passed 172 cases with 10,000 generated inputs, seed 4031 and three crash
+  sweeps. The crash groups covered 30 process and durability tests, 78
+  checkpoint and restart tests and 221 journal and parser tests.
+- The resource and endurance checks passed. Over 649 mixed operations
+  in 60 seconds, retained private memory grew by 944 KiB with no increase
+  in handles or threads. Four post-load checks passed.
+- All eight opt-in Rust cases ran separately, including loopback FTPS,
+  a 250,000-entry view, the queue and transfer benchmarks, the validation
+  driver and the updater with a disposable signing key. The standalone
+  transfer benchmark used one run per case with the default file counts.
+- Three additional [scale tests](../src-winui/SimpleFile.Tests/SyncScaleTests.cs)
+  ran on two trees of two million empty files and 300 folders each.
+  The last preview pages loaded in 2.3 and 2.6 ms. The one-sided preview
+  required review before deleting the destination's extra file. The
+  two-sided comparison proposed no transfers. After saving the matches,
+  all 2,000,300 entries were unchanged on the next comparison. The tests
+  used size and date and did not hash contents.
+- The separate transfer and IPC selection passed all 787 tests. The WinUI
+  checks passed 58 observations with plugins and 54 without, including
+  the contents of the 10,000-file copy in each mode. After a combined
+  backend build, the runner rejected a stale 7-Zip payload before launch.
+  Restaging all three bundled plugins resolved it. A separate 56-check run
+  with real mouse input moved a file onto a breadcrumb and verified its
+  contents, tab selection and drop highlight cleanup.
+- Baseline and plugin runs with 10,000 and 100,000 entries each retained
+  1,440 rows for the larger folder. They realized 36 and 33 rows
+  respectively. With plugins, startup took 393 ms in the 10,000-entry
+  run and 398 ms in the larger run. The UI heartbeat gaps were 45 ms
+  at p95 in both runs, with maxima of 840 ms and 718 ms. Neither run
+  reproduced the previous 1,000 ms warning.
+- The [desktop suite](development/WINUI_RUNTIME_VERIFICATION.md) passed
+  176 observations across 13 reports, including queue restart and loopback
+  SFTP and FTP. The first Index run flagged the location list in Search
+  everywhere. Three unchanged reruns passed. A diagnostic build sampling
+  every 8 ms reproduced two observations of the same opening frame at the
+  same timestamp, 44 units above the viewport. The list moved into view
+  as the panel opened. The check can still fail intermittently.
+- Startup, packaged operations and administrative MSI extraction passed.
+  All 622 portable ZIP files and all 629 files in each of the setup and MSI
+  packages matched their payloads. Nothing was installed or published.
+
+### Paired transfer measurements for priority 6
+
+Four release builds of the service test driver ran on the same
+RAM-backed NTFS volume. Each step adds one change to its predecessor.
+The whole series column compares the completed series directly with
+`e80ed22`. The [runner](../scripts/transfer-validation/performance.mjs)
+generated files with seed 4031, used automatic concurrency with the
+optional flush off and checked source and destination manifests outside
+the timed section. Each build had a separate profile and each trial a
+fresh metadata database. All 1,789 trials passed manifest checks, including
+758 alternating pairs. None met the strict regression threshold.
+
+Calibration shows the range of three original-build session medians,
+each from seven trials. Each comparison shows two sessions of seven
+alternating pairs. A positive percentage means lower throughput. The
+median of paired losses can differ from a comparison of elapsed medians.
+
+| Workload | Calibration (ms) | Stopped batches (%) | Traversal (%) | Workers (%) | Whole series (%) | Final medians (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 512 empty | 62.6–65.8 | +0.46 / -4.51 | -0.88 / +2.59 | +7.33 / -3.92 | +1.94 / -3.38 | 63.7 / 66.4 |
+| 512 × 1 KiB | 67.1–71.5 | -0.48 / -5.31 | -2.57 / +2.59 | -7.43 / -4.71 | -3.98 / +0.89 | 65.9 / 64.8 |
+| 512 × 4 KiB | 66.5–69.9 | -1.63 / -8.57 | -2.91 / +10.35 | +1.66 / +7.52 | +9.61 / +1.79 | 69.0 / 60.9 |
+| 64 × 64 KiB | 14.0–14.6 | -5.47 / -3.04 | +1.08 / -1.40 | -1.91 / +4.82 | -6.45 / +1.89 | 14.0 / 14.2 |
+| 16 × 1 MiB | 9.9–10.8 | -3.34 / +1.10 | -2.90 / +2.46 | +0.47 / +1.75 | +1.34 / +0.11 | 10.5 / 10.5 |
+| 3 × 10 MiB | 12.2–12.5 | -1.35 / +2.39 | -4.86 / +1.10 | +1.89 / +2.53 | -0.60 / +2.42 | 12.3 / 11.8 |
+| 1 × 80 MiB | 42.4–46.2 | +2.04 / +0.42 | +0.99 / +0.92 | -0.69 / +0.12 | +0.38 / -0.95 | 44.1 / 44.3 |
+| 512 nested | 57.5–69.6 | -5.61 / -0.18 | -5.43 / -4.06 | +6.14 / +4.96 | +0.65 / +16.57 | 60.9 / 70.7 |
+| 512 mixed | 60.8–70.1 | -2.82 / -3.27 | -2.79 / +2.68 | -6.46 / -4.88 | -4.08 / -3.32 | 64.8 / 64.6 |
+| 512 merge | 132.8–138.0 | +2.50 / +2.23 | +5.24 / +1.34 | +0.33 / -3.68 | -4.42 / +5.88 | 135.9 / 131.9 |
+
+The 5% warnings varied between sessions. Some medians exceeded the
+calibrated range even on the earlier build. Longer runs on the affected
+workloads gave these paired losses over 15 pairs each.
+
+| Change | Empty | 4 KiB | Nested | Merge |
+| --- | --- | --- | --- | --- |
+| Traversal | — | +1.55% | — | +3.89% |
+| Workers | -2.24% | -0.24% | -2.59% | — |
+| Whole series | — | +2.78% | +0.26% | +1.00% |
+
+At 10,000 files the traversal step measured -3.07% for 4 KiB files,
+-1.00% for nested folders and -3.15% for merges with half the files
+already present. Both builds stalled during publication on the last
+merge pair. A separate merge run without a competing build measured
+-12.21%.
+
+The 10,000-file worker comparison against traversal measured -3.51%
+for 4 KiB files and -1.68% for nested folders. For the completed series,
+the first 10,000-file runs measured +5.29% for 4 KiB files, -1.00% for
+nested folders and -0.83% for merges. A 15-pair repeat of the 4 KiB case
+after the builds measured +0.02% with eight slower pairs. Elapsed medians
+were 1.135 s before and 1.142 s after. First publication took 10.0 and
+9.9 ms respectively.
+The warning did not repeat. The spread between sessions leaves small
+differences inconclusive. Physical NTFS and provider timings remain open.
+
 ## Service contract, transfer receipts and test reliability
 
 **20 December 2026 UTC.** Local [priorities 1–3](development/TECHNICAL_DEBT.md)

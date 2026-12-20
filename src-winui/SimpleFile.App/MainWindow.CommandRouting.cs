@@ -139,7 +139,7 @@ public sealed partial class MainWindow
             ["profile-photos"] = () => ProfilePresenter.ApplyWorkspaceProfileByIdAsync(WorkspaceProfileTemplates.PhotosId),
             ["profile-transfer"] = () => ProfilePresenter.ApplyWorkspaceProfileByIdAsync(WorkspaceProfileTemplates.TransferId),
             ["profile-minimal"] = () => ProfilePresenter.ApplyWorkspaceProfileByIdAsync(WorkspaceProfileTemplates.MinimalId),
-            ["customize-toolbar"] = () => _fileOperationDialogs.ShowSettingsAsync("Toolbar"),
+            ["customize-toolbar"] = () => _settingsHost.ShowSettingsAsync("Toolbar"),
             ["toggle-toolbar-labels"] = ToggleToolbarLabelsAsync,
             ["task-guide"] = () => ShowHelpAsync(shortcuts: false),
             ["keyboard-help"] = ShowKeyboardHelpAsync,

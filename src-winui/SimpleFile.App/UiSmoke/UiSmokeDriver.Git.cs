@@ -225,12 +225,12 @@ internal sealed partial class UiSmokeDriver
     private async Task SmokeGitSettingsSwitchAsync(FileOperationService fileOps)
     {
         var toggleId = PluginSettingsPanelBuilder.SettingAutomationId(SmokeGitId, "enabled");
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync("Plugins");
+        var showing = _files.SettingsHost.ShowSettingsAsync("Plugins");
         try
         {
             SettingsWindow? settings = null;
             await SmokeGitWaitAsync(
-                () => (settings = _files.FileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
+                () => (settings = _files.SettingsHost.OpenSettingsWindow) is { IsShown: true }
                     && settings.Content is FrameworkElement { IsLoaded: true }
                     && settings.SmokePluginsList.Children.Count > 0,
                 () => "the Settings window with plugin cards");
@@ -263,7 +263,7 @@ internal sealed partial class UiSmokeDriver
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await showing.WaitAsync(SmokeGitUiWait);
         }
     }
@@ -664,7 +664,7 @@ internal sealed partial class UiSmokeDriver
         await SmokeGitStaysAsync(() => SmokeGitUndecorated() && !SmokeGitHasFlag(), () => "repo is decorated without plugins: " + SmokeGitDescribe());
 
         // Settings: no "Git integration" text anywhere, including the collapsed category panels.
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync();
+        var showing = _files.SettingsHost.ShowSettingsAsync();
         Exception? scanFailure = null;
         try
         {
@@ -672,7 +672,7 @@ internal sealed partial class UiSmokeDriver
             // The first Settings window of a process builds all of its XAML, which a loaded runner can take well over
             // the UI wait to do (CI run 42760411425).
             await SmokeWaitWithinAsync(
-                () => Task.FromResult((settings = _files.FileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
+                () => Task.FromResult((settings = _files.SettingsHost.OpenSettingsWindow) is { IsShown: true }
                     && settings.Content is FrameworkElement { IsLoaded: true }),
                 TimeSpan.FromSeconds(30),
                 () => "the Settings window");
@@ -690,7 +690,7 @@ internal sealed partial class UiSmokeDriver
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             try
             {
                 await showing.WaitAsync(SmokeGitUiWait);

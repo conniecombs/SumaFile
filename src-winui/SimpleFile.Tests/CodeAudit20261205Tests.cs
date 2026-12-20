@@ -73,24 +73,6 @@ public class CodeAudit20261205Tests
     }
 
     /// <summary>
-    /// B20: a Settings window whose settings could not be loaded was left open and unshown, and every later click
-    /// on Settings only activated it; its Save then applied nothing. It is closed and forgotten. What the user saves
-    /// is applied to the workspace there is now, also after a reconnect cancelled the operation that opened it.
-    /// </summary>
-    [Fact]
-    public void Settings_AFailedLoadClosesTheWindowAndASaveSurvivesAReconnect()
-    {
-        var service = App("FileOperationDialogService.cs");
-        var show = Slice(service, "var settingsWindow = new SettingsWindow(initialCategory)", "public async Task ViewSelectedArchiveAsync()");
-        var beforeShown = show[..show.IndexOf("await settingsWindow.ShowAsync()", StringComparison.Ordinal)];
-        var afterShown = show[show.IndexOf("await settingsWindow.ShowAsync()", StringComparison.Ordinal)..];
-
-        Assert.Equal(3, beforeShown.Split("CloseUnshown(settingsWindow);").Length - 1);
-        Assert.DoesNotContain("utilityCts.IsCancellationRequested", afterShown);
-        Assert.Contains("SaveUiSettingsAsync(CancellationToken.None)", afterShown);
-    }
-
-    /// <summary>
     /// B21: a lookup of folder suggestions that ends after the address bar was left opened its list under a box
     /// that is no longer there.
     /// </summary>

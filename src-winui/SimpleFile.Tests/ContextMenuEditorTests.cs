@@ -305,7 +305,7 @@ public sealed class ContextMenuSettingsPageShapeTests
         Assert.Contains(
             "ContextMenuBuilder.Build(BuildContextMenuRequest(selected), _workspace?.Settings.CommandSurface)",
             Read("MainWindow.Commands.cs"));
-        Assert.Contains("_fileOperationDialogs.PluginContextMenus = () => _pluginIntegration.Menus;", Read("MainWindow.xaml.cs"));
-        Assert.Contains("settingsWindow.PluginContextMenus = PluginContextMenus?.Invoke() ?? [];", Read("FileOperationDialogService.cs"));
+        Assert.Contains("_settingsHost.PluginContextMenus = () => _pluginIntegration.Menus;", Read("MainWindow.xaml.cs"));
+        Assert.Contains("settingsWindow.PluginContextMenus = PluginContextMenus?.Invoke() ?? [];", Read("SettingsWindowHost.cs"));
     }
 }

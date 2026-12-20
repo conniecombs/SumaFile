@@ -71,12 +71,13 @@ wrong tokens (`MAX_HANDSHAKE_FAILURES`).
   `--parent-pid` and exits when it ends. The job allows silent breakaway, so programs the service
   starts (an opened document, the update installer) are not in the job and keep running.
 - **The service stops.** The client fails every pending request with a transport `IpcException`
-  and raises `Disconnected`. `MainWindow.ReconnectBackendAsync` shows a message, clears transfer,
-  search and watch state, and calls `BackendSession.ReconnectAsync`, which starts a new service on
-  the pipe `SumaFile.{sessionId}.{pid}.{generation}` with a new token. The window then gives
-  `FileOperationService` the new client, registers the plugins' archive engines again, watches the
-  active folder and refreshes the drives and visible panes. A restarted service has no listing
-  views; the workspace opens them again.
+  and raises `Disconnected`. [WorkspaceConnection](../../src-winui/SimpleFile.Core/WorkspaceConnection.cs)
+  calls `MainWindow.OnServiceDisconnected` to report the loss, cancel utility work and reset
+  affected transfers, search and watch state. The session starts the replacement service on
+  `SumaFile.{sessionId}.{pid}.{generation}` with a new token. The connection binds the new client
+  to `FileOperationService`. The window restores the folder watch and starts registering plugin
+  archive engines again while the workspace refreshes drives, listing views and visible panes.
+  A Settings window already on screen can still save through the current workspace.
 - **The window closes.** `MainWindow` saves the layout and settings, stops the plugins, then
   disposes the session: `ipc.shutdown` (1 s), a 1.5 s wait for the process, then a kill.
 
@@ -108,6 +109,9 @@ creates the per-window presenters. Keep WinUI types, dispatch and dialog lifetim
 | Refresh | `WorkspaceRefreshScheduler` coalesces notifications. App supplies the dispatcher and a per-window `WorkspaceRefreshTimer`. `PaneRowUpdate` coordinates selection and renames through `WindowPaneRows`. |
 | Reconnect | `WorkspaceConnection` subscribes to the current service client. App restores watch paths, drives, archives and pane contents. A superseded callback cannot take over the current connection. |
 | Search and navigation | `SearchProvider` owns index probing and fallback. `SearchResultStream` batches one attempt. `SearchViewModel` checks the current intent and pane. `WorkspaceNavigationController` publishes only the current listing. |
+| Breadcrumbs | `BreadcrumbPresenter` reuses buttons per pane, fits labels, and owns the single open parent or child picker. MainWindow supplies the current visit, navigation, and drop wiring. A picker loses authority on a different visit, tab, active pane or closed window. |
+| Settings | `SettingsWindowHost` loads, activates and retires one modeless editor per window. A failed launch releases the editor and its utility operation. Save resolves the current workspace after a reconnect. |
+| Sync review | Core's `SyncReviewPager` owns supersession and reader lifetime. A fresh page can replace a cancelled read. `SyncDialog` owns user work, control state and errors. `SyncPlan.DecideReviewedAsync` checks the displayed row and summary before applying a decision. |
 | UI actions | `UiActionRunner` observes asynchronous handlers and reports unexpected failures. Handle expected cancellation and recovery where the action has the required context. |
 | Transfers | Core's `TransferCoordinator` runs each pass. `TransferRunReceipt` records outcomes and eligible undo work across retries. App implements `ITransferPrompts` and `ITransferPresentation` and owns the visible queue. |
 | Commands and shortcuts | `CommandDispatcher` and `ShortcutController` select actions. App binds accelerators, focus and the command palette. |
@@ -118,8 +122,9 @@ creates the per-window presenters. Keep WinUI types, dispatch and dialog lifetim
 Run `npm run check:window-dependencies` for project boundaries and
 `npm run check:window-architecture` for the Roslyn checks. The latter counts handwritten
 Release lines in every `MainWindow` declaration regardless of filename. It reports smoke code
-separately and rejects smoke declarations that reach Release. The current ceiling is **15,325**
-lines. Lower the limit in `tools/WindowArchitecture/limits.json` after extracting code.
+separately and rejects smoke declarations that reach Release. The current count and ceiling are
+**15,101** lines in 65 declarations. The 20 remaining event exceptions are outside Sync.
+Lower the limit in `tools/WindowArchitecture/limits.json` after extracting code.
 
 The checks also flag methods over 150 lines, reject methods over 250 lines without a reviewed
 exception, and prevent new unguarded `async void` handlers. The guard examines each method's
@@ -702,6 +707,25 @@ operation id in an `OperationRegistry` and run on the transfer lane. `progress.r
 workers: one coordinator owns ordering, aggregate progress and the active-file list, and a failed
 or conflicting file is recorded while the rest of the selection continues. Progress is reported as
 `operation-progress`, scheduler decisions as `transfer-tuning`.
+
+Core's [admission rule](../../src-winui/SimpleFile.Core/TransferAdmission.cs)
+returns eligibility and the reason to wait. The manager recalculates available slots in
+`PumpQueue`, starts the first eligible job and refreshes the waiting rows after state changes.
+The [shared limits fixture](../../ipc/fixtures/transfer-limits.json) distinguishes the default
+four active transfers from the eight service permits. A paused running job releases active
+and drive capacity while keeping its paths and service permit.
+
+The service separates four decisions from I/O and event delivery.
+
+- [Stopped batches](../../crates/simplefile-service/src/progress/stopped.rs) determine
+  which requested sources remain pending after cancellation or drive loss.
+- [Traversal](../../crates/simplefile-service/src/progress/parallel/traversal.rs) decides
+  whether a directory can merge and whether to use a saved subtree.
+- [Retries](../../crates/simplefile-service/src/progress/parallel/retries.rs) classify
+  failures and decide when to start a deferred round.
+- [Progress snapshots](../../crates/simplefile-service/src/progress/parallel/snapshots.rs)
+  count bytes across retries. The coordinator samples demand before processing worker
+  messages and measures throughput after processing them.
 
 The Windows client requests individual conflict decisions for matching files.
 Matching folders merge recursively. The service records newly published files and

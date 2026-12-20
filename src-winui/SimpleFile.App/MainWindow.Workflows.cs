@@ -17,7 +17,7 @@ public sealed partial class MainWindow
             var recipes = await Workflow.LoadAsync(service);
             if (version != _workflowsVersion || _workspace?.FileOps != service) return;
             _workflows = recipes;
-            _fileOperationDialogs.SetWorkflowKeys(recipes);
+            _settingsHost.SetWorkflowKeys(recipes);
             _workflowBindings = recipes.Where(w => w.Trigger != WorkflowTrigger.Manual).Select(w => new WorkflowBinding(w)).ToArray();
             _workflowArrivals.Clear();
             _arrivalChecks.Clear();

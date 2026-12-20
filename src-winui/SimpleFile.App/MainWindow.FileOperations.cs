@@ -643,7 +643,7 @@ public sealed partial class MainWindow
     private async void OnSettingsClicked(object sender, RoutedEventArgs e) =>
         await RunUiActionAsync("Settings", ShowSettingsAsync);
 
-    private Task ShowSettingsAsync() => _fileOperationDialogs.ShowSettingsAsync();
+    private Task ShowSettingsAsync() => _settingsHost.ShowSettingsAsync();
 
     private async Task ViewSelectedArchiveAsync()
     {

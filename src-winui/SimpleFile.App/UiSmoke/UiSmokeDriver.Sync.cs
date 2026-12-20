@@ -344,9 +344,32 @@ internal sealed partial class UiSmokeDriver
                 SmokeInvoke(SmokeDescendants<Button>(dialog).First(button => button.Name == "PrimaryButton"));
                 var list = Field<ListView>("Rows");
                 await SmokeWaitAsync(() => list.Items.Count == 100 && list.IsEnabled, "review page 1");
-                Field<TextBox>("PageNumber").Text = "3";
-                SmokeInvoke(Field<Button>("Go"));
-                await SmokeWaitAsync(() => list.Items.Count == 41, "review page 3");
+                var number = Field<TextBox>("PageNumber");
+                number.Text = "3";
+                if (width == 1000)
+                {
+                    var selections = 0;
+                    void CountSelection(object _, SelectionChangedEventArgs e) => selections += e.AddedItems.Count;
+                    list.SelectionChanged += CountSelection;
+                    try
+                    {
+                        await SmokePressKeyAsync(number, SmokeVkEnter, "sync review page");
+                        await SmokePressKeyAsync(number, SmokeVkEnter, "the same sync review page");
+                        await SmokeWaitAsync(() => list.IsEnabled && list.Items.Count == 41, "review page after Enter twice");
+                        SmokeAssert(selections == 1 && list.SelectedIndex == 0, $"Two Enter presses caused {selections} selections.");
+                    }
+                    finally { list.SelectionChanged -= CountSelection; }
+                    number.Text = "4";
+                    SmokeInvoke(Field<Button>("Go"));
+                    await SmokeWaitAsync(() => number.Text == "3" && list.IsEnabled, "reject page past the end");
+                    SmokeAssert(!Field<Button>("Next").IsEnabled && Field<Button>("Previous").IsEnabled,
+                        "Bad paging buttons on the last partial page.");
+                    SmokeInvoke(Field<Button>("Previous"));
+                    await SmokeWaitAsync(() => list.IsEnabled && number.Text == "2" && list.Items.Count == 100, "previous review page");
+                    SmokeInvoke(Field<Button>("Next"));
+                }
+                else SmokeInvoke(Field<Button>("Go"));
+                await SmokeWaitAsync(() => list.IsEnabled && list.Items.Count == 41, "review page 3");
                 SmokeAssert(!dialog.IsPrimaryButtonEnabled, "Unconfirmed changes enabled Run.");
                 await Task.Delay(650);
                 SmokeAssert(Field<TextBlock>("LeftRoot").Text.EndsWith("Gallery", StringComparison.Ordinal)
@@ -354,6 +377,27 @@ internal sealed partial class UiSmokeDriver
                     "A compact preview lost its folder names.");
                 await SmokeCaptureAsync(dialog, Path.Combine(root, $"sync-review-{width}.png"));
                 SmokeAssert(list.ActualHeight >= 102, $"Only {list.ActualHeight} pixels for the review list at {width}.");
+                if (!mirror)
+                {
+                    var filter = Field<TextBox>("Filter");
+                    filter.Text = "sunset";
+                    await SmokeWaitAsync(() => !list.IsEnabled, "a pending filter");
+                    if (width == 1000)
+                    {
+                        filter.Text = "000.jpg";
+                        Field<ComboBox>("Group").SelectedIndex = (int)SyncGroup.Conflicts;
+                        await SmokeWaitAsync(() => list.IsEnabled && list.Items.Count == 1 &&
+                            list.SelectedItem is SyncRow row && row.Path.EndsWith("000.jpg", StringComparison.Ordinal),
+                            "latest filter and group");
+                        var current = (SyncRow)list.SelectedItem;
+                        await File.AppendAllTextAsync(Path.Combine(left, current.Path), " changed since preview");
+                        SmokeInvoke(Field<Button>("UseLeft"));
+                        await SmokeWaitAsync(() => Field<TextBlock>("Status").Text.Contains("Compare the folders again"),
+                            "a fresh comparison after an edit");
+                        SmokeAssert(!dialog.IsPrimaryButtonEnabled && !list.IsEnabled &&
+                            File.ReadAllText(Path.Combine(right, current.Path)) == "print", "A stale decision was accepted.");
+                    }
+                }
                 SmokeCloseDialog(dialog);
                 await showing;
                 SmokeAssert(dialog.Accepted is null, "Closing a preview scheduled a sync.");

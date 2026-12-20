@@ -203,7 +203,10 @@ export function checkUi(report, mode, { counts = [10000], extended = true, basel
     for (const key of pluginRows) expect(key, { mode, passed: true });
     if (mode === 'with') {
       for (const key of ['sevenzip-backend-loss', 'remote-backend-loss']) expect(key, { passed: true });
-      if (!baseline) expect('service-reconnect', { passed: true });
+      if (!baseline) {
+        expect('service-reconnect', { passed: true });
+        expect('settings-reconnect', { passed: true });
+      }
     }
   }
   const copySize = checkUiFolders(report.results, counts);

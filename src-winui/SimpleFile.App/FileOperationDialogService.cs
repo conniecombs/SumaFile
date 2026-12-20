@@ -3,7 +3,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
-using SimpleFile.PluginHost;
 
 namespace SimpleFile.App;
 
@@ -11,12 +10,10 @@ internal sealed partial class FileOperationDialogService
 {
     private readonly Func<ExplorerWorkspace?> _workspace;
     private readonly Func<XamlRoot> _xamlRoot;
-    private readonly Func<nint> _ownerHwnd;
     private readonly Func<FileRow?> _selectedItem;
     private readonly Func<FileRow[]> _selectedEntries;
     private readonly Func<string[]?> _selectedPaths;
     private readonly Func<string, CancellationTokenSource> _beginUtilityOperation;
-    private SettingsWindow? _settingsWindow;
     private readonly Action<CancellationTokenSource> _finishUtilityOperation;
     private readonly Func<CancellationTokenSource> _beginArchiveOperation;
     private readonly Action<CancellationTokenSource> _finishArchiveOperation;
@@ -27,18 +24,12 @@ internal sealed partial class FileOperationDialogService
     private readonly Action<FileRow> _queuePreview;
     private readonly Func<FileEntry, FileRow> _toFileRow;
     private readonly Action _refreshView;
-    private readonly Action<string?> _applyTheme;
-    private readonly Action _applyKeyboardShortcuts;
-    private readonly Action _applyCommandSurfaceLayout;
-    private readonly Func<CancellationToken, Task> _clearRecentHistoryAsync;
     private readonly Action<Action> _dispatchToUi;
-    private readonly Func<PluginManager?> _plugins;
     private readonly Func<ArchiveTransferRequest, TransferOperationViewModel?> _enqueueArchiveTransfer;
 
     public FileOperationDialogService(
         Func<ExplorerWorkspace?> workspace,
         Func<XamlRoot> xamlRoot,
-        Func<nint> ownerHwnd,
         Func<FileRow?> selectedItem,
         Func<FileRow[]> selectedEntries,
         Func<string[]?> selectedPaths,
@@ -53,17 +44,11 @@ internal sealed partial class FileOperationDialogService
         Action<FileRow> queuePreview,
         Func<FileEntry, FileRow> toFileRow,
         Action refreshView,
-        Action<string?> applyTheme,
-        Action applyKeyboardShortcuts,
-        Action applyCommandSurfaceLayout,
-        Func<CancellationToken, Task> clearRecentHistoryAsync,
         Action<Action> dispatchToUi,
-        Func<PluginManager?> plugins,
         Func<ArchiveTransferRequest, TransferOperationViewModel?> enqueueArchiveTransfer)
     {
         _workspace = workspace;
         _xamlRoot = xamlRoot;
-        _ownerHwnd = ownerHwnd;
         _selectedItem = selectedItem;
         _selectedEntries = selectedEntries;
         _selectedPaths = selectedPaths;
@@ -78,12 +63,7 @@ internal sealed partial class FileOperationDialogService
         _queuePreview = queuePreview;
         _toFileRow = toFileRow;
         _refreshView = refreshView;
-        _applyTheme = applyTheme;
-        _applyKeyboardShortcuts = applyKeyboardShortcuts;
-        _applyCommandSurfaceLayout = applyCommandSurfaceLayout;
-        _clearRecentHistoryAsync = clearRecentHistoryAsync;
         _dispatchToUi = dispatchToUi;
-        _plugins = plugins;
         _enqueueArchiveTransfer = enqueueArchiveTransfer;
     }
 
@@ -862,185 +842,6 @@ internal sealed partial class FileOperationDialogService
         }
     }
 
-#if DEBUG
-    /// <summary>The open Settings window, for the UI smoke.</summary>
-    internal SettingsWindow? OpenSettingsWindow => _settingsWindow is { IsClosed: false } open ? open : null;
-#endif
-
-    internal Func<FileOperationService, Task>? ReloadSavedCommands { get; set; }
-    private KeyboardShortcutAssignment[] _workflowKeys = [];
-
-    internal void SetWorkflowKeys(IReadOnlyList<Workflow> recipes)
-    {
-        _workflowKeys = Workflow.ShortcutEntries(recipes);
-        if (_settingsWindow is { IsClosed: false } editor) editor.SetWorkflowKeys(_workflowKeys);
-    }
-
-    public void CloseSettingsWindow()
-    {
-        if (_settingsWindow is { IsClosed: false } open)
-        {
-            open.Close();
-        }
-
-        _settingsWindow = null;
-    }
-
-    public async Task ShowSettingsAsync(string? initialCategory = null)
-    {
-        var workspace = _workspace();
-        var fileOps = workspace?.FileOps;
-        if (workspace is null || fileOps is null)
-        {
-            return;
-        }
-
-        if (_settingsWindow is { IsClosed: false } open)
-        {
-            open.Activate();
-            return;
-        }
-
-        var settingsWindow = new SettingsWindow(initialCategory)
-        {
-            OwnerHwnd = _ownerHwnd(),
-        };
-        _settingsWindow = settingsWindow;
-        settingsWindow.SetWorkflowKeys(_workflowKeys);
-
-        var utilityCts = _beginUtilityOperation("ShowSettingsAsync");
-        settingsWindow.ClearRecentHistoryAction = () => _clearRecentHistoryAsync(utilityCts.Token);
-        settingsWindow.StartedWithoutPlugins = StartedWithoutPlugins;
-        settingsWindow.RestartWithoutPluginsAction = RestartWithoutPlugins;
-        settingsWindow.UnfinishedTransfers = UnfinishedTransfers;
-        settingsWindow.ManageMemory = ManageMemory;
-        settingsWindow.ManageIndex = ManageIndex;
-        settingsWindow.PluginContextMenus = PluginContextMenus?.Invoke() ?? [];
-        settingsWindow.SaveBeforeUpdateAction = SaveBeforeUpdate;
-        settingsWindow.UpdateInstallStartedAction = UpdateInstallStarted;
-        settingsWindow.CurrentSettings = () => _workspace()?.Settings;
-        settingsWindow.ExportSettingsAction = async () =>
-        {
-            var (current, ops) = WorkspaceForSettingsFile();
-            return await current.ExportSettingsAsync(await ops.GetAppVersionAsync(CancellationToken.None), CancellationToken.None);
-        };
-        settingsWindow.ReviewSettingsAction = json => WorkspaceForSettingsFile().Item1.ReviewSettingsImportAsync(json);
-        settingsWindow.ImportSettingsAction = async (review, selectedKeys) =>
-        {
-            var (current, ops) = WorkspaceForSettingsFile();
-            var listedWith = current.Settings.FileListKey;
-            var result = await current.ApplyReviewedSettingsAsync(review, selectedKeys, await ops.GetAppVersionAsync(CancellationToken.None), CancellationToken.None);
-            if (result.Applied > 0)
-            {
-                ApplyChangedSettings(current, listedWith);
-                if (ReloadSavedCommands != null) await ReloadSavedCommands(ops);
-            }
-
-            return result;
-        };
-        settingsWindow.ReviewUndoAction = () => WorkspaceForSettingsFile().Item1.ReviewSettingsUndoAsync();
-        settingsWindow.UndoImportAction = async (review, selected) =>
-        {
-            var (current, ops) = WorkspaceForSettingsFile();
-            var listedWith = current.Settings.FileListKey;
-            var remaining = await current.RestoreSettingsAsync(review, selected);
-            if (selected.Length > 0)
-            {
-                ApplyChangedSettings(current, listedWith);
-                if (ReloadSavedCommands != null) await ReloadSavedCommands(ops);
-            }
-
-            return remaining;
-        };
-        try
-        {
-            try
-            {
-                await settingsWindow.LoadSettingsAsync(fileOps, workspace.Settings, _plugins(), utilityCts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                CloseUnshown(settingsWindow);
-                return;
-            }
-            catch (Exception exception)
-            {
-                CloseUnshown(settingsWindow);
-                _showMessage("Settings", exception.Message, InfoBarSeverity.Error);
-                return;
-            }
-
-            if (!ReferenceEquals(_workspace(), workspace) || utilityCts.IsCancellationRequested)
-            {
-                CloseUnshown(settingsWindow);
-                return;
-            }
-
-            if (await settingsWindow.ShowAsync() != ContentDialogResult.Primary)
-            {
-                return;
-            }
-
-            // What the user saved goes to the workspace there is now. A reconnect while Settings was open cancels
-            // the operation that opened it and can replace the workspace; the Save was dropped without a word.
-            var current = _workspace();
-            if (current is null)
-            {
-                _showMessage(
-                    "Settings",
-                    "The settings were not saved: SumaFile is reconnecting to its file service. Open Settings again in a moment.",
-                    InfoBarSeverity.Warning);
-                return;
-            }
-
-            try
-            {
-                var listedWith = current.Settings.FileListKey;
-                settingsWindow.ApplyTo(current.Settings);
-                current.ApplyUiSettings(current.Settings, applyViewDefaultsToPanes: false);
-                ApplyChangedSettings(current, listedWith);
-                await current.SaveUiSettingsAsync(CancellationToken.None);
-                // The transfer defaults and the log detail, which are not among the app's own UI settings.
-                if (current.FileOps is { } ops)
-                {
-                    await settingsWindow.SaveOwnSettingsAsync(ops, CancellationToken.None);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception exception)
-            {
-                _showMessage("Settings", $"Settings were applied but could not be saved: {exception.Message}", InfoBarSeverity.Warning);
-            }
-        }
-        finally
-        {
-            _finishUtilityOperation(utilityCts);
-        }
-    }
-
-    /// <summary>
-    /// Closes a Settings window that was never shown (its settings could not be loaded) and forgets it. Left as it
-    /// was, every later click on Settings only activated that window.
-    /// </summary>
-    private void CloseUnshown(SettingsWindow settingsWindow)
-    {
-        if (ReferenceEquals(_settingsWindow, settingsWindow))
-        {
-            _settingsWindow = null;
-        }
-
-        try
-        {
-            settingsWindow.Close();
-        }
-        catch (Exception)
-        {
-            // Already closing.
-        }
-    }
-
     public async Task ViewSelectedArchiveAsync()
     {
         await InspectSelectionAsync(showViewer: true);
@@ -1265,48 +1066,6 @@ internal sealed partial class FileOperationDialogService
     /// window, which owns the Transfers window.
     /// </summary>
     public Func<string[], string, Task>? MoveToFolderAsync { get; set; }
-
-    /// <summary>
-    /// Makes the file lists follow the settings. Its argument is true when the order of names or the way sizes and
-    /// dates are written changed: the folders on screen are then listed again.
-    /// </summary>
-    public Action<bool>? ApplyFileListChoices { get; set; }
-
-    /// <summary>True when this SumaFile was started without plugins.</summary>
-    public bool StartedWithoutPlugins { get; set; }
-
-    /// <summary>Starts SumaFile again without plugins and closes this one.</summary>
-    public Action? RestartWithoutPlugins { get; set; }
-
-    /// <summary>The running and waiting transfers; Settings asks before an update stops them.</summary>
-    public Func<XamlRoot, Task>? ManageMemory { get; set; }
-    public Func<XamlRoot, Func<Task<string?>>, Task>? ManageIndex { get; set; }
-    public Func<(int Active, int Queued)>? UnfinishedTransfers { get; set; }
-
-    /// <summary>The plugins' right-click menu groups, for the Context menus page of Settings.</summary>
-    public Func<IReadOnlyList<PluginContextMenuGroup>>? PluginContextMenus { get; set; }
-
-    /// <summary>Saves the layout, the settings and the window placement before the update's setup ends the app.</summary>
-    public Func<Task>? SaveBeforeUpdate { get; set; }
-
-    /// <summary>The update's setup is running: transfers are to be stopped as on close, not cancelled.</summary>
-    public Action? UpdateInstallStarted { get; set; }
-
-    /// <summary>What follows every change of the settings the app runs with: a Save in Settings, an import, an undo.</summary>
-    /// <param name="current">The workspace whose settings changed.</param>
-    /// <param name="listedWith">Its <see cref="UiSettings.FileListKey"/> from before the change.</param>
-    private void ApplyChangedSettings(ExplorerWorkspace current, string listedWith)
-    {
-        _applyTheme(current.Settings.Theme);
-        _applyKeyboardShortcuts();
-        _applyCommandSurfaceLayout();
-        ApplyFileListChoices?.Invoke(!string.Equals(listedWith, current.Settings.FileListKey, StringComparison.Ordinal));
-    }
-
-    private (ExplorerWorkspace Workspace, FileOperationService FileOps) WorkspaceForSettingsFile() =>
-        _workspace() is { FileOps: { } ops } current
-            ? (current, ops)
-            : throw new InvalidOperationException("SumaFile is reconnecting to its file service. Try again in a moment.");
 
     private static async Task<string?> ReadSettingAsync(ISettingsBackend settings, string key)
     {

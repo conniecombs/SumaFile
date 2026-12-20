@@ -42,6 +42,7 @@
   <ItemGroup>
     <None Include="Fixtures\PluginSdkSurface.v1.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\ipc\fixtures\folder-filters.json" Link="Fixtures\folder-filters.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ipc\fixtures\transfer-limits.json" Link="Fixtures\transfer-limits.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="CopyHelloFixture" AfterTargets="Build">
     <MSBuild Projects="Fixtures\HelloPlugin\SimpleFile.Tests.Fixtures.HelloPlugin.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">

@@ -345,7 +345,7 @@ function uiReport(mode, counts = [10000]) {
   }
   if (mode !== 'plain')
     for (const key of ['plugins', 'remote', 'sevenzip', 'git']) results.push({ ...passed(key), mode });
-  if (mode === 'with') results.push(...['remote-backend-loss', 'sevenzip-backend-loss', 'service-reconnect'].map(passed));
+  if (mode === 'with') results.push(...['remote-backend-loss', 'sevenzip-backend-loss', 'service-reconnect', 'settings-reconnect'].map(passed));
   const views = ['list', 'tiles', 'details', 'list'];
   for (const width of [1000, 1280, 1920])
     for (const requestedView of views)
@@ -455,9 +455,12 @@ test('an extended smoke checks plugin mode, live Settings, reconnects and failed
     report.results.push({ scenario: 'dual-pane-layout', passed: false });
     assert.throws(run, /failed UI scenario dual-pane-layout/);
     report.results.pop();
-    const missing = mode === 'with' ? 'service-reconnect' : 'transfer-pause';
-    report.results = report.results.filter(x => x.scenario !== missing);
-    assert.throws(run, new RegExp('missing UI scenario ' + missing));
+    for (const missing of mode === 'with' ? ['service-reconnect', 'settings-reconnect'] : ['transfer-pause']) {
+      const present = report.results;
+      report.results = present.filter(x => x.scenario !== missing);
+      assert.throws(run, new RegExp('missing UI scenario ' + missing));
+      report.results = present;
+    }
   }
 });
 

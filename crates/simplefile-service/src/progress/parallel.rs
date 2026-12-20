@@ -6,6 +6,10 @@
 //! stay busy across trees. A failed or conflicting file is recorded and the rest
 //! of the selection continues. Cancellation and drive-wide failures stop dispatch.
 
+mod retries;
+mod snapshots;
+mod traversal;
+
 use super::adaptive::Session;
 use super::execute::{copy_file_with_progress_versioned, copy_symlink_with_progress, FileOutcome};
 use super::reporting::{CopyContext, ProgressContext, RetryCounts};
@@ -17,19 +21,22 @@ use super::scans::Scans;
 use super::tuning::{CheckMode, OrderBy};
 use crate::transfer_reliability::{Failure, FailureKind};
 use crate::transfer_staging::{SourceVersion, TreeCopyManifest};
+use retries::{AfterFailure, Retries};
 use serde::Serialize;
 use simplefile_core::models::ProgressUpdate;
 use simplefile_core::path_conflict::path_exists_no_follow;
+use snapshots::WorkerProgress;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use sumafile_transfer::compare::{self, Answer, Check, Decision, Kind, Listed, Table, There};
+use sumafile_transfer::compare::{self, Answer, Check, Decision, Kind, Listed, Table};
 use sumafile_transfer::journal::KeptFile;
 use sumafile_transfer::saved_scan::State;
 use sumafile_transfer::tuning::{lane_index, LaneReport};
+use traversal::{ChildScan, Known};
 
 /// Up to this many tasks are gathered before the first dispatch so the adaptive
 /// controller can classify the workload, but never for longer than
@@ -924,18 +931,6 @@ impl CopyResult {
     }
 }
 
-/// What is known of a destination folder before it is asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Known {
-    /// Nothing: the drive is asked.
-    Unknown,
-    /// The listing of the folder above shows it, as a folder.
-    There,
-    /// The listing of the folder above holds nothing of its name, or the
-    /// pass has just created the folder above.
-    Absent,
-}
-
 /// A folder that waits to be read: its depth, its selected folder, source
 /// and destination, the answer in force, and what the pass's saved scan
 /// knows the folder by, with whether an earlier pass left it finished and
@@ -1325,14 +1320,7 @@ pub(crate) fn copy_selection(
                             if !lists && known == Known::There {
                                 known = Known::Unknown;
                             }
-                            let allow_merge = if depth > 0 {
-                                conflict != ConflictAction::CreateOnly
-                            } else {
-                                !matches!(
-                                    root.conflict,
-                                    ConflictAction::KeepBoth | ConflictAction::CreateOnly
-                                )
-                            };
+                            let allow_merge = root.conflict.allows_directory_merge(depth == 0);
                             // The folder is made ready. One the pass created
                             // holds nothing: every file is absent. One that was
                             // there is searched for what an interrupted
@@ -1599,50 +1587,24 @@ pub(crate) fn copy_selection(
                                                 .unwrap_or(&child_dst)
                                                 .to_string_lossy()
                                                 .into_owned();
-                                            // What was saved of it holds only
-                                            // while it is there: as its
-                                            // parent's listing shows it, or,
-                                            // below a folder that is not
-                                            // listed, as the scan had it.
-                                            let shown = finished_before
-                                                || there.as_ref().is_some_and(|table| {
-                                                    table
-                                                        .any_spelling(&entry.file_name())
-                                                        .is_some_and(|there| {
-                                                            there.kind == Kind::Folder
-                                                        })
-                                                });
-                                            let before = if shown {
-                                                scans.state(root_index, &relative)
-                                            } else {
-                                                State::Unknown
-                                            };
-                                            if before == State::Whole {
+                                            let visit = ChildScan::decide(
+                                                &name,
+                                                there.as_ref(),
+                                                comparing && created_here,
+                                                finished_before,
+                                                || scans.state(root_index, &relative),
+                                            );
+                                            let ChildScan::Visit {
+                                                files_finished,
+                                                known,
+                                            } = visit
+                                            else {
                                                 scans.whole(root_index, scan_folder, &relative);
                                                 sides.not_read.fetch_add(1, Ordering::Relaxed);
                                                 break 'entry true;
-                                            }
+                                            };
                                             let child =
                                                 scans.folder(root_index, scan_folder, &relative);
-                                            // What this folder's list says
-                                            // of the one below it; nothing
-                                            // can have a name in a folder
-                                            // the pass has just created.
-                                            let known = match &there {
-                                                Some(table) => {
-                                                    match table.find(&entry.file_name()) {
-                                                        There::Named(there)
-                                                            if there.kind == Kind::Folder =>
-                                                        {
-                                                            Known::There
-                                                        }
-                                                        There::Nothing => Known::Absent,
-                                                        _ => Known::Unknown,
-                                                    }
-                                                }
-                                                None if comparing && created_here => Known::Absent,
-                                                None => Known::Unknown,
-                                            };
                                             let mut q = dir_queue
                                                 .0
                                                 .lock()
@@ -1653,7 +1615,7 @@ pub(crate) fn copy_selection(
                                                 child_src,
                                                 child_dst,
                                                 conflict,
-                                                (child, before == State::Finished, known),
+                                                (child, files_finished, known),
                                             ));
                                             dir_queue.1.notify_one();
                                         } else {
@@ -2455,10 +2417,7 @@ fn copy_files_streaming_with_sink(
     let mut tasks = BTreeMap::<usize, FileTask>::new();
     let mut next_index = 0usize;
     let mut ready = [ReadyQueue::default(), ReadyQueue::default()];
-    // Bytes of finished files per lane; `result.bytes` stays the job's total.
-    let mut lane_done = [0u64; 2];
-    // Files copied per lane: the small-file lane is tuned on files per second.
-    let mut lane_files = [0u64; 2];
+    let mut readout = WorkerProgress::new(offset, two_lanes);
     let mut producer_done = false;
     let (scan_tx, scan_rx) = mpsc::sync_channel::<Result<FileTask, String>>(channel_cap);
     let (event_tx, event_rx) = mpsc::sync_channel::<Message>(channel_cap);
@@ -2598,36 +2557,21 @@ fn copy_files_streaming_with_sink(
             &ready,
             &tasks,
             buffer_size,
-            &lane_done,
-            &lane_files,
+            &readout.lane_done,
+            &readout.lane_files,
         );
-        let mut active = BTreeMap::<usize, ActiveFile>::new();
-        let mut deferred_retries = VecDeque::<(usize, Failure)>::new();
-        // Bytes a deferred file had written when it failed. A large file is
-        // kept and its retry goes on from its last checkpoint; any other
-        // file's partial is removed and its retry copies it again from the
-        // start. The bytes are out of the readout while the file waits and
-        // return when its retry starts, so the file's own line does not
-        // restart from zero.
-        let mut carried = BTreeMap::<usize, u64>::new();
-        let mut file_hl_attempts = BTreeMap::<usize, usize>::new();
+        let mut retries = Retries::default();
         let mut first_snapshot = true;
         let mut workers_lost = false;
-        // The file named in a running update when no file is in flight.
-        let mut last_item = String::new();
         let mut last_display = Instant::now();
         // What held the task at the last look ("paused", or "waiting" for a
         // drive), and the bytes the row was told then.
         let mut was_held: Option<&'static str> = None;
         let mut said_while_held = u64::MAX;
-        // The task's last file is in its last steps, and nothing else is to
-        // start: updates say "finalizing" until another file starts.
-        let mut finishing = false;
         // Since when no file has been in flight, in the middle of the pass,
         // and whether Details was emptied for it.
         let mut idle_since: Option<Instant> = None;
         let mut details_emptied = false;
-        let mut last_retries = [(0u64, 0u64); 2];
         if let Some(&first_idx) = ready.iter().filter_map(ReadyQueue::front).min() {
             if let Some(first) = tasks.get(&first_idx) {
                 ctx.emit_now(
@@ -2811,177 +2755,147 @@ fn copy_files_streaming_with_sink(
             })
         };
 
-        let mut handle_event = |message: Message,
-                                active: &mut BTreeMap<usize, ActiveFile>,
-                                result: &mut CopyResult,
-                                deferred_retries: &mut VecDeque<(usize, Failure)>,
-                                file_hl_attempts: &mut BTreeMap<usize, usize>,
-                                ready_empty: bool,
-                                producer_done: bool,
-                                tasks: &mut BTreeMap<usize, FileTask>,
-                                lane_done: &mut [u64; 2],
-                                lane_files: &mut [u64; 2],
-                                carried: &mut BTreeMap<usize, u64>,
-                                finishing: &mut bool,
-                                last_item: &mut String| {
-            match message {
-                Message::ScanAvailable => {}
-                Message::Progress(index, update) => {
-                    if let Some(file) = active.get_mut(&index) {
-                        file.current = file.current.max(update.current);
+        let mut handle_event =
+            |message: Message,
+             readout: &mut WorkerProgress,
+             result: &mut CopyResult,
+             retries: &mut Retries,
+             all_dispatched: bool,
+             tasks: &mut BTreeMap<usize, FileTask>| {
+                match message {
+                    Message::ScanAvailable => {}
+                    Message::Progress(index, update) => {
+                        readout.advance(index, update.current);
+                        // Only the last file's final step ends the whole pass.
+                        if update.status == "finalizing"
+                            && readout.active.len() == 1
+                            && all_dispatched
+                            && retries.waiting.is_empty()
+                        {
+                            let current = readout.current(result, settled.load(Ordering::Relaxed));
+                            readout.last_item.clone_from(&update.current_item);
+                            ctx.finalizing(current, update.current_item);
+                            // Until another file starts, the task is finishing.
+                            readout.finishing = true;
+                        }
                     }
-                    // Only the last file's last steps are the task's: one
-                    // file finishing while others are copied is not, and
-                    // forwarded it showed the task as finishing.
-                    if update.status == "finalizing"
-                        && active.len() == 1
-                        && producer_done
-                        && ready_empty
-                        && deferred_retries.is_empty()
-                    {
-                        let current = offset
-                            .saturating_add(result.bytes)
-                            .saturating_add(result.skipped_bytes)
-                            .saturating_add(settled.load(Ordering::Relaxed))
-                            .saturating_add(result.failed_bytes)
-                            .saturating_add(carried.values().sum::<u64>())
-                            .saturating_add(active.values().map(|f| f.current).sum::<u64>());
-                        last_item.clone_from(&update.current_item);
-                        ctx.finalizing(current, update.current_item);
-                        // Until another file starts, the task is finishing.
-                        *finishing = true;
-                    }
-                }
-                Message::Finished(index, bytes, status, revision) => {
-                    let finished = active.remove(&index);
-                    let lane = finished
-                        .as_ref()
-                        .map(|file| lane_index(two_lanes, file.total));
-                    // The row names the file just done, also one skipped,
-                    // renamed or found already copied, which report nothing
-                    // before they finish.
-                    if let Some(file) = &finished {
-                        last_item.clone_from(&file.path);
-                    }
-                    let written = finished.map(|file| file.current).unwrap_or(0);
-                    result.note_kept(index, &status);
-                    match status {
-                        Ok(FileOutcome::Copied {
-                            reused,
-                            destination,
-                            ..
-                        }) => {
-                            result.bytes = result.bytes.saturating_add(bytes);
-                            if let Some(lane) = lane {
-                                // The scheduler measures what was written: a
-                                // file renamed or found already copied
-                                // reports no bytes before it is done.
-                                lane_done[lane] =
-                                    lane_done[lane].saturating_add(written.min(bytes));
-                                lane_files[lane] += 1;
+                    Message::Finished(index, bytes, status, revision) => {
+                        let (lane, written) = readout.finish(index);
+                        result.note_kept(index, &status);
+                        match status {
+                            Ok(FileOutcome::Copied {
+                                reused,
+                                destination,
+                                ..
+                            }) => {
+                                result.bytes = result.bytes.saturating_add(bytes);
+                                if let Some(lane) = lane {
+                                    readout.copied(lane, written, bytes);
+                                }
+                                let Some(task) = tasks.remove(&index) else {
+                                    return;
+                                };
+                                if let (Some(scans), Some((root, folder))) = (scans, task.scan) {
+                                    scans.file_ended(root, folder, true);
+                                }
+                                if let Some(sink) = completed_sink.as_deref_mut() {
+                                    if let Err(error) =
+                                        sink(&task, &destination, revision.as_deref(), reused)
+                                    {
+                                        result.failed.push((
+                                            index,
+                                            TaskFailure {
+                                                source: task.source.clone(),
+                                                destination: destination.clone(),
+                                                failure: Failure::from(error),
+                                            },
+                                        ));
+                                    }
+                                }
+                                if task.top_level {
+                                    if reused {
+                                        result.reused.insert(index);
+                                    }
+                                    if let Some(revision) = revision {
+                                        result.revisions.insert(index, revision);
+                                    }
+                                    result.completed.push(index);
+                                    if destination != task.destination {
+                                        result.destinations.insert(index, destination);
+                                    }
+                                    result.completed_tasks.insert(index, task);
+                                }
+                                retries.finish(index);
+                                ctx.completed_files.fetch_add(1, Ordering::Relaxed);
                             }
-                            let Some(task) = tasks.remove(&index) else {
-                                return;
-                            };
-                            if let (Some(scans), Some((root, folder))) = (scans, task.scan) {
-                                scans.file_ended(root, folder, true);
+                            Ok(FileOutcome::Skipped) => {
+                                if let Some(task) = tasks.remove(&index) {
+                                    // Left where it is: it is there.
+                                    if let (Some(scans), Some((root, folder))) = (scans, task.scan)
+                                    {
+                                        scans.file_ended(root, folder, true);
+                                    }
+                                    result.skipped_bytes =
+                                        result.skipped_bytes.saturating_add(task.size);
+                                    result.skipped.push((index, task));
+                                }
+                                retries.finish(index);
+                                ctx.completed_files.fetch_add(1, Ordering::Relaxed);
                             }
-                            if let Some(sink) = completed_sink.as_deref_mut() {
-                                if let Err(error) =
-                                    sink(&task, &destination, revision.as_deref(), reused)
-                                {
+                            Err(mut error) => {
+                                match retries.decide(
+                                    index,
+                                    &error,
+                                    max_hl_attempts,
+                                    worker_cancel.load(Ordering::Relaxed),
+                                ) {
+                                    AfterFailure::Cancel => {
+                                        worker_cancel.store(true, Ordering::Relaxed);
+                                        return;
+                                    }
+                                    AfterFailure::StopDrive => {
+                                        result.stopped.get_or_insert_with(|| error.message.clone());
+                                        worker_cancel.store(true, Ordering::Relaxed);
+                                    }
+                                    AfterFailure::Retry => {
+                                        readout.defer(index, written);
+                                        retries.defer(index);
+                                        return;
+                                    }
+                                    AfterFailure::Report => {}
+                                }
+                                if let Some(task) = tasks.remove(&index) {
+                                    retries.finish(index);
+                                    if let (Some(scans), Some((root, folder))) = (scans, task.scan)
+                                    {
+                                        scans.file_ended(root, folder, false);
+                                    }
+                                    result.failed_bytes =
+                                        result.failed_bytes.saturating_add(written);
+                                    // Keep Both may have chosen a new name after planning.
+                                    let destination = error
+                                        .actual_destination
+                                        .take()
+                                        .map_or(task.destination, PathBuf::from);
                                     result.failed.push((
                                         index,
                                         TaskFailure {
-                                            source: task.source.clone(),
-                                            destination: destination.clone(),
-                                            failure: Failure::from(error),
+                                            source: task.source,
+                                            destination,
+                                            failure: error,
                                         },
                                     ));
                                 }
                             }
-                            if task.top_level {
-                                if reused {
-                                    result.reused.insert(index);
-                                }
-                                if let Some(revision) = revision {
-                                    result.revisions.insert(index, revision);
-                                }
-                                result.completed.push(index);
-                                if destination != task.destination {
-                                    result.destinations.insert(index, destination);
-                                }
-                                result.completed_tasks.insert(index, task);
-                            }
-                            file_hl_attempts.remove(&index);
-                            ctx.completed_files.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Ok(FileOutcome::Skipped) => {
-                            if let Some(task) = tasks.remove(&index) {
-                                // Left where it is: it is there.
-                                if let (Some(scans), Some((root, folder))) = (scans, task.scan) {
-                                    scans.file_ended(root, folder, true);
-                                }
-                                result.skipped_bytes =
-                                    result.skipped_bytes.saturating_add(task.size);
-                                result.skipped.push((index, task));
-                            }
-                            file_hl_attempts.remove(&index);
-                            ctx.completed_files.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Err(mut error) => {
-                            if error.is_cancelled() {
-                                worker_cancel.store(true, Ordering::Relaxed);
-                                return;
-                            }
-                            // An unverified publication is a per-file failure. Never
-                            // retry it automatically, and keep the other workers
-                            // running unless there is a drive-wide problem.
-                            if (error.storage_full() || error.is_another_drive())
-                                && result.stopped.is_none()
-                            {
-                                result.stopped = Some(error.message.clone());
-                                worker_cancel.store(true, Ordering::Relaxed);
-                            }
-                            let attempts = file_hl_attempts.entry(index).or_insert(0);
-                            *attempts += 1;
-                            if *attempts < max_hl_attempts
-                                && !worker_cancel.load(Ordering::Relaxed)
-                                && error.kind.is_retryable()
-                            {
-                                carried.insert(index, written);
-                                deferred_retries.push_back((index, error));
-                                *finishing = false;
-                            } else if let Some(task) = tasks.remove(&index) {
-                                file_hl_attempts.remove(&index);
-                                if let (Some(scans), Some((root, folder))) = (scans, task.scan) {
-                                    scans.file_ended(root, folder, false);
-                                }
-                                result.failed_bytes = result.failed_bytes.saturating_add(written);
-                                // Keep Both may have chosen a new name after planning.
-                                let destination = error
-                                    .actual_destination
-                                    .take()
-                                    .map_or(task.destination, PathBuf::from);
-                                result.failed.push((
-                                    index,
-                                    TaskFailure {
-                                        source: task.source,
-                                        destination,
-                                        failure: error,
-                                    },
-                                ));
-                            }
                         }
                     }
                 }
-            }
-        };
+            };
 
         while !producer_done
             || ready.iter().any(|queue| !queue.is_empty())
-            || !active.is_empty()
-            || (!worker_cancel.load(Ordering::Relaxed) && !deferred_retries.is_empty())
+            || !readout.active.is_empty()
+            || (!worker_cancel.load(Ordering::Relaxed) && !retries.waiting.is_empty())
         {
             if ctx.check_cancelled().is_err() {
                 // The user's cancel, or SumaFile closing: only the first
@@ -2993,8 +2907,8 @@ fn copy_files_streaming_with_sink(
             while !producer_done
                 && !worker_cancel.load(Ordering::Relaxed)
                 && (ready[0].len() + ready[1].len())
-                    .saturating_add(active.len())
-                    .saturating_add(deferred_retries.len())
+                    .saturating_add(readout.active.len())
+                    .saturating_add(retries.waiting.len())
                     < backlog_limit
             {
                 match scan_rx.try_recv() {
@@ -3023,17 +2937,18 @@ fn copy_files_streaming_with_sink(
                 result.retained_tasks_peak = result.retained_tasks_peak.max(tasks.len());
             }
 
-            if (producer_done || deferred_retries.len() >= backlog_limit)
-                && ready.iter().all(ReadyQueue::is_empty)
-                && active.is_empty()
-                && !worker_cancel.load(Ordering::Relaxed)
-                && !deferred_retries.is_empty()
-            {
-                for (retry_index, _prev_err) in deferred_retries.drain(..) {
+            if retries.round_ready(
+                producer_done,
+                backlog_limit,
+                &ready,
+                readout.active.is_empty(),
+                worker_cancel.load(Ordering::Relaxed),
+            ) {
+                for retry_index in retries.waiting.drain(..) {
                     let lane = lane_index(two_lanes, tasks[&retry_index].size);
                     enqueue_ready(&mut ready[lane], &tasks, order_by, retry_index);
                 }
-                finishing = false;
+                readout.finishing = false;
             }
             open_lanes(
                 session,
@@ -3041,14 +2956,14 @@ fn copy_files_streaming_with_sink(
                 &ready,
                 &tasks,
                 buffer_size,
-                &lane_done,
-                &lane_files,
+                &readout.lane_done,
+                &readout.lane_files,
             );
 
             // Each lane fills up to its own limit and the job as a whole to the
             // policy limit. Among lanes with room, the file that has waited
             // longest goes first, so neither lane can starve the other.
-            let (mut lane_active, _) = lane_load(&active, two_lanes);
+            let (mut lane_active, _) = lane_load(&readout.active, two_lanes);
             // A paused task is handed no further file, and neither is one
             // that waits for a drive that dropped out: the files in flight
             // wait where they are, each in its own loop.
@@ -3069,7 +2984,7 @@ fn copy_files_streaming_with_sink(
             }
             while !paused
                 && !worker_cancel.load(Ordering::Relaxed)
-                && active.len() < session.total_limit()
+                && readout.active.len() < session.total_limit()
             {
                 let Some((index, lane)) = (0..2)
                     .filter(|&lane| lane_active[lane] < session.concurrency(lane))
@@ -3082,7 +2997,7 @@ fn copy_files_streaming_with_sink(
                 if !session.current_source(&candidate.source) {
                     // Never teach the fast route about the slow route's work.
                     // Preserve queue order and finish issued writes first.
-                    if !active.is_empty() {
+                    if !readout.active.is_empty() {
                         break;
                     }
                     session.switch_source(&candidate.source, shared);
@@ -3093,8 +3008,8 @@ fn copy_files_streaming_with_sink(
                         &ready,
                         &tasks,
                         session.policy().buffer_bytes(candidate.network),
-                        &lane_done,
-                        &lane_files,
+                        &readout.lane_done,
+                        &readout.lane_files,
                     );
                 }
                 let Some(next_idx) = ready[lane].pop_front() else {
@@ -3102,16 +3017,8 @@ fn copy_files_streaming_with_sink(
                 };
                 lane_active[lane] += 1;
                 let task = tasks[&next_idx].clone();
-                finishing = false;
-                last_item = task.source.to_string_lossy().into();
-                let file = ActiveFile::begun(
-                    task.source.to_string_lossy().into(),
-                    carried.remove(&next_idx).unwrap_or(0),
-                    task.size,
-                );
-                let saving = Arc::clone(&file.flag);
-                active.insert(next_idx, file);
-                while workers.len() < active.len().min(MAX_WORKERS) {
+                let saving = readout.begin(next_idx, &task.source, task.size);
+                while workers.len() < readout.active.len().min(MAX_WORKERS) {
                     workers.push(spawn_worker());
                 }
                 #[cfg(test)]
@@ -3132,7 +3039,7 @@ fn copy_files_streaming_with_sink(
             if !producer_done
                 && !worker_cancel.load(Ordering::Relaxed)
                 && ready.iter().all(ReadyQueue::is_empty)
-                && active.len() < room_for_more
+                && readout.active.len() < room_for_more
             {
                 need_scan_wake.store(true, Ordering::Release);
                 if let Ok(scanned) = scan_rx.try_recv() {
@@ -3154,62 +3061,37 @@ fn copy_files_streaming_with_sink(
                     }
                 }
             }
-            if active.is_empty()
+            if readout.active.is_empty()
                 && ((producer_done
                     && ready.iter().all(ReadyQueue::is_empty)
-                    && deferred_retries.is_empty())
+                    && retries.waiting.is_empty())
                     || worker_cancel.load(Ordering::Relaxed))
             {
                 break;
             }
-            if first_snapshot && !active.is_empty() {
-                session.display(in_flight(&mut active), true);
+            if first_snapshot && !readout.active.is_empty() {
+                session.display(in_flight(&mut readout.active), true);
                 first_snapshot = false;
             }
             // A file in flight ends the time with none. Counted only where
             // an update is sent, a copy of one file at a time that ran for
             // half a second emptied Details in the middle: between two files
             // nothing is in flight, and the time ran from the first gap.
-            if !active.is_empty() {
+            if !readout.active.is_empty() {
                 idle_since = None;
             }
-            // A drained queue is not evidence that a lower setting is faster.
-            let (lane_active, _) = lane_load(&active, two_lanes);
-            let saturated = [0, 1].map(|lane| lane_active[lane] >= session.concurrency(lane));
-            let demand = [0, 1].map(|lane| lane_active[lane] > 0 || !ready[lane].is_empty());
-            let ready_empty = ready.iter().all(ReadyQueue::is_empty);
+            let pressure = readout.pressure(&ready, [0, 1].map(|lane| session.concurrency(lane)));
+            let all_dispatched = producer_done && ready.iter().all(ReadyQueue::is_empty);
             match event_rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(first_msg) => {
-                    handle_event(
-                        first_msg,
-                        &mut active,
-                        &mut result,
-                        &mut deferred_retries,
-                        &mut file_hl_attempts,
-                        ready_empty,
-                        producer_done,
-                        &mut tasks,
-                        &mut lane_done,
-                        &mut lane_files,
-                        &mut carried,
-                        &mut finishing,
-                        &mut last_item,
-                    );
-                    while let Ok(msg) = event_rx.try_recv() {
+                Ok(first) => {
+                    for message in std::iter::once(first).chain(event_rx.try_iter()) {
                         handle_event(
-                            msg,
-                            &mut active,
+                            message,
+                            &mut readout,
                             &mut result,
-                            &mut deferred_retries,
-                            &mut file_hl_attempts,
-                            ready_empty,
-                            producer_done,
+                            &mut retries,
+                            all_dispatched,
                             &mut tasks,
-                            &mut lane_done,
-                            &mut lane_files,
-                            &mut carried,
-                            &mut finishing,
-                            &mut last_item,
                         );
                     }
                 }
@@ -3224,39 +3106,14 @@ fn copy_files_streaming_with_sink(
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if !producer_done || !active.is_empty() {
+                    if !producer_done || !readout.active.is_empty() {
                         result.scan_error = Some("Copy workers stopped unexpectedly".into());
                     }
                     break;
                 }
             }
-            // A file waiting for a later retry round keeps the bytes it had
-            // written in the readout; they used to leave it until the retry
-            // started, and the readout fell meanwhile.
-            let current = offset
-                .saturating_add(result.bytes)
-                .saturating_add(result.skipped_bytes)
-                .saturating_add(settled.load(Ordering::Relaxed))
-                .saturating_add(result.failed_bytes)
-                .saturating_add(carried.values().sum::<u64>())
-                .saturating_add(active.values().map(|f| f.current).sum::<u64>());
-            let (_, lane_in_flight) = lane_load(&active, two_lanes);
-            let reports = [0, 1].map(|lane| {
-                let retries = (
-                    retry_counts[lane].all.load(Ordering::Relaxed),
-                    retry_counts[lane].files.load(Ordering::Relaxed),
-                );
-                let report = LaneReport {
-                    bytes: lane_done[lane].saturating_add(lane_in_flight[lane]),
-                    files: lane_files[lane],
-                    saturated: saturated[lane],
-                    demand: demand[lane],
-                    retries: retries.0 - last_retries[lane].0,
-                    retrying_files: retries.1 - last_retries[lane].1,
-                };
-                last_retries[lane] = retries;
-                report
-            });
+            let current = readout.current(&result, settled.load(Ordering::Relaxed));
+            let reports = readout.reports(pressure, &retry_counts);
             // Nothing moves while the task is paused, and that is no reading
             // of the drives.
             if !paused {
@@ -3269,8 +3126,8 @@ fn copy_files_streaming_with_sink(
                 }
                 session.observe(reports);
             }
-            if let Some(file) = active.values().next() {
-                last_item.clone_from(&file.path);
+            if let Some(file) = readout.active.values().next() {
+                readout.last_item.clone_from(&file.path);
             }
             if held.is_some() || was_held.is_some() {
                 // Said when the task is paused or begins to wait for a
@@ -3283,7 +3140,7 @@ fn copy_files_streaming_with_sink(
                     let item = held
                         .as_ref()
                         .and_then(|(_, drive)| drive.clone())
-                        .unwrap_or_else(|| last_item.clone());
+                        .unwrap_or_else(|| readout.last_item.clone());
                     let total = ctx.total_bytes.load(Ordering::Relaxed).max(current);
                     ctx.emit_now(current, total, item, status.unwrap_or("running"), None);
                     said_while_held = current;
@@ -3295,20 +3152,22 @@ fn copy_files_streaming_with_sink(
                 if let Some(scans) = scans {
                     scans.tick(shared.waiting_for().is_some());
                 }
-                if !active.is_empty() {
-                    session.display(in_flight(&mut active), false);
+                if !readout.active.is_empty() {
+                    session.display(in_flight(&mut readout.active), false);
                 }
                 last_display = Instant::now();
-            } else if last_display.elapsed() >= Duration::from_millis(200) || active.is_empty() {
+            } else if last_display.elapsed() >= Duration::from_millis(200)
+                || readout.active.is_empty()
+            {
                 // With one file at a time nothing is in flight between two
                 // files; the update names the file just done instead of none,
                 // which the Transfers window showed as "Preparing transfer".
                 // While the last file finishes, the update says so: a
                 // "running" one sent after it took "Finishing" off the row.
-                if finishing {
-                    ctx.finalizing(current, last_item.clone());
+                if readout.finishing {
+                    ctx.finalizing(current, readout.last_item.clone());
                 } else {
-                    ctx.emit(current, last_item.clone(), "running", None);
+                    ctx.emit(current, readout.last_item.clone(), "running", None);
                 }
                 // Not forced. With one file at a time nothing is in flight
                 // between any two files, and a forced update for each of
@@ -3317,10 +3176,10 @@ fn copy_files_streaming_with_sink(
                 // out of Details between two files. Once no file has been in
                 // flight for a while (a slow scan), the list is emptied, so
                 // that Details does not keep files that are done.
-                if !active.is_empty() {
+                if !readout.active.is_empty() {
                     idle_since = None;
                     details_emptied = false;
-                    session.display(in_flight(&mut active), false);
+                    session.display(in_flight(&mut readout.active), false);
                 } else if !details_emptied
                     && idle_since.get_or_insert_with(Instant::now).elapsed()
                         >= Duration::from_millis(500)
@@ -3349,7 +3208,7 @@ fn copy_files_streaming_with_sink(
         if let Some(error) = result.scan_error.clone() {
             if ctx.check_cancelled().is_ok() {
                 let mut left: Vec<usize> = ready.iter_mut().flat_map(ReadyQueue::drain).collect();
-                left.extend(deferred_retries.drain(..).map(|(index, _)| index));
+                left.extend(retries.waiting.drain(..));
                 left.sort_unstable();
                 for index in left {
                     if let Some(task) = tasks.remove(&index) {
@@ -3386,8 +3245,8 @@ fn copy_files_streaming_with_sink(
         result.cancelled && shared.discards(),
     );
     session.observe([0, 1].map(|lane| LaneReport {
-        bytes: lane_done[lane],
-        files: lane_files[lane],
+        bytes: readout.lane_done[lane],
+        files: readout.lane_files[lane],
         ..LaneReport::default()
     }));
     session.display(Vec::new(), true);

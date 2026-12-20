@@ -214,14 +214,6 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void OnBreadcrumbClick(object sender, RoutedEventArgs e)
-    {
-        if (_workspace is not null && sender is Button { Tag: PanePath target })
-        {
-            await RunUiActionAsync("Breadcrumb", () => _workspace.NavigatePaneAsync(target.Pane, target.Path));
-        }
-    }
-
     private void OnPrimaryFileRightTapped(object sender, RightTappedRoutedEventArgs e) =>
         SelectRightTapped(PrimaryFileList, PaneId.Primary, e);
 

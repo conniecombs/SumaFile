@@ -110,11 +110,11 @@ internal sealed partial class UiSmokeDriver
 
     private async Task SmokeDiagnosticReportAsync(string root, List<object> results)
     {
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync("Diagnostics");
+        var showing = _files.SettingsHost.ShowSettingsAsync("Diagnostics");
         try
         {
             SettingsWindow? settings = null;
-            await SmokeWaitAsync(() => (settings = _files.FileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
+            await SmokeWaitAsync(() => (settings = _files.SettingsHost.OpenSettingsWindow) is { IsShown: true }
                 && settings.Content is FrameworkElement { IsLoaded: true }, "Diagnostics window");
             var page = (FrameworkElement)settings!.Content;
             SmokeAssert(settings.SmokeShowPage("Diagnostics"), "Diagnostics page was unavailable.");
@@ -145,7 +145,7 @@ internal sealed partial class UiSmokeDriver
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await showing.WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
@@ -176,12 +176,12 @@ internal sealed partial class UiSmokeDriver
             ["defaultView"] = workspace.Settings.DefaultView == "list" ? "details" : "list",
         };
         var file = SettingsArchive.Write(values, SimpleFile.Ipc.Protocol.HostVersion, DateTimeOffset.Now);
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync("Backup");
+        var showing = _files.SettingsHost.ShowSettingsAsync("Backup");
         try
         {
-            await SmokeWaitAsync(() => _files.FileOperationDialogs.OpenSettingsWindow is { IsShown: true, Content: FrameworkElement { IsLoaded: true } },
+            await SmokeWaitAsync(() => _files.SettingsHost.OpenSettingsWindow is { IsShown: true, Content: FrameworkElement { IsLoaded: true } },
                 "open settings for import review");
-            var settings = _files.FileOperationDialogs.OpenSettingsWindow!;
+            var settings = _files.SettingsHost.OpenSettingsWindow!;
             var page = (FrameworkElement)settings.Content;
             var undo = (Button)page.FindName("UndoImportButton");
             foreach (var cancel in new[] { true, false })
@@ -275,7 +275,7 @@ internal sealed partial class UiSmokeDriver
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await showing.WaitAsync(TimeSpan.FromSeconds(10));
             if (previous != null) await fileOps.SetSettingAsync(SettingsArchive.BackupKey, previous);
         }
@@ -333,12 +333,12 @@ internal sealed partial class UiSmokeDriver
 
         // Every new page, shown as a click on its item shows it, and held for the look at its controls.
         var pages = new List<string>();
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync("Transfers");
+        var showing = _files.SettingsHost.ShowSettingsAsync("Transfers");
         try
         {
             SettingsWindow? settings = null;
             await SmokeWaitAsync(
-                () => (settings = _files.FileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
+                () => (settings = _files.SettingsHost.OpenSettingsWindow) is { IsShown: true }
                     && settings.Content is FrameworkElement { IsLoaded: true },
                 "the Settings window on its Transfers page");
             var page = (FrameworkElement)settings!.Content;
@@ -422,7 +422,7 @@ internal sealed partial class UiSmokeDriver
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await showing.WaitAsync(TimeSpan.FromSeconds(10));
         }
 

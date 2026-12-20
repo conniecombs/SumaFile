@@ -50,6 +50,7 @@ mod scan;
 mod scans;
 #[cfg(test)]
 mod sides;
+mod stopped;
 mod tuning;
 #[cfg(test)]
 mod validation;
@@ -103,6 +104,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
+use stopped::{StopReason, StoppedBatch};
 
 #[derive(Debug, Serialize, Clone)]
 pub struct TransferResult {
@@ -1489,86 +1491,51 @@ fn transfer_with_policy_blocking(
         session.finish_successfully(&task);
     }
 
-    if cancelled {
-        // Files interrupted by the cancellation are pending, not failed.
-        failed.retain(|item| item.kind != "cancelled");
-        progress.emit_with_total(
-            completed_bytes,
-            final_total,
-            String::new(),
-            "cancelled",
-            Some(CANCELLED_MESSAGE.to_string()),
-        );
-        let settled: HashSet<&str> = transferred
-            .iter()
-            .chain(skipped.iter())
-            .map(|item| item.source.as_str())
-            .chain(failed.iter().map(|item| item.source.as_str()))
-            .collect();
-        let pending = requested_sources
-            .iter()
-            .filter(|source| {
-                !settled.contains(source.as_str()) || partial_roots.contains(source.as_str())
-            })
-            .cloned()
-            .collect();
-        cut_short_when_stopped(&task, &operation_id);
-        return Err(TransferBatchError::cancelled(
-            operation_id,
-            transferred,
-            skipped,
+    let stop = if cancelled {
+        Some(StopReason::Cancelled)
+    } else {
+        stopped.map(StopReason::Drive)
+    };
+    if let Some(reason) = stop {
+        let StoppedBatch { failed, pending } = reason.classify(
+            requested_sources,
+            &transferred,
+            &skipped,
             failed,
-            pending,
-        )
-        .keeping(kept_files));
-    }
-
-    if let Some(message) = stopped {
-        // An item refused while planning (a folder into itself, a source
-        // that is gone) did not meet the stop, and Retry would only be
-        // refused again: it is settled, and listed after the failures of
-        // the pass, the first of which says why the pass stopped.
-        let refused: Vec<TransferFailure> = failed.drain(..refused_while_planning).collect();
-        // Files the stop interrupted are pending, not failed.
-        failed.retain(|item| item.kind != "cancelled");
-        progress.emit_with_total(
-            completed_bytes.saturating_add(failed_bytes),
-            final_total,
-            String::new(),
-            "error",
-            Some(message.clone()),
+            refused_while_planning,
+            &partial_roots,
         );
-        // Conflicts and unverified writes need an explicit decision. Never
-        // offer those files as unstarted work after a separate drive stop.
-        let settled: HashSet<&str> = transferred
-            .iter()
-            .chain(skipped.iter())
-            .map(|item| item.source.as_str())
-            .chain(
-                failed
-                    .iter()
-                    .filter(|item| item.is_conflict() || item.kind == "uncertain")
-                    .map(|item| item.source.as_str()),
-            )
-            .chain(refused.iter().map(|item| item.source.as_str()))
-            .collect();
-        let pending = requested_sources
-            .iter()
-            .filter(|source| {
-                !settled.contains(source.as_str()) || partial_roots.contains(source.as_str())
-            })
-            .cloned()
-            .collect();
-        failed.extend(refused);
-        return Err(TransferBatchError::failed(
-            operation_id,
-            message,
-            transferred,
-            skipped,
-            failed,
-            pending,
-        )
-        .keeping(kept_files));
+        let error = match reason {
+            StopReason::Cancelled => {
+                progress.emit_with_total(
+                    completed_bytes,
+                    final_total,
+                    String::new(),
+                    "cancelled",
+                    Some(CANCELLED_MESSAGE.to_string()),
+                );
+                cut_short_when_stopped(&task, &operation_id);
+                TransferBatchError::cancelled(operation_id, transferred, skipped, failed, pending)
+            }
+            StopReason::Drive(message) => {
+                progress.emit_with_total(
+                    completed_bytes.saturating_add(failed_bytes),
+                    final_total,
+                    String::new(),
+                    "error",
+                    Some(message.clone()),
+                );
+                TransferBatchError::failed(
+                    operation_id,
+                    message,
+                    transferred,
+                    skipped,
+                    failed,
+                    pending,
+                )
+            }
+        };
+        return Err(error.keeping(kept_files));
     }
 
     if !failed.is_empty() {

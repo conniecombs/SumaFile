@@ -1,16 +1,19 @@
 # SumaFile engineering plan
 
-**Priorities 1–3 are implemented locally.** The checks now distinguish
-files a transfer owns from matching files it found, and catch more errors
-before they affect Retry or Undo. See the [test results and open timing warning](../VALIDATION.md#service-contract-transfer-receipts-and-test-reliability).
-The next proposed change is the
-[sync dialog paging pilot](#4-simplify-the-window-and-sync-dialog).
+**Priorities 1–6 are implemented locally.** The next proposed change is
+[release check ownership](#7-give-each-release-check-one-owner).
+See [validation for 4–6](../VALIDATION.md#window-queue-and-transfer-decisions)
+and [validation for 1–3](../VALIDATION.md#service-contract-transfer-receipts-and-test-reliability)
+for measured results, skips and open timing questions.
 
 | Completed work | What a maintainer can verify |
 | --- | --- |
 | [1. Service contract](#1-correct-the-service-contract) | Broken Rust source references fail the schema check. The summary distinguishes all 11 declared events from the seven required by the checker. |
 | [2. Transfer outcomes](#2-prove-transfer-outcomes-before-moving-code) | Rust and C# consume the same six message sequences. A new module with an unmarked rename fails the crash check. |
 | [3. Test reliability](#3-make-tests-observe-behavior) | Live search skips are visible. Late decoration tests wait for completion. WinUI checks the results of each run and exercises breadcrumb drops and link refresh. |
+| [4. Window ownership](#4-simplify-the-window-and-sync-dialog) | Only the current sync page and folder picker can act. Settings can reopen after a failed launch. |
+| [5. Transfer queue](#5-give-the-queue-one-admission-rule) | The same decision chooses the first eligible job and explains the wait for each blocked job. |
+| [6. Rust transfer decisions](#6-split-rust-transfer-decisions-from-file-operations) | Stopped batches, retry rounds, directory scans and progress accounting have independent tests. |
 
 The [0.8.5 record](#085-public-beta) and [earlier work](#previous-work)
 describe previous changes and local tests. Preserve the existing WinUI,
@@ -26,16 +29,12 @@ of independently reversible changes.
 
 | Order | Work and lead | Size | Start when | Finish when |
 | --- | --- | --- | --- | --- |
-| 4 | [Sync and window ownership](#4-simplify-the-window-and-sync-dialog) · WinUI | Large | After the relevant behavior tests | Six paging handlers reviewed, breadcrumb lifetime owned outside the window, limits tightened |
-| 5 | [Queue decisions](#5-give-the-queue-one-admission-rule) · C# Core | Medium | After 2 and queue tests | One rule explains both admission and waiting, including paused work |
-| 6 | [Transfer internals](#6-split-rust-transfer-decisions-from-file-operations) · Rust service | Large | After 2, with a measured baseline | Outcome and scheduling decisions can be tested independently with identical file results |
 | 7 | [Release automation](#7-give-each-release-check-one-owner) · Build maintainer | Medium | Document now, change automation separately | Each build mode runs exactly its intended checks once |
 | 8 | [Further extractions](#8-choose-the-next-extraction-from-evidence) · Feature owner | As needed | After reviewing the first results | Each chosen change removes a demonstrated maintenance cost |
 
 Start the [field checks](#field-and-release-checks) early because they need
 dedicated equipment. Record unavailable devices as open results and
-continue unrelated test or presentation work. Start with the sync
-paging pilot before attempting the larger extractions.
+continue unrelated test or presentation work.
 
 ## Baseline
 
@@ -46,7 +45,7 @@ frequency. Earlier runtime results are in [Validation](../VALIDATION.md).
 
 | Observation | What to track |
 | --- | --- |
-| [Window analyzer](../../tools/WindowArchitecture/Program.cs) found **15,305** handwritten Release lines in 66 `MainWindow` declarations. The [ceiling](../../tools/WindowArchitecture/limits.json) is 15,325. | Count all partial declarations together. Record the new owner and lower the ceiling after a real extraction. Keep Debug smoke code out of Release. |
+| [Window analyzer](../../tools/WindowArchitecture/Program.cs) found **15,305** handwritten Release lines in 66 `MainWindow` declarations. The [ceiling](../../tools/WindowArchitecture/limits.json) was 15,325. | Count all partial declarations together. Record the new owner and lower the ceiling after a real extraction. Keep Debug smoke code out of Release. |
 | **42** allowed `async void` handlers, including **22** in `SyncDialog`. **11** methods exceed 150 lines and none exceed 250 in App/Core. | These are syntax findings. Review error handling and lifetimes before changing a handler. Keep the existing hard limits. |
 | The analyzer detects **18** Core source-reading test methods. Four `*SourceShapeTests.cs` files declare **111** facts or theories. **13 of 58** Node test files reference `UiSmokeDriver*.cs`. | These are different, potentially overlapping counts. Record which behavior each source assertion protects and which executable test replaces it. |
 | IPC v1 declares **112** domain methods and **11** emitted events. The previous schema checker printed **7** because it counted only its required subset. | Distinguish the declared set, required subset and cases exercised across the pipe. A matching method count alone says little about error handling. |
@@ -137,98 +136,83 @@ dependencies and wiring without runtime coverage.
 
 ## 4. Simplify the window and sync dialog
 
-**First pilot, six paging handlers.** Start with `OnFilter`, `OnGroup`,
-`OnPrevious`, `OnNext`, `OnGo` and `OnPageKey` in
-[SyncDialog.Review.cs](../../src-winui/SimpleFile.App/SyncDialog.Review.cs).
-`PageAsync` and [WorkAsync](../../src-winui/SimpleFile.App/SyncDialog.xaml.cs)
-already handle many errors. Test the event boundary, cleanup and late
-completions before adding error handling.
+**Sync.** [SyncReviewPager](../../src-winui/SimpleFile.Core/Sync/SyncReviewPager.cs)
+owns one current request. A fresh page can appear while a cancelled read
+finishes. Saving, handing the plan to the runner and disposal all wait for
+the last reader to release the preview database. [Controlled tests](../../src-winui/SimpleFile.Tests/SyncReviewPagerTests.cs)
+finish an older read after a newer success, with both late results and late
+errors. They also exercise cancellation, repeated close, failed-page recovery,
+a short final page and repeated Enter. The
+[desktop review](../../src-winui/SimpleFile.App/UiSmoke/UiSmokeDriver.Sync.cs)
+checks actual selection, group changes, button state and an edited source.
 
-- Hold request A, finish B, then release A. Run once with a late result
-  and once with a late error. Only B may change rows, buttons or status.
-  Close during paging and verify cancellation and disposal. Press Enter
-  twice and check selection, page bounds and the number of actions.
-- Keep one owner for paging cancellation and one for dialog work. Use the
-  existing [UiActionRunner](../../src-winui/SimpleFile.Core/UiActionRunner.cs)
-  for unexpected event errors where appropriate. Preserve inline recovery,
-  expected cancellation and exactly one completion of each dialog deferral.
-- Remove verified allowances in the same change. Aim to reduce allowances from
-  **42 to 36** overall and **22 to 16** in Sync. Document any retained exception
-  with its test and reason. Next review decisions, then save and run actions,
-  then the other dialogs in groups. Require a fresh comparison when a sync
-  decision has gone stale.
+All 22 asynchronous handlers in `SyncDialog` use `UiActionRunner`. Dialog
+work still owns inline errors and control recovery. Primary and secondary
+actions cancel automatic dismissal before awaiting and close explicitly.
+[Review decisions](../../src-winui/SimpleFile.Core/Sync/SyncReview.cs)
+check the displayed row, summary and current file stamps. A stale decision
+requires a fresh comparison. Execution retains its own validation.
 
-**Second pilot, breadcrumbs.** Move rendering and per-pane reuse from
-[MainWindow.Chrome.cs](../../src-winui/SimpleFile.App/MainWindow.Chrome.cs)
-and flyout lifetime from [MainWindow.FolderBranches.cs](../../src-winui/SimpleFile.App/MainWindow.FolderBranches.cs)
-to an App presenter. Give it narrow navigation and drop callbacks.
-`BreadcrumbBuilder` and `BreadcrumbLayout` stay in Core. Test switching
-panes or navigating while a picker is open, closing the window, opening
-another tab and dropping onto a breadcrumb. A late selection must never
-navigate a newer visit.
+**Window.** [BreadcrumbPresenter](../../src-winui/SimpleFile.App/BreadcrumbPresenter.cs)
+owns both trails and one picker. The [desktop tests](../../src-winui/SimpleFile.App/UiSmoke/UiSmokeDriver.Windows.cs)
+exercise reuse, tab creation, switching panes and closing the window. They
+replay an earlier selection after another visit to the same folder. Use
+`-PointerInput` to check the actual drop. Core still builds and fits the trail.
 
-After both pilots, review tab-strip ownership separately. Move Settings
-window lifetime out of [FileOperationDialogService](../../src-winui/SimpleFile.App/FileOperationDialogService.cs)
-only after testing reopen, failed launch and close. Keep deletion and duplicate
-handling outside that change. Lower the `MainWindow` ceiling with each net
-extraction, update the architecture guide and record the new count.
-Moving methods between partial files does not complete an extraction.
+[SettingsWindowHost](../../src-winui/SimpleFile.App/SettingsWindowHost.cs)
+owns the editor. A failed plugin menu lookup previously escaped cleanup
+before loading began. [The Help scenario](../../src-winui/SimpleFile.App/UiSmoke/UiSmokeDriver.Help.cs)
+now opens Settings twice, closes it, forces that failure and reopens the
+editor. Plugin smoke [saves across a service restart](../../src-winui/SimpleFile.App/UiSmoke/UiSmokeDriver.cs)
+and verifies both the current workspace and the stored value. These tests
+replace assertions about private fields and cleanup call counts.
+
+The [architecture gate](../../tools/WindowArchitecture/limits.json) now
+allows 15,101 handwritten Release lines in `MainWindow` across 65 declarations,
+down 204 lines from baseline. The allowance for unguarded handlers fell from
+42 to 20, including 22 to zero in Sync. Review the other dialogs separately.
+Keep [tab-strip rendering](../../src-winui/SimpleFile.App/MainWindow.Chrome.cs)
+with the window for now. Keyboard focus, pointer capture, context menus and
+detaching a tab share window commands. Preserve the reused tab's updated
+caption, menu and drop address when testing a later extraction.
 
 ## 5. Give the queue one admission rule
 
-[TransferManagerViewModel](../../src-winui/SimpleFile.Core/TransferManagerViewModel.cs)
-repeats pause, drive resolution, overlapping path and busy-drive decisions
-in `Ready` and `ShowWait`. Test their current precedence, then return
-eligibility and the waiting reason from a single Core decision. Compute it
-from current state when needed. Keep queue mutation, UI notifications,
-slot accounting and reentrant completions in `PumpQueue` and its caller.
+[TransferAdmission](../../src-winui/SimpleFile.Core/TransferAdmission.cs)
+checks pause, unresolved drives, path overlap, busy drives and capacity in
+that order. An unnamed busy drive blocks work even when the row shows the
+generic wait message. [PumpQueue](../../src-winui/SimpleFile.Core/TransferManagerViewModel.cs)
+owns slot counts, mutation and reentrant completions. It recalculates
+eligibility after each start. A paused running job retains path protection
+and its service permit while making its active slot and drives available.
 
-- Exercise an unresolved drive, timeout, overlapping destination, busy
-  drive followed by independent work, pause and resume, synchronous
-  completion, cancellation and a service restart. Start the first eligible
-  job. For blocked jobs, display the reason the rule returned.
-- Distinguish the default four active transfers from the service limit of
-  eight. A paused running job retains its service slot and path protection.
-  Replace the literal Rust declaration check in
-  [TransferDriveQueueTests](../../src-winui/SimpleFile.Tests/TransferDriveQueueTests.cs)
-  with a shared test fixture checked by Rust scheduler and C# queue tests.
-  Reuse `PausedTasksCountAgainstTheLimitOfTheFileService` to prove that a
-  ninth job waits and starts when a slot is released.
-- Run `TransferDriveWaitTests`, `TransferPauseTests`,
-  `TransferManagerViewModelTests` and `SyncTransferHoldTests`. Preserve
-  `TransferCoordinator` as the pass owner and `TransferRunReceipt` as the
-  record of results. A restart must never widen the requested work.
+The [shared limits](../../ipc/fixtures/transfer-limits.json) link
+[queue behavior](../../src-winui/SimpleFile.Tests/TransferDriveQueueTests.cs)
+to [scheduler behavior](../../crates/simplefile-service/src/scheduler.rs).
+The default is four active transfers. Eight running or paused jobs fill the
+service. A ninth waits for a permit. Tests also exercise lookup timeout,
+cancellation, restart, independent work bypassing a blocked job and
+synchronous completion during a notification. `TransferCoordinator` still
+owns the pass and `TransferRunReceipt` still records results.
 
 ## 6. Split Rust transfer decisions from file operations
 
-Keep [the current copy stages](TRANSFER_ENGINE.md), ownership receipts and
-publication order. `sumafile-transfer` stays independent of the service and
-Core. Each step below gets its own before-and-after results.
+The [copy stages](TRANSFER_ENGINE.md) and their I/O order are unchanged.
+The following decisions live in the Rust service. The leaf crate
+`sumafile-transfer` remains independent of the service and Core.
 
-1. **Classify a stopped batch.** In
-   [progress.rs](../../crates/simplefile-service/src/progress.rs),
-   `transfer_with_policy_blocking` spans 799 lines. Start at the two
-   calculations of settled and pending sources. Write table tests, then
-   extract a pure decision with an explicit stop reason. User cancellation
-   and a drive stop treat failures differently. Preserve planning refusals,
-   conflicts, uncertain writes, partially committed roots, the first error
-   and original receipt order. Leave progress emission with the caller.
-2. **Separate traversal decisions.** In
-   [parallel.rs](../../crates/simplefile-service/src/progress/parallel.rs),
-   `copy_selection` spans 846 lines. Isolate one decision about a directory
-   collision or a retry subtree at a time. Test a destination created during
-   a scan, a changed source and a denied listing. Leave enumeration, directory
-   creation and metadata restoration with their current owners.
-3. **Isolate worker scheduling.** `copy_files_streaming_with_sink` spans
-   967 lines. Build on `enqueue_ready` and `open_lanes`. Separate retry
-   eligibility from queue mutation, then progress snapshots from channel
-   handling. Use controlled completions to test out-of-order results,
-   pressure, pause, worker failure and shutdown. Keep memory bounds,
-   progress accounting and the number of concurrent operations unchanged.
+| Decision | Testable rule |
+| --- | --- |
+| [Stopped batches](../../crates/simplefile-service/src/progress/stopped.rs) | Cancellation settles actual failures. A drive stop leaves ordinary failures pending and lists planning refusals last. Both respect conflicts, uncertain writes, partially committed roots and input order. |
+| [Directory scans](../../crates/simplefile-service/src/progress/parallel/traversal.rs) | A saved subtree needs evidence from its parent. A differently spelled name still needs a filesystem check. Exact replay forbids merging at every depth. |
+| [Worker retries](../../crates/simplefile-service/src/progress/parallel/retries.rs) | Retryable failures need a remaining attempt and a live pass. Deferred work yields to fresh files until the scan ends or retries fill the backlog. |
+| [Progress snapshots](../../crates/simplefile-service/src/progress/parallel/snapshots.rs) | A deferred file carries its bytes across rounds. Lane demand is sampled before completions and throughput afterwards. |
 
-Stop after the first step if later changes would only redistribute lines.
-Keep disk writes, flushes, verification, backup retention and source removal
-in their current order. Evaluate performance tuning in a separate proposal.
+The caller emits terminal progress. The scanner retains enumeration, creation,
+recovery and metadata restoration. The coordinator owns the bounded queues,
+workers, channel shutdown and receipt publication. Preserve the
+[receipt sequences](#2-prove-transfer-outcomes-before-moving-code) and
+[paired measurements](#measuring-regressions) when revising these rules.
 
 ## 7. Give each release check one owner
 

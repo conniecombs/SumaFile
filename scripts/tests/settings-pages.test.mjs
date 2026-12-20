@@ -37,7 +37,7 @@ test('the Transfers page shows the form of the Transfer defaults dialog and save
   assert.match(pages, /await TransferPolicyStore\.SaveChangesAsync\(backend, loaded, policy, cancellationToken\)/u);
   assert.match(pages, /await TransferPolicyStore\.SaveAsync\(backend, reset\.Read\(\), cancellationToken\)/u);
   assert.match(state, /\|\| HasUnsavedOwnSettings;/u, 'a change on the page asks before the window closes');
-  const service = read(`${app}/FileOperationDialogService.cs`);
+  const service = read(`${app}/SettingsWindowHost.cs`);
   assert.match(service, /await settingsWindow\.SaveOwnSettingsAsync\(ops, CancellationToken\.None\);/u);
   assert.doesNotMatch(xaml, /Open transfer options/u);
   assert.doesNotMatch(dialog, /ShowDefaultsAsync/u);
@@ -110,7 +110,7 @@ test('sizes and dates are written the chosen way before the rows of a sync are m
 });
 
 test('a settings file is exported, imported and undone through the workspace, and the app follows', () => {
-  const service = read(`${app}/FileOperationDialogService.cs`);
+  const service = read(`${app}/SettingsWindowHost.cs`);
   assert.match(service, /current\.ExportSettingsAsync\(/u);
   assert.match(service, /\.ReviewSettingsImportAsync\(json\)/u);
   assert.match(service, /current\.ApplyReviewedSettingsAsync\(review, selectedKeys, /u);
@@ -119,7 +119,7 @@ test('a settings file is exported, imported and undone through the workspace, an
   assert.match(service, /current\.RestoreSettingsAsync\(review, selected\)/u);
   assert.match(pages, /await reviewUndo\(\)[\s\S]*new SettingsImportDialog\(Content.XamlRoot, review\)[\s\S]*await undo\(review, selected\)/u);
   const applied = service.slice(service.indexOf('private void ApplyChangedSettings('));
-  for (const call of ['_applyTheme(current.Settings.Theme);', '_applyKeyboardShortcuts();', '_applyCommandSurfaceLayout();', 'ApplyFileListChoices?.Invoke(']) {
+  for (const call of ['applyTheme(current.Settings.Theme);', 'applyKeyboardShortcuts();', 'applyCommandSurfaceLayout();', 'ApplyFileListChoices?.Invoke(']) {
     assert.ok(applied.slice(0, applied.indexOf('\n    }')).includes(call), call);
   }
   // Whether the folders on screen are listed again is decided from the settings before and after the change, in

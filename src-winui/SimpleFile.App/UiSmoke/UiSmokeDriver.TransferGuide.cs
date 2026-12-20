@@ -232,12 +232,12 @@ internal sealed partial class UiSmokeDriver
         _session.SyncFromWorkspace();
 
         // Settings > Transfers, with the same settings as the Transfer defaults dialog.
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync("Transfers");
+        var showing = _files.SettingsHost.ShowSettingsAsync("Transfers");
         try
         {
             SettingsWindow? settings = null;
             await SmokeWaitAsync(
-                () => (settings = _files.FileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
+                () => (settings = _files.SettingsHost.OpenSettingsWindow) is { IsShown: true }
                     && settings.Content is FrameworkElement { IsLoaded: true },
                 "the Settings window on its Transfers page");
             var page = (FrameworkElement)settings!.Content;
@@ -250,7 +250,7 @@ internal sealed partial class UiSmokeDriver
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await showing.WaitAsync(TimeSpan.FromSeconds(10));
         }
 

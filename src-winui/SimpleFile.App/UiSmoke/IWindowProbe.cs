@@ -185,6 +185,7 @@ internal interface ICommandsSmokeProbe
 internal interface IFilesSmokeProbe
 {
     AdvancedRenameDialog? AdvancedRenameWindow { get; }
+    SettingsWindowHost SettingsHost { get; }
     FileOperationDialogService FileOperationDialogs { get; }
     Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions);
     Task ExportFileListAsync(Func<Action<string>>? beginCopy = null);

@@ -63,93 +63,97 @@ public sealed partial class SyncDialog
         else label.Foreground = ThemeResourceLookup.Brush(label, key);
     }
 
-    private async Task PageAsync(bool reset = false, bool typing = false)
+    private Task<bool> PageAsync(long offset = 0, bool typing = false)
     {
-        if (_closed || _loading || (!_versions && _plan is null)) return;
-        if (reset) _offset = 0;
-        _paging?.Cancel();
-        using var pending = new CancellationTokenSource();
-        _paging = pending;
-        var token = pending.Token;
-        SaveReviewedPair.IsEnabled = Previous.IsEnabled = Next.IsEnabled = false;
+        if (_closed || _loading || _stale || (!_versions && _plan is null)) return Task.FromResult(false);
+        var filter = Filter.Text;
+        var group = CurrentGroup;
+        var plan = _plan;
+        var summary = plan?.Summary;
+        var pair = _pair;
+        var versions = _versions;
+        var total = versions || !string.IsNullOrWhiteSpace(filter) ? 0 : plan!.Count(group);
+        Previous.IsEnabled = Next.IsEnabled = Go.IsEnabled = SaveReviewedPair.IsEnabled = false;
         IsPrimaryButtonEnabled = OpenVersionFolder.IsEnabled = VersionList.IsEnabled = Rows.IsEnabled = Decisions.IsHitTestVisible = false;
-        try
-        {
-            if (typing) await Task.Delay(160, token);
-            int count;
-            if (_versions)
+
+        Task<bool> Load<T>(Func<CancellationToken, Task<IReadOnlyList<T>>> read, Action<IReadOnlyList<T>> show) =>
+            _pages.LoadAsync(offset, async token =>
             {
-                var page = await SyncPlan.VersionsAsync(_pair, _offset, Filter.Text.Trim(), run: _recoverRun, token: token);
-                token.ThrowIfCancellationRequested();
-                count = page.Count;
-                VersionList.ItemsSource = page.Take(PageSize).ToList();
-            }
-            else
+                if (typing) await Task.Delay(160, token);
+                return await read(token);
+            }, rows =>
             {
-                var page = await _plan!.PageAsync(CurrentGroup, Filter.Text, _offset, PageSize + 1, token);
-                token.ThrowIfCancellationRequested();
-                count = page.Count;
-                Rows.ItemsSource = page.Take(PageSize).ToList();
-                if (count > 0) Rows.SelectedIndex = 0;
-                UpdateDecisions();
-            }
-            Previous.IsEnabled = _offset > 0;
-            Next.IsEnabled = count > PageSize;
-            PageInfo.Text = count == 0 ? "No items in this group." : $"Items {_offset + 1:N0}–{_offset + Math.Min(count, PageSize):N0}";
-            var total = _versions || !string.IsNullOrWhiteSpace(Filter.Text) ? 0 : _plan?.Count(CurrentGroup) ?? 0;
-            Jump.Visibility = total > PageSize ? Visibility.Visible : Visibility.Collapsed;
-            PageNumber.Text = (_offset / PageSize + 1).ToString();
-            PageCount.Text = $"of {(total + PageSize - 1) / PageSize:N0}";
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception e)
-        {
-            Status.Text = e.Message;
-            if (_versions) VersionList.ItemsSource = null;
-            else Rows.ItemsSource = null;
-        }
-        finally
-        {
-            if (_paging == pending)
+                show(rows);
+                _reviewedSummary = summary;
+                Previous.IsEnabled = offset > 0;
+                Next.IsEnabled = _pages.HasNext;
+                PageInfo.Text = rows.Count == 0 ? "No items in this group." : $"Items {offset + 1:N0}–{offset + rows.Count:N0}";
+                Jump.Visibility = total > SyncReviewPager.PageSize ? Visibility.Visible : Visibility.Collapsed;
+                PageNumber.Text = _pages.Number.ToString();
+                PageCount.Text = $"of {SyncReviewPager.Pages(total):N0}";
+                if (_pageError is not null && Status.Text == _pageError) Status.Text = _beforePageError;
+                _pageError = null;
+            }, error =>
             {
-                _paging = null;
-                SaveReviewedPair.IsEnabled = VersionList.IsEnabled = Rows.IsEnabled = Decisions.IsHitTestVisible = true;
+                if (_pageError is null) _beforePageError = Status.Text;
+                Status.Text = _pageError = error.Message;
+                if (versions) VersionList.ItemsSource = null;
+                else Rows.ItemsSource = null;
+                PageInfo.Text = "";
+                PageNumber.Text = _pages.Number.ToString();
+                Previous.IsEnabled = _pages.Offset > 0;
+                Next.IsEnabled = false;
+            }, () =>
+            {
+                if (_closed) return;
+                SaveReviewedPair.IsEnabled = _pages.HasPage;
+                Go.IsEnabled = VersionList.IsEnabled = Rows.IsEnabled = Decisions.IsHitTestVisible = true;
                 EnableRun();
-            }
-        }
-    }
+            }, _work?.Token ?? default);
 
-    private async Task JumpAsync()
-    {
-        if (_plan is null || _work is not null || Jump.Visibility != Visibility.Visible) return;
-        var pages = (_plan.Count(CurrentGroup) + PageSize - 1) / PageSize;
-        if (!long.TryParse(PageNumber.Text, out var page) || page < 1 || page > pages)
+        if (versions)
+            return Load(token => SyncPlan.VersionsAsync(pair, offset, filter.Trim(), run: _recoverRun, token: token),
+                rows => VersionList.ItemsSource = rows);
+        return Load(token => plan!.PageAsync(group, filter, offset, SyncReviewPager.PageSize + 1, token), rows =>
         {
-            PageNumber.Text = (_offset / PageSize + 1).ToString();
-            PageNumber.SelectAll();
-            return;
-        }
-        _offset = (page - 1) * PageSize;
-        await PageAsync();
+            Rows.ItemsSource = rows;
+            if (rows.Count > 0) Rows.SelectedIndex = 0;
+            UpdateDecisions();
+        });
     }
 
-    private async void OnGo(object sender, RoutedEventArgs e) => await JumpAsync();
+    private Task JumpAsync()
+    {
+        if (_plan is null || _work is not null || _pages.Busy || Jump.Visibility != Visibility.Visible)
+            return Task.CompletedTask;
+        if (_pages.TryJump(PageNumber.Text, _plan.Count(CurrentGroup), out var offset)) return PageAsync(offset);
+        PageNumber.Text = _pages.Number.ToString();
+        PageNumber.SelectAll();
+        return Task.CompletedTask;
+    }
+
+    private async void OnGo(object sender, RoutedEventArgs e) => await _uiActions.RunAsync("Go to page", JumpAsync);
     private async void OnPageKey(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
         if (e.Key != Windows.System.VirtualKey.Enter) return;
         e.Handled = true;
-        await JumpAsync();
+        await _uiActions.RunAsync("Go to page", JumpAsync);
     }
 
-    private async void OnPrevious(object sender, RoutedEventArgs e)
-    {
-        _offset = Math.Max(0, _offset - PageSize);
-        await PageAsync();
-    }
+    private async void OnPrevious(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Previous page", () => !_pages.Busy && _work is null && _pages.Offset > 0
+            ? PageAsync(Math.Max(0, _pages.Offset - SyncReviewPager.PageSize)) : Task.CompletedTask);
 
-    private async void OnNext(object sender, RoutedEventArgs e) { _offset += PageSize; await PageAsync(); }
-    private async void OnGroup(object sender, SelectionChangedEventArgs e) => await PageAsync(reset: true);
-    private async void OnFilter(object sender, TextChangedEventArgs e) => await PageAsync(reset: true, typing: true);
+    private async void OnNext(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Next page", () => !_pages.Busy && _work is null && _pages.HasNext
+            ? PageAsync(checked(_pages.Offset + SyncReviewPager.PageSize)) : Task.CompletedTask);
+
+    private async void OnGroup(object sender, SelectionChangedEventArgs e) =>
+        await _uiActions.RunAsync("Change group", () => _work is null ? PageAsync() : Task.CompletedTask);
+
+    private async void OnFilter(object sender, TextChangedEventArgs e) =>
+        await _uiActions.RunAsync("Filter paths", () => _work is null ? PageAsync(typing: true) : Task.CompletedTask);
+
     private void OnRow(object sender, SelectionChangedEventArgs e)
     {
         if (_versions) EnableRun();
@@ -179,24 +183,31 @@ public sealed partial class SyncDialog
         AllRemaining.IsChecked = false;
     }
 
-    private async void OnExportReview(object sender, RoutedEventArgs e)
+    private async void OnExportReview(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Export preview", ExportReviewAsync);
+
+    private async Task ExportReviewAsync()
     {
-        if (_paging is not null || _plan is not { } plan) return;
+        if (_pages.Busy || !_pages.HasPage || _stale || _plan is not { } plan) return;
         await WorkAsync(async token =>
         {
             Status.Text = "Choose a report folder outside both sync locations.";
             var folder = await _pick(null);
+            if (_closed) return;
             if (folder is null) { Status.Text = "Export cancelled."; return; }
             token.ThrowIfCancellationRequested();
             Status.Text = "Saving the complete preview…";
             var path = await plan.ExportReviewAsync(folder, token);
-            Status.Text = $"Preview saved to {path}";
+            if (!_closed) Status.Text = $"Preview saved to {path}";
         });
     }
 
-    private async void OnCompareFiles(object sender, RoutedEventArgs e)
+    private async void OnCompareFiles(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Compare files", CompareFilesAsync);
+
+    private async Task CompareFilesAsync()
     {
-        if (_paging is not null || Rows.SelectedItem is not SyncRow row || _plan is not { } plan) return;
+        if (_pages.Busy || !_pages.HasPage || _stale || Rows.SelectedItem is not SyncRow row || _plan is not { } plan) return;
         await WorkAsync(async token =>
         {
             Status.Text = "Comparing both files…";
@@ -227,40 +238,41 @@ public sealed partial class SyncDialog
         return true;
     }
 
-    private Task DecisionAsync(SyncAction action)
+    private Task DecisionAsync(Func<SyncRow, SyncAction> choose)
     {
-        if (_paging is not null || Rows.SelectedItem is not SyncRow row || _plan is null) return Task.CompletedTask;
+        if (_pages.Busy || !_pages.HasPage || _stale || Rows.SelectedItem is not SyncRow row
+            || _plan is not { } plan || _reviewedSummary is not { } summary) return Task.CompletedTask;
         var all = AllRemaining.Visibility == Visibility.Visible && AllRemaining.IsChecked == true;
         var index = Rows.SelectedIndex;
         return WorkAsync(async token =>
         {
-            await _plan.DecideAsync(row.Id, action, all, token);
+            await plan.DecideReviewedAsync(row, summary, choose(row), all, token);
+            if (_closed) return;
             TotalsAndWarnings();
-            await PageAsync();
-            if (Rows.Items.Count == 0 && _offset > 0)
-            {
-                _offset -= PageSize;
-                await PageAsync();
-            }
+            if (!await PageAsync(_pages.Offset)) return;
+            if (Rows.Items.Count == 0 && _pages.Offset > 0 && !await PageAsync(_pages.Offset - SyncReviewPager.PageSize)) return;
             if (Rows.Items.Count > 0) Rows.SelectedIndex = Math.Clamp(index, 0, Rows.Items.Count - 1);
         });
     }
 
-    private async void OnSkip(object sender, RoutedEventArgs e)
-    {
-        if (Rows.SelectedItem is SyncRow row) await DecisionAsync(row.Action == SyncAction.Skip ? row.Original : SyncAction.Skip);
-    }
-    private async void OnUseLeft(object sender, RoutedEventArgs e) => await DecisionAsync(SyncAction.CopyRight);
-    private async void OnUseRight(object sender, RoutedEventArgs e) => await DecisionAsync(SyncAction.CopyLeft);
-    private async void OnUseBoth(object sender, RoutedEventArgs e) => await DecisionAsync(SyncAction.KeepBoth);
-    private async void OnUseTime(object sender, RoutedEventArgs e)
-    {
-        if (Rows.SelectedItem is not SyncRow row) return;
-        await DecisionAsync(row.Action != SyncAction.SameSize ? SyncAction.SameSize : _pair.Mode switch
-        {
-            SyncMode.MirrorToRight => SyncAction.CopyRight,
-            SyncMode.MirrorToLeft => SyncAction.CopyLeft,
-            _ => SyncAction.Conflict,
-        });
-    }
+    private async void OnSkip(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Skip or include", () => DecisionAsync(row => row.Action == SyncAction.Skip ? row.Original : SyncAction.Skip));
+
+    private async void OnUseLeft(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Use left", () => DecisionAsync(_ => SyncAction.CopyRight));
+
+    private async void OnUseRight(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Use right", () => DecisionAsync(_ => SyncAction.CopyLeft));
+
+    private async void OnUseBoth(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Keep both", () => DecisionAsync(_ => SyncAction.KeepBoth));
+
+    private async void OnUseTime(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Review time difference", () => DecisionAsync(row =>
+            row.Action != SyncAction.SameSize ? SyncAction.SameSize : _pair.Mode switch
+            {
+                SyncMode.MirrorToRight => SyncAction.CopyRight,
+                SyncMode.MirrorToLeft => SyncAction.CopyLeft,
+                _ => SyncAction.Conflict,
+            }));
 }

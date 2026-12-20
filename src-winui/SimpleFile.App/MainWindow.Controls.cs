@@ -122,7 +122,6 @@ public sealed partial class MainWindow
     private StackPanel PrimaryTabHost => PrimaryPane.TabHost;
     private Grid PrimaryPathBar => PrimaryPane.PathBar;
     private ScrollViewer PrimaryBreadcrumbScroller => PrimaryPane.BreadcrumbScroller;
-    private StackPanel PrimaryBreadcrumbHost => PrimaryPane.BreadcrumbHost;
     private TextBox PrimaryPathInput => PrimaryPane.PathInput;
     private Button PrimaryEditPathButton => PrimaryPane.EditPathButton;
     private Grid PrimaryFileViewport => PrimaryPane.FileViewport;
@@ -144,7 +143,6 @@ public sealed partial class MainWindow
     private StackPanel SecondaryTabHost => SecondaryPane.TabHost;
     private Grid SecondaryPathBar => SecondaryPane.PathBar;
     private ScrollViewer SecondaryBreadcrumbScroller => SecondaryPane.BreadcrumbScroller;
-    private StackPanel SecondaryBreadcrumbHost => SecondaryPane.BreadcrumbHost;
     private TextBox SecondaryPathInput => SecondaryPane.PathInput;
     private Button SecondaryEditPathButton => SecondaryPane.EditPathButton;
     private Grid SecondaryFileViewport => SecondaryPane.FileViewport;

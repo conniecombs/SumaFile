@@ -558,11 +558,11 @@ internal sealed partial class UiSmokeDriver
     {
         const string bandwidthLabel = "Bandwidth limit (MB/s, 0 = unlimited)";
         var slotId = PluginSettingsPanelBuilder.SettingsPageAutomationId(SmokeRemoteId);
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync("Plugins");
+        var showing = _files.SettingsHost.ShowSettingsAsync("Plugins");
         try
         {
             SettingsWindow? settings = null;
-            await SmokeRemoteWaitAsync(() => (settings = _files.FileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
+            await SmokeRemoteWaitAsync(() => (settings = _files.SettingsHost.OpenSettingsWindow) is { IsShown: true }
                 && settings.Content is FrameworkElement { IsLoaded: true }
                 && settings.SmokePluginsList.Children.Count > 0, () => "the Settings window with plugin cards");
             // The remote plugin's own page, under Plugins: its custom settings page is created when it is shown.
@@ -594,7 +594,7 @@ internal sealed partial class UiSmokeDriver
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await showing.WaitAsync(SmokeRemoteWait);
         }
     }
@@ -666,11 +666,11 @@ internal sealed partial class UiSmokeDriver
         var flat = SmokeFlatten(more).Select(entry => entry.Id).ToArray();
         SmokeAssert(!flat.Contains("overflow-ftp-sftp-manager"), "The Pane More menu still has overflow-ftp-sftp-manager");
 
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync();
+        var showing = _files.SettingsHost.ShowSettingsAsync();
         try
         {
             SettingsWindow? settings = null;
-            await SmokeRemoteWaitAsync(() => (settings = _files.FileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
+            await SmokeRemoteWaitAsync(() => (settings = _files.SettingsHost.OpenSettingsWindow) is { IsShown: true }
                 && settings.Content is FrameworkElement { IsLoaded: true }, () => "the Settings window");
             var content = (FrameworkElement)settings!.Content;
             var named = content.FindName("SettingsRemoteManagerButton") is not null
@@ -686,7 +686,7 @@ internal sealed partial class UiSmokeDriver
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await showing.WaitAsync(SmokeRemoteWait);
         }
 
@@ -1063,7 +1063,7 @@ internal sealed partial class UiSmokeDriver
     /// <summary>Find the window that owns the control before posting a key to it.</summary>
     private Window? SmokeOwnerWindow(UIElement element) =>
         new Window[] { _window }.Concat(_transfers.TransferProgressWindow is { IsClosed: false } transfers ? [transfers] : Array.Empty<Window>())
-            .Concat(_files.FileOperationDialogs.OpenSettingsWindow is { IsShown: true } settings ? [settings] : Array.Empty<Window>())
+            .Concat(_files.SettingsHost.OpenSettingsWindow is { IsShown: true } settings ? [settings] : Array.Empty<Window>())
             .Concat(_pluginUi.PluginWindowHostFor(SmokeRemoteId)?.OpenWindows ?? [])
             .FirstOrDefault(window => window.Content is UIElement content && ReferenceEquals(content.XamlRoot, element.XamlRoot));
 

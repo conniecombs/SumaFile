@@ -147,6 +147,46 @@ public sealed partial class SyncPlanTests : IDisposable
     }
 
     [Fact]
+    public async Task ANewDecisionInvalidatesTheWholeDisplayedBatchEvenWhenTheClickedRowIsUnchanged()
+    {
+        foreach (var file in new[] { "one.txt", "two.txt" })
+        {
+            Write(Left(file), "left");
+            Write(Right(file), "other version");
+        }
+        using var plan = await Preview();
+        var page = await plan.PageAsync(SyncGroup.Conflicts);
+        var summary = plan.Summary;
+        await plan.DecideReviewedAsync(page[0], summary, SyncAction.Skip);
+        await Assert.ThrowsAsync<SyncReviewChangedException>(() =>
+            plan.DecideReviewedAsync(page[1], summary, SyncAction.CopyLeft, forRemaining: true));
+        await Assert.ThrowsAsync<SyncReviewChangedException>(() =>
+            plan.DecideReviewedAsync(page[0], plan.Summary, SyncAction.CopyRight));
+        Assert.Equal(1, plan.Summary.Conflicts);
+        Assert.Equal(1, plan.Summary.Skipped);
+        Assert.Equal(0, plan.Summary.Actions);
+    }
+
+    [Fact]
+    public async Task AFileChangedBeforeADecisionRequiresAFreshComparison()
+    {
+        Write(Left("item.txt"), "left");
+        Write(Right("item.txt"), "other version");
+        using (var plan = await Preview())
+        {
+            var row = Assert.Single(await plan.PageAsync(SyncGroup.Conflicts));
+            Write(Right("item.txt"), "edited since preview");
+            await Assert.ThrowsAsync<SyncReviewChangedException>(() =>
+                plan.DecideReviewedAsync(row, plan.Summary, SyncAction.CopyRight));
+            Assert.Equal(1, plan.Summary.Conflicts);
+            Assert.Equal("edited since preview", File.ReadAllText(Right("item.txt")));
+        }
+        using var fresh = await Preview();
+        await fresh.DecideReviewedAsync(Assert.Single(await fresh.PageAsync()), fresh.Summary, SyncAction.KeepBoth);
+        Assert.Equal(0, fresh.Summary.Conflicts);
+    }
+
+    [Fact]
     public async Task SkipIsRememberedAsUnresolvedAndDefaultsCanBeChangedForAll()
     {
         for (int i = 0; i < 8; i++)

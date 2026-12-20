@@ -125,15 +125,12 @@ public sealed partial class MainWindow
 
     private void RefreshGeneratedThemeResources()
     {
-        PrimaryBreadcrumbHost.Tag = null;
-        SecondaryBreadcrumbHost.Tag = null;
+        _breadcrumbs.RefreshTheme();
         PrimaryTabHost.Tag = null;
         SecondaryTabHost.Tag = null;
 
         if (_workspace is not null)
         {
-            RebuildBreadcrumbs(PrimaryBreadcrumbHost, _workspace.Primary.Breadcrumbs, PaneId.Primary);
-            RebuildBreadcrumbs(SecondaryBreadcrumbHost, _workspace.Secondary.Breadcrumbs, PaneId.Secondary);
             RebuildTabs(PrimaryTabHost, PaneId.Primary);
             RebuildTabs(SecondaryTabHost, PaneId.Secondary);
             HighlightSidebarTarget();

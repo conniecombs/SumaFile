@@ -461,7 +461,6 @@ public class WinUiSourceShapeTests
         var appRoot = Path.Combine(root, "SimpleFile.App");
         var settingsXaml = File.ReadAllText(Path.Combine(appRoot, "SettingsWindow.xaml"));
         var settingsCode = ReadSettingsWindowSource(appRoot);
-        var dialogService = File.ReadAllText(Path.Combine(appRoot, "FileOperationDialogService.cs"));
         var mainWindowXaml = File.ReadAllText(Path.Combine(appRoot, "MainWindow.xaml"));
         var mainWindowCode = ReadMainWindowSource(appRoot);
         var shortcutBinder = File.ReadAllText(Path.Combine(appRoot, "MainWindow.Shortcuts.cs"));
@@ -478,8 +477,6 @@ public class WinUiSourceShapeTests
         Assert.Contains("<NavigationView", settingsXaml);
         Assert.Contains("SettingsNavigation", settingsCode);
         Assert.Contains("SecondaryWindowChrome.Apply(this, \"Settings\"", settingsCode);
-        Assert.Contains("new SettingsWindow", dialogService);
-        Assert.Contains("LoadSettingsAsync(fileOps, workspace.Settings", dialogService);
         Assert.Contains("SettingsWindow.SettingsState.cs", Directory.EnumerateFiles(appRoot, "SettingsWindow*.cs").Select(Path.GetFileName));
         Assert.Contains("SettingsWindow.Tools.cs", Directory.EnumerateFiles(appRoot, "SettingsWindow*.cs").Select(Path.GetFileName));
         Assert.DoesNotContain("GetSettingOrDefaultAsync", settingsCode);
@@ -1862,7 +1859,7 @@ public class WinUiSourceShapeTests
         // toolbar is rebuilt; the Settings save that follows writes them.
         var root = FindRepoRoot();
         var window = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.xaml.cs"));
-        var construct = window[window.IndexOf("new FileOperationDialogService(", StringComparison.Ordinal)..];
+        var construct = window[window.IndexOf("new SettingsWindowHost(", StringComparison.Ordinal)..];
         construct = construct[..construct.IndexOf(");", StringComparison.Ordinal)];
         Assert.Contains("ApplySettingsCommandSurfaceLayout,", construct);
         Assert.DoesNotContain("            ApplyCommandSurfaceLayout,", construct);
@@ -1875,16 +1872,14 @@ public class WinUiSourceShapeTests
         Assert.True(apply.IndexOf("ApplyCommandSurfaceLayout();", StringComparison.Ordinal) > placements);
         Assert.Contains("if (added && save)", MethodBody(plugins, "private bool ApplyPluginToolbarPlacements("));
 
-        var dialogs = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileOperationDialogService.cs"));
-        var show = MethodBody(dialogs, "public async Task ShowSettingsAsync(");
-        // What follows a change of the settings is one method, which Save, an import and an undone import all call:
-        // the toolbar is rebuilt in it.
-        Assert.Contains("_applyCommandSurfaceLayout();", MethodBody(dialogs, "private void ApplyChangedSettings("));
-        var applyTo = show.IndexOf("settingsWindow.ApplyTo(current.Settings);", StringComparison.Ordinal);
-        var applied = show.IndexOf("ApplyChangedSettings(current, listedWith);", applyTo, StringComparison.Ordinal);
-        // The workspace there is when Save is clicked (audit B20: a reconnect can replace it meanwhile).
-        Assert.True(applyTo >= 0 && applied > applyTo);
-        Assert.True(show.IndexOf("await current.SaveUiSettingsAsync(", StringComparison.Ordinal) > applied);
+        var host = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "SettingsWindowHost.cs"));
+        // The smoke tests exercise the editor lifetime and saving across a reconnect.
+        // Keep this wiring check specific to reapplying the plugin toolbar before persistence.
+        Assert.Contains("applyCommandSurfaceLayout();", MethodBody(host, "private void ApplyChangedSettings("));
+        var save = host.IndexOf("settingsWindow.ApplyTo(current.Settings);", StringComparison.Ordinal);
+        Assert.True(save >= 0);
+        var applied = host.IndexOf("ApplyChangedSettings(current, listedWith);", save, StringComparison.Ordinal);
+        Assert.True(applied > save && host.IndexOf("await current.SaveUiSettingsAsync(", save, StringComparison.Ordinal) > applied);
     }
 
     [Fact]

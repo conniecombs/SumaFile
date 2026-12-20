@@ -81,12 +81,12 @@ function Assert-DesktopReport([string]$Name, $Report) {
     $required = switch ($Name) {
         'Performance' { 'measured-open','warm-median','paged-filters','idle-cadence','measured-scroll','measured-layout','offscreen-selection','sort-selection','locate','watched-row','lookup','live-search','container-reuse' }
         'Desktop' { 'paged-list-and-details','paged-rule-selection','paged-file-list-report','paged-folder-position','navigate-during-loading','thumbnail-queues','linked-panes','pinned-detachable-tabs',
-            'windows-shell-menu','details-menu','transfer-path-menus','slow-conflict','duplicate-checker','duplicate-streams','duplicate-stop','cleanup-recheck','sync-history-restore','home-and-history','command-palette','disk-space-map','workflow-review-approval','undo-identity','recycled-badges','row-snapshots','visited-tab','breadcrumb-branches' }
+            'windows-shell-menu','details-menu','transfer-path-menus','slow-conflict','duplicate-checker','duplicate-streams','duplicate-stop','cleanup-recheck','sync-history-restore','home-and-history','command-palette','disk-space-map','workflow-review-approval','undo-identity','recycled-badges','row-snapshots','visited-tab','breadcrumb-branches','breadcrumb-lifetime' }
         'Professional' { 'workflow-review-approval','workflow-script','workflow-triggers','display-rules','display-cancel','profile-import','select-by-rule','saved-selection','folder-filters',
             'archive-review','archive-creation','rename-presets','checksum-manifests','dates-attributes','recovery-review','transfer-preflight','compare-to-pane',
             'comparison-report','transfer-metadata','ratings-and-notes','file-labels','review-library','paste-as-file','file-list-report','refresh-outage',
-            'slow-folder','find-files','find-large-log','whole-folder-sort','paged-labels','folder-tree','flat-view','file-collections','folder-position','tab-options','file-viewer','file-parts','transfer-destinations','help','custom-shortcut','settings-review','settings-restore','dialog-visibility' }
-        'Help' { 'help','custom-shortcut','settings-review','settings-restore','dialog-visibility' }
+            'slow-folder','find-files','find-large-log','whole-folder-sort','paged-labels','folder-tree','flat-view','file-collections','folder-position','tab-options','file-viewer','file-parts','transfer-destinations','help','custom-shortcut','settings-lifetime','settings-review','settings-restore','dialog-visibility' }
+        'Help' { 'help','custom-shortcut','settings-lifetime','settings-review','settings-restore','dialog-visibility' }
         'Watch' { 'live-folder-changes','replacement-watch-focus-change','watch-partial-download','preview-exact-name','offline-preview','watch-search-preview','preview-cache-identity' }
         'Memory' { 'session-memory','disk-space-map' }
         'Sync' { 'sync-verified-both-ways','sync-compare-contents','sync-live-conflict','sync-keep-both-retry','sync-results','sync-queue-hold','sync-history-restore','sync-page-jump','sync-save-review','sync-pause','sync-locked-replacement' }

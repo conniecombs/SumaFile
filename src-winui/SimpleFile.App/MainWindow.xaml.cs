@@ -27,7 +27,9 @@ public sealed partial class MainWindow : Window
     private BackendSession? _backend;
     private ExplorerWorkspace? _workspace;
     private readonly PreviewPresenter _previewPresenter;
+    private readonly SettingsWindowHost _settingsHost;
     private readonly FileOperationDialogService _fileOperationDialogs;
+    private readonly BreadcrumbPresenter _breadcrumbs;
     private readonly UiActionRunner _uiActions;
     private WorkspaceConnection? _connection;
     private ISimpleFileIpc? _wiredBackendClient => _connection?.Client;
@@ -98,6 +100,8 @@ public sealed partial class MainWindow : Window
             throw;
         }
 
+        _breadcrumbs = new(PrimaryPane, SecondaryPane, BreadcrumbContext, OpenBreadcrumbAsync, AttachPathDropTarget,
+            Brush, ChromeStyle("SfBreadcrumbButtonStyle"), _uiActions);
         _windowLayout = new WindowLayoutController(
             new LayoutViews(RootGrid, PanesGrid, PaneDivider, PrimaryColumn, DividerColumn, SecondaryColumn,
                 PrimaryPane, SecondaryPane), new LayoutHost(this));
@@ -151,10 +155,9 @@ public sealed partial class MainWindow : Window
             PreviewEmptyText,
             PreviewMetadataRows,
             PreviewChecksumText);
-            _fileOperationDialogs = new FileOperationDialogService(
+        _fileOperationDialogs = new FileOperationDialogService(
             () => _workspace,
             () => Content.XamlRoot,
-            () => WinRT.Interop.WindowNative.GetWindowHandle(this),
             () => ActiveSelectedRow,
             GetSelectedEntries,
             () => SelectedPaths,
@@ -169,25 +172,24 @@ public sealed partial class MainWindow : Window
             QueuePreview,
             ToFileRow,
             RefreshView,
-            ApplyTheme,
-            ApplyKeyboardShortcuts,
-            ApplySettingsCommandSurfaceLayout,
-            ClearRecentHistoryAsync,
             action => DispatcherQueue.TryEnqueue(() => action()),
-            () => _pluginIntegration.Manager,
             EnqueueArchiveTransfer);
         _fileOperationDialogs.MoveToFolderAsync = async (paths, destination) => await TransferWithConflictAsync(paths, destination, move: true);
-        _fileOperationDialogs.ApplyFileListChoices = ApplyFileListChoices;
-        _fileOperationDialogs.ReloadSavedCommands = ReloadSavedCommandsAsync;
-        _fileOperationDialogs.StartedWithoutPlugins = StartedWithoutPlugins;
-        _fileOperationDialogs.RestartWithoutPlugins = RestartWithoutPlugins;
-        _fileOperationDialogs.PluginContextMenus = () => _pluginIntegration.Menus;
-        _fileOperationDialogs.ManageMemory = ShowMemoryAsync;
-        _fileOperationDialogs.ManageIndex = (root, choose) => FindEverywhereAsync("", root, choose, showLocations: true);
-        _fileOperationDialogs.UnfinishedTransfers = () => (_transfer?.ActiveCount ?? 0, _transfer?.QueuedCount ?? 0);
-        _fileOperationDialogs.SaveBeforeUpdate = SaveBeforeUpdateAsync;
+        _settingsHost = new SettingsWindowHost(
+            () => _workspace, () => WinRT.Interop.WindowNative.GetWindowHandle(this), _utilityOperations,
+            ShowMessage, ApplyTheme, ApplyKeyboardShortcuts, ApplySettingsCommandSurfaceLayout,
+            ClearRecentHistoryAsync, () => _pluginIntegration.Manager);
+        _settingsHost.ApplyFileListChoices = ApplyFileListChoices;
+        _settingsHost.ReloadSavedCommands = ReloadSavedCommandsAsync;
+        _settingsHost.StartedWithoutPlugins = StartedWithoutPlugins;
+        _settingsHost.RestartWithoutPlugins = RestartWithoutPlugins;
+        _settingsHost.PluginContextMenus = () => _pluginIntegration.Menus;
+        _settingsHost.ManageMemory = ShowMemoryAsync;
+        _settingsHost.ManageIndex = (root, choose) => FindEverywhereAsync("", root, choose, showLocations: true);
+        _settingsHost.UnfinishedTransfers = () => (_transfer?.ActiveCount ?? 0, _transfer?.QueuedCount ?? 0);
+        _settingsHost.SaveBeforeUpdate = SaveBeforeUpdateAsync;
         // As in OnClosed: the service, told nothing, keeps the large files it was copying when the setup ends it.
-        _fileOperationDialogs.UpdateInstallStarted = () => _workspace?.FileOps?.StopTransfersOnClose();
+        _settingsHost.UpdateInstallStarted = () => _workspace?.FileOps?.StopTransfersOnClose();
 
         RootGrid.ActualThemeChanged += OnRootActualThemeChanged;
         Title = StartedWithoutPlugins ? "SumaFile (started without plugins)" : "SumaFile";
@@ -206,15 +208,6 @@ public sealed partial class MainWindow : Window
 
         RestoreWindowPlacement();
 
-        PrimaryBreadcrumbScroller.SizeChanged += (_, _) =>
-        {
-            if (_workspace is { } workspace) RebuildBreadcrumbs(PrimaryBreadcrumbHost, workspace.Primary.Breadcrumbs, PaneId.Primary);
-        };
-        SecondaryBreadcrumbScroller.SizeChanged += (_, _) =>
-        {
-            if (_workspace is { DualPaneEnabled: true } workspace)
-                RebuildBreadcrumbs(SecondaryBreadcrumbHost, workspace.Secondary.Breadcrumbs, PaneId.Secondary);
-        };
         _fileContainers.Attach(PrimaryFileList);
         _fileContainers.Attach(SecondaryFileList);
         _fileContainers.Attach(PrimaryDetailsFileList.MarqueeList);
@@ -706,6 +699,23 @@ public sealed partial class MainWindow : Window
         finally { _activeSyncCutPaths = null; }
     }
 
+    private BreadcrumbSource? BreadcrumbContext(PaneId pane) =>
+        _workspace is { } workspace && workspace.Normalize(pane) == pane
+            ? new(workspace.Pane(pane), workspace.ActivePane, workspace.ShowHiddenFiles, workspace.Settings.NaturalSort)
+            : null;
+
+    private async Task OpenBreadcrumbAsync(PaneId pane, string path, BranchTarget target)
+    {
+        if (_workspace is not { } workspace || workspace.Normalize(pane) != pane) return;
+        if (target == BranchTarget.Tab) await workspace.OpenNewTabAsync(pane, path);
+        else if (target == BranchTarget.Other)
+        {
+            workspace.ActivatePane(pane);
+            await workspace.OpenInOtherPaneAsync(path, isDirectory: true);
+        }
+        else await workspace.NavigatePaneAsync(pane, path);
+    }
+
     private void SyncNavigation(ExplorerWorkspace workspace)
     {
         ReplaceIfChanged(
@@ -723,7 +733,7 @@ public sealed partial class MainWindow : Window
             }).ToList(),
             SameQuickAccessRow);
 
-        RebuildBreadcrumbs(PrimaryBreadcrumbHost, workspace.Primary.Breadcrumbs, PaneId.Primary);
+        _breadcrumbs.Render(PaneId.Primary);
 #if DEBUG
         workspace.Navigator.Timing?.Invoke("breadcrumbs");
 #endif
@@ -733,7 +743,7 @@ public sealed partial class MainWindow : Window
 #endif
         if (workspace.DualPaneEnabled)
         {
-            RebuildBreadcrumbs(SecondaryBreadcrumbHost, workspace.Secondary.Breadcrumbs, PaneId.Secondary);
+            _breadcrumbs.Render(PaneId.Secondary);
             RebuildTabs(SecondaryTabHost, PaneId.Secondary);
         }
     }
@@ -1377,6 +1387,7 @@ public sealed partial class MainWindow : Window
     private async void OnClosed(object sender, WindowEventArgs args)
     {
         _uiActions.Close();
+        _breadcrumbs.Close();
         SaveWindowPlacement();
         _sessionMemory?.Dispose();
         _nameMonitor?.Dispose();
@@ -1388,13 +1399,12 @@ public sealed partial class MainWindow : Window
         Interlocked.Increment(ref _viewIconSizeSaveToken);
         _previewPresenter.CancelPending();
         CancelNetworkReconnectPrompt();
-        _fileOperationDialogs.CloseSettingsWindow();
+        _settingsHost.CloseSettingsWindow();
         _help?.Close();
         _advancedRenameWindow?.Close();
         foreach (var viewer in _viewers.ToArray()) viewer.Close();
         foreach (var checksums in _checksumWindows.ToArray()) checksums.Close();
         foreach (var parts in _partsWindows.ToArray()) parts.RequestClose();
-        _folderBranch?.Hide();
         CancelUtilityOperation();
         CancelArchiveOperation();
         // Detach before cancelling the queue. Explicit cancellation discards partial
@@ -1494,8 +1504,6 @@ public sealed partial class MainWindow : Window
             }
         }
     }
-
-    private readonly record struct PanePath(PaneId Pane, string Path);
 
     private readonly record struct PaneTab(PaneId Pane, string TabId);
 

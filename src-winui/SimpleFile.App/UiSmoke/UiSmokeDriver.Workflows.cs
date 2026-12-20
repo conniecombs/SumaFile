@@ -121,9 +121,9 @@ internal sealed partial class UiSmokeDriver
             foreach (var recipe in recipes) await Workflow.SaveAsync(service, recipe);
             await _tools.ReloadWorkflowsAsync(service);
             SmokeAssert(_tools.ActiveWorkflowShortcuts.Contains(pinned.Id), "A saved workflow shortcut was not registered.");
-            var editing = _files.FileOperationDialogs.ShowSettingsAsync("Shortcuts");
-            await SmokeWaitAsync(() => _files.FileOperationDialogs.OpenSettingsWindow is { IsShown: true }, "show workflow keys");
-            var settings = (FrameworkElement)_files.FileOperationDialogs.OpenSettingsWindow!.Content;
+            var editing = _files.SettingsHost.ShowSettingsAsync("Shortcuts");
+            await SmokeWaitAsync(() => _files.SettingsHost.OpenSettingsWindow is { IsShown: true }, "show workflow keys");
+            var settings = (FrameworkElement)_files.SettingsHost.OpenSettingsWindow!.Content;
             var shortcuts = (ListView)settings.FindName("ShortcutsList");
             var pinnedRow = shortcuts.Items.OfType<ShortcutEditorRow>().Single(item => item.Id == pinned.CommandId);
             SmokeAssert(pinnedRow.ShortcutText == pinned.Shortcut && !pinnedRow.IsEditable, "Workflow key was not visible.");
@@ -132,7 +132,7 @@ internal sealed partial class UiSmokeDriver
             await SmokeWaitAsync(() => !((Button)settings.FindName("ShortcutAddButton")).IsEnabled
                 && ((TextBlock)settings.FindName("ShortcutRecorderStatusText")).Text.Contains(pinned.Name),
                 "protect the workflow shortcut from reassignment");
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await editing;
             await workspace.NavigatePaneAsync(PaneId.Primary, folder);
             bool Offered(Workflow workflow) => _tools.WorkflowButtons.Children.OfType<Button>()

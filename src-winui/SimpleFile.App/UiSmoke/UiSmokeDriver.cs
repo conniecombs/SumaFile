@@ -1082,12 +1082,12 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
     {
         var slotId = PluginSettingsPanelBuilder.SettingsPageAutomationId(SmokeHelloId);
         var pageMarker = Path.Combine(markerDirectory, "settings-page.txt");
-        var showing = _files.FileOperationDialogs.ShowSettingsAsync("Plugins");
+        var showing = _files.SettingsHost.ShowSettingsAsync("Plugins");
         try
         {
             SettingsWindow? settings = null;
             // Shown, not only loaded: the window renders its cards before ShowAsync activates it.
-            await SmokeWaitAsync(() => (settings = _files.FileOperationDialogs.OpenSettingsWindow) is { IsShown: true }
+            await SmokeWaitAsync(() => (settings = _files.SettingsHost.OpenSettingsWindow) is { IsShown: true }
                 && settings.Content is FrameworkElement { IsLoaded: true }
                 && settings.SmokePluginsList.Children.Count > 0, "Settings window with plugin cards");
 
@@ -1146,7 +1146,7 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             await showing.WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
@@ -1844,6 +1844,30 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
     /// Git backends (the App's own clients) survive it, with repo decorated again once listed through the new service.
     /// </summary>
     private async Task SmokeServiceReconnectAsync(List<object> results)
+    {
+        var host = _files.SettingsHost;
+        var edit = host.ShowSettingsAsync();
+        try
+        {
+            await SmokeWaitAsync(() => host.OpenSettingsWindow is { IsShown: true, Content: FrameworkElement { IsLoaded: true } },
+                "open Settings before the service restart");
+            var page = (FrameworkElement)host.OpenSettingsWindow!.Content;
+            var labels = (ToggleSwitch)page.FindName("ShowTagsSwitch");
+            var desired = !labels.IsOn;
+            labels.IsOn = desired;
+            await SmokeRestartServiceAsync(results);
+            SmokeInvoke((Button)page.FindName("SaveButton"));
+            await edit.WaitAsync(TimeSpan.FromSeconds(15));
+            var current = _session.Workspace!;
+            SmokeAssert(current.Settings.ShowTags == desired &&
+                await current.FileOps!.GetSettingAsync("sidebar.showTags") == (desired ? "true" : "false"),
+                "A service restart lost the Settings save in the current workspace or its store.");
+            results.Add(new { scenario = "settings-reconnect", passed = true });
+        }
+        finally { host.CloseSettingsWindow(); }
+    }
+
+    private async Task SmokeRestartServiceAsync(List<object> results)
     {
         var backend = _session.Backend ?? throw new InvalidOperationException("The backend session is not available");
         var folder = SmokeArchivesRoot();

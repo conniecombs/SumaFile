@@ -2,6 +2,9 @@ using SimpleFile.Core.Storage;
 
 namespace SimpleFile.Core;
 
+internal sealed class SyncReviewChangedException()
+    : InvalidOperationException("The review changed. Compare the folders again before deciding or running.");
+
 public sealed partial class SyncPlan
 {
     private static readonly string ProposalFilter = $"action IN ({(int)SyncAction.CopyLeft},{(int)SyncAction.CopyRight}," +
@@ -138,6 +141,16 @@ public sealed partial class SyncPlan
 
     /// <summary>Decisions are constrained by the original action, including when a UI row is stale.</summary>
     public Task DecideAsync(long rowId, SyncAction decision, bool forRemaining = false, CancellationToken token = default) =>
+        DecideAsync(rowId, decision, forRemaining, token, null, null);
+
+    // A page is a snapshot. Even if the clicked row has not changed, a newer decision
+    // elsewhere can change the set meant by "all remaining". Check inside the write lock.
+    internal Task DecideReviewedAsync(SyncRow displayed, SyncSummary summary, SyncAction decision,
+        bool forRemaining = false, CancellationToken token = default) =>
+        DecideAsync(displayed.Id, decision, forRemaining, token, displayed, summary);
+
+    private Task DecideAsync(long rowId, SyncAction decision, bool forRemaining, CancellationToken token,
+        SyncRow? displayed, SyncSummary? summaryAtRead) =>
         Task.Run(() =>
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -151,6 +164,15 @@ public sealed partial class SyncPlan
                 {
                     if (!select.Bind(1, rowId).Read()) throw new InvalidOperationException("Select a review row.");
                     row = ReadRow(select);
+                }
+                if (displayed is not null)
+                {
+                    if (!ReferenceEquals(summaryAtRead, Summary) || displayed != row)
+                        throw new SyncReviewChangedException();
+                    // This check is for the selected row. The run still validates every affected
+                    // item, including the other rows of a bulk decision, before touching it.
+                    CheckReviewSide(Pair.Left, row.Path, row.Left, row.LeftChange);
+                    CheckReviewSide(Pair.Right, row.Path, row.Right, row.RightChange);
                 }
                 var original = row.Original;
                 var conflict = original == SyncAction.Conflict || (original == SyncAction.SameSize && Pair.Mode == SyncMode.TwoWay);
@@ -191,4 +213,12 @@ public sealed partial class SyncPlan
             }
             finally { Interlocked.Exchange(ref _running, 0); }
         }, token);
+
+    private void CheckReviewSide(string root, string relative, SyncStamp stamp, long change)
+    {
+        var path = SyncPaths.Resolve(root, relative);
+        if (SyncPaths.Current(root, path, Pair.IncludeHidden) != stamp
+            || (change != 0 && FileRevision.ChangeTime(path) != change))
+            throw new SyncReviewChangedException();
+    }
 }

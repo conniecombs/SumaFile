@@ -430,21 +430,6 @@ public class UtilityOperationWiringTests
         }
     }
 
-    // C3: Settings is a modeless window; opening it twice created two instances.
-    [Fact]
-    public void SettingsWindow_IsSingleInstanceAndClosedWithTheMainWindow()
-    {
-        var appRoot = Path.Combine(FindRepoRoot(), "SimpleFile.App");
-        var dialogs = File.ReadAllText(Path.Combine(appRoot, "FileOperationDialogService.cs"));
-        var settings = File.ReadAllText(Path.Combine(appRoot, "SettingsWindow.xaml.cs"));
-        var mainWindow = string.Join("\n", Directory.EnumerateFiles(appRoot, "MainWindow*.cs").Select(File.ReadAllText));
-
-        Assert.Contains("public bool IsClosed", settings);
-        Assert.Contains("_settingsWindow is { IsClosed: false }", dialogs);
-        Assert.Contains("public void CloseSettingsWindow()", dialogs);
-        Assert.Contains("_fileOperationDialogs.CloseSettingsWindow();", mainWindow);
-    }
-
     private static string FindRepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
