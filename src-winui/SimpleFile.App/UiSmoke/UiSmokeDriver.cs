@@ -310,6 +310,12 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
                 }
                 finally { _panes.PrimaryFileList.LayoutUpdated -= OnLayout; }
 
+                // Exercise the actual breadcrumb buttons in CI too, where the mouse is unavailable.
+                var current = _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>()
+                    .LastOrDefault(b => _navigation.PrimaryBreadcrumbPath(b.Tag) is not null);
+                SmokeAssert(current is { AllowDrop: true } && _navigation.DropPathOf(current.Tag) is { } target
+                    && PathRules.PathsEqual(target, folder), "The current breadcrumb is not a drop target for the primary folder.");
+
                 // Start a second navigation while the first is pending; late chunks must not repaint it.
                 await workspace.NavigatePaneAsync(PaneId.Primary, empty);
                 var abandoned = workspace.NavigatePaneAsync(PaneId.Primary, folder);

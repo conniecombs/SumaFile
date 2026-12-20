@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { pluginSentErrorCodes } from '../lib/plugin-errors.mjs';
+import { checkIpcSources } from '../lib/ipc-sources.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const read = path => readFileSync(resolve(root, path), 'utf8');
@@ -16,6 +17,31 @@ test('events.json lists only events the service emits', () => {
   const events = json('ipc/schema/v1/events.json');
   assert.deepEqual(Object.keys(events).sort(), ['emitted', 'protocolVersion']);
   assert.doesNotMatch(read('ipc/schema/v1/events.json'), /tauri|restart-required/i);
+});
+
+test('declared events can grow without changing the independently required subset', () => {
+  const { emitted } = json('ipc/schema/v1/events.json');
+  const { types } = json('ipc/schema/v1/types.json');
+  const counts = checkIpcSources(root, emitted, types);
+  assert.equal(counts.declared, Object.keys(emitted).length);
+  emitted.extra = { source: emitted['operation-progress'].source };
+  assert.deepEqual(checkIpcSources(root, emitted, types), { ...counts, declared: counts.declared + 1 });
+  delete emitted['update-chunk'];
+  assert.throws(() => checkIpcSources(root, emitted, types), /missing emitted event: update-chunk/);
+});
+
+test('missing Rust sources identify the event or type, including later array entries', () => {
+  const { emitted } = json('ipc/schema/v1/events.json');
+  const valid = emitted['update-chunk'].source;
+  const missing = 'crates/simplefile-service/src/missing.rs';
+  emitted['update-chunk'].source = missing;
+  assert.throws(() => checkIpcSources(root, emitted, {}), /update-chunk.*src\/missing\.rs/);
+  emitted['update-chunk'].source = [valid, missing];
+  assert.throws(() => checkIpcSources(root, emitted, {}), /update-chunk.*src\/missing\.rs/);
+  emitted['update-chunk'].source = valid;
+  for (const source of [missing, [], '../outside.rs', undefined]) {
+    assert.throws(() => checkIpcSources(root, emitted, { FileEntry: { source } }), /types\.json FileEntry/);
+  }
 });
 
 test('the protocol notes follow commands.json', () => {

@@ -30,7 +30,7 @@
     "pack:crates": "cargo package --locked --allow-dirty -p simplefile-ipc -p sumafile-plugin",
     "sign:plugin": "node scripts/sign-plugin.mjs",
     "check": "npm run check:ipc-generated && npm run check:open-with-policy && npm run check:media-formats && npm run check:ipc-schema && npm run check:identity && npm run check:updater && npm run check:workflows && npm run check:provider-surface && npm run check:windows-assets && npm run check:winui-packaging && npm run check:winui-parity-gate && npm run check:dotnet-packages && npm run check:window-dependencies",
-    "check:rust": "cargo fmt --all -- --check && cargo test --locked --all-features && cargo clippy --locked --all-targets --all-features -- -D warnings",
+    "check:rust": "cargo fmt --all -- --check && node scripts/test-rust.mjs && cargo clippy --locked --all-targets --all-features -- -D warnings",
     "check:security": "node scripts/cargo-audit-release.mjs",
     "check:release": "npm run check && npm run check:rust && npm run check:security",
     "build:plugins": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1",

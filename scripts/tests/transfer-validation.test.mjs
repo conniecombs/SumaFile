@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, renameSync, symlinkSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, renameSync, symlinkSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { sandbox, dispose, reset, windows } from '../transfer-validation/engine.mjs';
 import { compare, manifest, summary, verifyCopy } from '../transfer-validation/manifest.mjs';
@@ -328,26 +328,164 @@ test('a successful process without actual Rust or UI coverage is insufficient', 
   );
 });
 
-test('a successful UI report still needs a live Settings search in the requested plugin mode', () => {
-  const controls = { scenario: 'transfer-policy-controls', fields: 25, optionHelp: true, passed: true };
-  assert.throws(() => checkUi({ passed: true, results: [{ ...controls, optionHelp: false }] }, 'none'),
-    /transfer-policy-controls optionHelp/);
-  const check = (settings, mode = 'none') => () => checkUi({
-    passed: true, results: [controls, { scenario: 'plugins', mode }, { scenario: 'settings-pages', ...settings }],
-  }, 'none');
-  assert.throws(check({}, 'with'), /plugins mode/);
-  assert.throws(check({ actionsWrapped: true }), /settings-pages searchRecovery/);
-  assert.throws(check({ searchRecovery: true }), /settings-pages actionsWrapped/);
+const goodSettings = {
+  searchRecovery: true,
+  actionsWrapped: true,
+  pages: ['Diagnostics', 'Backup', 'Appearance', 'Behavior', 'Transfers'],
+  settingsFile: { exportedLength: 1024, applied: 2, undone: true },
+  numberedNames: { serviceSorted: true, byValue: ['a2', 'a10'], byCharacter: ['a10', 'a2'] },
+};
+
+function uiReport(mode, counts = [10000]) {
+  const results = [];
+  const passed = scenario => ({ scenario, passed: true });
+  for (const entries of new Set(counts)) {
+    results.push({ scenario: 'large-folder', entries }, { ...passed('navigate-during-loading'), entries });
+    if (entries >= 16_384) results.push({ scenario: 'paged-list-and-details', total: entries, resident: 256 });
+  }
+  if (mode !== 'plain')
+    for (const key of ['plugins', 'remote', 'sevenzip', 'git']) results.push({ ...passed(key), mode });
+  if (mode === 'with') results.push(...['remote-backend-loss', 'sevenzip-backend-loss', 'service-reconnect'].map(passed));
+  const views = ['list', 'tiles', 'details', 'list'];
+  for (const width of [1000, 1280, 1920])
+    for (const requestedView of views)
+      results.push({ ...passed('dual-pane-layout'), width, appliedWidth: width, requestedView });
+  for (const requestedView of views) results.push({ ...passed('single-pane-layout'), requestedView });
+  results.push(
+    ...['interrupted-transfer', 'unpack-folders', 'transfer-preflight', 'comparison-report', 'compare-to-pane', 'links', 'typing-and-columns',
+      'quick-look', 'live-folder-changes', 'thumbnails', 'video-thumbnails',
+      'pane-filter-search-controls', 'preview-collapse-expand-pin', 'rename-before-after-preview', 'transfer-guide',
+      'duplicate-checker', 'duplicate-streams', 'duplicate-stop', 'cleanup-recheck'].map(passed),
+    { scenario: 'preview-exact-name', hiddenReads: 0, names: 2 },
+    { scenario: 'watch-partial-download', published: 1, selectionPreserved: true },
+    { scenario: 'settings-pages', ...goodSettings },
+    { scenario: 'adaptive-bulk-copy', files: Math.min(...counts), contentsMatch: true },
+    { scenario: 'adaptive-transfer-ui', hashesMatch: true, optionsPersisted: true, liveOverride: true,
+      activeRowsRendered: true, completedRowsRemoved: true, groupedByFolder: true, longTextShortened: true },
+    { ...passed('transfer-pause'), resumed: true, contentsMatch: true },
+    { ...passed('transfer-drive-wait'), waitingRendered: true, resumedRendered: true },
+    { scenario: 'storage-pressure-recovery', waitingRendered: true, originalProtected: true },
+    { ...passed('transfer-cancellation'), status: 'Cancelled' },
+    { ...passed('transfer-kept-files'), retryOffered: true, clearCompletedLeftIt: true },
+    { ...passed('dialog-visibility'), failedLooks: 0, findings: [] },
+    { ...passed('conflict-comparison-dialog'), rules: true, choicesInViewInAShortWindow: true },
+  );
+  return { passed: true, results, uiHeartbeat: { samples: 125, p95GapMs: 8 } };
+}
+
+test('the normal smoke checks every requested size, optional mouse input and the smallest copy fixture', () => {
+  const counts = [100000, 5000];
+  const report = uiReport('plain', counts);
+  const run = pointer => checkUi(report, 'plain', { counts, pointer, extended: false });
+  assert.equal(run(false).bulk.files, 5000);
+  assert.throws(() => run(true), /marquee-scroll/);
+  report.results.push({ scenario: 'marquee-scroll', passed: true }, { scenario: 'pane-pointer-gestures', passed: true });
+  run(true);
+  report.results.find(x => x.scenario === 'adaptive-bulk-copy').files = 100000;
+  assert.throws(() => run(true), /adaptive-bulk-copy files/);
+  report.results.splice(1, 1);
+  assert.throws(() => run(true), /navigate-during-loading folder sizes/);
+});
+
+test('capped window sizes still require each layout transition at every requested width', () => {
+  for (const mode of ['plain', 'with', 'none']) {
+    const report = uiReport(mode);
+    const run = () => checkUi(report, mode, { extended: false });
+    const dual = report.results.filter(row => row.scenario === 'dual-pane-layout');
+    for (const row of dual) row.appliedWidth = 1000;
+    run();
+    const details = dual.find(row => row.width === 1280 && row.requestedView === 'details');
+    const index = report.results.indexOf(details);
+    report.results.splice(index, 1);
+    assert.throws(run, /dual-pane-layout.*1280, details/);
+    report.results.splice(index, 0, { ...details, width: 1000 });
+    assert.throws(run, /dual-pane-layout.*1280, details/);
+    report.results[index] = details;
+    const single = report.results.filter(row => row.scenario === 'single-pane-layout');
+    single[2].requestedView = 'list';
+    assert.throws(run, /single-pane-layout.*details/);
+  }
+});
+
+test('normal and baseline smokes require bounded List and Details pages at the unfiltered threshold', () => {
+  const counts = [100000, 16383, 16384, 16384];
+  for (const baseline of [true, false]) {
+    const report = uiReport('plain', counts);
+    const run = () => checkUi(report, 'plain', { counts, baseline, extended: false });
+    run();
+    const edge = report.results.find(x => x.scenario === 'paged-list-and-details' && x.total === 16384);
+    edge.resident = 2049;
+    assert.throws(run, /paged-list-and-details resident/);
+    edge.resident = 2048;
+    run();
+    edge.total = 16383;
+    assert.throws(run, /paged-list-and-details folder sizes/);
+    report.results = report.results.filter(x => x !== edge);
+    assert.throws(run, /paged-list-and-details folder sizes/);
+  }
+});
+
+test('a passing comparison or watch summary cannot replace its individual scenarios', () => {
+  for (const key of ['comparison-report', 'preview-exact-name', 'watch-partial-download']) {
+    const report = uiReport('plain');
+    report.results = report.results.filter(x => x.scenario !== key);
+    assert.throws(() => checkUi(report, 'plain', { extended: false }), new RegExp('missing UI scenario ' + key));
+  }
+});
+
+test('an extended smoke checks plugin mode, live Settings, reconnects and failed rows under a passing summary', () => {
+  for (const mode of ['with', 'none']) {
+    const report = uiReport(mode);
+    const run = () => checkUi(report, mode);
+    checkUi(report, mode, { extended: false });
+    assert.throws(run, /transfer-policy-controls/);
+    const controls = { scenario: 'transfer-policy-controls', fields: 25, optionHelp: false, passed: true };
+    report.results.push(controls);
+    assert.throws(run, /transfer-policy-controls optionHelp/);
+    controls.optionHelp = true;
+    assert.equal(run().controls, controls);
+    assert.throws(() => checkUi(report, mode === 'with' ? 'none' : 'with'), /plugins mode/);
+    assert.throws(() => checkUi(report, 'plain'), /unexpected plugins mode/);
+    const settings = report.results.find(x => x.scenario === 'settings-pages');
+    for (const field of ['searchRecovery', 'actionsWrapped']) {
+      settings[field] = false;
+      assert.throws(run, new RegExp('settings-pages ' + field));
+      settings[field] = true;
+    }
+    report.results.push({ scenario: 'dual-pane-layout', passed: false });
+    assert.throws(run, /failed UI scenario dual-pane-layout/);
+    report.results.pop();
+    const missing = mode === 'with' ? 'service-reconnect' : 'transfer-pause';
+    report.results = report.results.filter(x => x.scenario !== missing);
+    assert.throws(run, new RegExp('missing UI scenario ' + missing));
+  }
+});
+
+test('the smoke command accepts a fresh baseline and rejects a stale report from a prior run', t => {
+  const [folder] = fixture(t);
+  const file = join(folder, 'report.json');
+  const results = [
+    { scenario: 'large-folder', entries: 2000 },
+    { scenario: 'navigate-during-loading', entries: 2000, passed: true },
+    // Baseline exits before the dialog scenarios. The driver's final summary still includes their statistics.
+    { scenario: 'dialog-visibility', passed: false, findings: [], failedLooks: 0 },
+  ];
+  const started = Date.now() - 5000;
+  writeFileSync(file, JSON.stringify({ passed: true, results }));
+  const run = () => execFileSync(process.execPath, [
+    'scripts/check-ui-smoke-report.mjs', '--report', file, '--started', String(started),
+    '--mode', 'plain', '--counts', '2000', '--baseline',
+  ], { stdio: 'pipe' });
+  run();
+  results.at(-1).failedLooks = 1;
+  writeFileSync(file, JSON.stringify({ passed: true, results }));
+  assert.throws(run, /dialog-visibility failedLooks/);
+  utimesSync(file, 1000, 1000);
+  assert.throws(run, /stale WinUI report/);
 });
 
 test('the Settings report includes the checked pages, an import round trip and both file orderings', () => {
-  const good = {
-    searchRecovery: true,
-    actionsWrapped: true,
-    pages: ['Diagnostics', 'Backup', 'Appearance', 'Behavior', 'Transfers'],
-    settingsFile: { exportedLength: 1024, applied: 2, undone: true },
-    numberedNames: { serviceSorted: true, byValue: ['a2', 'a10'], byCharacter: ['a10', 'a2'] },
-  };
+  const good = goodSettings;
   checkSettingsPages(good);
   assert.throws(() => checkSettingsPages({ ...good, pages: good.pages.slice(1) }), /Diagnostics/);
   for (const change of [{ exportedLength: 0 }, { applied: 0 }, { undone: false }]) {

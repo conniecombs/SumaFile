@@ -165,6 +165,7 @@ fn removable(root: &Path) -> bool {
     };
     let mut answer = [0u8; std::mem::size_of::<STORAGE_HOTPLUG_INFO>()];
     let mut returned = 0u32;
+    // crash-point: read-only query of the device's hot-plug capabilities.
     // SAFETY: the device is open for the synchronous query. No input. The
     // output buffer and byte count are writable and live through the call.
     let ok = unsafe {

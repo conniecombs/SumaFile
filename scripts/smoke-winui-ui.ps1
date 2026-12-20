@@ -615,6 +615,7 @@ try {
         $start.EnvironmentVariables['SUMAFILE_SMOKE_REMOTE'] = $remoteInfo
         $start.EnvironmentVariables['SUMAFILE_SMOKE_REMOTE_LOCAL'] = $remoteLocal
     }
+    $reportStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $process = [System.Diagnostics.Process]::Start($start)
     $appProcessId = $process.Id
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
@@ -630,6 +631,13 @@ try {
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
     if (-not $report.passed) { throw "UI smoke failed: $($report.failure)`nEvidence: $reportPath" }
     if ($process.ExitCode -ne 0) { throw "App exited with code $($process.ExitCode) after reporting results. Evidence: $reportPath" }
+    # Validate the run's evidence before publishing it as the last passing run.
+    $mode = if ($PluginsDir) { 'with' } elseif ($NoPlugins) { 'none' } else { 'plain' }
+    $checks = @('--report', $reportPath, '--started', $reportStart, '--mode', $mode, '--counts', ($Counts -join ','))
+    if ($Baseline) { $checks += '--baseline' }
+    if ($PointerInput) { $checks += '--pointer' }
+    & node (Join-Path $PSScriptRoot 'check-ui-smoke-report.mjs') @checks
+    if ($LASTEXITCODE -ne 0) { throw "UI smoke report validation failed. Evidence: $reportPath" }
     Write-Host 'UI runtime smoke scenarios passed.'
     $report.results | Where-Object { $_.scenario -eq 'large-folder' } | Format-Table -AutoSize | Out-Host
     $report.results | Where-Object { $_.scenario -eq 'thumbnails' } | Format-Table -AutoSize | Out-Host

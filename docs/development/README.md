@@ -62,7 +62,7 @@ and [release runbook](../../.github/RELEASE.md).
 
 ## Validate a change
 
-- [Engineering plan](TECHNICAL_DEBT.md) tracks remaining work and links to the earlier implementation record.
+- [Technical debt plan](TECHNICAL_DEBT.md#remaining-work) prioritizes refactors and lists the [current baseline](TECHNICAL_DEBT.md#baseline) and [verification steps](TECHNICAL_DEBT.md#verification-and-rollback).
 - [File integrity rules](../INTEGRITY_RULES.md) list the guarantees that tests must preserve.
 - [Desktop verification](WINUI_RUNTIME_VERIFICATION.md) covers the running app, UI scenarios and screenshots.
 - [Transfer validation](TRANSFER_VALIDATION.md) covers workloads, storage targets and performance comparisons.

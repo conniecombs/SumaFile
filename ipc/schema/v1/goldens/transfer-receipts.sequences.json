@@ -1,0 +1,244 @@
+{
+  "inline": [
+    {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "result": [
+        {
+          "source": "D:\\in\\matched.jpg",
+          "destination": "E:\\out\\matched.jpg",
+          "changes": {"files": [], "created_dirs": [], "removed_source_dirs": []}
+        },
+        {"source": "D:\\in\\owned.jpg", "destination": "E:\\out\\owned.jpg", "revision": "owned-version"}
+      ]
+    }
+  ],
+  "streamed": [
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {
+        "operation_id": "transfer-op",
+        "results": [
+          {
+            "source": "D:\\in\\matched.jpg",
+            "destination": "E:\\out\\matched.jpg",
+            "changes": {"files": [], "created_dirs": [], "removed_source_dirs": []}
+          }
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {
+        "operation_id": "transfer-op",
+        "results": [{"source": "D:\\in\\owned.jpg", "destination": "E:\\out\\owned.jpg", "revision": "owned-version"}]
+      }
+    },
+    {"jsonrpc": "2.0", "id": 7, "result": []}
+  ],
+  "uncertain-inline": [
+    {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "error": {
+        "code": -32000,
+        "message": "Operation cancelled",
+        "data": {
+          "operation_id": "transfer-op",
+          "status": "cancelled",
+          "committed": [
+            {
+              "source": "D:\\in\\matched.jpg",
+              "destination": "E:\\out\\matched.jpg",
+              "changes": {"files": [], "created_dirs": [], "removed_source_dirs": []}
+            },
+            {"source": "D:\\in\\owned.jpg", "destination": "E:\\out\\owned.jpg", "revision": "owned-version"}
+          ],
+          "skipped": [],
+          "failed": [
+            {
+              "source": "D:\\in\\other.jpg",
+              "destination": "E:\\out\\other.jpg",
+              "kind": "uncertain",
+              "error": "UNCERTAIN_DESTINATION: Lost reply"
+            }
+          ],
+          "pending": []
+        }
+      }
+    }
+  ],
+  "uncertain-streamed": [
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {
+        "operation_id": "transfer-op",
+        "field": "committed",
+        "offset": 0,
+        "results": [
+          {
+            "source": "D:\\in\\matched.jpg",
+            "destination": "E:\\out\\matched.jpg",
+            "changes": {"files": [], "created_dirs": [], "removed_source_dirs": []}
+          },
+          {"source": "D:\\in\\owned.jpg", "destination": "E:\\out\\owned.jpg", "revision": "owned-version"}
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {
+        "operation_id": "transfer-op",
+        "field": "failed",
+        "offset": 0,
+        "failed": [
+          {
+            "source": "D:\\in\\other.jpg",
+            "destination": "E:\\out\\other.jpg",
+            "kind": "uncertain",
+            "error": "UNCERTAIN_DESTINATION: Lost reply"
+          }
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "error": {
+        "code": -32000,
+        "message": "Operation cancelled",
+        "data": {
+          "operation_id": "transfer-op",
+          "status": "cancelled",
+          "committed": [],
+          "skipped": [],
+          "failed": [],
+          "pending": [],
+          "stream_counts": {"committed": 2, "skipped": 0, "failed": 1, "pending": 0, "kept_files": 0}
+        }
+      }
+    }
+  ],
+  "cancelled-merge": [
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-changes",
+      "params": {
+        "operation_id": "transfer-op",
+        "result_index": 0,
+        "field": "files",
+        "offset": 0,
+        "paths": ["added.jpg", "new\\bird.jpg"]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-changes",
+      "params": {"operation_id": "transfer-op", "result_index": 0, "field": "revisions", "offset": 0, "paths": ["first", "second"]}
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-changes",
+      "params": {"operation_id": "transfer-op", "result_index": 0, "field": "created_dirs", "offset": 0, "paths": ["new"]}
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-changes",
+      "params": {"operation_id": "transfer-op", "result_index": 0, "field": "directory_revisions", "offset": 0, "paths": ["folder"]}
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {
+        "operation_id": "transfer-op",
+        "field": "committed",
+        "offset": 0,
+        "results": [
+          {
+            "source": "D:\\in\\album from the spring trip",
+            "destination": "E:\\out\\album from the spring trip",
+            "changes": {"files": [], "created_dirs": [], "removed_source_dirs": [], "streamed_paths": 6}
+          }
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {"operation_id": "transfer-op", "field": "pending", "offset": 0, "pending": ["D:\\in\\album from the spring trip"]}
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "error": {
+        "code": -32000,
+        "message": "Operation cancelled",
+        "data": {
+          "operation_id": "transfer-op",
+          "status": "cancelled",
+          "committed": [],
+          "skipped": [],
+          "failed": [],
+          "pending": [],
+          "stream_counts": {"committed": 1, "skipped": 0, "failed": 0, "pending": 1, "kept_files": 0}
+        }
+      }
+    }
+  ],
+  "retained-partial": [
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {
+        "operation_id": "transfer-op",
+        "field": "failed",
+        "offset": 0,
+        "failed": [{"source": "D:\\in\\clip.mov", "destination": "E:\\out\\clip.mov", "kind": "error", "error": "Drive full"}]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {"operation_id": "transfer-op", "field": "pending", "offset": 0, "pending": ["D:\\in\\clip.mov"]}
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "transfer-results",
+      "params": {
+        "operation_id": "transfer-op",
+        "field": "kept_files",
+        "offset": 0,
+        "kept_files": [
+          {
+            "source": "D:\\in\\clip.mov",
+            "destination": "E:\\out\\clip (2).mov",
+            "bytes": 67108864,
+            "recordId": "lease-42",
+            "generation": 42
+          }
+        ]
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "error": {
+        "code": -32000,
+        "message": "Drive full",
+        "data": {
+          "operation_id": "transfer-op",
+          "status": "failed",
+          "committed": [],
+          "skipped": [],
+          "failed": [],
+          "pending": [],
+          "stream_counts": {"committed": 0, "skipped": 0, "failed": 1, "pending": 1, "kept_files": 1}
+        }
+      }
+    }
+  ]
+}

@@ -778,6 +778,7 @@ fn seek_penalty(drive_root: &str) -> Option<bool> {
     const ANSWER_BYTES: usize = std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>();
     let mut answer = [0u32; ANSWER_BYTES.div_ceil(4)];
     let mut returned = 0u32;
+    // crash-point: read-only query of the device's seek penalty.
     let ok = unsafe {
         DeviceIoControl(
             handle,

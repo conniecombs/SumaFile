@@ -264,12 +264,12 @@ public class PaneGestureSourceShapeTests
     }
 
     [Fact]
-    public void Tabs_Breadcrumbs_AndSidebarEntries_TakeDroppedFilesByTheRulesOfAPane()
+    public void Tabs_AndSidebarEntries_TakeDroppedFilesByTheRulesOfAPane()
     {
         var gestures = App("MainWindow.PaneGestures.cs");
         var chrome = App("MainWindow.Chrome.cs");
 
-        Assert.Contains("AttachPathDropTarget(button);", UiAuditSprint3Tests.Slice(chrome, "private void RebuildBreadcrumbs(", "private void RebuildTabs("));
+        // The WinUI smoke checks live breadcrumb targets and exercises a drop with -PointerInput.
         Assert.Contains("AttachTabGestures(select, chrome);", UiAuditSprint3Tests.Slice(chrome, "private void RebuildTabs(", "private MenuFlyout CreateTabContextFlyout("));
         Assert.Contains("AttachPathDropTarget(chrome);", gestures);
         Assert.Contains("private ListView[] SidebarPathLists() => [QuickAccessList, DriveList, FolderTreeList, BookmarksList, RecentsList];", gestures);

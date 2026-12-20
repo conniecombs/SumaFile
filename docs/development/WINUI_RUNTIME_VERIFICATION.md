@@ -274,6 +274,20 @@ neither the legacy plugin locations under `%LOCALAPPDATA%\SumaFile` nor
 the plugin data, approvals and plugin log in the Debug build folder. The
 script stops only the application and the SFTP server it started.
 
+Before publishing a pass, the script calls
+[`check-ui-smoke-report.mjs`](../../scripts/check-ui-smoke-report.mjs).
+It checks report freshness, the requested plugin mode, folder counts and
+the scenarios required by the selected switches. Baseline runs check the
+folder workloads and requested plugin checks. Full runs also require the
+main interaction scenarios. Only extended runs with
+`SUMAFILE_VALIDATE_OPTIONS=1` require the transfer policy controls.
+
+The folder check verifies the current primary breadcrumb accepts drops
+for the displayed folder. With `-PointerInput`, the smoke also drags a
+file to a breadcrumb and verifies its contents at the destination and
+the active tab. The links scenario varies each link property independently
+to check when an existing row needs to be refreshed.
+
 A failed run keeps its `<run>` folder as evidence. A passing run copies its
 `report.json` to `test-results/ui-smoke/last-passed-report.json` and its polish
 screenshots (`*-polish.png`) to `test-results/ui-smoke/last-passed/`, then

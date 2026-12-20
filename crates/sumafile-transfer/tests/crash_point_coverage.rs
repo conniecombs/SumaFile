@@ -9,42 +9,85 @@
 //! A call that needs none says why on the line before it:
 //! `// crash-point: <reason>`.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The engine's files, from this crate's folder.
-const FILES: [&str; 14] = [
-    "src/recycle.rs",
-    "src/journal.rs",
-    "src/journal/kept.rs",
-    "src/open_list.rs",
-    "src/interrupted.rs",
-    "src/staging.rs",
-    "src/path_conflict.rs",
-    "../simplefile-service/src/progress/execute.rs",
-    "../simplefile-service/src/progress/parallel.rs",
-    "../simplefile-service/src/progress/checkpoint.rs",
+/// Helpers outside the two transfer source trees that also mutate transfer files.
+const SHARED_HELPERS: [&str; 4] = [
     "../simplefile-core/src/file_ops/metadata_preserve.rs",
     "../simplefile-core/src/utils.rs",
     "../simplefile-core/src/links/make.rs",
     "../simplefile-core/src/copy_junction.rs",
 ];
 
-/// Files that call `crash_point(` and are not scanned, and why.
-const NOT_SCANNED: [(&str, &str); 2] = [
-    ("src/ops.rs", "where crash points are defined"),
-    (
-        "../simplefile-service/src/progress/native_trials.rs",
-        "built only for the tests on Windows",
-    ),
-];
+fn test_only(attribute: &str) -> bool {
+    attribute == "#[cfg(test)]"
+        || attribute.starts_with("#[cfg(all(test,")
+        || attribute == r#"#[cfg(any(test, feature = "test-support"))]"#
+}
+
+/// Include new .rs files by default, even before they have a crash point. Omit
+/// files and subtrees explicitly declared as test modules by their parent.
+fn discover(folder: &Path, parent: &Path, files: &mut Vec<PathBuf>) {
+    let source = if parent.exists() {
+        fs::read_to_string(parent).unwrap()
+    } else {
+        String::new()
+    };
+    let tests: Vec<_> = source
+        .lines()
+        .zip(source.lines().skip(1))
+        .filter(|(attr, _)| test_only(attr.trim()))
+        .filter_map(|(_, declaration)| {
+            let mut words = declaration.split_whitespace();
+            words.find(|word| *word == "mod")?;
+            Some(words.next()?.trim_end_matches(';'))
+        })
+        .collect();
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        if tests.contains(&name) {
+            continue;
+        }
+        if entry.file_type().unwrap().is_dir() {
+            let sibling = path.with_extension("rs");
+            let module = if sibling.exists() {
+                sibling
+            } else {
+                path.join("mod.rs")
+            };
+            discover(&path, &module, files);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            files.push(path);
+        }
+    }
+}
+
+fn transfer_sources(here: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = SHARED_HELPERS.iter().map(|file| here.join(file)).collect();
+    let src = here.join("src");
+    discover(&src, &src.join("lib.rs"), &mut files);
+    let progress = here.join("../simplefile-service/src/progress");
+    let root = progress.with_extension("rs");
+    discover(&progress, &root, &mut files);
+    // The benchmark includes its Windows test sink using #[path] in bench.rs.
+    let benchmark_sink = progress.join("shell_progress.rs");
+    files.retain(|file| file != &benchmark_sink);
+    files.push(root);
+    files.sort();
+    files
+}
 
 /// Calls that change the file system. `rename_exclusive` and
 /// `recreate_symlink` are not among them: their crash points are where they
 /// are defined (`path_conflict.rs`, `utils.rs`), which covers every caller.
-const CHANGES: [&str; 35] = [
+const CHANGES: &[&str] = &[
     "trash::delete(",
     "File::create_new(",
     "fs::rename(",
+    "fs::copy(",
     "fs::remove_file(",
     "fs::remove_dir(",
     "fs::remove_dir_all(",
@@ -90,7 +133,13 @@ fn shipped(text: &str) -> Vec<(usize, &str)> {
     let mut lines = text.lines().enumerate().peekable();
     while let Some((index, line)) = lines.next() {
         let attribute = line.trim();
-        if !(attribute.starts_with("#[cfg(test)]") || attribute.starts_with("#[cfg(all(test")) {
+        // Also skip the test-support modules that implement the crash logger.
+        // A conditional struct field isn't an item with a brace or semicolon.
+        if !test_only(attribute)
+            || lines
+                .peek()
+                .is_some_and(|(_, next)| next.trim_end().ends_with(','))
+        {
             kept.push((index + 1, line));
             continue;
         }
@@ -152,9 +201,9 @@ fn uncovered(path: &Path) -> Vec<String> {
 #[test]
 fn every_change_to_the_file_system_has_a_crash_point_before_it() {
     let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let found: Vec<String> = FILES
+    let found: Vec<String> = transfer_sources(&here)
         .iter()
-        .flat_map(|file| uncovered(&here.join(file)))
+        .flat_map(|file| uncovered(file))
         .collect();
 
     assert!(
@@ -166,9 +215,58 @@ fn every_change_to_the_file_system_has_a_crash_point_before_it() {
 }
 
 #[test]
+fn discovery_catches_a_new_nested_write_without_a_marker() {
+    let root = std::env::temp_dir().join(format!("sumafile_discovery_{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let folder = root.join("copy").join("finish");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        root.join("lib.rs"),
+        "mod copy;\n#[cfg(test)]\nmod fixtures;",
+    )
+    .unwrap();
+    fs::write(
+        root.join("fixtures.rs"),
+        "fn reset() { fs::remove_file(a); }",
+    )
+    .unwrap();
+    fs::write(root.join("copy.rs"), "mod finish;").unwrap();
+    fs::write(folder.join("mod.rs"), "mod publish;").unwrap();
+    let file = folder.join("publish.rs");
+    let check = || {
+        let mut files = Vec::new();
+        discover(&root, &root.join("lib.rs"), &mut files);
+        files
+            .iter()
+            .flat_map(|file| uncovered(file))
+            .collect::<Vec<_>>()
+    };
+    fs::write(&file, "fn publish() {\n    std::fs::copy(a, b)?;\n}").unwrap();
+    let missing_copy = check();
+    fs::write(&file, "fn publish() {\n    fs::rename(a, b);\n}").unwrap();
+    let missing = check();
+    fs::write(
+        &file,
+        "fn publish() {\n    crash_point(Op::Rename, b);\n    fs::rename(a, b);\n}",
+    )
+    .unwrap();
+    let covered = check();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        missing_copy,
+        [format!("{}:2: std::fs::copy(a, b)?;", file.display())]
+    );
+    assert_eq!(
+        missing,
+        [format!("{}:2: fs::rename(a, b);", file.display())]
+    );
+    assert!(covered.is_empty(), "{covered:?}");
+}
+
+#[test]
 fn the_check_sees_a_call_without_a_crash_point_and_one_with() {
     let folder = std::env::temp_dir().join(format!("sumafile_coverage_{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
     let file = folder.join("sample.rs");
     std::fs::write(
         &file,
@@ -189,12 +287,15 @@ fn the_check_sees_a_call_without_a_crash_point_and_one_with() {
 #[test]
 fn every_file_that_has_crash_points_is_scanned() {
     let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let canonical = |file: &str| here.join(file).canonicalize().unwrap();
-    let scanned: Vec<PathBuf> = FILES.iter().map(|file| canonical(file)).collect();
-    let exempt: Vec<PathBuf> = NOT_SCANNED
+    let scanned: Vec<PathBuf> = transfer_sources(&here)
         .iter()
-        .map(|(file, _)| canonical(file))
+        .map(|file| file.canonicalize().unwrap())
         .collect();
+    // Windows-only benchmark built under #[cfg(all(test, windows))].
+    let benchmark = here
+        .join("../simplefile-service/src/progress/native_trials.rs")
+        .canonicalize()
+        .unwrap();
     let mut missing = Vec::new();
     let mut folders: Vec<PathBuf> = ["src", "../simplefile-core/src", "../simplefile-service/src"]
         .iter()
@@ -216,7 +317,7 @@ fn every_file_that_has_crash_points_is_scanned() {
                 !code.starts_with("//") && code.contains("crash_point(")
             });
             let path = path.canonicalize().unwrap();
-            if calls && !scanned.contains(&path) && !exempt.contains(&path) {
+            if calls && !scanned.contains(&path) && path != benchmark {
                 missing.push(path.display().to_string());
             }
         }

@@ -124,23 +124,105 @@ export function checkSettingsPages(result) {
   assert.deepEqual(byValue, [...byCharacter].sort(numeric.compare), 'unexpected numeric sorting order');
 }
 
-export function checkUi(report, mode) {
+function checkUiFolders(results, counts) {
+  assert(counts.length && counts.every(n => Number.isInteger(n) && n >= 1000 && n <= 100000), 'invalid folder sizes');
+  // Repeated sizes share one fixture directory. The driver lists every
+  // directory in numeric order, then copies from the smallest.
+  const sizes = [...new Set(counts)].sort((a, b) => a - b);
+  for (const key of ['large-folder', 'navigate-during-loading']) {
+    const entries = results.filter(x => x.scenario === key).map(x => x.entries);
+    assert.deepEqual(entries.sort((a, b) => a - b), sizes, key + ' folder sizes');
+  }
+  // The unfiltered listing uses ListingWindow.Threshold, including in
+  // baseline runs. Each paged fixture exercises both List and Details.
+  const paged = results.filter(x => x.scenario === 'paged-list-and-details');
+  assert.deepEqual(paged.map(x => x.total).sort((a, b) => a - b), sizes.filter(n => n >= 16_384),
+    'paged-list-and-details folder sizes');
+  for (const { total, resident } of paged)
+    assert(Number.isInteger(resident) && resident >= 0 && resident <= 2048, 'paged-list-and-details resident rows for ' + total);
+  return sizes[0];
+}
+
+function checkUiLayouts(results) {
+  // -MaxWindowWidth can cap all three sizes at the same appliedWidth. The
+  // driver keeps the requested width and repeats List after Details.
+  const views = ['list', 'tiles', 'details', 'list'];
+  const dual = results.filter(row => row.scenario === 'dual-pane-layout');
+  let index = 0;
+  for (const width of [1000, 1280, 1920]) {
+    for (const view of views) {
+      const row = dual[index++];
+      assert(row?.width === width && row.requestedView === view && row.passed === true,
+        `missing or out-of-order dual-pane-layout row ${index} (width ${width}, ${view})`);
+    }
+  }
+  assert.equal(dual.length, index, 'unexpected extra dual-pane-layout row');
+  const single = results.filter(row => row.scenario === 'single-pane-layout');
+  for (const [i, view] of views.entries()) {
+    assert(single[i]?.requestedView === view && single[i].passed === true,
+      `missing or out-of-order single-pane-layout row ${i + 1} (${view})`);
+  }
+  assert.equal(single.length, views.length, 'unexpected extra single-pane-layout row');
+}
+
+// The transfer runner always asks for one 10k fixture and the extra policy
+// checks. The normal smoke passes its own folder sizes and switches.
+export function checkUi(report, mode, { counts = [10000], extended = true, baseline = false, pointer = false } = {}) {
   assert.equal(report.passed, true);
+  assert(report.failure == null && Array.isArray(report.results), 'invalid WinUI report');
+  assert(['with', 'none', 'plain'].includes(mode), 'unknown plugin mode');
+  for (const result of report.results) {
+    // The driver always appends dialog statistics, even when -Baseline
+    // stops before the dialog scenarios and cannot meet their minimums.
+    if (baseline && result.scenario === 'dialog-visibility') {
+      assert.deepEqual(result.findings, [], 'dialog-visibility findings');
+      assert.equal(result.failedLooks, 0, 'dialog-visibility failedLooks');
+      continue;
+    }
+    assert.notEqual(result.passed, false, 'failed UI scenario ' + result.scenario);
+  }
   const row = key => {
     const value = report.results.find(x => x.scenario === key);
     assert(value, 'missing UI scenario ' + key);
-    assert.notEqual(value.passed, false, key);
     return value;
   };
   const expect = (key, props) => {
     const value = row(key);
     for (const [name, v] of Object.entries(props)) assert.deepEqual(value[name], v, key + ' ' + name);
+    return value;
   };
-  expect('transfer-policy-controls', { fields: 25, optionHelp: true, passed: true });
-  // The no-plugin run uses an empty plugin root. The separate safe-start flag can remain false.
-  expect('plugins', { mode });
+  const controls = extended && !baseline
+    ? expect('transfer-policy-controls', { fields: 25, optionHelp: true, passed: true })
+    : undefined;
+  // Plain runs do not request plugin scenarios. -NoPlugins tests an empty
+  // discovery root, independently of the separate safe-start flag.
+  const pluginRows = ['plugins', 'remote', 'sevenzip', 'git'];
+  if (mode === 'plain') {
+    assert(!report.results.some(x => pluginRows.includes(x.scenario)), 'unexpected plugins mode for plain smoke');
+  } else {
+    for (const key of pluginRows) expect(key, { mode, passed: true });
+    if (mode === 'with') {
+      for (const key of ['sevenzip-backend-loss', 'remote-backend-loss']) expect(key, { passed: true });
+      if (!baseline) expect('service-reconnect', { passed: true });
+    }
+  }
+  const copySize = checkUiFolders(report.results, counts);
+  if (baseline) return { mode, heartbeat: report.uiHeartbeat };
+
+  checkUiLayouts(report.results);
+  for (const key of [
+    'interrupted-transfer', 'unpack-folders', 'transfer-preflight', 'comparison-report', 'compare-to-pane', 'links',
+    'typing-and-columns', 'quick-look', 'live-folder-changes', 'thumbnails', 'video-thumbnails',
+    'pane-filter-search-controls', 'preview-collapse-expand-pin',
+    'rename-before-after-preview', 'transfer-guide', 'duplicate-checker', 'duplicate-streams', 'duplicate-stop',
+    'cleanup-recheck',
+  ]) expect(key, { passed: true });
+  if (pointer)
+    for (const key of ['marquee-scroll', 'pane-pointer-gestures']) expect(key, { passed: true });
+  expect('preview-exact-name', { hiddenReads: 0, names: 2 });
+  expect('watch-partial-download', { published: 1, selectionPreserved: true });
   checkSettingsPages(row('settings-pages'));
-  expect('adaptive-bulk-copy', { files: 10000, contentsMatch: true });
+  const bulk = expect('adaptive-bulk-copy', { files: copySize, contentsMatch: true });
   expect('adaptive-transfer-ui', {
     hashesMatch: true,
     optionsPersisted: true,
@@ -157,19 +239,14 @@ export function checkUi(report, mode) {
   expect('transfer-kept-files', { retryOffered: true, clearCompletedLeftIt: true });
   expect('dialog-visibility', { failedLooks: 0, findings: [], passed: true });
   expect('conflict-comparison-dialog', { rules: true, choicesInViewInAShortWindow: true, passed: true });
-  for (const key of ['transfer-preflight', 'interrupted-transfer'])
-    expect(key, { passed: true });
-  for (const key of ['remote', 'sevenzip']) expect(key, { mode, passed: true });
-  if (mode === 'with')
-    for (const key of ['service-reconnect', 'sevenzip-backend-loss', 'remote-backend-loss'])
-      expect(key, { passed: true });
   assert(report.uiHeartbeat?.samples > 0 && Number.isFinite(report.uiHeartbeat.p95GapMs));
-  return {
-    mode,
-    heartbeat: report.uiHeartbeat,
-    bulk: row('adaptive-bulk-copy'),
-    controls: row('transfer-policy-controls'),
-  };
+  return { mode, heartbeat: report.uiHeartbeat, bulk, controls };
+}
+
+export function checkUiReport(path, started, mode, options) {
+  const file = statSync(path);
+  assert(Number.isSafeInteger(started) && started > 0 && file.isFile() && file.mtimeMs >= started, 'missing or stale WinUI report');
+  return checkUi(JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')), mode, options);
 }
 
 export async function ui(c) {
@@ -200,7 +277,7 @@ export async function ui(c) {
       const src = join(root, 'test-results/ui-smoke'),
         dest = join(c.out, 'ui-' + mode);
       const path = join(src, 'last-passed-report.json');
-      assert(statSync(path).mtimeMs >= start - 2000, 'stale WinUI report');
+      const result = checkUiReport(path, start, mode);
       mkdirSync(dest);
       cpSync(path, join(dest, 'report.json'));
       cpSync(join(src, 'last-passed'), join(dest, 'screenshots'), { recursive: true });
@@ -208,7 +285,6 @@ export async function ui(c) {
         const capture = statSync(join(src, 'last-passed', name));
         assert(capture.isFile() && capture.size > 0 && capture.mtimeMs >= start - 2000, 'missing or stale ' + name);
       }
-      const result = checkUi(JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')), mode);
       if (result.heartbeat.p95GapMs > 120 || result.heartbeat.maxGapMs > 1000)
         c.warn('WinUI heartbeat gap, see ui-' + mode);
       return result;

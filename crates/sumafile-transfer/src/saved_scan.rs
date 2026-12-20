@@ -316,6 +316,7 @@ impl Writer {
             .is_some_and(|(made, _)| made.elapsed() >= self.hold)
         {
             let (_, mark) = self.held.pop_front().expect("a mark at the front");
+            // crash-point: delegates to the saved scan cache writer below.
             self.write(&mark)?;
         }
         if self.unflushed && self.flushed.elapsed() >= FLUSH_EVERY {
@@ -337,6 +338,7 @@ impl Writer {
         self.tick()?;
         if clean {
             while let Some((_, mark)) = self.held.pop_front() {
+                // crash-point: delegates to the saved scan cache writer below.
                 self.write(&mark)?;
             }
         }

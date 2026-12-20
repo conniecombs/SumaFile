@@ -136,7 +136,7 @@ internal interface INavigationSmokeProbe
     Task ReturnToFolderAsync(PaneId pane);
     void SetOmnibarMode(OmnibarMode mode, bool focus);
     string? TabId(object? tag);
-    string? BreadcrumbPath(object? tag);
+    string? PrimaryBreadcrumbPath(object? tag);
     string? BranchFolder(object? tag);
 }
 

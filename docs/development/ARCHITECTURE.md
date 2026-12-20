@@ -234,6 +234,13 @@ starting offset. The terminal error carries `stream_counts`. The client rejects 
 overlaps and missing tails before offering Undo or Retry. Large change lists within
 a committed folder also travel in chunks.
 
+The [receipt sequences](../../ipc/schema/v1/goldens/transfer-receipts.sequences.json)
+are shared by the service and the WinUI client. The Rust tests send actual
+framed replies with smaller chunk thresholds and compare each message with
+the fixture. The C# tests replay them through a named pipe with fresh request
+and operation IDs. When changing a receipt, check both the frame order and
+the client's decisions about Retry and Undo.
+
 ### How the service runs a request
 
 The session loop (`session/mod.rs`) reads a frame and calls `dispatch`, which returns a `Dispatch`
@@ -242,8 +249,10 @@ included. All outbound frames pass through one writer task (`session/io.rs`). `B
 (`scheduler.rs`) runs the work on lanes. The general lane has one permit per core, at least two.
 Background work (folder sizes, thumbnails, facts, scans) has one permit fewer and waits, for a
 bounded time, while foreground work such as a listing or a search runs. Transfers and archive jobs
-have their own lane of two permits, so a long copy never holds up a listing. A few short calls
-still answer on the loop: settings reads and writes, and creates and renames outside an archive.
+share a separate lane with eight permits by default. The app normally starts four transfers.
+A paused transfer releases its active slot in the app but retains its service permit.
+Settings reads and writes use the serial `InOrder` lane. Ordinary creates and renames
+use `General`. Both keep blocking work off the session loop.
 
 ### Errors
 
@@ -311,9 +320,10 @@ and count requests.
 5. Implement it: the logic in `simplefile-core`, the parameter struct in `dispatch/params.rs`, and
    a `METHOD_<NAME> =>` arm in `dispatch/handlers.rs`. Use `reply_blocking` for anything that can
    block: a folder walk, a network path, another process.
-6. Update the expected count in `scripts/check-ipc-schema.mjs` and
-   `scripts/check-winui-parity-gate.mjs`, and name the method in
-   [the parity checklist](PARITY_GATE.md), which the second script requires.
+6. Name the method in [the parity checklist](PARITY_GATE.md). Both the schema and parity
+   checks read the expected count from `commands.json`. Keep each type and event's `source`
+   pointed at the current Rust file or files. The schema check reports all declared events
+   separately from the subset it requires even if an event disappears from the schema.
 7. Run `npm run check`, `npm run check:rust` and `npm run check:winui`.
 
 Within protocol version 1 a method keeps its name and a change only adds methods or optional

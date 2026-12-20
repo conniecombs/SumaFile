@@ -30,6 +30,8 @@ internal sealed partial class UiSmokeDriver
 
         FileRowView? RowView(string name) =>
             _panes.PrimaryFiles.FirstOrDefault(row => row.Name == name) is { } row ? _panes.PrimaryDetailsFileList.RealizedRowView(row) : null;
+        // A percentage of a wide row can land beyond a short name and start a marquee.
+        Image RowIcon(string name) => SmokeDescendants<Image>(RowView(name)!).Single();
         string Selected() => string.Join(", ", _panes.PrimaryDetailsFileList.SelectedRows.Select(row => row.Name).OrderBy(name => name, StringComparer.Ordinal));
 
         bool Same(string? left, string right) => left is not null && PathRules.PathsEqual(left, right);
@@ -37,7 +39,7 @@ internal sealed partial class UiSmokeDriver
             _navigation.PrimaryTabHost.Children.OfType<Border>().FirstOrDefault(chrome => _navigation.TabId(chrome.Tag) == tabId);
         Button? TabButton(string tabId) => (TabChrome(tabId)?.Child as Panel)?.Children.OfType<Button>().FirstOrDefault();
         Button? Crumb(string path) =>
-            _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().FirstOrDefault(button => _navigation.BreadcrumbPath(button.Tag) is { } crumb && Same(crumb, path));
+            _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().FirstOrDefault(button => _navigation.PrimaryBreadcrumbPath(button.Tag) is { } crumb && Same(crumb, path));
         ListViewItem? BookmarkRow(string path) =>
             workspace.Bookmarks.FindIndex(bookmark => Same(bookmark.Path, path)) is >= 0 and var index
                 ? _layout.BookmarksList.ContainerFromIndex(index) as ListViewItem
@@ -76,10 +78,10 @@ internal sealed partial class UiSmokeDriver
 
             // 3. a.txt dragged over the inbox folder: its row is shown as the destination, and not the pane, which
             // is not where the file would go. Dropped, the file is moved into the folder and the mark is gone.
-            var target = RowView("inbox")!;
-            await SmokeDragAsync(RowView("a.txt")!, 0.1, 0.5, target, 0.1, 0.5, async () =>
+            await SmokeDragAsync(RowIcon("a.txt"), 0.5, 0.5, RowIcon("inbox"), 0.5, 0.5, async () =>
             {
-                await SmokeRemoteWaitAsync(() => target.IsDropTarget, () => "the inbox row to be shown as the drop's destination");
+                await SmokeRemoteWaitAsync(() => RowView("inbox") is { IsDropTarget: true },
+                    () => $"inbox to be the drop target, selected [{Selected()}], marquee {_panes.PrimaryMarqueeRect.Visibility}");
                 SmokeAssert(_panes.PrimaryPaneRoot.BorderThickness.Top == 0, "The pane is highlighted although the drop goes into a folder's row");
             });
             await SmokeWaitWithinAsync(
@@ -101,7 +103,7 @@ internal sealed partial class UiSmokeDriver
             await ShowsAsync(folder, 3, "inbox");
 
             // 5. A middle-click on a folder's row opens it in a new tab, and a middle-click on a tab closes it.
-            await SmokeClickAsync(RowView("inbox")!, SmokeMouseButton.Middle, acrossFraction: 0.1);
+            await SmokeClickAsync(RowIcon("inbox"), SmokeMouseButton.Middle);
             await SmokeRemoteWaitAsync(() => workspace.Primary.Tabs.Count == 2 && Same(workspace.Primary.Path, inbox),
                 () => $"a middle-click on inbox to open it in a second tab: {workspace.Primary.Tabs.Count} tabs, showing {workspace.Primary.Path}");
             var opened = workspace.Primary.ActiveTabId!;
@@ -127,7 +129,7 @@ internal sealed partial class UiSmokeDriver
             await ShowsAsync(folder, 3, "b.txt");
             await SmokeRemoteWaitAsync(() => TabChrome(inboxTab) is { ActualWidth: > 0 }, () => "the inbox tab");
             var tab = TabChrome(inboxTab)!;
-            await SmokeDragAsync(RowView("b.txt")!, 0.1, 0.5, tab, 0.5, 0.5, () =>
+            await SmokeDragAsync(RowIcon("b.txt"), 0.5, 0.5, tab, 0.5, 0.5, () =>
                 SmokeRemoteWaitAsync(() => ReferenceEquals(_navigation.DropTargetChrome?.Element, tab), () => "the inbox tab to be marked as the drop's destination"));
             await SmokeWaitWithinAsync(
                 () => Task.FromResult(File.Exists(Path.Combine(inbox, "b.txt")) && !File.Exists(Path.Combine(folder, "b.txt"))),
@@ -142,13 +144,18 @@ internal sealed partial class UiSmokeDriver
             await ShowsAsync(inbox, 2, "a.txt");
             await SmokeRemoteWaitAsync(() => Crumb(folder) is { ActualWidth: > 0 }, () => "the pane-gestures breadcrumb");
             var crumb = Crumb(folder)!;
-            await SmokeDragAsync(RowView("a.txt")!, 0.1, 0.5, crumb, 0.5, 0.5, () =>
+            SmokeAssert(crumb.AllowDrop && Same(_navigation.DropPathOf(crumb.Tag), folder),
+                "The primary breadcrumb does not accept drops for the parent folder.");
+            await SmokeDragAsync(RowIcon("a.txt"), 0.5, 0.5, crumb, 0.5, 0.5, () =>
                 SmokeRemoteWaitAsync(() => ReferenceEquals(_navigation.DropTargetChrome?.Element, crumb), () => "the breadcrumb to be marked as the drop's destination"));
             await SmokeWaitWithinAsync(
                 () => Task.FromResult(File.Exists(Path.Combine(folder, "a.txt")) && !File.Exists(Path.Combine(inbox, "a.txt"))),
                 TimeSpan.FromSeconds(30),
                 () => "the drop onto the breadcrumb to move a.txt up into pane-gestures");
             await ShowsAsync(inbox, 1, "b.txt");
+            SmokeAssert(workspace.Primary.ActiveTabId == inboxTab && _navigation.DropTargetChrome is null
+                && File.ReadAllText(Path.Combine(folder, "a.txt")) == "a.txt",
+                "The breadcrumb drop changed the active tab, left a highlight or moved the wrong file.");
 
             // 9. ...and onto a sidebar entry: c.txt goes onto the inbox bookmark, which a middle-click then opens
             // in a new tab.
@@ -166,7 +173,7 @@ internal sealed partial class UiSmokeDriver
             await SmokeRemoteWaitAsync(() => BookmarkRow(inbox) is { ActualHeight: > 0 }, () => "the inbox bookmark in the sidebar");
             await Task.Delay(300);
             var bookmark = BookmarkRow(inbox)!;
-            await SmokeDragAsync(RowView("c.txt")!, 0.1, 0.5, bookmark, 0.3, 0.5, () =>
+            await SmokeDragAsync(RowIcon("c.txt"), 0.5, 0.5, bookmark, 0.3, 0.5, () =>
                 SmokeRemoteWaitAsync(() => _navigation.DropTargetChrome is not null, () => "the bookmark to be marked as the drop's destination"));
             await SmokeWaitWithinAsync(
                 () => Task.FromResult(File.Exists(Path.Combine(inbox, "c.txt")) && !File.Exists(Path.Combine(folder, "c.txt"))),

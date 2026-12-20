@@ -86,6 +86,13 @@ tests, including the ones that read the documentation. `npm run check:rust`
 runs rustfmt, clippy with warnings denied, and the Rust tests.
 `npm run check:security` runs the dependency audit and needs `cargo-audit`.
 
+The Rust check gives Cargo a disposable profile so the active user's
+thumbnail limits and video settings cannot affect the media tests. If
+you invoke `cargo test` directly and need the same isolation,
+set `SIMPLEFILE_APP_DATA_DIR`, `LOCALAPPDATA` and `APPDATA` to fresh test
+directories and `SIMPLEFILE_METADATA_DB` to a new database path in that
+profile. Scope those overrides to the test process.
+
 The C# tests start the real service and the plugins, so build those first:
 
 ```powershell
@@ -94,6 +101,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
 npm run check:winui
 ```
+
+Four live Windows Search tests use the temporary directory by default. To
+run them elsewhere, set `SUMAFILE_TEST_INDEXED_ROOT` to an existing, writable
+local test directory already covered by Windows Search. They create and
+remove a unique subfolder there. An unavailable index or out-of-scope
+directory produces an explicit skip. Once the fixture is accepted, failing
+to find its files within 60 seconds fails the test. The other search tests
+run without an indexed fixture.
 
 For a change to what the window shows or how it performs, also run the UI
 smoke, described in [runtime verification](development/WINUI_RUNTIME_VERIFICATION.md):

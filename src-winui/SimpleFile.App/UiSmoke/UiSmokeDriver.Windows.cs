@@ -209,9 +209,9 @@ internal sealed partial class UiSmokeDriver
         await SmokeWaitAsync(() => choices.Items.Count == 1, "one matching subfolder");
         SmokeInvoke((Button)branch.FindName("Go"));
         await SmokeWaitAsync(() => pane.Path == sibling && !pane.ListingInProgress &&
-            _navigation.BreadcrumbPath(_navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().Last(b => _navigation.BreadcrumbPath(b.Tag) is not null).Tag) == sibling,
+            _navigation.PrimaryBreadcrumbPath(_navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().Last(b => _navigation.PrimaryBreadcrumbPath(b.Tag) is not null).Tag) == sibling,
             "updated sibling address");
-        var final = _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().Last(b => _navigation.BreadcrumbPath(b.Tag) is not null);
+        var final = _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().Last(b => _navigation.PrimaryBreadcrumbPath(b.Tag) is not null);
         SmokeAssert(ReferenceEquals(select, CurrentTab()) && AutomationProperties.GetName(select) == "Pinned tab Draft photos"
             && Equals(ToolTipService.GetToolTip(select), $"Pinned · {sibling}") && _navigation.DropPathOf(select.Tag) == sibling,
             "The pinned tab failed to follow its current folder.");
@@ -260,8 +260,8 @@ internal sealed partial class UiSmokeDriver
         SmokeAssert(workspace.Primary.ActiveTabId == tab && workspace.Primary.Tabs[0].Id == tab, "Closed a pinned tab.");
         await Task.Delay(220);
         var crumbs = _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().ToArray();
-        SmokeAssert(_navigation.BreadcrumbPath(crumbs.First().Tag) is { } start && PathRules.PathsEqual(start, Path.GetPathRoot(path)!)
-            && _navigation.BreadcrumbPath(crumbs.Last(b => _navigation.BreadcrumbPath(b.Tag) is not null).Tag) is { } end && PathRules.PathsEqual(end, path)
+        SmokeAssert(_navigation.PrimaryBreadcrumbPath(crumbs.First().Tag) is { } start && PathRules.PathsEqual(start, Path.GetPathRoot(path)!)
+            && _navigation.PrimaryBreadcrumbPath(crumbs.Last(b => _navigation.PrimaryBreadcrumbPath(b.Tag) is not null).Tag) is { } end && PathRules.PathsEqual(end, path)
             && crumbs.Any(b => b.Flyout is MenuFlyout { Items.Count: > 0 })
             && _navigation.PrimaryBreadcrumbScroller.ScrollableWidth < 2, "The breadcrumb endpoints did not fit.");
         await SmokeCaptureAsync(_layout.RootGrid, Path.Combine(root, "windows-tabs.png"));

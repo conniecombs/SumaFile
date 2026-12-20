@@ -7,6 +7,7 @@ import {
   rustMethodConstants,
 } from './lib/service-dispatch.mjs';
 import { pluginSentErrorCodes } from './lib/plugin-errors.mjs';
+import { checkIpcSources } from './lib/ipc-sources.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const schemaDir = join(repoRoot, 'ipc', 'schema', 'v1');
@@ -146,19 +147,12 @@ if (protocol.handshake.method !== 'ipc.handshake') {
 
 
 
-const requiredEmitted = [
-  'file-change',
-  'operation-progress',
-  'transfer-tuning',
-  'search-results-batch',
-  'search-complete',
-  'update-chunk',
-  'list_directory.chunk',
-];
-for (const name of requiredEmitted) {
-  if (!events.emitted?.[name]) {
-    fail(`events.json missing emitted event: ${name}`);
-  }
+let eventCounts;
+try {
+  eventCounts = checkIpcSources(repoRoot, events.emitted, types.types);
+} catch (error) {
+  fail(error.message);
+  process.exit(1); // Don't read a missing model source below.
 }
 // Only what the service emits: the retired app's event names are gone, and nothing sends app.restart-required.
 for (const key of Object.keys(events)) {
@@ -252,13 +246,14 @@ const rustCheckedTypes = [
 ];
 for (const typeName of rustCheckedTypes) {
   const schemaFields = types.types?.[typeName]?.fields;
-  const rustFields = rustStructFields(readRepo(types.types[typeName].source), typeName);
+  const sources = [types.types?.[typeName]?.source ?? []].flat();
+  const rustFields = rustStructFields(sources.map(readRepo).join('\n'), typeName);
   if (!schemaFields || !rustFields) {
     fail(`could not compare fields for ${typeName}`);
     continue;
   }
   if (JSON.stringify(schemaFields) !== JSON.stringify(rustFields)) {
-    fail(`${typeName} fields mismatch models.rs: schema [${schemaFields}] rust [${rustFields}]`);
+    fail(`${typeName} fields mismatch ${sources.join(', ')}: schema [${schemaFields}] rust [${rustFields}]`);
   }
 }
 
@@ -275,6 +270,7 @@ const requiredGoldens = [
   'host_owned.error.json',
   'needs_elevation.error.json',
   'operation-progress.event.json',
+  'transfer-receipts.sequences.json',
   'list_directory.chunk.event.json',
   'update-chunk.event.json',
   'file-entry.result.json',
@@ -349,7 +345,7 @@ if (goldenFiles.length < requiredGoldens.length) {
 
 if (!process.exitCode) {
   console.log(
-    `Checked IPC v1 schema: ${schemaMethods.size} domain methods, ${requiredEmitted.length} emitted events, ${requiredGoldens.length} goldens.`,
+    `Checked IPC v1 schema: ${schemaMethods.size} domain methods, ${eventCounts.declared} declared events (${eventCounts.required} required), ${requiredGoldens.length} required goldens.`,
   );
 }
 

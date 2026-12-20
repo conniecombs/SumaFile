@@ -385,12 +385,15 @@ fn scheduled_result_response<T: Serialize>(
     }
 }
 
+const STREAM_CHANGES_FROM: usize = 4 * 1024 * 1024;
+
 /// Keep large merge receipts below the pipe frame limit. The terminal response
 /// retains an explicit changes object even when every path travelled in chunks.
 async fn stream_transfer_changes(
     writer: &OutboundSink,
     operation_id: &str,
     results: &mut [crate::progress::TransferResult],
+    stream_from: usize,
 ) -> Result<(), String> {
     let path_bytes: usize = results
         .iter()
@@ -406,7 +409,7 @@ async fn stream_transfer_changes(
         })
         .map(|path| path.len() + 4)
         .sum();
-    if path_bytes < 4 * 1024 * 1024 {
+    if path_bytes < stream_from {
         return Ok(());
     }
     for (index, item) in results.iter_mut().enumerate() {
@@ -493,9 +496,10 @@ async fn stream_transfer_results(
     writer: &OutboundSink,
     operation_id: &str,
     results: &mut Vec<crate::progress::TransferResult>,
+    limit: usize,
 ) -> Result<(), String> {
     {
-        let Some(chunks) = receipt_chunks(results, RECEIPT_CHUNK_BYTES) else {
+        let Some(chunks) = receipt_chunks(results, limit) else {
             return Ok(());
         };
         for chunk in chunks {
@@ -606,27 +610,26 @@ async fn transfer_result_response(
         Result<Vec<crate::progress::TransferResult>, crate::progress::TransferBatchError>,
         String,
     >,
+    limit: usize,
 ) -> JsonRpcResponse {
     match result {
         Ok(Ok(mut results)) => {
-            match stream_transfer_results(writer, operation_id, &mut results).await {
+            match stream_transfer_results(writer, operation_id, &mut results, limit).await {
                 Ok(()) => json_result_response(id, results, "failed to serialize transfer result"),
                 Err(message) => JsonRpcResponse::application_error(id, message),
             }
         }
-        Ok(Err(error)) => {
-            match partial_outcome_data(writer, &error.outcome, RECEIPT_CHUNK_BYTES).await {
-                Ok(data) => JsonRpcResponse::application_error_with_data(id, error.message, data),
-                Err(_)
-                    if error
-                        .message
-                        .contains(sumafile_transfer::reliability::UNCERTAIN_DESTINATION_PREFIX) =>
-                {
-                    JsonRpcResponse::application_error(id, error.message)
-                }
-                Err(message) => JsonRpcResponse::application_error(id, message),
+        Ok(Err(error)) => match partial_outcome_data(writer, &error.outcome, limit).await {
+            Ok(data) => JsonRpcResponse::application_error_with_data(id, error.message, data),
+            Err(_)
+                if error
+                    .message
+                    .contains(sumafile_transfer::reliability::UNCERTAIN_DESTINATION_PREFIX) =>
+            {
+                JsonRpcResponse::application_error(id, error.message)
             }
-        }
+            Err(message) => JsonRpcResponse::application_error(id, message),
+        },
         Err(error) => {
             JsonRpcResponse::application_error(id, format!("transfer task failed: {error}"))
         }
@@ -1344,7 +1347,9 @@ pub(super) fn spawn_copy_move_with_progress(
             }
             // The merge receipts first: they name their item by its place
             // among the receipts, which the pieces below keep.
-            if let Err(error) = stream_transfer_changes(&writer, &op_id, committed).await {
+            if let Err(error) =
+                stream_transfer_changes(&writer, &op_id, committed, STREAM_CHANGES_FROM).await
+            {
                 // An interrupted receipt stream must not make a known
                 // uncertain write look like an ordinary retryable error.
                 if !matches!(&result, Ok(Err(e)) if e.outcome.failed.iter().any(|item| item.kind == "uncertain")
@@ -1354,7 +1359,8 @@ pub(super) fn spawn_copy_move_with_progress(
                 }
             }
         }
-        let response = transfer_result_response(&writer, &op_id, id, result).await;
+        let response =
+            transfer_result_response(&writer, &op_id, id, result, RECEIPT_CHUNK_BYTES).await;
         let _ = write_json(&writer, &response).await;
         registry.remove_token(&op_id, &cancel).await;
     });
@@ -1791,6 +1797,9 @@ mod moved_from_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod receipt_goldens;
 
 #[cfg(test)]
 mod receipt_chunk_tests {

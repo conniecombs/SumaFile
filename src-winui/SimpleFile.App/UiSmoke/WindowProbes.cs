@@ -142,7 +142,7 @@ public sealed partial class MainWindow
         public Task ReturnToFolderAsync(PaneId pane) => owner.ReturnToFolderAsync(pane);
         public void SetOmnibarMode(OmnibarMode mode, bool focus) => owner.SetOmnibarMode(mode, focus);
         public string? TabId(object? tag) => tag is PaneTab tab ? tab.TabId : null;
-        public string? BreadcrumbPath(object? tag) => tag is PanePath path ? path.Path : null;
+        public string? PrimaryBreadcrumbPath(object? tag) => tag is PanePath { Pane: PaneId.Primary } path ? path.Path : null;
         public string? BranchFolder(object? tag) => tag is MainWindow.FolderBranch branch ? branch.Folder : null;
     }
 

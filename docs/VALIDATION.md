@@ -2,6 +2,28 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Service contract, transfer receipts and test reliability
+
+**20 December 2026 UTC.** Local [priorities 1–3](development/TECHNICAL_DEBT.md)
+on top of `3dc73f1`, Windows x64 build 26300, generated files on RAM-backed
+NTFS. Counts overlap. The test builds used separate profiles.
+
+| Check | Result |
+| --- | --- |
+| Repository and automation | Generated bindings, IPC schema, repository checks and the Rust dependency audit passed. The schema reported 112 domain methods, 11 declared events and seven required events. 453 Node.js tests passed. Windows skipped 11 tests that use a Unix command stub and one filesystem test. |
+| Rust | 2,343 tests passed with all features. Six media tests initially failed with the active profile. All six passed with fresh settings and a separate thumbnail cache. The eight opt-in cases also passed separately, including FTPS, signed setup and the transfer test driver. Benchmarks used generated files and reduced workloads. |
+| Client | 4,239 .NET tests passed. Four live Windows Search tests reported a skip because the test directory lacked an available index. The separate transfer and IPC selection passed all 786 tests. The architecture check retained the 11 existing long-method warnings. |
+| Recovery | 172 cases passed with 10,000 generated inputs, seed 4031 and three crash sweeps. The separate resource and endurance run passed with 813 verified mixed operations in 60 seconds and a post-load recovery check. |
+| WinUI | Extended 10,000-file runs passed 57 checks with plugins and 54 without. A separate 55-check pointer run moved a file via its breadcrumb. Baseline and plugin runs with both 10,000 and 100,000 files exercised paging. The latter retained 1,440 rows for the larger folder. |
+| Desktop | All 13 reports passed with 174 observations across the default scenarios, Help and loopback FTP. Queue stop and resume produced separate reports. The SFTP server also ran locally. |
+| Packages | A disposable key exercised the signed-setup updater test. Startup, packaged file operations and administrative MSI extraction passed. The portable ZIP matched 622 expected files. NSIS and MSI each matched 629. No installation, in-place upgrade or publication was performed. |
+
+**Timing warning.** The plugin run reached ready in 505 ms. Its longest
+UI heartbeat gap was 1,028 ms during `ui-polish`. A second run without
+the package build, including the larger folder, measured 1,066 ms at the
+same stage. The 95th percentiles were 46 and 45 ms. Both maxima exceeded
+the 1,000 ms warning threshold. The cause remains open.
+
 ## Local 0.8.5 evidence
 
 **18 December 2026.** These runs used the 0.8.5 working tree based on

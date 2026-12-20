@@ -674,6 +674,7 @@ fn plan_item(
         check_cancelled(cancel)?;
         if !parent.is_dir() {
             check_cancelled(cancel)?;
+            sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, parent);
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
             scanned_dirs.insert(parent.to_path_buf());

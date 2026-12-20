@@ -374,7 +374,7 @@
     "TransferFailure": {
       "source": "crates/simplefile-service/src/progress.rs",
       "fields": ["source", "destination", "kind", "error"],
-      "notes": "kind is conflict (the destination exists or has a different type; the user decides), streams_unsupported (copy or move requires per-item consent), cancelled, or error. destination is the exact path the item was headed for, so a client can retry that item alone with TransferItemRequest."
+      "notes": "kind is conflict (the user decides), streams_unsupported (copy or move requires per-item consent), cancelled, uncertain (the destination could not be confirmed), or error. destination is the exact path the item was headed for. Review uncertain writes before retrying. A TransferItemRequest must stay within the original source and destination."
     },
     "TransferItemRequest": {
       "source": "crates/simplefile-service/src/dispatch/params.rs",
@@ -418,7 +418,7 @@
       "fields": ["name", "version", "identifier", "os", "arch", "authors", "repository"]
     },
     "DirectoryListingChunkNotification": {
-      "source": "architecture list_directory.chunk",
+      "source": "crates/simplefile-service/src/session/listing_jobs.rs",
       "fields": ["requestId", "path", "parent", "entries", "chunk_index", "done", "is_network"],
       "notes": "requestId is the JSON-RPC id of the in-flight list_directory call. Remaining fields match DirectoryListingChunk."
     }
