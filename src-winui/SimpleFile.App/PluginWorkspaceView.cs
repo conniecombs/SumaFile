@@ -9,11 +9,12 @@ namespace SimpleFile.App;
 /// The selection lives in UI controls, so the window snapshots it on its own thread
 /// (<see cref="Refresh"/>) and plugins read the snapshot from any thread.
 /// </summary>
-internal sealed class PluginWorkspaceView : IPluginWorkspace
+internal sealed class PluginWorkspaceView : IPluginWorkspace, IPluginLabels
 {
     private readonly DispatcherQueue _dispatcher;
     private readonly Func<ExplorerWorkspace?> _workspace;
     private readonly Func<IReadOnlyList<string>> _selectedPaths;
+    private readonly PluginLabelEdits _labels;
     private readonly Action<string> _log;
     private Snapshot _snapshot = new(null, []);
 
@@ -28,6 +29,7 @@ internal sealed class PluginWorkspaceView : IPluginWorkspace
         _dispatcher = dispatcher;
         _workspace = workspace;
         _selectedPaths = selectedPaths;
+        _labels = new PluginLabelEdits(workspace, selectedPaths);
         _log = log;
     }
 
@@ -37,6 +39,15 @@ internal sealed class PluginWorkspaceView : IPluginWorkspace
 
     /// <summary>Raised on the UI thread when the active folder or the selection changes.</summary>
     public event EventHandler? Changed;
+
+    public Task<PluginLabel[]> ListLabelsAsync(CancellationToken ct) =>
+        PluginUiDispatch.EnqueueAsync(_dispatcher, () => _labels.ListAsync(ct));
+
+    public Task<int> AddLabelsAsync(PluginLabelAddition[] additions, CancellationToken ct)
+    {
+        var snapshot = PluginLabelEdits.Snapshot(additions);
+        return PluginUiDispatch.EnqueueAsync(_dispatcher, () => _labels.AddAsync(snapshot, ct));
+    }
 
     public Task NavigateAsync(string path, CancellationToken ct)
     {

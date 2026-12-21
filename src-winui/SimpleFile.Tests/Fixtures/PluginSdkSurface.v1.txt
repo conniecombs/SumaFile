@@ -50,6 +50,9 @@ SimpleFile.PluginSdk.IPluginHost: System.IDisposable OnBackendEvent[T](System.St
 SimpleFile.PluginSdk.IPluginHost: System.String PluginId
 SimpleFile.PluginSdk.IPluginHost: System.String get_PluginId()
 SimpleFile.PluginSdk.IPluginHost: System.Threading.Tasks.Task`1[T] InvokeBackendAsync[T](System.String, System.Object, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginLabels: <type>
+SimpleFile.PluginSdk.IPluginLabels: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.PluginLabel[]] ListLabelsAsync(System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginLabels: System.Threading.Tasks.Task`1[System.Int32] AddLabelsAsync(SimpleFile.PluginSdk.PluginLabelAddition[], System.Threading.CancellationToken)
 SimpleFile.PluginSdk.IPluginLogger: <type>
 SimpleFile.PluginSdk.IPluginLogger: Void Error(System.String, System.Exception)
 SimpleFile.PluginSdk.IPluginLogger: Void Info(System.String)
@@ -282,6 +285,38 @@ SimpleFile.PluginSdk.PluginFolderDecorations: Void .ctor(System.Collections.Gene
 SimpleFile.PluginSdk.PluginFolderDecorations: Void Deconstruct(System.Collections.Generic.IReadOnlyDictionary`2[System.String,SimpleFile.PluginSdk.RowDecoration] ByRef, System.Collections.Generic.IReadOnlyList`1[System.String] ByRef)
 SimpleFile.PluginSdk.PluginFolderDecorations: Void set_FolderFlags(System.Collections.Generic.IReadOnlyList`1[System.String])
 SimpleFile.PluginSdk.PluginFolderDecorations: Void set_Rows(System.Collections.Generic.IReadOnlyDictionary`2[System.String,SimpleFile.PluginSdk.RowDecoration])
+SimpleFile.PluginSdk.PluginLabel: <type>
+SimpleFile.PluginSdk.PluginLabel: Boolean Equals(SimpleFile.PluginSdk.PluginLabel)
+SimpleFile.PluginSdk.PluginLabel: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginLabel: Boolean op_Equality(SimpleFile.PluginSdk.PluginLabel, SimpleFile.PluginSdk.PluginLabel)
+SimpleFile.PluginSdk.PluginLabel: Boolean op_Inequality(SimpleFile.PluginSdk.PluginLabel, SimpleFile.PluginSdk.PluginLabel)
+SimpleFile.PluginSdk.PluginLabel: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginLabel: Int64 Id
+SimpleFile.PluginSdk.PluginLabel: Int64 get_Id()
+SimpleFile.PluginSdk.PluginLabel: SimpleFile.PluginSdk.PluginLabel <Clone>$()
+SimpleFile.PluginSdk.PluginLabel: System.String Name
+SimpleFile.PluginSdk.PluginLabel: System.String ToString()
+SimpleFile.PluginSdk.PluginLabel: System.String get_Name()
+SimpleFile.PluginSdk.PluginLabel: Void .ctor(Int64, System.String)
+SimpleFile.PluginSdk.PluginLabel: Void Deconstruct(Int64 ByRef, System.String ByRef)
+SimpleFile.PluginSdk.PluginLabel: Void set_Id(Int64)
+SimpleFile.PluginSdk.PluginLabel: Void set_Name(System.String)
+SimpleFile.PluginSdk.PluginLabelAddition: <type>
+SimpleFile.PluginSdk.PluginLabelAddition: Boolean Equals(SimpleFile.PluginSdk.PluginLabelAddition)
+SimpleFile.PluginSdk.PluginLabelAddition: Boolean Equals(System.Object)
+SimpleFile.PluginSdk.PluginLabelAddition: Boolean op_Equality(SimpleFile.PluginSdk.PluginLabelAddition, SimpleFile.PluginSdk.PluginLabelAddition)
+SimpleFile.PluginSdk.PluginLabelAddition: Boolean op_Inequality(SimpleFile.PluginSdk.PluginLabelAddition, SimpleFile.PluginSdk.PluginLabelAddition)
+SimpleFile.PluginSdk.PluginLabelAddition: Int32 GetHashCode()
+SimpleFile.PluginSdk.PluginLabelAddition: SimpleFile.PluginSdk.PluginLabelAddition <Clone>$()
+SimpleFile.PluginSdk.PluginLabelAddition: SimpleFile.PluginSdk.PluginLabel[] Labels
+SimpleFile.PluginSdk.PluginLabelAddition: SimpleFile.PluginSdk.PluginLabel[] get_Labels()
+SimpleFile.PluginSdk.PluginLabelAddition: System.String Path
+SimpleFile.PluginSdk.PluginLabelAddition: System.String ToString()
+SimpleFile.PluginSdk.PluginLabelAddition: System.String get_Path()
+SimpleFile.PluginSdk.PluginLabelAddition: Void .ctor(System.String, SimpleFile.PluginSdk.PluginLabel[])
+SimpleFile.PluginSdk.PluginLabelAddition: Void Deconstruct(System.String ByRef, SimpleFile.PluginSdk.PluginLabel[] ByRef)
+SimpleFile.PluginSdk.PluginLabelAddition: Void set_Labels(SimpleFile.PluginSdk.PluginLabel[])
+SimpleFile.PluginSdk.PluginLabelAddition: Void set_Path(System.String)
 SimpleFile.PluginSdk.PluginPanelRequest: <type>
 SimpleFile.PluginSdk.PluginPanelRequest: Boolean Detached
 SimpleFile.PluginSdk.PluginPanelRequest: Boolean Equals(SimpleFile.PluginSdk.PluginPanelRequest)

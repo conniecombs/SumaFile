@@ -17,7 +17,7 @@
     <!--
       Compile-only: SumaFile loads its own copy of the SDK at run time, so none ships in the plugin folder.
       Outside the SumaFile repository, once the SDK is published, replace this with
-      <PackageReference Include="SumaFile.PluginSdk" Version="1.1.0" ExcludeAssets="runtime" PrivateAssets="all" />
+      <PackageReference Include="SumaFile.PluginSdk" Version="1.2.0" ExcludeAssets="runtime" PrivateAssets="all" />
     -->
     <ProjectReference Include="..\..\..\..\src-winui\SimpleFile.PluginSdk\SimpleFile.PluginSdk.csproj">
       <Private>false</Private>

@@ -101,7 +101,7 @@ A complete example (the template's manifest):
   "name": "Example plugin",
   "version": "0.1.0",
   "publisher": { "name": "Example Publisher" },
-  "sdkVersion": "1.1.0",
+  "sdkVersion": "1.2.0",
   "ui": { "assembly": "Example.Plugin.dll", "entryType": "Example.Plugin.ExamplePlugin" },
   "backend": { "executable": "example-plugin-backend.exe", "args": [], "activateOn": "first-call", "acceptsMultipleClients": false },
   "permissions": ["backend-process"],
@@ -124,7 +124,7 @@ A complete example (the template's manifest):
 | `name` | yes | string | The display name, at most 100 characters. |
 | `version` | yes | string | The plugin's version, shown in the consent dialog and Settings > Plugins. Any non-empty string of at most 64 characters is accepted; use semantic versioning. |
 | `publisher` | yes | object | See below. |
-| `sdkVersion` | yes | string | The SDK version the plugin was built against, `major.minor.patch` (a `-` or `+` suffix is allowed). The host loads the plugin only when the major equals the major of its `PluginSdk.Version` (`1.1.0`) and the minor is not above its minor: the SDK assembly binds by major.minor, so a plugin built against SDK `1.1` cannot load in a `1.0` host. |
+| `sdkVersion` | yes | string | The SDK version the plugin was built against, `major.minor.patch` (a `-` or `+` suffix is allowed). The host loads the plugin only when the major equals the major of its `PluginSdk.Version` (`1.2.0`) and the minor is not above its minor: the SDK assembly binds by major.minor, so a plugin built against SDK `1.1` cannot load in a `1.0` host. |
 | `description` | no | string | At most 2000 characters. Read and bounded, not shown yet. |
 | `ui` | no | object | The UI half; see below. |
 | `backend` | no | object | The backend; see below. |
@@ -488,7 +488,7 @@ folder:
   <EnableDynamicLoading>true</EnableDynamicLoading>
 </PropertyGroup>
 <ItemGroup>
-  <PackageReference Include="SumaFile.PluginSdk" Version="1.1.0" ExcludeAssets="runtime" PrivateAssets="all" />
+  <PackageReference Include="SumaFile.PluginSdk" Version="1.2.0" ExcludeAssets="runtime" PrivateAssets="all" />
 </ItemGroup>
 ```
 
@@ -531,6 +531,15 @@ enabled (see [`commands`](#commands)).
 | `Panels` (`IPluginPanels`) | `ShowAsync(panelId, ct)`, `Hide(panelId)`, `IsVisible(panelId)` for the plugin's own panels. |
 | `Decorations` (`IPluginDecorations`) | `Invalidate()` asks the plugin's row decoration provider again. |
 
+With SDK 1.2, check `host.Workspace is IPluginLabels labels` before offering label edits.
+`await labels.ListLabelsAsync(ct)` returns existing label IDs and names. After review, call
+`await labels.AddLabelsAsync(additions, ct)` once with one `PluginLabelAddition` per changed file.
+Pass the exact selected path and distinct `PluginLabel` values from the list. The host checks that
+each file is still selected, local and accessible and that each label still has the same name.
+It preserves previous assignments and returns the count of changed files. Undo and redo cover the
+whole batch. A submitted write runs to completion even if cancelled. Create definitions in Manage
+labels. This interface does not expose unselected paths or remove or rename labels.
+
 The host sets no deadline on `InvokeBackendAsync`, and cancelling its token only ends the wait: no `cancel` reaches the
 backend. A long backend operation therefore takes an operation id, and the plugin cancels it through its own method,
 or through a progress row (see [Cancellation](#cancellation)).
@@ -558,9 +567,11 @@ The values that cross the interfaces are positional records, apart from one enum
 | `PluginDecorationRequest` | `Provider` (the `provider` of `rowDecorations`), `FolderPath` (the listed folder) and `Paths` (the full paths of its listed rows). |
 | `PluginFolderDecorations` | `Rows` (a dictionary from row path to `RowDecoration`) and `FolderFlags` (a list of names); the static `Empty` has neither. |
 | `RowDecoration` | `Text`, and the optional `BrushKey` and `Tooltip`. |
+| `PluginLabel` | `Id` and `Name` of an existing label. |
+| `PluginLabelAddition` | `Path` of the selected file and `Labels` to add. |
 | `PluginWindowOptions` | `Title`, `Width` and `Height`. |
 | `PluginDialogResult` | The result of `ShowDialogAsync`: `Primary` or `Secondary` for those buttons, `None` for the close button or Escape, or when the host hid the dialog. |
-| `PluginSdk` | The constants `Version` (`1.1.0`, also the package version) and `Major` (`1`). |
+| `PluginSdk` | The constants `Version` (`1.2.0`, also the package version) and `Major` (`1`). |
 
 ### The `object` hand-off rule
 
@@ -692,22 +703,22 @@ Both clients send `plugin.handshake` as their first request. The host
 and file service identify the SumaFile display version in `hostVersion`.
 
 ```json
-{ "jsonrpc": "2.0", "id": 1, "method": "plugin.handshake", "params": { "pluginId": "com.example.tool", "hostVersion": "0.8.0", "sdkVersion": "1.1.0", "authToken": "<launch token>" } }
+{ "jsonrpc": "2.0", "id": 1, "method": "plugin.handshake", "params": { "pluginId": "com.example.tool", "hostVersion": "0.8.0", "sdkVersion": "1.2.0", "authToken": "<launch token>" } }
 ```
 
 The file service also sends `"client": "simplefile-service"` so a backend
 can distinguish its connection. A typical backend reply follows.
 
 ```json
-{ "jsonrpc": "2.0", "id": 1, "result": { "pluginId": "com.example.tool", "pluginVersion": "1.2.0", "sdkVersion": "1.1.0" } }
+{ "jsonrpc": "2.0", "id": 1, "result": { "pluginId": "com.example.tool", "pluginVersion": "1.2.0", "sdkVersion": "1.2.0" } }
 ```
 
 The reply's `pluginId` must match the manifest. Both clients expect
 `sdkVersion` as three dot-separated decimal numbers, each between 0 and
 2147483647, with no leading zeros, prefixes or suffixes. The major
 version must match the host and the minor must be no higher than the
-host's. Patch updates are compatible. With SDK 1.1.0, a backend using
-1.0.0 or 1.1.5 can connect. A backend requiring 1.2.0 cannot.
+host's. Patch updates are compatible. With SDK 1.2.0, a backend using
+1.0.0, 1.1.5 or 1.2.1 can connect. A backend requiring 1.3.0 cannot.
 Each client waits up to five seconds for the reply. Any other request
 before the handshake fails with `-32600`.
 
@@ -933,7 +944,7 @@ Implement [Framing](#framing), [Handshake](#handshake), [Cancellation](#cancella
 1. Parse `--pipe-name` and `--data-dir`; read the [launch token](#launch-token) when one is announced; create
    `\\.\pipe\<name>` as the first instance (and more instances as clients connect, when `acceptsMultipleClients` is
    `true`).
-2. Read frames in a loop. Answer `plugin.handshake` with `pluginId`, `pluginVersion` and `sdkVersion` `1.1.0` when it
+2. Read frames in a loop. Answer `plugin.handshake` with `pluginId`, `pluginVersion` and `sdkVersion` `1.2.0` when it
    carries the launch token (or when there is none), and answer every other request before it with `-32600`.
 3. Run each request concurrently and keep reading; reply with the request's `id`.
 4. Keep a backend-wide set of in-flight operation ids and their cancel flags.
@@ -1210,7 +1221,7 @@ The repository packs the SDK and the helper crate but publishes neither: no npm 
 to nuget.org or crates.io, and `scripts/tests/plugin-crates-package.test.mjs` fails if one does.
 
 - **`SumaFile.PluginSdk`** (NuGet), from `src-winui/SimpleFile.PluginSdk`. `npm run pack:sdk` (`dotnet pack
-  src-winui/SimpleFile.PluginSdk -c Release -o target/packages`) writes `target/packages/SumaFile.PluginSdk.1.1.0.nupkg`
+  src-winui/SimpleFile.PluginSdk -c Release -o target/packages`) writes `target/packages/SumaFile.PluginSdk.1.2.0.nupkg`
   with `lib/net10.0-windows7.0/SimpleFile.PluginSdk.dll`, its XML documentation and `README.md`. The package version
   is the SDK contract version, `PluginSdk.Version`; the assembly keeps the name `SimpleFile.PluginSdk`. CI runs the
   pack after the WinUI tests.
@@ -1221,7 +1232,7 @@ to nuget.org or crates.io, and `scripts/tests/plugin-crates-package.test.mjs` fa
 
 A plugin outside this repository therefore builds against a local SumaFile checkout (`<checkout>`):
 
-1. Run `npm run pack:sdk` in the checkout; it writes `<checkout>/target/packages/SumaFile.PluginSdk.1.1.0.nupkg`.
+1. Run `npm run pack:sdk` in the checkout; it writes `<checkout>/target/packages/SumaFile.PluginSdk.1.2.0.nupkg`.
 2. Add a `nuget.config` beside the plugin's project (or any folder above it) with that folder as a package source,
    here for a checkout in `C:\src\SumaFile`:
 
@@ -1240,11 +1251,11 @@ A plugin outside this repository therefore builds against a local SumaFile check
    `packages.lock.json`:
 
    ```xml
-   <PackageReference Include="SumaFile.PluginSdk" Version="1.1.0" ExcludeAssets="runtime" PrivateAssets="all" />
+   <PackageReference Include="SumaFile.PluginSdk" Version="1.2.0" ExcludeAssets="runtime" PrivateAssets="all" />
    ```
 
    NuGet caches a package by id and version: after packing the SDK again at the same version, delete
-   `%USERPROFILE%\.nuget\packages\sumafile.pluginsdk\1.1.0` before restoring.
+   `%USERPROFILE%\.nuget\packages\sumafile.pluginsdk\1.2.0` before restoring.
 4. Take the crate by path, in `[dependencies]` and, with `features = ["test-support"]`, in `[dev-dependencies]`. It
    finds `simplefile-ipc` in the checkout by itself, and it needs Rust 1.98.0 or newer (the checkout's
    `rust-toolchain.toml` does not apply outside it):

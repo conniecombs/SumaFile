@@ -3,7 +3,7 @@
   "name": "7-Zip archives",
   "version": "1.0.0",
   "publisher": { "name": "SumaFile Team", "url": "https://github.com/conniecombs/SumaFile" },
-  "sdkVersion": "1.1.0",
+  "sdkVersion": "1.2.0",
   "backend": { "executable": "sumafile-sevenzip-backend.exe", "args": [], "activateOn": "startup", "acceptsMultipleClients": true },
   "permissions": ["backend-process"],
   "contributions": {

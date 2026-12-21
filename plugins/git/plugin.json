@@ -3,7 +3,7 @@
   "name": "Git",
   "version": "1.0.0",
   "publisher": { "name": "SumaFile Team", "url": "https://github.com/conniecombs/SumaFile" },
-  "sdkVersion": "1.1.0",
+  "sdkVersion": "1.2.0",
   "ui": { "assembly": "SumaFile.Git.dll", "entryType": "SumaFile.Git.GitPlugin" },
   "backend": { "executable": "sumafile-git-backend.exe", "args": [], "activateOn": "startup", "acceptsMultipleClients": false },
   "permissions": ["backend-process", "shell", "network"],

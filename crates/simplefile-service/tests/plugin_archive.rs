@@ -204,7 +204,7 @@ async fn registered_plugin_engine_lists_and_extracts_hello_archives() {
     let handshake = log.calls.lock().unwrap()[0].clone();
     assert_eq!(handshake.0, "plugin.handshake");
     assert_eq!(handshake.1["pluginId"], plugin_id);
-    assert_eq!(handshake.1["sdkVersion"], "1.1.0");
+    assert_eq!(handshake.1["sdkVersion"], "1.2.0");
     assert_eq!(handshake.1["client"], "simplefile-service");
     assert_eq!(
         handshake.1["hostVersion"],

@@ -55,7 +55,7 @@ before(() => {
     const optional = folder.includes('-');
     const backend = `sumafile-${folder}-backend.exe`;
     const manifest = JSON.stringify({
-      id: 'com.sumafile.' + folder.replace('-', ''), version: '1.0.0', sdkVersion: '1.1.0',
+      id: 'com.sumafile.' + folder.replace('-', ''), version: '1.0.0', sdkVersion: '1.2.0',
       ui: assembly && { assembly: assembly + '.dll' },
       backend: optional ? undefined : { executable: backend },
     });
@@ -156,7 +156,7 @@ test('index metadata, SDK compatibility and IDs are independently checked even i
   const path = join(source, 'plugins/git/plugin.json');
   const manifest = data(path);
   for (const [key, value, message] of [
-    ['version', '1', /Invalid version/], ['sdkVersion', '1.2.0', /Incompatible SDK/],
+    ['version', '1', /Invalid version/], ['sdkVersion', '1.3.0', /Incompatible SDK/],
     ['id', 'com.sumafile.remote', /Unexpected plugin ID/],
   ]) {
     writeFileSync(path, JSON.stringify({ ...manifest, [key]: value }));

@@ -118,7 +118,7 @@ function inspectContents(root, configuration, expectedFiles) {
     assert.equal(doc.ui?.assembly, ui && `${ui}.dll`, `Unexpected UI assembly for ${id}`);
     assert.equal(doc.backend?.executable, pkg ? undefined : backend(folder), `Unexpected backend for ${id}`);
     assert.match(doc.version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, `Invalid version for ${id}`);
-    assert.match(doc.sdkVersion, /^1\.[01]\.(0|[1-9]\d*)$/, `Incompatible SDK for ${id}`);
+    assert.match(doc.sdkVersion, /^1\.[012]\.(0|[1-9]\d*)$/, `Incompatible SDK for ${id}`);
     const metadata = { id, version: doc.version, sdkVersion: doc.sdkVersion, manifestSha256: digest(bytes) };
     if (pkg) metadata.entries = pkg.entries;
     return metadata;

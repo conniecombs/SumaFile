@@ -23,7 +23,7 @@ SumaFile ships the SDK and loads the host's copy for every plugin, so reference 
 plugin folder:
 
 ```xml
-<PackageReference Include="SumaFile.PluginSdk" Version="1.1.0" ExcludeAssets="runtime" PrivateAssets="all" />
+<PackageReference Include="SumaFile.PluginSdk" Version="1.2.0" ExcludeAssets="runtime" PrivateAssets="all" />
 ```
 
 The SDK is WinUI-free (`net10.0-windows`, no Windows App SDK reference). UI objects cross as `object`: a provider
