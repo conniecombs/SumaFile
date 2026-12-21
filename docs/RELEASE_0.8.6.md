@@ -4,6 +4,30 @@
 
 ## What changed
 
+### Review photo labels with Intelligent Auto-Tagger
+
+The new [Intelligent Auto-Tagger](https://github.com/conniecombs/SumaFile/blob/v0.8.6/docs/REFERENCE.md#intelligent-auto-tagger)
+plugin suggests labels for selected photos or a folder you approve. Choose it
+in either Windows installer or install it from
+**Settings → Plugins → Plugin marketplace**. The portable ZIP includes the
+same offline catalog.
+
+The SigLIP 2 model is separate. Open **Manage image tagging models** from the
+command palette to download a model or use one you already have. SumaFile
+analyzes photos on your PC.
+
+Select photos and run **Suggest image labels**, or choose
+**Review labels for this folder** to work in batches you can pause and resume.
+Check the suggestions you want, then choose **Add checked**. This adds existing SumaFile labels
+without changing your photos or removing earlier labels. **Undo** reverses
+one batch at a time.
+
+**Automatic tagging is off by default.** If you enable it, you can set a
+minimum score and a limit of one to five labels per photo. Each run asks
+for confirmation. Try a small selection first, since suggestions can be wrong.
+
+### Other changes
+
 - **Unpack folder here** keeps the original selection while you decide
   what to do with duplicate names. Redo leaves folders you recreated
   before Undo in place, even when they end up empty.
@@ -23,6 +47,11 @@
 
 Finish transfers, back up your profile and plugins, and keep the same
 package type. After updating, check **Settings → About** for **0.8.6 Public Beta**.
+
+SumaFile includes [Windows plugin set 1.0.0](https://github.com/conniecombs/sumafile-plugins/releases/tag/plugin-set-v1.0.0).
+7-Zip, Remote and Git are still the defaults. Text Inspector, File Mix and
+Intelligent Auto-Tagger are optional. You can change your plugin choices
+individually without downloading a separate plugin bundle.
 
 | Package | How to update |
 | --- | --- |
