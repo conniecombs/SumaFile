@@ -121,6 +121,77 @@ internal sealed partial class UiSmokeDriver
         SmokeAssert(Before(), "One Undo did not restore both original label sets.");
         await _files.RedoLastAsync();
         SmokeAssert(After(), "Redo did not restore both reviewed label sets.");
+        // Stay within the disposable fixture. Exercise the local path only, never the network.
+        var manage = _commands.RunAppCommandAsync($"plugin:{id}:models");
+        var manager = await SmokeOpenDialogAsync(_window.Content.XamlRoot, "Manage image models");
+        await Task.Delay(520);
+        SmokeAssert(manager.IsPrimaryButtonEnabled && manager.PrimaryButtonText == "Verify and use", "Wrong default model action.");
+        await SmokeCaptureAsync(manager, Path.Combine(root, "marketplace-models.png"));
+        SmokeInvoke(SmokeDialogButton(manager, "PrimaryButton"));
+        await manage;
+        await Notice("verified and selected");
+
+        await _files.UndoLastAsync();
+        SmokeAssert(Before(), "The original state was not restored for folder testing.");
+        await _commands.RunAppCommandAsync($"plugin:{id}:auto-folder");
+        await Notice("Enable automatic tagging commands");
+        async Task FolderRun(string name, bool allow, bool pause = false)
+        {
+            var request = _commands.RunAppCommandAsync($"plugin:{id}:{name}");
+            var consent = await SmokeOpenDialogAsync(_window.Content.XamlRoot, "Allow folder labeling?");
+            await Task.Delay(520);
+            if (!allow) SmokeCloseDialog(consent);
+            else
+            {
+                SmokeInvoke(SmokeDialogButton(consent, "PrimaryButton"));
+                if (name != "auto-folder")
+                {
+                    var review = await SmokeOpenDialogAsync(_window.Content.XamlRoot, "Review image labels", timeoutSeconds: 45);
+                    await Task.Delay(520);
+                    SmokeAssert(review.CloseButtonText == "Pause" && review.SecondaryButtonText == "Skip group",
+                        "Missing folder controls.");
+                    if (pause) SmokeCloseDialog(review);
+                    else SmokeInvoke(SmokeDialogButton(review, "SecondaryButton"));
+                }
+            }
+            await request;
+        }
+        await FolderRun("folder", false);
+        await FolderRun("folder", true, true);
+        await Notice("Paused after");
+        await FolderRun("resume", true);
+        await Notice("Updated 0, unreadable 1");
+        SmokeAssert(Before(), "Decline, pause or skip edited labels.");
+        await Setting("automatic", "true");
+        await Setting("autoFloor", "1");
+        await Setting("margin", "0");
+        await Setting("labels", "Cat=cat|kitten, Dog=dog|puppy");
+        await FolderRun("auto-folder", true);
+        await Notice("Updated 2, unreadable 1");
+        SmokeAssert(After(), "Automatic mode changed an unrelated label.");
+        await _files.UndoLastAsync();
+        SmokeAssert(Before(), "Folder labeling was not undoable.");
+        await _files.RedoLastAsync();
+        SmokeAssert(After(), "Folder labeling was not redoable.");
+        results.Add(new { scenario = "tagger-folder", localModel = true, automatic = true, decline = true,
+            pause = true, resume = true, skip = true, undo = true, redo = true, passed = true });
+
+        // The Pet aliases deliberately give a second label the same strong match.
+        // A multi-label run must still apply the score floor to each candidate.
+        await workspace.CreateLabelAsync("Pet", "#405080");
+        await Setting("labels", "Cat=cat|kitten, Dog=dog|puppy, Pet=cat|kitten|dog|puppy");
+        await Setting("autoLimit", "2");
+        await Setting("autoFloor", "1000");
+        await FolderRun("auto-folder", true);
+        SmokeAssert(After(), "A label below the automatic threshold was added.");
+        await Setting("autoFloor", "1");
+        await FolderRun("auto-folder", true);
+        await Notice("Updated 2, unreadable 1");
+        SmokeAssert(Has(cat, "Important", "Cat", "Pet") && Has(dog, "Dog", "Pet") && Has(bad),
+            "Multiple automatic labels did not preserve existing labels.");
+        await _files.UndoLastAsync();
+        SmokeAssert(After(), "Undo removed an existing label.");
+        results.Add(new { scenario = "tagger-multiple-labels", limit = 2, threshold = true, undo = true, passed = true });
         var finalCat = await File.ReadAllBytesAsync(cat);
         var finalDog = await File.ReadAllBytesAsync(dog);
         SmokeAssert(original.SequenceEqual(finalCat) && other.SequenceEqual(finalDog),

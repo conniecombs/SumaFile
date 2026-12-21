@@ -47,7 +47,9 @@ Every public type and member is documented, and the documentation ships in this 
 
 The author guide, [docs/PLUGINS.md](https://github.com/conniecombs/SumaFile/blob/main/docs/PLUGINS.md) in the SumaFile
 repository, covers `plugin.json`, the contribution kinds, the backend protocol, trust and signing, packaging a
-`.sfplugin`, and the plugin template.
+`.sfplugin`, and the [plugin template](https://github.com/conniecombs/sumafile-plugins/tree/main/templates/sumafile-plugin).
+The six first-party plugins live in [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins).
+For a matching SDK, use the revisions recorded in the host checkout’s `plugins.lock.json`.
 
 ## License
 

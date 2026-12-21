@@ -14,26 +14,21 @@ const files = [...nugetLocks, 'Cargo.lock', 'crates/sumafile-plugin/Cargo.toml',
   ...['simplefile-core', 'simplefile-ipc', 'simplefile-service'].map(crate => `crates/${crate}/Cargo.toml`)];
 // NuGet writes a project reference's version into the lock file of every project that reaches it ("SimpleFile.PluginSdk":
 // "[1.0.4, )"), and a CI restore runs in locked mode, so a bump must rewrite them all.
-test('every packages.lock.json is found, the plugin, template and fixture ones included', () => {
+test('the app, SDK and Hello fixture lock files belong to the host release', () => {
   for (const file of [
     'src-winui/SimpleFile.App/packages.lock.json',
     'src-winui/SimpleFile.Tests/packages.lock.json',
     'src-winui/SimpleFile.PluginHost/packages.lock.json',
     'src-winui/SimpleFile.PluginSdk/packages.lock.json',
     'src-winui/SimpleFile.Tests/Fixtures/HelloPlugin/packages.lock.json',
-    'plugins/git/ui/SumaFile.Git/packages.lock.json',
-    'plugins/remote/ui/SumaFile.Remote/packages.lock.json',
-    'templates/sumafile-plugin/ui/Example.Plugin/packages.lock.json',
-    'plugins/text-inspector/ui/SumaFile.TextInspector/packages.lock.json',
-    'plugins/file-mix/ui/SumaFile.FileMix/packages.lock.json',
-    'plugins/intelligent-auto-tagger/ui/SumaFile.IntelligentAutoTagger/packages.lock.json',
+    'src-winui/SimpleFile.Core/packages.lock.json',
+    'src-winui/SimpleFile.Ipc/packages.lock.json',
   ]) assert.ok(nugetLocks.includes(file), `${file} is found`);
   assert.ok(nugetLocks.every(file => !/(^|\/)(bin|obj|node_modules|target)\//.test(file)), 'build output is skipped');
   // The lock files that name a src-winui project today; each one is rewritten by a bump.
   const named = nugetLocks.filter(file => /"SimpleFile\.[A-Za-z]+": "\[/.test(readFileSync(resolve(sourceRoot, file), 'utf8')));
   for (const file of ['src-winui/SimpleFile.App/packages.lock.json', 'src-winui/SimpleFile.Tests/packages.lock.json',
-    'src-winui/SimpleFile.PluginHost/packages.lock.json', 'plugins/git/ui/SumaFile.Git/packages.lock.json',
-    'plugins/remote/ui/SumaFile.Remote/packages.lock.json']) assert.ok(named.includes(file), `${file} names a SimpleFile project`);
+    'src-winui/SimpleFile.PluginHost/packages.lock.json']) assert.ok(named.includes(file), `${file} names a SimpleFile project`);
 });
 
 test('release preview is read-only and applying it keeps every identity in sync', () => {
@@ -43,13 +38,14 @@ test('release preview is read-only and applying it keeps every identity in sync'
       mkdirSync(dirname(resolve(root, file)), { recursive: true });
       writeFileSync(resolve(root, file), readFileSync(resolve(sourceRoot, file)));
     }
-    // A plugin project's own version (1.0.0, not the app's) is never rewritten.
-    const gitLock = resolve(root, 'plugins/git/ui/SumaFile.Git/packages.lock.json');
-    // Whatever the app's version is now: the fixture must not go stale at the next release bump.
-    const sdkReference = /"SimpleFile\.PluginSdk": "\[[^,\]]+, \)"/;
-    assert.match(readFileSync(gitLock, 'utf8'), sdkReference);
-    writeFileSync(gitLock, readFileSync(gitLock, 'utf8').replace(sdkReference,
-      found => `${found},\n          "SumaFile.Git.Model": "[1.0.0, )"`));
+    // A restored workspace may include a plugin source cache and an older checkout.
+    const external = ['target/plugin-source/revision/plugins/git/ui/Git/packages.lock.json',
+      'plugins/git/ui/Git/packages.lock.json', 'templates/sumafile-plugin/ui/Example.Plugin/packages.lock.json'];
+    for (const path of external) {
+      mkdirSync(dirname(resolve(root, path)), { recursive: true });
+      writeFileSync(resolve(root, path), '{"SimpleFile.PluginSdk": "[0.1.0, )"}');
+    }
+    assert.deepEqual(findNugetLocks(root), nugetLocks);
     const original = readReleaseVersion(root);
     const { changes } = planReleaseVersion(root, 'v1.2.3-beta.1');
     assert.deepEqual(readReleaseVersion(root), original);
@@ -71,8 +67,10 @@ test('release preview is read-only and applying it keeps every identity in sync'
         rewritten += 1;
       }
     }
-    assert.ok(rewritten >= 12, `${rewritten} project references rewritten`);
-    assert.match(readFileSync(gitLock, 'utf8'), /"SumaFile\.Git\.Model": "\[1\.0\.0, \)"/);
+    const expected = locksWithProjects.reduce((count, file) => count
+      + readFileSync(resolve(sourceRoot, file), 'utf8').match(/"SimpleFile\.[A-Za-z]+": "\[/g).length, 0);
+    assert.equal(rewritten, expected, 'every host project reference was rewritten');
+    for (const path of external) assert.equal(readFileSync(resolve(root, path), 'utf8'), '{"SimpleFile.PluginSdk": "[0.1.0, )"}');
     // The packaged sumafile-plugin requires the simplefile-ipc released with it; its own version is its own.
     const pluginCrate = readFileSync(resolve(root, 'crates/sumafile-plugin/Cargo.toml'), 'utf8');
     assert.match(pluginCrate, /^simplefile-ipc = \{ path = "\.\.\/simplefile-ipc", version = "1\.2\.3" \}\r?$/m);
@@ -108,10 +106,10 @@ test('release preview is read-only and applying it keeps every identity in sync'
     assert.throws(() => readReleaseVersion(root), /NSIS fallback version/);
     writeFileSync(nsisPath, nsis);
     // A stale lock entry or plugin-crate requirement is caught too.
-    const sdkLock = resolve(root, 'plugins/remote/ui/SumaFile.Remote/packages.lock.json');
+    const sdkLock = resolve(root, 'src-winui/SimpleFile.App/packages.lock.json');
     const sdk = readFileSync(sdkLock, 'utf8');
     writeFileSync(sdkLock, sdk.replace('"SimpleFile.PluginSdk": "[1.2.3, )"', '"SimpleFile.PluginSdk": "[1.0.4, )"'));
-    assert.throws(() => readReleaseVersion(root), /SumaFile\.Remote\/packages\.lock\.json: SimpleFile\.PluginSdk is 1\.0\.4/);
+    assert.throws(() => readReleaseVersion(root), /SimpleFile\.App\/packages\.lock\.json: SimpleFile\.PluginSdk is 1\.0\.4/);
     writeFileSync(sdkLock, sdk);
     const pluginPath = resolve(root, 'crates/sumafile-plugin/Cargo.toml');
     writeFileSync(pluginPath, pluginCrate.replace('version = "1.2.3" }', 'version = "1.0.4" }'));

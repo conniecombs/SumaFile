@@ -16,6 +16,7 @@ internal sealed class PluginWorkspaceView : IPluginWorkspace, IPluginLabels
     private readonly Func<IReadOnlyList<string>> _selectedPaths;
     private readonly PluginLabelEdits _labels;
     private readonly Action<string> _log;
+    private long _folderVersion;
     private Snapshot _snapshot = new(null, []);
 
     /// <param name="workspace">Read at call time, since the workspace is created after plugin discovery.</param>
@@ -47,6 +48,19 @@ internal sealed class PluginWorkspaceView : IPluginWorkspace, IPluginLabels
     {
         var snapshot = PluginLabelEdits.Snapshot(additions);
         return PluginUiDispatch.EnqueueAsync(_dispatcher, () => _labels.AddAsync(snapshot, ct));
+    }
+
+    internal IPluginLabelFolder OpenFolder(string path, bool recursive)
+    {
+        var workspace = _workspace() ?? throw new InvalidOperationException("The workspace is unavailable.");
+        var version = _folderVersion;
+        bool Current() => version == _folderVersion && _workspace() == workspace &&
+            string.Equals(workspace.Active.Path, path, StringComparison.Ordinal);
+        if (!Current() || !Path.IsPathFullyQualified(path) || !Path.IsPathRooted(path) ||
+            path.Length < 3 || path[1] != ':' || Path.GetFullPath(path) != path ||
+            PathRules.IsRecycleBinPath(path) || NetworkPaths.Shared.IsNetwork(path))
+            throw new InvalidOperationException("Open a local folder before starting a label run.");
+        return new PluginLabelFolder(path, recursive, _dispatcher, _labels, Current);
     }
 
     public Task NavigateAsync(string path, CancellationToken ct)
@@ -87,6 +101,7 @@ internal sealed class PluginWorkspaceView : IPluginWorkspace, IPluginLabels
             return;
         }
 
+        if (previous.ActivePath != next.ActivePath) _folderVersion++;
         Volatile.Write(ref _snapshot, next);
         foreach (var handler in Changed?.GetInvocationList() ?? [])
         {

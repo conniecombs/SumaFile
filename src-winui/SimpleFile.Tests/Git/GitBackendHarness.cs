@@ -67,13 +67,6 @@ internal sealed class GitBackendHarness : IAsyncDisposable
         && File.Exists(BackendExecutable)
         && File.Exists(Path.Combine(PluginsRoot, "bundled.json"));
 
-    /// <summary>
-    /// True on GitHub Actions, whose WinUI job stages the plugin before the tests: there a missing plugin fails the
-    /// tests with <see cref="NotStagedMessage"/> instead of skipping them.
-    /// </summary>
-    public static bool StagingRequired =>
-        string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase);
-
     public string Temp { get; }
 
     public string ApprovalStorePath => Path.Combine(Temp, "plugin-approvals.json");

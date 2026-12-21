@@ -10,8 +10,6 @@ param(
     [int]$TimeoutSeconds = 600,
     # A plugin folder (holding plugin.json) or a roots folder of plugin folders; each is pre-approved.
     [string]$PluginsDir,
-    # A completed Debug comparison. Exercise its verified set in an isolated copy of the real app.
-    [string]$PluginComparison,
     [switch]$NoPlugins,
     # Run the real sign-in prompt without changing Windows Credential Manager.
     [switch]$SessionPasswords,
@@ -29,7 +27,6 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 # ConvertTo-NativeArgument and Invoke-GitProcess.
 . (Join-Path $PSScriptRoot 'lib\smoke-common.ps1')
 if ($PluginsDir -and $NoPlugins) { throw 'Use -PluginsDir or -NoPlugins, not both.' }
-if ($PluginComparison -and !$PluginsDir) { throw 'Use -PluginComparison with the Hello fixture in -PluginsDir.' }
 
 # git for the Git plugin's fixtures: the smoke's own configuration, no repository found above the test root, and
 # none taken from the environment this script was started in.
@@ -341,17 +338,11 @@ if ($PluginsDir) {
     $pluginRoots = if (Test-Path -LiteralPath (Join-Path $pluginsPath 'plugin.json')) { Split-Path -Parent $pluginsPath } else { $pluginsPath }
     $pluginFolders = @(Get-ChildItem -LiteralPath $pluginRoots -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'plugin.json') })
     if ($pluginFolders.Count -eq 0) { throw "No plugin folders with plugin.json under $pluginRoots." }
-    if ($PluginComparison) {
-        $hello = Get-Content -LiteralPath (Join-Path $pluginFolders[0].FullName 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($pluginFolders.Count -ne 1 -or $hello.id -cne 'com.sumafile.hello') {
-            throw 'The comparison fixture root must contain only Hello. Other plugins could shadow the candidate.'
-        }
-    }
 }
 if (-not $SkipBuild) {
     Push-Location -LiteralPath $root
     try {
-        & cargo build --locked -p simplefile-service -p sumafile-sevenzip-backend -p sumafile-remote-backend -p sumafile-git-backend -p sumafile-remote-test-server
+        & cargo build --locked -p simplefile-service
         if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
         # The service's media process, built on its own as the release build does. It lands beside the service,
         # which looks for it next to its own executable.
@@ -364,8 +355,6 @@ if (-not $SkipBuild) {
         # The tool that writes the test videos for that scenario.
         & cargo build --locked -p sumafile-video --example write-test-avi
         if ($LASTEXITCODE -ne 0) { throw 'Test video writer build failed.' }
-        # Restage target\plugins from the fresh target\debug output; the App's Debug build copies it into the exe folder.
-        & (Join-Path $PSScriptRoot 'build-plugins.ps1') -SkipCargo | Out-Host
         & npm run build:winui
         if ($LASTEXITCODE -ne 0) { throw 'WinUI build failed.' }
     } finally { Pop-Location }
@@ -383,17 +372,15 @@ $video = Join-Path $root 'target\release\sumafile-video.exe'
 if (-not (Test-Path -LiteralPath $video)) { throw "sumafile-video.exe is missing: $video. Run without -SkipBuild." }
 $aviWriter = Join-Path $root 'target\debug\examples\write-test-avi.exe'
 if (-not (Test-Path -LiteralPath $aviWriter)) { throw "write-test-avi.exe is missing: $aviWriter. Run without -SkipBuild." }
-# build:winui copies whatever target\plugins holds, so -SkipBuild could otherwise test an old bundled plugin.
+# Reject a stale copy even when reusing a previous app build.
 $bundledPluginsRoot = Join-Path (Split-Path -Parent $exe) 'plugins'
-if (-not $PluginComparison) {
-    if (Test-Path -LiteralPath (Join-Path $bundledPluginsRoot 'bundled.json')) {
-        Assert-BundledPluginsFresh -Root $bundledPluginsRoot -Configuration Debug
-    } elseif ($PluginsDir) {
-        # The plugin-mode smoke always checks the bundled plugins; they must never be skipped silently.
-        throw "Bundled plugins missing from $bundledPluginsRoot. Run scripts/build-plugins.ps1 and rebuild."
-    }
+if (Test-Path -LiteralPath (Join-Path $bundledPluginsRoot 'bundled.json')) {
+    Assert-BundledPluginsFresh -Root $bundledPluginsRoot -Configuration Debug
+} elseif ($PluginsDir) {
+    # The plugin-mode smoke always checks the bundled plugins; they must never be skipped silently.
+    throw "Bundled plugins missing from $bundledPluginsRoot. Run scripts/build-plugins.ps1 and rebuild."
 }
-$sevenZa = Join-Path $root 'third_party\7zip\win-x64\7za.exe'
+$sevenZa = Join-Path $bundledPluginsRoot 'com.sumafile.sevenzip\7za.exe'
 if (($PluginsDir -or $NoPlugins) -and -not (Test-Path -LiteralPath $sevenZa)) { throw "7-Zip is missing: $sevenZa" }
 $uiSmokeRoot = Join-Path $root 'test-results\ui-smoke'
 $passedShotsRoot = Join-Path $uiSmokeRoot 'last-passed'
@@ -402,12 +389,6 @@ $runName = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGui
 $testRoot = Join-Path $uiSmokeRoot $runName
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 [System.IO.File]::WriteAllText((Join-Path $testRoot '.sumafile-ui-smoke'), 'disposable UI test data')
-if ($PluginComparison) {
-    $isolated = Join-Path $testRoot 'app'
-    $exe = New-PluginComparisonApp -Comparison $PluginComparison -AppExe $exe -Destination $isolated
-    $bundledPluginsRoot = Join-Path $isolated 'plugins'
-    $sevenZa = Join-Path $bundledPluginsRoot 'com.sumafile.sevenzip\7za.exe'
-}
 foreach ($name in @('empty', 'destination', 'state')) { New-Item -ItemType Directory -Path (Join-Path $testRoot $name) | Out-Null }
 # Every mode: git is isolated wherever the app's Git backend could run it, and the smoke's own git calls use the same
 # empty config. It lives with the app's state.
@@ -513,8 +494,8 @@ $remoteLocal = $null
 if ($PluginsDir) {
     # The FTP/SFTP plugin's files: <testRoot>\remote-server is served over SFTP, <testRoot>\remote-local is the
     # manager's local side. download\big.bin is the existing file the cancelled download must leave unchanged.
-    $remoteServerExe = Join-Path $root 'target\debug\sumafile-remote-test-server.exe'
-    if (-not (Test-Path -LiteralPath $remoteServerExe)) { throw "SFTP test server missing: $remoteServerExe. Run scripts/build-fixture-plugin.ps1 or run without -SkipBuild." }
+    $remoteServerExe = Join-Path $root 'target\plugin-stage\Debug\test-tools\sumafile-remote-test-server.exe'
+    if (-not (Test-Path -LiteralPath $remoteServerExe)) { throw "SFTP test server missing: $remoteServerExe. Run scripts/build-plugins.ps1 or run without -SkipBuild." }
     $remoteServerRoot = Join-Path $testRoot 'remote-server'
     $remoteUnicodeFolder = Join-Path $remoteServerRoot ('caf' + [char]0x00E9 + ' ' + [char]0x8CC7 + [char]0x6599)
     New-Item -ItemType Directory -Path $remoteUnicodeFolder -Force | Out-Null

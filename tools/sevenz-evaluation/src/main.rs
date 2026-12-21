@@ -485,9 +485,8 @@ fn benchmark(binary: &Path, root: &Path, iterations: usize, threads: u32) -> Res
 }
 
 fn main() -> Result<()> {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
+    let repo = Path::new(env!("SUMAFILE_EVALUATION_ROOT"));
+    let plugins = Path::new(env!("SUMAFILE_EVALUATION_PLUGINS"));
     // The reference is the SumaFile 7-Zip plugin with its bundled 7za: the
     // binary resolves the way the plugin resolves it (no override, then the
     // bundled copy, which staging takes from third_party), and the plugin's
@@ -495,7 +494,7 @@ fn main() -> Result<()> {
     // baseline still goes through core listing, validation and staging.
     let binary = sumafile_sevenzip_backend::binary::resolve_binary(
         None,
-        &repo.join("third_party/7zip/win-x64"),
+        &plugins.join("third_party/7zip/win-x64"),
     )?;
     simplefile_core::archive::register_engine(
         sumafile_sevenzip_backend::PLUGIN_ID,

@@ -183,7 +183,7 @@ requires both to pass before it can stage a draft.
 2. **Release quality gates.** `cargo fmt --all -- --check`, Clippy with
    warnings denied, `cargo test --locked --all-features`,
    `npm ci --ignore-scripts`, `npm run check`, `npm run test:maintenance` and
-   the Rust dependency audit (`node scripts/cargo-audit-release.mjs`).
+   the host and pinned plugin dependency audits (`npm run check:security`).
 3. **Transfer validation.** [The reusable workflow](workflows/transfer-validation.yml)
    runs the [release profile](../docs/development/TRANSFER_VALIDATION.md).
    Its host checks include the transfer and IPC subset of the .NET tests
@@ -192,9 +192,11 @@ requires both to pass before it can stage a draft.
    `npm run check:winui` suite, including the architecture checks.
 4. **Build Windows x64.** Runs `scripts/build-winui-release.ps1 -SkipChecks
    -RequireInstaller -RequireUpdaterSignature`. The script builds
-   `simplefile-service` and the three bundled plugin backends, publishes the
-   self-contained WinUI host for `win-x64`, stages the payload with the
-   bundled plugins, and produces the portable zip, the NSIS setup and the MSI.
+   the host services and imports the six plugins from the revision in
+   [plugins.lock.json](../plugins.lock.json). Both that commit and its SDK
+   must be fetchable from a clean runner before tagging. The host verifies
+   the three bundled plugins and three optional marketplace packages again
+   after publishing for `win-x64`, then builds the portable ZIP, NSIS and MSI.
    It signs the NSIS setup for the updater, writes `latest-winui.json`, and
    runs the payload startup smoke, the packaged file-operation smoke and the
    MSI extract-and-launch smoke once each. The job checks the signed
@@ -309,11 +311,11 @@ to **Release build**. The publishing workflow always requires its checks.
 
 ### Software bill of materials and attestation
 
-The release build lists the packages the program is built from with Syft
-(`.github/actions/make-sbom`, configured by `.github/syft.yaml`): the Rust
-crates of `Cargo.lock` and the NuGet packages of the shipped projects' lock
-files, leaving out the build and test tooling, the tests, the plugin template
-and build output. The step fails when the list misses either kind.
+The release build uses Syft with [.github/syft.yaml](syft.yaml) to inventory
+Rust and NuGet dependencies. The [SBOM action](actions/make-sbom) copies
+the pinned plugin Cargo lock and shipping UI locks alongside the host inputs.
+The check requires both ecosystems and a plugin dependency. Test projects,
+the starter template and compiled outputs stay out of the scan.
 
 It then attests every release asset, the list among them, with
 `actions/attest-build-provenance`: a statement, signed through GitHub's

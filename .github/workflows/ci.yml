@@ -53,6 +53,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
 
       - name: Setup Rust
         id: rust
@@ -93,6 +105,10 @@ jobs:
       - name: Install Media Foundation
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         uses: ./.github/actions/setup-media-foundation
+
+      - name: Test and stage the pinned plugins for host integration
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: npm run build:plugins -- -Test
 
       # --no-fail-fast: every test binary runs even after one has failed, so one run shows every failure.
       - name: Run tests
@@ -190,6 +206,8 @@ jobs:
       - name: Audit Rust dependencies
         run: node scripts/cargo-audit-release.mjs
 
+      - name: Audit pinned plugin dependencies
+        run: node scripts/cargo-audit-release.mjs --plugins
 
   build:
     name: Build (${{ matrix.name }})
@@ -267,7 +285,7 @@ jobs:
       - name: Build the Hello fixture plugin
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 
-      - name: Build and stage the bundled plugins
+      - name: Build and stage the pinned plugins
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
 
       - name: Test plugin staging

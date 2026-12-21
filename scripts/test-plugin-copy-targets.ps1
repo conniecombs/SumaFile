@@ -23,7 +23,7 @@ try {
         [System.IO.File]::WriteAllText($Path, $Text, $utf8)
     }
 
-    # The staging root, as scripts/build-plugins.ps1 leaves target\plugins.
+    # The bundled subtree of target\plugin-stage\Debug.
     $staging = Join-Path $root 'staging'
     Write-TestFile (Join-Path $staging 'bundled.json') '{"plugins":[]}'
     Write-TestFile (Join-Path $staging 'com.sumafile.remote\plugin.json') '{"id":"com.sumafile.remote"}'
@@ -45,22 +45,30 @@ try {
     function Get-DirectoryArgument([string]$Path) { if ($Path.Contains(' ')) { return "$Path\\" } return "$Path\" }
     $outArg = Get-DirectoryArgument $out
     $stagingArg = Get-DirectoryArgument $staging
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
+    function Invoke-CopyTarget([switch]$ExpectRejection) {
+        $ErrorActionPreference = 'Continue'
         $output = & dotnet msbuild $project -t:CopyBundledPlugins -p:Configuration=Debug -p:Platform=x64 `
             "-p:OutDir=$outArg" "-p:BundledPluginsStagingDir=$stagingArg" -nologo 2>&1
-    } finally {
-        $ErrorActionPreference = $previous
+        if ($ExpectRejection) {
+            if ($LASTEXITCODE -eq 0 -or ($output -join ' ') -notmatch 'Unexpected plugin folder') {
+                throw "Expected rejection of the extra plugin folder. Received $output"
+            }
+        } elseif ($LASTEXITCODE -ne 0) {
+            throw "CopyBundledPlugins failed (exit $LASTEXITCODE). $output"
+        }
     }
-    if ($LASTEXITCODE -ne 0) {
-        throw "CopyBundledPlugins failed (exit $LASTEXITCODE):`n$($output -join "`n")"
-    }
+
+    Invoke-CopyTarget
 
     if (Test-Path -LiteralPath $stale) { throw 'CopyBundledPlugins left stale.txt in the bundled plugin folder.' }
     $copied = Join-Path $out 'plugins\com.sumafile.remote\a.txt'
     if (-not (Test-Path -LiteralPath $copied)) { throw 'CopyBundledPlugins did not copy a.txt.' }
     if (-not (Test-Path -LiteralPath (Join-Path $out 'plugins\bundled.json'))) { throw 'CopyBundledPlugins did not copy bundled.json.' }
+    # Reject a modified stage before removing existing bundles or overwriting user installations.
+    Write-TestFile (Join-Path $staging 'com.example.user\plugin.json') '{"id":"replacement"}'
+    Write-TestFile (Join-Path $staging 'com.sumafile.remote\a.txt') 'changed'
+    Invoke-CopyTarget -ExpectRejection
+    if ([System.IO.File]::ReadAllText($copied) -ne 'a') { throw 'A rejected stage changed a bundled plugin.' }
     if (-not (Test-Path -LiteralPath $userManifest) -or
         [System.IO.File]::ReadAllText($userManifest) -ne '{"id":"com.example.user"}') {
         throw 'CopyBundledPlugins changed the user-installed plugin com.example.user.'

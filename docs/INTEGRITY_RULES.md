@@ -13,7 +13,9 @@ run on every push, in CI's Rust and WinUI jobs. The crash tests run three
 times over, and once more on a FAT32 and on an exFAT disk.
 
 A rule is written as "## *number*. *rule*", what it protects, and **Held
-by:** with a line for each file and the tests in it.
+by:** with a line for each file and the tests in it. Paths starting with
+`plugins/remote/` belong to the [pinned plugin workspace](development/README.md#build-the-plugins).
+Run `npm run build:plugins -- -Test` for those backend tests.
 
 ## 1. A staged file gets its final name after it is complete
 

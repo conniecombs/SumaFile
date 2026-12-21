@@ -224,13 +224,13 @@ What the plugin modes need:
 - **The fixture plugin.** `scripts/build-fixture-plugin.ps1` builds the Hello
   plugin into `target\fixture-plugins\com.sumafile.hello`. The `plugins`
   scenario requires it, so `-PluginsDir` must include it.
-- **The bundled 7-Zip.** `third_party\7zip\win-x64\7za.exe`, which is in the
-  repository. The script packs the `sample.7z` fixture with it.
+- **The bundled 7-Zip.** The script packs the `sample.7z` fixture with
+  `plugins\com.sumafile.sevenzip\7za.exe` from the built Debug app.
 - **Git for Windows** on the `PATH`. The script creates the repositories of
   the `git` scenario with it.
-- **The SFTP test server**, `target\debug\sumafile-remote-test-server.exe`.
-  The script's own build and `scripts/build-fixture-plugin.ps1` both build it;
-  the script starts it on the loopback interface and stops it afterwards.
+- **The SFTP test server** in `target\plugin-stage\Debug\test-tools\sumafile-remote-test-server.exe`.
+  `npm run build:plugins` stages it. The smoke starts the server on the
+  loopback interface and stops it afterwards.
 - **The bundled plugins**, staged in the Debug build's `plugins` folder. The
   script's own build stages them. Plugins-on mode fails when they are missing,
   and every mode fails when the staged files no longer match the build outputs

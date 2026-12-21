@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { checkoutPlugins, root } from '../lib/plugin-inputs.mjs';
 
 // docs/INTEGRITY_RULES.md lists what SumaFile must never do to a user's files, and for each rule the tests that
 // hold it. This holds the list to the tests: a test that is renamed, removed or switched off fails here until the
 // rule names what holds it now. The tests themselves run in CI's Rust and WinUI jobs; this runs with the repo checks.
-const root = fileURLToPath(new URL('../..', import.meta.url));
+let plugins;
+function resolveFile(relative) {
+  if (relative.startsWith('plugins/')) plugins ??= checkoutPlugins();
+  return path.join(relative.startsWith('plugins/') ? plugins : root, relative);
+}
 // Windows checks text files out with CRLF line endings; the patterns below are written with \n.
-const read = relative => readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/gu, '\n');
+const read = relative => readFileSync(resolveFile(relative), 'utf8').replace(/\r\n/gu, '\n');
 const rulesFile = 'docs/INTEGRITY_RULES.md';
 
 // A rule: "## 3. A move never destroys the only copy of a file", some text, and "Held by:" with one line for each
@@ -65,7 +69,7 @@ test('every rule is numbered, says what it protects, and is held by a test that 
         assert.ok(verification.includes(`\`${held.name}\``), `${where}: ${held.name} is described in WINUI_RUNTIME_VERIFICATION.md`);
         continue;
       }
-      assert.ok(existsSync(path.join(root, held.file)), `${where}: ${held.file} is there`);
+      assert.ok(existsSync(resolveFile(held.file)), `${where}: ${held.file} is there`);
       const source = read(held.file);
       if (held.kind === 'rust') {
         const at = source.search(new RegExp(`^\\s*(?:async )?fn ${held.name}\\(\\)`, 'mu'));

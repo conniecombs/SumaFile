@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { actionPinFindings, parseWorkflow, validateWorkflows } from '../lib/workflow-policy.mjs';
+import { stagePluginLocks } from '../../.github/actions/make-sbom/stage.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const readScript = path => readFileSync(resolve(root, path), 'utf8');
@@ -16,6 +17,19 @@ const source = () => ({
 test('all configured workflow contracts pass', () => {
   const { workflows, dependabot } = source();
   assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+});
+test('Rust integration and release gates use the tested pin and audit its own lock file', () => {
+  for (const [file, gate, audit] of [['ci.yml', 'quality', 'security'], ['release.yml', 'checks', 'checks']]) {
+    const { workflows, dependabot } = source();
+    const jobs = workflows[file].jobs;
+    const build = jobs[gate].steps.find(step => step.run === 'npm run build:plugins -- -Test');
+    assert.ok(build);
+    build.run = 'npm run build:plugins -- -Source ../sumafile-plugins';
+    jobs[audit].steps = jobs[audit].steps.filter(step => step.run !== 'node scripts/cargo-audit-release.mjs --plugins');
+    const errors = validateWorkflows(workflows, dependabot, readScript);
+    assert.ok(errors.some(error => error.includes('build and test pinned plugins')));
+    assert.ok(errors.some(error => error.includes('pinned plugin audit')));
+  }
 });
 test('every option a workflow offers is used by it', () => {
   // release-build.yml offered "Clean previous release output before building" and never passed it on: the option
@@ -382,12 +396,35 @@ test('the SBOM lists the packages of the shipped program, and is checked for bot
     './src-winui/SimpleFile.Tests/**', './templates/**', './tools/**', '**/bin/**', '**/obj/**']) {
     assert.ok(config.exclude.includes(pattern), pattern);
   }
-  // A list that misses the Rust crates or the NuGet packages fails the step: a crate and a package that ship.
+  const stage = action.runs.steps.find(step => step.run === 'node .github/actions/make-sbom/stage.mjs');
+  assert.ok(stage && action.runs.steps.indexOf(stage) < action.runs.steps.indexOf(syft));
   const check = action.runs.steps.find(step => step.name === 'Check that the list has both kinds of package');
   assert.equal(check.shell, 'pwsh');
   assert.equal(check.env.SBOM, '${{ inputs.output-file }}');
   assert.match(check.run, /'serde'/);
   assert.match(check.run, /'CommunityToolkit\.Mvvm'/);
+  assert.match(check.run, /'russh'/);
+});
+test('SBOM includes pinned plugin Cargo and product UI locks only, and fails if a UI lock is missing', () => {
+  const root = mkdtempSync(resolve(tmpdir(), 'sumafile-sbom-'));
+  try {
+    const checkout = resolve(root, 'checkout');
+    const staged = resolve(root, 'staged');
+    const project = 'plugins/test/ui/Example';
+    for (const dir of [project, 'templates/starter/ui/Example', '.sdk/SumaFile/src-winui/App']) {
+      mkdirSync(resolve(checkout, dir), { recursive: true });
+      writeFileSync(resolve(checkout, dir, 'Example.csproj'), '<Project />');
+    }
+    writeFileSync(resolve(checkout, 'Cargo.lock'), 'rust');
+    assert.throws(() => stagePluginLocks(checkout, resolve(root, 'missing')), /packages\.lock\.json/);
+    writeFileSync(resolve(checkout, project, 'packages.lock.json'), 'managed');
+    stagePluginLocks(checkout, staged);
+    assert.equal(readFileSync(resolve(staged, 'Cargo.lock'), 'utf8'), 'rust');
+    assert.equal(readFileSync(resolve(staged, project, 'packages.lock.json'), 'utf8'), 'managed');
+    assert.equal(existsSync(resolve(staged, 'templates')), false);
+    assert.equal(existsSync(resolve(staged, '.sdk')), false);
+    assert.throws(() => stagePluginLocks(checkout, staged), /EEXIST/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('the dispatched merge-gate handoff stays narrow and gated', () => {
   const { workflows, dependabot } = source();

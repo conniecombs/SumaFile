@@ -86,7 +86,7 @@ For IPC and WinUI integration, prepare the real host dependencies as CI does. Th
 ```powershell
 cargo build -p simplefile-service --locked --release
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
+npm run build:plugins
 npm run validate:transfers -- --modules ipc,ui
 ```
 

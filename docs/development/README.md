@@ -4,9 +4,11 @@
 
 ## Build from source
 
-Use x64 Windows with the Windows SDK (10.0.19041 or later) and MSVC build tools.
-Install the pinned versions of [Node.js](../../.node-version), [Rust](../../rust-toolchain.toml)
-and the [.NET SDK](../../global.json). Run these commands from the repository root in PowerShell.
+Use x64 Windows with the Windows SDK (10.0.19041 or later), MSVC build tools and
+Git for Windows on `PATH`. Install the pinned versions of [Node.js](../../.node-version),
+[Rust](../../rust-toolchain.toml) and the [.NET SDK](../../global.json).
+Run the following from the repository root in PowerShell. For a local-only
+plugin revision, [prepare the pinned checkout](#build-the-plugins) before running checks.
 
 ```powershell
 npm ci --ignore-scripts
@@ -14,13 +16,39 @@ npm run check
 npm run dev
 ```
 
+### Build the plugins
+
+`npm run dev:winui` and `npm run build:winui` both run `npm run build:plugins`.
+It fetches the exact [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins) revision
+and SDK in [plugins.lock.json](../../plugins.lock.json). The first build needs
+network access unless those revisions and package dependencies are available locally.
+
+The pinned checkout lives in `target/plugin-source/<first 12 hex digits of the plugin commit>`.
+Keep it clean. The host verifies and stages the three bundled plugins and three
+offline marketplace packages in `target/plugin-stage/Debug`. To inspect the imported
+files, run `npm run plugins:verify`.
+
+For offline Debug development, supply a local repository containing the pinned commit.
+The host checkout must also contain the pinned SDK commit. If it doesn't, add
+`-SdkSource` followed by the path to a SumaFile repository that does.
+
+```powershell
+npm run build:plugins -- -Source ..\sumafile-plugins
+npm run build:winui
+```
+
+Local sources supply Git objects only. CI and Release builds reject these overrides.
+To work on plugin code, edit a separate clone and run `node scripts/build.mjs --check-only`
+in that clone.
+
 ### Run from a source backup
 
 To run a build without installing it, from a checkout or a restored source
 archive, use the commands below. If you’re working from an archive, extract
-the whole project to a short, writable path first, including `third_party`
-and the hidden configuration folders. Archives don’t include build output,
-settings or recovery data.
+the whole project to a short, writable path including hidden configuration folders.
+Use the [plugin backup and restore instructions](PLUGIN_REPOSITORY_PLAN.md)
+to preserve both pinned revisions for offline use. The host source archive alone
+doesn’t contain plugin sources, build output, settings or recovery data.
 
 ```powershell
 npm ci --ignore-scripts
@@ -58,7 +86,7 @@ and [release runbook](../../.github/RELEASE.md).
 - [Architecture](ARCHITECTURE.md) describes the WinUI host, Rust service, data stores and process boundaries.
 - [Look up service methods and tests by command or event](PARITY_GATE.md).
 - [Plugin development](../PLUGINS.md) covers the SDK, example project and package layout.
-- [Plugin repository plan](PLUGIN_REPOSITORY_PLAN.md) compares ways to share code and ship the six first-party plugins from a separate repository.
+- [Plugin repository plan](PLUGIN_REPOSITORY_PLAN.md) describes the two repositories, source pins, backups and release checks.
 - [Transfer engine](TRANSFER_ENGINE.md) details copy strategies, retries and recovery. [Route calibration](TRANSFER_CALIBRATION.md) explains how to inspect routing decisions.
 
 ## Validate a change
@@ -93,9 +121,10 @@ and [release runbook](../../.github/RELEASE.md).
 | A folder opens in Windows Explorer instead of in the pane | [`src-winui/SimpleFile.Core/WorkspaceControllers/WorkspaceNavigationController.cs`](../../src-winui/SimpleFile.Core/WorkspaceControllers/WorkspaceNavigationController.cs), then [`crates/simplefile-service/src/shell.rs`](../../crates/simplefile-service/src/shell.rs) |
 | A folder lists slowly, rows are missing or stale | [`crates/simplefile-service/src/listing_views.rs`](../../crates/simplefile-service/src/listing_views.rs), [`src-winui/SimpleFile.Core/PaneNavigator.cs`](../../src-winui/SimpleFile.Core/PaneNavigator.cs) |
 | Settings or layout are not kept | [`src-winui/SimpleFile.Core/WorkspaceSettingsStore.cs`](../../src-winui/SimpleFile.Core/WorkspaceSettingsStore.cs), [`crates/simplefile-core/src/settings_store.rs`](../../crates/simplefile-core/src/settings_store.rs) |
-| Archives | [`crates/simplefile-core/src/archive/`](../../crates/simplefile-core/src/archive/) and 7-Zip formats in [`plugins/sevenzip/`](../../plugins/sevenzip/) |
+| Archives | [Built-in formats](../../crates/simplefile-core/src/archive/) and [7-Zip plugin](https://github.com/conniecombs/sumafile-plugins/tree/main/plugins/sevenzip) |
 | Copy and move | [`crates/simplefile-service/src/progress/`](../../crates/simplefile-service/src/progress/), [`crates/sumafile-transfer/src/`](../../crates/sumafile-transfer/src/) |
-| Git status, FTP/SFTP | [`plugins/git/`](../../plugins/git/), [`plugins/remote/`](../../plugins/remote/) |
+| Git status, FTP/SFTP | [Git](https://github.com/conniecombs/sumafile-plugins/tree/main/plugins/git), [Remote](https://github.com/conniecombs/sumafile-plugins/tree/main/plugins/remote) |
+| Optional marketplace packages | `plugins/text-inspector`, `plugins/file-mix` and `plugins/intelligent-auto-tagger` in the [pinned checkout](#build-the-plugins) |
 | Updates and releases | [`.github/RELEASE.md`](../../.github/RELEASE.md), [updater](UPDATER_RELEASE.md) |
 
 ## Build and publish

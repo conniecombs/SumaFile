@@ -43,10 +43,17 @@ and starts the app.
 | `crates/simplefile-ipc` | Framing and generated protocol names |
 | `crates/sumafile-transfer` | Transfer policy, staging, ownership records, retry and tuning |
 | `crates/sumafile-plugin` | The helper crate for plugin backends |
-| `plugins/` | The bundled Git, FTP/SFTP and 7-Zip plugins |
-| `templates/sumafile-plugin` | A starting point for a third-party plugin |
+| [plugins.lock.json](../plugins.lock.json) | Plugin and SDK commits and the six expected versions |
+| [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins) | Git, Remote, 7-Zip, Text Inspector, File Mix, Intelligent Auto-Tagger and the [starter template](https://github.com/conniecombs/sumafile-plugins/tree/main/templates/sumafile-plugin) |
 | `ipc/schema/` | The IPC contract both sides are generated from and checked against |
 | `scripts/`, `.github/workflows/` | Checks, build, smoke and release tooling |
+
+To change a plugin, work in a clone of `sumafile-plugins` and run
+`node scripts/build.mjs --check-only` there. To test an accepted revision
+in SumaFile, update the pin, then run `npm run build:plugins -- -Test`.
+See [building plugins](development/README.md#build-the-plugins) for offline
+sources and [the migration plan](development/PLUGIN_REPOSITORY_PLAN.md)
+for backup and release checks.
 
 ## Rules that keep the two sides in step
 
@@ -96,9 +103,9 @@ profile. Scope those overrides to the test process.
 The C# tests start the real service and the plugins, so build those first:
 
 ```powershell
-cargo build -p simplefile-service
+cargo build --locked -p simplefile-service
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
+npm run build:plugins
 npm run check:winui
 ```
 

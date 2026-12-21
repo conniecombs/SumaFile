@@ -16,28 +16,10 @@ using Xunit;
 
 namespace SimpleFile.Tests;
 
-/// <summary>
-/// The plugin template <c>templates/sumafile-plugin</c> (phase 5 Task 5): a copyable starter for a third-party author.
-/// The test project builds its UI project (a <c>ReferenceOutputAssembly="false"</c> reference) and its
-/// <c>CopyTemplatePlugin</c> target copies the build output to <c>Fixtures\template\com.example.template</c>.
-/// </summary>
-public sealed class TemplatePluginFactAttribute : FactAttribute
-{
-    public TemplatePluginFactAttribute()
-    {
-        if (!TemplatePluginTests.IsBuilt)
-        {
-            Skip = TemplatePluginTests.NotBuiltMessage;
-        }
-    }
-}
-
+/// <summary>Load the pinned starter through the host with a test-only backend.</summary>
 public class TemplatePluginTests : IAsyncLifetime
 {
     public const string PluginId = "com.example.template";
-    public const string NotBuiltMessage =
-        "The plugin template's build output is missing from Fixtures/template/com.example.template. Build "
-        + "src-winui/SimpleFile.Tests (it builds templates/sumafile-plugin/ui/Example.Plugin and copies it there).";
 
     private const string AssemblyName = "Example.Plugin.dll";
     private const string BackendExecutable = "example-plugin-backend.exe";
@@ -49,11 +31,7 @@ public class TemplatePluginTests : IAsyncLifetime
     private string Root => Path.Combine(_temp, "plugins");
     private string StorePath => Path.Combine(_temp, "approvals.json");
 
-    /// <summary>The template's build output, as the test project's <c>CopyTemplatePlugin</c> target copies it.</summary>
-    public static string BuiltFolder => Path.Combine(AppContext.BaseDirectory, "Fixtures", "template", PluginId);
-
-    public static bool IsBuilt =>
-        File.Exists(Path.Combine(BuiltFolder, "plugin.json")) && File.Exists(Path.Combine(BuiltFolder, AssemblyName));
+    private static string BuiltFolder => Path.Combine(AppContext.BaseDirectory, "Fixtures", "template", PluginId);
 
     public Task InitializeAsync()
     {
@@ -79,7 +57,7 @@ public class TemplatePluginTests : IAsyncLifetime
     [Fact]
     public async Task TemplatePlugin_ManifestIsValidAndNeedsConsent()
     {
-        var manifestPath = Path.Combine(TemplateRoot(), "plugin.json");
+        var manifestPath = Path.Combine(BuiltFolder, "plugin.json");
         var read = PluginManifestReader.Read(File.ReadAllText(manifestPath), PluginId);
 
         Assert.True(read.IsValid, string.Join("; ", read.Errors));
@@ -106,14 +84,14 @@ public class TemplatePluginTests : IAsyncLifetime
         var crate = File.ReadAllText(Path.Combine(TemplateRoot(), "backend", "Cargo.toml")).ReplaceLineEndings("\n");
         Assert.Matches(new Regex("^version = \"" + Regex.Escape(m.Version) + "\"$", RegexOptions.Multiline), crate);
 
-        // Not bundled: nothing that stages the payload or writes bundled.json names the template.
+        // The starter belongs only to test fixtures.
         foreach (var script in new[]
                  {
-                     "scripts/build-plugins.ps1", "scripts/lib/plugin-staging.ps1", "scripts/build-winui-release.ps1",
+                     "scripts/build-winui-release.ps1", "src-winui/SimpleFile.App/SimpleFile.App.csproj",
                      "packaging/winui/Product.wxs", "packaging/winui/sumafile-winui.nsi",
                  })
         {
-            var text = File.ReadAllText(Path.Combine(RepoRoot(), script));
+            var text = File.ReadAllText(Path.Combine(PluginTestInputs.HostRoot, script));
             Assert.False(text.Contains(PluginId, StringComparison.OrdinalIgnoreCase), $"{script} names {PluginId}.");
             Assert.False(text.Contains("template-plugins", StringComparison.OrdinalIgnoreCase), $"{script} names template-plugins.");
             Assert.False(text.Contains("Example.Plugin", StringComparison.OrdinalIgnoreCase), $"{script} names Example.Plugin.");
@@ -134,7 +112,7 @@ public class TemplatePluginTests : IAsyncLifetime
         Assert.Empty(manager.EnabledPlugins);
     }
 
-    [TemplatePluginFact]
+    [Fact]
     public async Task TemplatePlugin_LoadsThroughTheRealHostAndRunsItsCommand()
     {
         var folder = Path.Combine(Root, PluginId);
@@ -191,20 +169,19 @@ public class TemplatePluginTests : IAsyncLifetime
         Assert.Equal("net10.0-windows", project.Descendants("TargetFramework").Single().Value);
         Assert.Equal("true", project.Descendants("EnableDynamicLoading").Single().Value);
         Assert.Empty(project.Descendants("PackageReference"));
-        var reference = Assert.Single(project.Descendants("ProjectReference"));
-        Assert.Equal(
-            "SimpleFile.PluginSdk",
-            Path.GetFileNameWithoutExtension(((string?)reference.Attribute("Include") ?? "").Replace('\\', '/')));
+        Assert.Empty(project.Descendants("ProjectReference"));
+        var reference = Assert.Single(project.Descendants("Reference"));
+        Assert.Equal("SimpleFile.PluginSdk", ValueOf(reference, "Include"));
+        Assert.Equal("$(SumaFilePluginSdk)", ValueOf(reference, "HintPath"));
         Assert.Equal("false", ValueOf(reference, "Private"));
-        Assert.Equal("runtime", ValueOf(reference, "ExcludeAssets"));
 
-        // Its lock file holds the SDK project and nothing else.
+        // The SDK comes from the host. The template has no package dependencies.
         using (var lockFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(ui, "Example.Plugin", "packages.lock.json"))))
         {
             var entries = lockFile.RootElement.GetProperty("dependencies").EnumerateObject()
                 .SelectMany(framework => framework.Value.EnumerateObject().Select(e => e.Name))
                 .ToArray();
-            Assert.Equal(["simplefile.pluginsdk"], entries);
+            Assert.Empty(entries);
         }
 
         // No compiled XAML (spec §5.3) and no WinUI in the template's code.
@@ -226,13 +203,10 @@ public class TemplatePluginTests : IAsyncLifetime
         Assert.Matches(new Regex("^sumafile-plugin = ", RegexOptions.Multiline), dependencies.Groups[1].Value);
         Assert.DoesNotContain("simplefile-", dependencies.Groups[1].Value, StringComparison.Ordinal);
 
-        // The test project builds the template without referencing its assembly.
-        var tests = XDocument.Load(Path.Combine(RepoRoot(), "src-winui", "SimpleFile.Tests", "SimpleFile.Tests.csproj"));
-        var testReference = Assert.Single(
-            tests.Descendants("ProjectReference"),
-            r => ((string?)r.Attribute("Include") ?? "").EndsWith("Example.Plugin.csproj", StringComparison.Ordinal));
-        Assert.Equal("false", (string?)testReference.Attribute("ReferenceOutputAssembly"));
-        Assert.Equal("true", (string?)testReference.Attribute("SkipGetTargetFrameworkProperties"));
+        // Only the host's loader can bind the starter at runtime.
+        var tests = XDocument.Load(Path.Combine(PluginTestInputs.HostRoot, "src-winui", "SimpleFile.Tests", "SimpleFile.Tests.csproj"));
+        Assert.DoesNotContain(tests.Descendants().Where(e => e.Name.LocalName is "Reference" or "ProjectReference"),
+            r => ValueOf(r, "Include")?.Contains("Example.Plugin", StringComparison.Ordinal) == true);
     }
 
     private PluginManager Manager(
@@ -333,19 +307,5 @@ public class TemplatePluginTests : IAsyncLifetime
             .Where(f => !f.Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj"))
             .ToArray();
 
-    private static string TemplateRoot() => Path.Combine(RepoRoot(), "templates", "sumafile-plugin");
-
-    private static string RepoRoot()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, "Cargo.toml"))
-                && Directory.Exists(Path.Combine(directory.FullName, "src-winui")))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new InvalidOperationException("No folder above " + AppContext.BaseDirectory + " holds Cargo.toml and src-winui.");
-    }
+    private static string TemplateRoot() => Path.Combine(PluginTestInputs.SourceRoot, "templates", "sumafile-plugin");
 }

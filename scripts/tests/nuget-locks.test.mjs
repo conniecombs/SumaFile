@@ -54,6 +54,11 @@ test('applying a proposal rewrites project files that differ from main only in p
     assert.throws(() => applyProposal(root, { number: 80, sha, csproj: [{ path, content: tampered }] }), /package versions/);
     assert.equal(readFileSync(join(root, path), 'utf8'), bumped);
     assert.throws(() => applyProposal(root, { number: 80, sha, csproj: [{ path: 'src-winui/Missing/Missing.csproj', content: bumped }] }), /ENOENT|no such/i);
+    const external = 'target/plugin-source/revision/plugins/git/ui/Git/Git.csproj';
+    mkdirSync(dirname(join(root, external)), { recursive: true });
+    writeFileSync(join(root, external), mainCsproj);
+    assert.throws(() => applyProposal(root, { number: 80, sha, csproj: [{ path: external, content: bumped }] }), /Refusing/);
+    assert.equal(readFileSync(join(root, external), 'utf8'), mainCsproj);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('project files compare equal apart from package versions and line endings', () => {

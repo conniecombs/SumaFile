@@ -533,7 +533,7 @@ public class WinUiSourceShapeTests
         Assert.DoesNotContain("GitPanel", mainWindowXaml);
         Assert.DoesNotContain("GitToggleButton", mainWindowXaml);
         Assert.True(
-            File.Exists(Path.Combine(root, "..", "plugins", "git", "ui", "SumaFile.Git", "Views", "GitWorkbenchPanel.cs")),
+            File.Exists(Path.Combine(PluginTestInputs.SourceRoot, "plugins", "git", "ui", "SumaFile.Git", "Views", "GitWorkbenchPanel.cs")),
             "The Git workbench must live in the Git plugin.");
     }
 
@@ -1956,7 +1956,7 @@ public class WinUiSourceShapeTests
     {
         // Plugin UI code runs in SumaFile's process: a temp or user folder it resolved itself would be outside the
         // installation folder. Backends get TMP and TEMP inside their data folder instead.
-        var pluginsFolder = Path.Combine(Path.GetDirectoryName(FindRepoRoot())!, "plugins");
+        var pluginsFolder = Path.Combine(PluginTestInputs.SourceRoot, "plugins");
         var sources = Directory.GetDirectories(pluginsFolder)
             .Select(plugin => Path.Combine(plugin, "ui"))
             .Where(Directory.Exists)
@@ -2003,13 +2003,13 @@ public class WinUiSourceShapeTests
         var remote = CopyTargetSteps(tests, "CopyRemotePluginFixture");
         var remoteRemove = Assert.Single(remote, step => step.Name == "RemoveDir");
         Assert.Equal(@"$(RemoteFixtureDest)plugins\com.sumafile.remote", remoteRemove.Directories);
-        Assert.Equal(@"Exists('$(_RepoTarget)plugins\com.sumafile.remote')", remoteRemove.Condition);
+        Assert.Null(remoteRemove.Condition);
         AssertRemovesBeforeEveryCopy(remote, "CopyRemotePluginFixture");
 
         var git = CopyTargetSteps(tests, "CopyGitPluginFixture");
         var gitRemove = Assert.Single(git, step => step.Name == "RemoveDir");
         Assert.Equal(@"$(GitFixtureDest)plugins\com.sumafile.git", gitRemove.Directories);
-        Assert.Equal(@"Exists('$(_RepoTarget)plugins\com.sumafile.git')", gitRemove.Condition);
+        Assert.Null(gitRemove.Condition);
         AssertRemovesBeforeEveryCopy(git, "CopyGitPluginFixture");
 
         foreach (var step in bundled.Concat(remote).Concat(git).Where(step => step.Name == "RemoveDir"))

@@ -1,7 +1,6 @@
 name: Make the software bill of materials
 description: >-
-  Lists the packages a release is built from, in SPDX JSON: the Rust crates of Cargo.lock and the NuGet packages of the
-  shipped projects' lock files, read by Syft with .github/syft.yaml. Fails when either kind is missing from the list.
+  Lists the host and pinned plugin dependencies from Cargo and NuGet lock files in SPDX JSON.
 inputs:
   output-file:
     description: Where the list is written.
@@ -9,6 +8,10 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Include the shipped plugin lock files
+      shell: pwsh
+      run: node .github/actions/make-sbom/stage.mjs
+
     - name: List the packages
       uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       with:
@@ -31,8 +34,8 @@ runs:
           ForEach-Object { ($_.referenceLocator -split '[:/]')[1] } | Group-Object | Sort-Object Name
         Write-Host "Packages listed: $($packages.Count)"
         foreach ($kind in $kinds) { Write-Host "  $($kind.Name): $($kind.Count)" }
-        # A crate and a NuGet package that ship: a list without them missed a lock file, or a kind of one.
-        foreach ($name in @('serde', 'CommunityToolkit.Mvvm')) {
+        # russh comes from the Remote backend in the separate plugin workspace.
+        foreach ($name in @('serde', 'CommunityToolkit.Mvvm', 'russh')) {
           if (-not ($packages | Where-Object { $_.name -eq $name })) {
             throw "The software bill of materials does not list $name; it is incomplete."
           }

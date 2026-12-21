@@ -68,39 +68,21 @@ try {
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
 }
 
-# 7. The real staging table: the three bundled plugins, in order, and the remote plugin's five files from their
-# build outputs. Only paths are checked, so nothing needs to be built.
-$bundledIds = @($script:BundledPluginIds)
-if (($bundledIds -join ',') -cne 'com.sumafile.sevenzip,com.sumafile.remote,com.sumafile.git') {
-    throw "Case 7: bundled plugin ids are '$($bundledIds -join ',')'; expected com.sumafile.sevenzip,com.sumafile.remote,com.sumafile.git."
-}
+# 7. Both configurations must use the verified imported set. Include tools and licenses.
 $repo = Get-PluginStagingRepoRoot
-$remoteUiOut = 'plugins\remote\ui\SumaFile.Remote\bin\Debug\net10.0-windows10.0.19041.0'
-$expectedRemote = [ordered]@{
-    'plugin.json'                 = 'plugins\remote\plugin.json'
-    'sumafile-remote-backend.exe' = 'target\debug\sumafile-remote-backend.exe'
-    'SumaFile.Remote.dll'         = "$remoteUiOut\SumaFile.Remote.dll"
-    'SumaFile.Remote.Model.dll'   = "$remoteUiOut\SumaFile.Remote.Model.dll"
-    'SumaFile.Remote.deps.json'   = "$remoteUiOut\SumaFile.Remote.deps.json"
+$bundledIds = @($script:BundledPluginIds)
+if (($bundledIds -join ',') -cne 'com.sumafile.sevenzip,com.sumafile.remote,com.sumafile.git') { throw 'Case 7: bundled IDs changed.' }
+foreach ($config in 'Debug','Release') {
+    foreach ($id in $bundledIds) {
+        $sources = Get-BundledPluginSources -Id $id -Configuration $config
+        foreach ($name in $sources.Keys) {
+            if ($sources[$name] -ne (Join-Path $repo "target\plugin-stage\$config\plugins\$id\$name")) {
+                throw "Case 7: wrong staging source for $id $name."
+            }
+        }
+    }
 }
-$remoteSources = Get-BundledPluginSources -Id com.sumafile.remote -Configuration Debug
-if ((@($remoteSources.Keys) -join '|') -cne (@($expectedRemote.Keys) -join '|')) {
-    throw "Case 7: com.sumafile.remote stages [$(@($remoteSources.Keys) -join ', ')]; expected [$(@($expectedRemote.Keys) -join ', ')]."
-}
-foreach ($name in $expectedRemote.Keys) {
-    $expectedPath = Join-Path $repo $expectedRemote[$name]
-    if ($remoteSources[$name] -ne $expectedPath) { throw "Case 7: $name comes from $($remoteSources[$name]); expected $expectedPath." }
-}
-$releaseSources = Get-BundledPluginSources -Id com.sumafile.remote -Configuration Release
-if ($releaseSources['sumafile-remote-backend.exe'] -ne (Join-Path $repo 'target\release\sumafile-remote-backend.exe') -or
-    $releaseSources['SumaFile.Remote.dll'] -ne (Join-Path $repo ($remoteUiOut.Replace('\bin\Debug\', '\bin\Release\') + '\SumaFile.Remote.dll'))) {
-    throw 'Case 7: the Release sources of com.sumafile.remote do not come from the Release outputs.'
-}
-$freshness = @(Get-BundledPluginFreshnessFiles -Id com.sumafile.remote)
-$expectedFreshness = @('sumafile-remote-backend.exe', 'SumaFile.Remote.dll', 'SumaFile.Remote.Model.dll', 'SumaFile.Remote.deps.json', 'plugin.json')
-if (($freshness -join '|') -cne ($expectedFreshness -join '|')) {
-    throw "Case 7: com.sumafile.remote freshness files are [$($freshness -join ', ')]; expected [$($expectedFreshness -join ', ')]."
-}
+Assert-Throws { Get-BundledPluginSources -Id 'com.example.arbitrary' } 'Unknown bundled plugin' 'Case 7'
 
 # 8. App-owned plugin items in an install folder: everything the app writes beside its bundled plugins. A clean
 # staged install folder has none; the user's plugins, the installer's dot folders, plugin data, the approvals file
@@ -109,7 +91,9 @@ $install = Join-Path ([System.IO.Path]::GetTempPath()) ('sumafile-app-owned-test
 try {
     $utf8 = New-Object System.Text.UTF8Encoding $false
     $installPlugins = Join-Path $install 'plugins'
-    Install-BundledPlugins -Root $installPlugins -Configuration Debug
+    Copy-Item -LiteralPath (Join-Path $repo 'target\plugin-stage\Debug\plugins') -Destination $installPlugins -Recurse
+    Assert-BundledPlugins -Root $installPlugins
+    Assert-BundledPluginsFresh -Root $installPlugins
     $clean = @(Get-AppOwnedPluginItems -InstallDir $install)
     if ($clean.Count -ne 0) { throw "Case 8: a clean staged install folder lists app-owned items: [$($clean -join ', ')]." }
 
@@ -262,42 +246,18 @@ try {
     if (Test-Path -LiteralPath $smoke) { Remove-Item -LiteralPath $smoke -Recurse -Force }
 }
 
-# 11. The Git plugin's staging: its five files from their build outputs, the five files the freshness check
-# compares, and its backend and UI entries. Only paths are checked, so nothing needs to be built.
-$gitUiOut = 'plugins\git\ui\SumaFile.Git\bin\Debug\net10.0-windows10.0.19041.0'
-$expectedGit = [ordered]@{
-    'plugin.json'              = 'plugins\git\plugin.json'
-    'sumafile-git-backend.exe' = 'target\debug\sumafile-git-backend.exe'
-    'SumaFile.Git.dll'         = "$gitUiOut\SumaFile.Git.dll"
-    'SumaFile.Git.Model.dll'   = "$gitUiOut\SumaFile.Git.Model.dll"
-    'SumaFile.Git.deps.json'   = "$gitUiOut\SumaFile.Git.deps.json"
-}
-$gitSources = Get-BundledPluginSources -Id com.sumafile.git -Configuration Debug
-if ((@($gitSources.Keys) -join '|') -cne (@($expectedGit.Keys) -join '|')) {
-    throw "Case 11: com.sumafile.git stages [$(@($gitSources.Keys) -join ', ')]; expected [$(@($expectedGit.Keys) -join ', ')]."
-}
-foreach ($name in $expectedGit.Keys) {
-    $expectedPath = Join-Path $repo $expectedGit[$name]
-    if ($gitSources[$name] -ne $expectedPath) { throw "Case 11: $name comes from $($gitSources[$name]); expected $expectedPath." }
-}
-$gitReleaseSources = Get-BundledPluginSources -Id com.sumafile.git -Configuration Release
-if ($gitReleaseSources['sumafile-git-backend.exe'] -ne (Join-Path $repo 'target\release\sumafile-git-backend.exe') -or
-    $gitReleaseSources['SumaFile.Git.dll'] -ne (Join-Path $repo ($gitUiOut.Replace('\bin\Debug\', '\bin\Release\') + '\SumaFile.Git.dll'))) {
-    throw 'Case 11: the Release sources of com.sumafile.git do not come from the Release outputs.'
-}
-$gitFreshness = @(Get-BundledPluginFreshnessFiles -Id com.sumafile.git)
-$expectedGitFreshness = @('sumafile-git-backend.exe', 'SumaFile.Git.dll', 'SumaFile.Git.Model.dll', 'SumaFile.Git.deps.json', 'plugin.json')
-if (($gitFreshness -join '|') -cne ($expectedGitFreshness -join '|')) {
-    throw "Case 11: com.sumafile.git freshness files are [$($gitFreshness -join ', ')]; expected [$($expectedGitFreshness -join ', ')]."
-}
-$gitBackend = $script:BundledPluginBackends['com.sumafile.git']
-if (-not $gitBackend -or $gitBackend.Exe -cne 'sumafile-git-backend.exe' -or $gitBackend.Package -cne 'sumafile-git-backend') {
-    throw 'Case 11: the backend table must build sumafile-git-backend.exe with cargo package sumafile-git-backend.'
-}
-$gitUi = $script:BundledPluginUiProjects['com.sumafile.git']
-if (-not $gitUi -or $gitUi.Project -cne 'plugins\git\ui\SumaFile.Git\SumaFile.Git.csproj' -or
-    (@($gitUi.Files) -join '|') -cne 'SumaFile.Git.dll|SumaFile.Git.Model.dll|SumaFile.Git.deps.json') {
-    throw 'Case 11: the UI table must build plugins\git\ui\SumaFile.Git\SumaFile.Git.csproj into its three staged files.'
+# 11. The freshness test must detect a modified UI and a modified bundled tool.
+$probe = Join-Path ([IO.Path]::GetTempPath()) ('plugin-fresh-' + [guid]::NewGuid().ToString('N'))
+try {
+    Copy-Item -LiteralPath (Join-Path $repo 'target\plugin-stage\Debug\plugins') -Destination $probe -Recurse
+    foreach ($item in 'com.sumafile.git\SumaFile.Git.dll','com.sumafile.sevenzip\7za.exe') {
+        [IO.File]::AppendAllText((Join-Path $probe $item), 'changed')
+        Assert-Throws { Assert-BundledPluginsFresh -Root $probe } 'is stale' 'Case 11'
+        Copy-Item -LiteralPath (Join-Path $repo "target\plugin-stage\Debug\plugins\$item") -Destination (Join-Path $probe $item) -Force
+    }
+    Assert-BundledPluginsFresh -Root $probe
+} finally {
+    if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force }
 }
 
 # 12. Only the three optional, separately approved managed packages belong in marketplace.

@@ -8,9 +8,9 @@ namespace SimpleFile.Tests.Git;
 public class GitPluginManifestTests
 {
     [Fact]
-    public void GitManifest_InTheRepo_IsValidAndDeclaresExactlyThePlan()
+    public void StagedGitManifest_IsValidAndDeclaresExactlyThePlan()
     {
-        var r = PluginManifestReader.Read(File.ReadAllText(ManifestPath()), "com.sumafile.git");
+        var r = PluginManifestReader.Read(File.ReadAllText(Path.Combine(GitBackendHarness.PluginFolder, "plugin.json")), "com.sumafile.git");
 
         Assert.True(r.IsValid, string.Join("; ", r.Errors));
         Assert.Empty(r.Errors);
@@ -93,19 +93,5 @@ public class GitPluginManifestTests
         Assert.Equal(JsonValueKind.True, setting.Default!.Value.ValueKind);
         Assert.Equal("enableGitIntegration", setting.MigrateFrom);
         Assert.Null(setting.Options);
-    }
-
-    private static string ManifestPath()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var candidate = Path.Combine(directory.FullName, "plugins", "git", "plugin.json");
-            if (File.Exists(Path.Combine(directory.FullName, "Cargo.toml")) && File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        throw new InvalidOperationException("plugins/git/plugin.json not found above " + AppContext.BaseDirectory);
     }
 }

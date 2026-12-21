@@ -117,7 +117,7 @@ public class UxRecommendationsSettingsGitRemoteTests
     [Fact]
     public void RemoteBackendMessages_UsePlainWordingForPlainFtpConsent()
     {
-        var backend = Path.Combine(UiAuditSprint3Tests.FindRepoRoot(), "..", "plugins", "remote", "backend", "src");
+        var backend = Path.Combine(PluginTestInputs.SourceRoot, "plugins", "remote", "backend", "src");
         var profiles = File.ReadAllText(Path.Combine(backend, "profiles.rs"));
         var ftp = File.ReadAllText(Path.Combine(backend, "ftp.rs"));
 

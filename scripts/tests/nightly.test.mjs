@@ -281,8 +281,7 @@ test('no run step has a workflow expression pasted into its script', () => {
 test('the nightly passes the repository\'s workflow policy with the other workflows', () => {
   assert.equal(NIGHTLY_TAG, 'nightly');
   const directory = resolve(root, '.github/workflows');
-  const workflows = Object.fromEntries(['ci.yml', 'dependabot-automerge.yml', 'installer-smoke.yml', 'maintenance.yml',
-    'nightly.yml', 'release-build.yml', 'release.yml', 'transfer-benchmark.yml']
+  const workflows = Object.fromEntries(readdirSync(directory).filter(name => /\.ya?ml$/.test(name))
     .map(name => [name, parseWorkflow(readFileSync(resolve(directory, name), 'utf8'))]));
   const dependabot = parseWorkflow(readFileSync(resolve(root, '.github/dependabot.yml'), 'utf8'));
   assert.deepEqual(validateWorkflows(workflows, dependabot, path => readFileSync(resolve(root, path), 'utf8')), []);

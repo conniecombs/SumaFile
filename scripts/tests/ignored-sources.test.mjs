@@ -19,18 +19,19 @@ test('a Rust program in src/bin is not ignored by git', { skip: !inWorkTree }, (
   for (const path of [
     'crates/any-crate/src/bin/any-program.rs',
     'crates/any-crate/src/bin/any-program/main.rs',
-    'plugins/any/backend/src/bin/any-program.rs',
+    'crates/hello-plugin-backend/src/bin/any-program.rs',
+    'plugins.lock.json',
   ]) {
     assert.equal(ignored(path), false, `${path} would be ignored: .gitignore must not cover src/bin/`);
   }
 });
 
-test('.NET build output is still ignored', { skip: !inWorkTree }, () => {
+test('managed output and external plugin caches are ignored', { skip: !inWorkTree }, () => {
   for (const path of [
     'src-winui/SimpleFile.Core/bin/Debug/net10.0/SimpleFile.Core.dll',
-    'plugins/git/ui/SumaFile.Git/bin/Release/SumaFile.Git.dll',
-    'plugins/file-mix/ui/SumaFile.FileMix/bin/x64/Debug/net10.0-windows/SumaFile.FileMix.deps.json',
-    'plugins/intelligent-auto-tagger/ui/SumaFile.IntelligentAutoTagger/bin/Release/SumaFile.IntelligentAutoTagger.dll',
+    'src-winui/SimpleFile.Tests/Fixtures/HelloPlugin/bin/Release/HelloPlugin.dll',
+    'target/plugin-source/revision/plugins/git/plugin.json',
+    'target/plugin-source/revision/.sdk/SumaFile/Cargo.toml',
     '.sumafile-local/profile/transfer-queue/job.json',
     'src-winui/SimpleFile.App/obj/project.assets.json',
   ]) {
@@ -38,22 +39,21 @@ test('.NET build output is still ignored', { skip: !inWorkTree }, () => {
   }
 });
 
-// Building the WinUI app for an explicit platform puts referenced plugin
-// projects under bin/x64/Debug. Cargo's src/bin is never a managed output dir.
+// An explicit platform puts managed projects under bin/x64/Debug.
 const isManagedOutput = path => /\/bin\/(?:x64\/)?(?:Debug|Release)\//.test(path)
   && !path.includes('/src/bin/');
 
 test('an explicit x64 plugin build only exempts managed outputs', () => {
-  assert.equal(isManagedOutput('plugins/test/ui/Example/bin/x64/Debug/net10.0-windows/Example.deps.json'), true);
-  assert.equal(isManagedOutput('plugins/test/ui/Example/bin/Release/net10.0/Example.runtimeconfig.json'), true);
-  assert.equal(isManagedOutput('plugins/test/backend/src/bin/x64/Debug/main.rs'), false);
-  assert.equal(isManagedOutput('plugins/test/ui/Example/bin/x64/Support/Important.cs'), false);
+  assert.equal(isManagedOutput('src-winui/Example/bin/x64/Debug/net10.0-windows/Example.deps.json'), true);
+  assert.equal(isManagedOutput('src-winui/Example/bin/Release/net10.0/Example.runtimeconfig.json'), true);
+  assert.equal(isManagedOutput('crates/hello-plugin-backend/src/bin/x64/Debug/main.rs'), false);
+  assert.equal(isManagedOutput('src-winui/Example/bin/x64/Support/Important.cs'), false);
 });
 
 test('no source file in the working tree is hidden by an ignore rule', { skip: !inWorkTree }, () => {
   // Files that exist, are not tracked and are ignored. On a fresh checkout there are none; on a developer's machine
   // this is the list a commit silently leaves out.
-  const listed = git('ls-files', '--others', '--ignored', '--exclude-standard', '--', 'crates', 'plugins', 'ipc');
+  const listed = git('ls-files', '--others', '--ignored', '--exclude-standard', '--', 'crates', 'src-winui', 'ipc');
   assert.equal(listed.status, 0, listed.stderr);
   const hidden = listed.stdout
     .split('\n')

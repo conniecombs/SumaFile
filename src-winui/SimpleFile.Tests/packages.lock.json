@@ -178,18 +178,6 @@
       },
       "simplefile.pluginsdk": {
         "type": "Project"
-      },
-      "sumafile.git.model": {
-        "type": "Project",
-        "dependencies": {
-          "SimpleFile.PluginSdk": "[0.8.6, )"
-        }
-      },
-      "sumafile.remote.model": {
-        "type": "Project",
-        "dependencies": {
-          "SimpleFile.PluginSdk": "[0.8.6, )"
-        }
       }
     },
     "net10.0-windows7.0/win-x64": {

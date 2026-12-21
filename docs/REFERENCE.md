@@ -574,27 +574,50 @@ A plugin whose background process stops is listed as Stopped, and the status
 center offers Restart. `plugins.log` has the details.
 
 To write a plugin, start with the [plugin guide](PLUGINS.md) and the
-[example plugin](../templates/sumafile-plugin/README.md).
+[example plugin](https://github.com/conniecombs/sumafile-plugins/tree/main/templates/sumafile-plugin).
 
 ### Intelligent Auto-Tagger
 
 1. Install **Intelligent Auto-Tagger** from **Settings → Plugins → Plugin marketplace**
    and review the requested access, or select it in Windows setup.
-2. Use `scripts\Get-AutoTaggerModel.ps1` from the matching `sumafile-plugins` checkout
+2. Run **Manage image tagging models** from the command palette to verify or switch packs,
+   request a download from Hugging Face or unload the session. You can also use
+   `scripts\Get-AutoTaggerModel.ps1` from the matching
+   [sumafile-plugins checkout](development/README.md#build-the-plugins)
    to prepare a local SigLIP 2 Base pack. The recommended 224 pack takes about 412 MB
    including the tokenizer. The 384 pack uses about 414 MB and takes longer to process.
-   The helper also accepts an existing pack through `-FromFolder`. The plugin itself
-   never downloads weights or sends photos to a service.
+   The helper also accepts an existing pack through `-FromFolder`. Only an explicit download contacts Hugging Face. Photo inference runs locally.
+   CPU is the default. DirectX is optional and can fall back to CPU.
 3. In **Settings → Plugins → Intelligent Auto-Tagger**, set **SigLIP 2 folder** to the
    directory containing `model_quantized.onnx` and `tokenizer.json`. Choose your
-   **Photo labels**. For example, `Pets=a pet, Beach, Sunset` maps the search term
-   “a pet” to your **Pets** label. Create any missing names in **Manage labels**.
+   **Photo labels**. For example, `Pets=cat|dog, Beach, Sunset` maps two synonyms
+   to **Pets**. Use **library** to score existing names or **both** to combine them. Create any missing names in **Manage labels**.
 4. Select 1–32 local JPEG, PNG, BMP or single-page TIFF images and run **Suggest image labels**.
-   The plugin compares the photos to your list on the CPU. Scores rank matches and can
-   be wrong. Only existing, unambiguous label names have checkboxes.
+   By default you’ll see up to three suggestions per image, all unchecked.
+   Scores rank matches and can be wrong. Only existing, unambiguous label names have checkboxes.
 5. Select the suggestions you want and choose **Add checked**. The plugin adds labels
    to SumaFile's library and preserves the photos and prior labels. **Cancel** leaves
    everything as it was. **Undo** reverses the batch, and **Redo** restores it.
+
+Choose **Review labels for this folder** for a whole folder. Subfolders require an
+explicit setting. Review, skip or pause groups of 32. Cancel via Transfers and use
+**Resume tagging this folder** to continue after a new confirmation. Navigation
+invalidates approval. Changed files or settings may require starting over.
+
+**Automatic tagging is off by default.** In Auto-Tagger 0.2.1 you can choose
+how many labels to add per photo. Turn on **Enable automatic tagging commands**
+in the plugin’s settings. Set **Maximum automatic labels per photo**, then run
+**Auto-tag selected images** or **Auto-tag this folder** and confirm the scope.
+
+| Maximum | Which labels qualify |
+| --- | --- |
+| **1** (default) | The winner must meet the minimum score and lead the runner-up by the configured amount. Ties are skipped. |
+| **2–5** | Each label must meet the minimum score. The plugin picks the strongest qualifying matches up to your limit. The lead setting has no effect. |
+
+The minimum score and lead both default to 10 thousandths (0.010). Try a small
+selection first. Only existing label names qualify, and a winning label already on
+the photo counts toward the limit. Rerunning the same match preserves earlier labels.
+Use **Undo** once per changed group.
 
 ## Known Limitations
 
@@ -634,8 +657,9 @@ npm ci --ignore-scripts
 npm run dev
 ```
 
-`npm run dev` builds the Rust service, builds and stages the bundled plugins,
-and starts the WinUI app. To choose a service binary, set the override first.
+`npm run dev` builds the Rust service, stages all six plugins and starts the WinUI app.
+The [plugin build](development/README.md#build-the-plugins) needs Git for Windows
+and the [pinned sources](../plugins.lock.json). To choose a service binary, set the override first.
 
 ```powershell
 $env:SIMPLEFILE_SERVICE_PATH = "R:\path\to\simplefile-service.exe"
@@ -665,16 +689,18 @@ Run these from the repository root.
 
 | Command | Purpose |
 | --- | --- |
-| `npm run dev` | Build the service and the bundled plugins, then run the WinUI app |
-| `npm run build:plugins` | Build and stage the bundled plugins |
-| `npm run build:winui` | Build the WinUI solution in Debug |
+| `npm run dev`, `npm run dev:winui` | Build the service, stage the pinned plugins and run the WinUI app |
+| `npm run build:plugins` | Build and verify six plugins under `target/plugin-stage/Debug`. Add `-- -Test` to run their own tests. |
+| `npm run build:plugins -- -Source ..\sumafile-plugins` | Use the pinned commit from a local repository for Debug development |
+| `npm run plugins:verify` | Check the imported Debug files against the recorded build and source pins |
+| `npm run build:winui` | Stage the pinned plugins and build the WinUI solution in Debug |
 | `npm run generate:ipc-bindings` | Regenerate the Rust and C# IPC bindings from `ipc/schema` |
 | `npm run generate:open-with-policy` | Regenerate the Open With policy both sides share |
 | `npm run check` | Verify the IPC schema, generated files, identity, updater, workflows, packaging, parity record and NuGet rules |
 | `npm run test:maintenance` | Test maintenance and merge policy, releases, plugin packaging, signing and documentation |
 | `npm run check:rust` | Rust format check, tests, and Clippy with warnings denied |
 | `npm run check:winui` | The C# xUnit suite |
-| `npm run check:security` | Audit Rust dependencies using `cargo-audit` |
+| `npm run check:security` | Audit Rust dependencies in both workspaces using `cargo-audit` |
 | `npm run check:release` | `check`, `check:rust` and `check:security` together |
 | `npm run check:winui-release-hash` | Verify production release artifact hashing |
 | `npm run check:winui-startup-budget` | Check the startup timings the last run recorded against the startup budget |
@@ -717,8 +743,8 @@ plugin backends                   Separate processes for 7-Zip, Remote and Git
 - Plugins load into the app from the installation folder. A plugin's backend
   is its own process, started by the app when the plugin is activated.
 - Windows packaging ships `SumaFile.exe`, `simplefile-service.exe`,
-  `resources.pri`, the XBF files, the Windows App SDK files and the `plugins`
-  folder together.
+  `resources.pri`, the XBF files, the Windows App SDK files and the
+  `plugins` and `marketplace` folders together.
 - Some internal namespaces and the application data path retain the
   SimpleFile name for compatibility.
 
@@ -737,11 +763,9 @@ SumaFile/
 |   |-- simplefile-service/     The file service process
 |   |-- sumafile-transfer/      Transfer policy, staging, recovery, tuning
 |   `-- sumafile-plugin/        Helper crate for plugin backends
-|-- plugins/                    Git, Remote, 7-Zip, Text Inspector, File Mix and Intelligent Auto-Tagger
-|-- templates/sumafile-plugin/  Starting point for a third-party plugin
+|-- plugins.lock.json           Reviewed plugin and SDK revisions and plugin versions
 |-- ipc/schema/                 The app-to-service contract and the plugin protocol
 |-- packaging/winui/            NSIS, WiX, and Windows assets
-|-- third_party/7zip/           The bundled 7-Zip files and their licence
 |-- scripts/                    Checks, release scripts, smoke tests, codegen
 |-- docs/                       Reference, process and historical documents
 |-- .github/workflows/          CI, release, installer smoke, maintenance
@@ -750,7 +774,9 @@ SumaFile/
 `-- LICENSE                     MIT License
 ```
 
-[Architecture](development/ARCHITECTURE.md) has the full description.
+[sumafile-plugins](https://github.com/conniecombs/sumafile-plugins) contains the six plugins,
+starter template and licensed 7-Zip files. See [Architecture](development/ARCHITECTURE.md)
+for the process and build boundaries.
 
 ### Testing and Verification
 

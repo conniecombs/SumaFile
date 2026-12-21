@@ -83,8 +83,9 @@ wrong tokens (`MAX_HANDSHAKE_FAILURES`).
 
 ## The C# solution
 
-`src-winui/SimpleFile.sln` holds six application projects, plus the UI projects of the bundled
-plugins, the plugin template and a fixture plugin.
+`src-winui/SimpleFile.sln` holds six application projects and the Hello test fixture.
+The [plugin workspace](https://github.com/conniecombs/sumafile-plugins) builds its own
+`SumaFile.Plugins.sln`, including the starter and plugin implementation tests.
 
 | Project | Owns | References |
 | --- | --- | --- |
@@ -93,7 +94,7 @@ plugins, the plugin template and a fixture plugin.
 | `SimpleFile.PluginSdk` | The contracts a plugin's UI assembly implements and receives (`IPlugin`, `IPluginHost`, ...). Versioned by `PluginSdk.Version`, not by the app; packed as `SumaFile.PluginSdk` | none |
 | `SimpleFile.PluginHost` | `PluginManager`; `Discovery`, `Manifest`, `Trust`, `Install`, `Loading`, `Backend`, `Contributions` | `PluginSdk`, `Ipc`, `Core` |
 | `SimpleFile.App` | The window (`MainWindow.*.cs` partial classes and XAML views), dialogs, `SettingsWindow`, the preview presenter, the WinUI side of each plugin service, the Debug-only UI smoke. Builds `SumaFile.exe` | `Core`, `PluginHost`, `PluginSdk` |
-| `SimpleFile.Tests` | xUnit tests | `Ipc`, `Core`, `PluginSdk`, `PluginHost`, the plugins' model projects |
+| `SimpleFile.Tests` | xUnit tests, including real plugin integration | `Ipc`, `Core`, `PluginSdk`, `PluginHost`, staged Git and Remote model DLLs |
 
 Only `SimpleFile.App` references the Windows App SDK. The tests exercise Core directly with
 fake prompts, services and UI contexts. `WinUiSourceShapeTests` still checks wiring such as
@@ -183,11 +184,10 @@ start the real service and the staged plugins, which must be built first.
 | `crates/sumafile-plugin` | The helper crate for backends: the pipe server, `plugin.handshake`, request routing, cancel flags, `HostClient` | `simplefile-ipc` |
 | `crates/hello-plugin-backend` | The backend of the Hello fixture plugin the tests use | `sumafile-plugin` |
 
-The root `Cargo.toml` also lists the plugin backends as members: `plugins/sevenzip/backend`,
-`plugins/git/backend`, `plugins/remote/backend` and `templates/sumafile-plugin/backend`, plus
-`plugins/remote/test-server`, a loopback SFTP server for tests. A backend depends on
-`sumafile-plugin`, the remote one also on `sumafile-transfer`, and never on `simplefile-core` or
-`simplefile-service`.
+The separate `sumafile-plugins` Cargo workspace builds the 7-Zip, Git and Remote
+backends, the example backend and the loopback SFTP test server. Its backends
+use `sumafile-plugin` from the pinned SDK checkout. Remote also uses `sumafile-transfer`.
+The host workspace retains the SDK crates and Hello backend.
 
 ## The IPC contract
 
@@ -662,6 +662,13 @@ turn, and non-square pixels are checked by hand: see
 
 ## Plugins
 
+[plugins.lock.json](../../plugins.lock.json) identifies the source revisions and
+all six product versions. The [build](README.md#build-the-plugins) verifies the
+plugin set and assembles `target/plugin-stage/<configuration>/plugins` and
+`marketplace`. SumaFile builds the approval list for 7-Zip, Remote and Git.
+Text Inspector, File Mix and Intelligent Auto-Tagger ship as optional offline packages.
+The starter and SFTP test server stay outside the installable set.
+
 A plugin is a folder with a `plugin.json` and up to two halves. `SimpleFile.PluginHost` runs in the
 app process: `PluginDiscovery` scans `plugins\` beside the executable, `PluginManifestReader`
 validates each manifest, and `PluginManager` holds every plugin's state. Contributions (commands,
@@ -823,8 +830,8 @@ working state under `SumaFilePaths.DataDirectory`, normally
 `%LOCALAPPDATA%\SumaFile`. The project launcher sets an absolute
 `SIMPLEFILE_APP_DATA_DIR` and `SIMPLEFILE_METADATA_DB` to keep both
 locations inside `.sumafile-local\profile`. The FTP/SFTP plugin's backend reads `metadata.db`
-once, read-only, to import what earlier versions stored there (`legacy.rs` in
-`plugins/remote/backend/src`).
+once, read-only, to import what earlier versions stored there
+([legacy.rs](https://github.com/conniecombs/sumafile-plugins/blob/main/plugins/remote/backend/src/legacy.rs)).
 
 | Item | Location | Notes |
 | --- | --- | --- |
@@ -953,7 +960,7 @@ session loop; the data folder keeps its identifier; the startup limits hold. Thr
 | A command, shortcut or context menu item | `AppCommandCatalog.cs`, `CommandIds.cs`, `KeyboardShortcutMap.cs`, `ContextMenuBuilder.cs`. List new IDs in [the parity checklist](PARITY_GATE.md) | `npm run check`, `npm run check:winui` |
 | A setting | `UiSettings.cs`, `WorkspaceSettingsStore.cs`, `SettingsWindow.*.cs` | `npm run check:winui` |
 | The plugin contract | `SimpleFile.PluginSdk`, `SimpleFile.PluginHost`, `ipc/schema/plugin/v1`, `crates/sumafile-plugin`, [PLUGINS.md](../PLUGINS.md) | `npm run check`, `npm run test:maintenance`, `npm run check:winui` |
-| A bundled plugin | `plugins/<name>` | `npm run build:plugins`, `npm run check:rust`, `npm run check:winui` |
+| A first-party plugin | `plugins/<name>` in `sumafile-plugins`, then update the host pin | `npm run build:plugins -- -Test`, `npm run check:rust`, `npm run check:winui` |
 | The startup path | `MainWindow.ConnectAsync`, `BackendSession`, `WorkspaceSettingsStore` | `npm run smoke:winui-ui`, then `npm run check:winui-startup-budget` |
 | The version | `npm run release:prepare -- X.Y.Z --write` | `npm run check` |
 | Installers and the payload | `packaging/winui`, `scripts/build-winui-release.ps1` | `npm run check:winui-packaging`, the `smoke:winui-*` scripts |

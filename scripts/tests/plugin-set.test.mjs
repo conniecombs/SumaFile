@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { comparePortable, compareSets, exportSet, importSet, verifySet } from '../lib/plugin-set.mjs';
-import { checkPin } from '../compare-plugin-builds.mjs';
+import { comparePortable, compareSets, exportSet, importSet, verifyPayload, verifySet } from '../lib/plugin-set.mjs';
+import { validateOptions } from '../prepare-plugins.mjs';
+import { buildEnvironment, checkPin } from '../lib/plugin-inputs.mjs';
 
 const cli = fileURLToPath(new URL('../lib/plugin-set.mjs', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "SumaFile's plugin set "));
@@ -250,4 +251,51 @@ test('comparison reports recompiled binary changes but fails on altered manifest
   assert.throws(compare, /Different 7-Zip payload/);
   appendFileSync(join(source, 'plugins/git/plugin.json'), ' ');
   assert.throws(compare, /Different manifest/);
+});
+
+test('only local Debug can seed a source mirror and the producer does not inherit signing credentials', () => {
+  for (const key of ['source', 'sdk-source']) {
+    const options = { [key]: '../checkout', configuration: 'Debug' };
+    validateOptions(options, {});
+    for (const env of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }]) {
+      assert.throws(() => validateOptions(options, env), /only allowed/);
+    }
+    assert.throws(() => validateOptions({ ...options, configuration: 'Release' }, {}), /only allowed/);
+  }
+  assert.throws(() => validateOptions({ configuration: 'Release' }, { SUMAFILE_PLUGIN_SOURCE: 'unsafe' }), /overrides/);
+  assert.deepEqual(buildEnvironment({
+    Path: 'tools', SIMPLEFILE_SIGNING_PRIVATE_KEY: 'test', simplefile_signing_private_key_password: 'test',
+    GH_TOKEN: 'test', GITHUB_TOKEN: 'test', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'test', GITHUB_ENV: 'test', GIT_DIR: 'test', GIT_INDEX_FILE: 'test',
+  }), { Path: 'tools' });
+});
+
+test('final host packaging must preserve every imported byte, every approval and all three marketplace packages', () => {
+  const index = data(join(original, 'set.json'));
+  const payload = mkdtempSync(join(root, 'published-'));
+  importSet(original, payload, 'Debug', pin);
+  write(payload, 'SumaFile.exe');
+  verifyPayload(payload, 'Debug', index);
+  for (const path of [git + '/SumaFile.Git.dll', 'plugins/com.sumafile.sevenzip/7za.dll', 'plugins/bundled.json', tagger]) {
+    const copy = clone(payload);
+    write(copy, path, 'changed');
+    assert.throws(() => verifyPayload(copy, 'Debug', index));
+  }
+  rmSync(join(payload, tagger));
+  assert.throws(() => verifyPayload(payload, 'Debug', index), /missing/);
+});
+
+test('incomplete Debug tools cannot replace the payload or its receipt', () => {
+  const dir = clone(fixture);
+  const server = 'target/debug/sumafile-remote-test-server.exe';
+  write(dir, server);
+  for (const file of ['plugin.json', 'Example.Plugin.deps.json', 'Example.Plugin.dll']) {
+    write(dir, 'templates/sumafile-plugin/ui/Example.Plugin/bin/Debug/net10.0-windows/' + file);
+  }
+  const stage = join(root, 'debug-stage');
+  importSet(original, stage, 'Debug', pin, { dir, notices: 'old' });
+  rmSync(join(dir, server));
+  assert.throws(() => importSet(original, stage, 'Debug', pin, { dir, notices: 'new' }), /ENOENT/);
+  assert.equal(data(join(stage, 'receipt.json')).notices, 'old');
+  assert.equal(readFileSync(join(stage, 'test-tools/sumafile-remote-test-server.exe'), 'utf8'), server);
+  verifyPayload(stage, 'Debug', data(join(stage, 'receipt.json')).index);
 });

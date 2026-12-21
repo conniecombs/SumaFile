@@ -7,7 +7,6 @@ param(
     [switch]$IncludeFtp,   # Optional Python 3 + pyftpdlib, bound to loopback only.
     [switch]$IncludeScale, # Optional 4 million empty files in two trees.
     [switch]$SkipBuild,
-    [string]$PluginComparison, # Test a verified Debug set in a disposable app copy.
     [switch]$SecondaryMonitor, # Exercise detaching a tab on another display.
     [ValidateSet('system','light','dark')] [string]$Theme = 'system',
     [switch]$ProjectPlugins, # Keep Marketplace packages outside the disposable app payload.
@@ -110,7 +109,7 @@ function Assert-DesktopReport([string]$Name, $Report) {
         if ('com.sumafile.intelligentautotagger' -notin $installed.id -or 'tagger-unconfigured' -notin $results.scenario) {
             throw 'Marketplace did not run the optional Auto-Tagger.'
         }
-        if ($TaggerModel -and 'tagger-photo-review' -notin $results.scenario) { throw 'Missing real photo review.' }
+        if ($TaggerModel -and ('tagger-photo-review' -notin $results.scenario -or 'tagger-folder' -notin $results.scenario)) { throw 'Missing real photo review.' }
     }
     if ($Name -eq 'Desktop' -and $PointerInput -and 'details-pointer' -notin $results.scenario) { throw 'Missing Details pointer check.' }
     if ($Name -eq 'Performance') {
@@ -221,7 +220,7 @@ function Invoke-DesktopScenario([string]$Name) {
             New-Item -ItemType Directory -Path "$fixture\server" | Out-Null
             $serverArgs = @('--root', "$fixture\server", '--info', $settings.SUMAFILE_SMOKE_REMOTE,
                 '--legacy-db', $settings.SIMPLEFILE_METADATA_DB)
-            $server = Start-DesktopProbe "$root\target\debug\sumafile-remote-test-server.exe" $serverArgs $fixture @{}
+            $server = Start-DesktopProbe "$root\target\plugin-stage\Debug\test-tools\sumafile-remote-test-server.exe" $serverArgs $fixture @{}
             Wait-DesktopServer $server $settings.SUMAFILE_SMOKE_REMOTE
             if ($Name -eq 'Ftp') {
                 $ftp = Start-DesktopProbe (Get-Command python -CommandType Application | Select-Object -First 1).Source @('-B', "$assets\ftp.py") $fixture @{}
@@ -305,14 +304,10 @@ try {
     Write-Host "Desktop results in $run"
     if (-not ('SumaFileTestFolders' -as [type])) { Add-Type -Path "$assets\Folders.cs" }
     if (-not $SkipBuild) {
-        Invoke-DesktopBuild cargo build --locked -p simplefile-service -p sumafile-remote-test-server
+        Invoke-DesktopBuild cargo build --locked -p simplefile-service
         if ($Scenario -contains 'Performance') { Invoke-DesktopBuild cargo build --release --locked -p simplefile-service }
         & "$PSScriptRoot\build-plugins.ps1"
         Invoke-DesktopBuild dotnet build src-winui/SimpleFile.sln -c Debug '-p:Optimize=true'
-    }
-    if ($PluginComparison) {
-        . "$PSScriptRoot\lib\plugin-staging.ps1"
-        $app = New-PluginComparisonApp -Comparison $PluginComparison -AppExe $app -Destination "$folders\candidate"
     }
     if ($Scenario -contains 'Desktop' -or $Scenario -contains 'Professional') {
         Invoke-DesktopBuild dotnet build "$assets\ArgProbe.csproj" -c Debug -o "$folders\arg-probe\bin\Debug\net10.0"

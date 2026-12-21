@@ -635,10 +635,10 @@ public class PluginManifestReaderTests
     /// The first-party 7-Zip manifest must parse with the host's own reader,
     /// so its errors show up here and not first in the UI smoke.
     [Fact]
-    public void SevenZipManifest_InTheRepo_IsValid()
+    public void StagedSevenZipManifest_IsValid()
     {
         var json = System.IO.File.ReadAllText(
-            System.IO.Path.Combine(FindRepoRoot(), "plugins", "sevenzip", "plugin.json"));
+            System.IO.Path.Combine(System.AppContext.BaseDirectory, "Fixtures", "sevenzip", "plugin.json"));
 
         var r = PluginManifestReader.Read(json, "com.sumafile.sevenzip");
 
@@ -667,7 +667,7 @@ public class PluginManifestReaderTests
     /// The first-party FTP/SFTP manifest parses with the host's own reader and declares exactly the
     /// contributions and settings the remote UI and backend rely on.
     [Fact]
-    public void RemoteManifest_InTheRepo_IsValid()
+    public void StagedRemoteManifest_IsValid()
     {
         var r = PluginManifestReader.Read(ReadRemoteManifest(), "com.sumafile.remote");
 
@@ -831,22 +831,5 @@ public class PluginManifestReaderTests
     }
 
     private static string ReadRemoteManifest() => System.IO.File.ReadAllText(
-        System.IO.Path.Combine(FindRepoRoot(), "plugins", "remote", "plugin.json"));
-
-    /// The folder above the test binaries that holds both `Cargo.toml` and
-    /// `src-winui`.
-    private static string FindRepoRoot()
-    {
-        for (var dir = new System.IO.DirectoryInfo(System.AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            if (System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "Cargo.toml"))
-                && System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName, "src-winui")))
-            {
-                return dir.FullName;
-            }
-        }
-
-        throw new System.InvalidOperationException(
-            "No folder above " + System.AppContext.BaseDirectory + " holds both Cargo.toml and src-winui.");
-    }
+        System.IO.Path.Combine(Remote.RemoteBackendHarness.PluginFolder, "plugin.json"));
 }

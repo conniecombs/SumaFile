@@ -8,9 +8,9 @@ together.
 
 ## Projects
 
-`SimpleFile.sln` holds the six application projects, the bundled plugins' UI
-projects from `../plugins`, the plugin template's UI project and the test
-fixture plugin.
+`SimpleFile.sln` holds the six projects below and the Hello fixture plugin.
+[sumafile-plugins](https://github.com/conniecombs/sumafile-plugins) owns the six product plugins,
+the template and the loopback SFTP test server.
 
 | Project | Role |
 | --- | --- |
@@ -26,24 +26,30 @@ Target: Windows 10 version 2004 or later and Windows 11, x64,
 
 ## Build and test
 
-From the repository root:
+Run this from the repository root.
 
 ```powershell
 npm run dev
 ```
 
-builds the Rust service, builds and stages the bundled plugins, and runs the
-app. To build without running, use `npm run build:winui`.
+This builds the Rust service, stages the [pinned plugins](../plugins.lock.json)
+and runs the app. To build without running, use `npm run build:winui`.
+Both commands stage the bundled plugins and optional packages under
+`target/plugin-stage/Debug`. See [offline development](../docs/development/README.md#build-the-plugins)
+for local inputs.
 
-The tests start the real service and load real plugins, so those are built
-first:
+The tests start the real service and load real plugins. Prepare those dependencies first.
 
 ```powershell
-cargo build -p simplefile-service
+cargo build --locked -p simplefile-service
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
+npm run build:plugins
 npm run check:winui
 ```
+
+The tests use the staged Git and Remote client DLLs, real backends, and
+the server and starter fixture in `target/plugin-stage/Debug/test-tools`. Run
+`npm run build:plugins -- -Test` to test the plugin implementations too.
 
 The app finds `simplefile-service.exe` beside itself or in the Cargo output
 folders. Set `SIMPLEFILE_SERVICE_PATH` to use another build.
@@ -55,10 +61,10 @@ npm run build:winui:release
 Start-Process dist\winui\payload\SumaFile.exe
 ```
 
-writes `dist/winui/`:
+The release build writes these files to `dist/winui/`.
 
 - `payload\` with `SumaFile.exe`, `simplefile-service.exe`, the Windows App SDK
-  files and the `plugins\` folder
+  files, bundled `plugins\` and offline `marketplace\` packages
 - `SumaFile_<version>_x64-winui-portable.zip`
 - `SumaFile_<version>_x64-winui-setup.exe`, when NSIS (`makensis`) is installed
 - `SumaFile_<version>_x64-winui.msi`, when WiX 3.14.1 or later is installed
@@ -68,5 +74,5 @@ An unpackaged WinUI executable needs `resources.pri` and its `.xbf` files
 beside it; the build copies them. If the window never appears, read
 `%LOCALAPPDATA%\SumaFile\startup.log`; see [Support](../docs/SUPPORT.md).
 
-The smokes that exercise the payload and the installers are listed in the
-repository README under Testing and Verification.
+[Testing and verification](../docs/REFERENCE.md#testing-and-verification)
+lists the smoke tests for the payload and installers.

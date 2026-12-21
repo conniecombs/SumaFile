@@ -27,7 +27,7 @@ internal sealed class RemoteBackendHarness : IAsyncDisposable
 {
     public const string PluginId = "com.sumafile.remote";
     public const string NotStagedMessage =
-        "The remote plugin is not staged. Run scripts/build-fixture-plugin.ps1 and scripts/build-plugins.ps1.";
+        "Missing remote plugin or SFTP server. Run scripts/build-plugins.ps1.";
 
     private const string MetadataDbVariable = "SIMPLEFILE_METADATA_DB";
     private const string ManagerCommand = "ftp-sftp-manager";

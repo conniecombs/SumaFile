@@ -29,7 +29,8 @@ test('a runtime-line package from the next .NET major is a violation', () => {
 test('packages on the app\'s .NET line or an older one, and packages outside the runtime families, pass', () => {
   const root = fixture({
     'src-winui/Core/Core.csproj': project('net10.0-windows', [['System.Data.OleDb', '9.0.23'], ['Microsoft.Extensions.DependencyInjection', '10.0.15'], ['CommunityToolkit.Mvvm', '8.4.2']]),
-    'plugins/git/ui/Git/Git.csproj': project('net10.0-windows10.0.19041.0', [['Microsoft.WindowsAppSDK', '2.4.0']]),
+    'src-winui/App/App.csproj': project('net10.0-windows10.0.19041.0', [['Microsoft.WindowsAppSDK', '2.4.0']]),
+    'target/plugin-source/revision/plugins/git/ui/Git/Git.csproj': project('net10.0-windows', [['System.Text.Json', '11.0.0']]),
   });
   try { assert.deepEqual(runtimeLineViolations(root), []); } finally { rmSync(root, { recursive: true, force: true }); }
 });

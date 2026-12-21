@@ -9,58 +9,79 @@ SumaFile continues to decide which plugins ship, how installers present them and
 
 ## Current checkpoint
 
-**Option A is available for comparison. Option C remains the goal.** Steps 1–3 keep the
-current development and release builds working while the pinned external build runs alongside
-them. The copy in SumaFile remains the release baseline until step 4. Mirror any intervening
-product fixes in both repositories and review a new pin before switching.
+**Priority 4 uses Option A.** The Windows app builds a verified source revision from
+[plugins.lock.json](../../plugins.lock.json). The same importer runs during development,
+CI, nightly and release builds, including builds with `-SkipChecks`. There is no
+runtime download. Option C needs a versioned plugin archive and an independently
+reviewed digest before the app can consume prebuilt packages.
 
-The [source pin](../../plugins.lock.json) records the plugin and SDK revisions plus the six
-expected versions. The plugin repository uses `main`. SumaFile uses `WorkingBranch` for this
-migration. Only the pinned commits supply build inputs. Start from the [Windows setup](README.md#build-from-source)
-and run each command separately, without a concurrent host rebuild.
+The original five plugins use version 1.0.0. Intelligent Auto-Tagger 0.2.1 targets
+SDK 1.2.0 and is an optional marketplace package. Its model remains a separate opt-in.
+Keep both pinned Git commits available. **Before pushing a host change**, confirm
+a fresh checkout can fetch the exact plugin and SDK revisions on the build runners.
+A local commit alone can only be used on machines with its Git objects.
 
-```powershell
-npm run plugins:compare
-npm run plugins:compare -- --configuration Release
-```
+### Windows development
 
-The default fetch uses the published revision in the lock file. For offline development,
-run `npm run plugins:compare -- --source ..\sumafile-plugins` with a local repository that
-contains the pinned commit. The host
-checkout can supply the pinned SDK the same way. Toolchains and restore caches must be present.
-The first run creates an isolated source checkout under `target/plugin-source`.
-
-When a [release build](../../scripts/build-winui-release.ps1) is available, compare the actual
-self-contained payload as well. Review both hash lists in the resulting `comparison.json`.
+Use the [Windows toolchain](README.md#build-from-source). To seed the cache from a sibling
+checkout, run the first command below. Omit `-Source ..\sumafile-plugins` to fetch
+from the configured repository. A local source supplies Git objects for the exact
+pin. Edit and commit changes in the plugin repository and review the new pin before
+testing them with SumaFile. Working files from that repository are never copied.
 
 ```powershell
-npm run plugins:compare -- --configuration Release --portable dist\winui\payload
-```
-
-Each successful run prints its own directory under `target/plugin-comparison`. The original
-build and the candidate are imported into separate trees. The host verifies manifest bytes,
-plugin IDs, SDK compatibility, individual files, marketplace ZIP entries, 7-Zip tools and the
-installer selection lists. A rebuilt DLL, backend or dependency descriptor can change bytes.
-The report lists these differences for review. It does not authorize a release.
-
-To test the candidate, use the completed **Debug** comparison directory, with only the Hello
-fixture in the fixture root. The commands build a disposable copy of the host and verify the
-candidate digest again before import. They leave the developer's installed plugins untouched.
-
-```powershell
+npm run build:plugins -- -Source ..\sumafile-plugins -Test
+npm run plugins:verify
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
-$run = Get-ChildItem target/plugin-comparison -Directory -Filter 'Debug-*' |
-    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'comparison.json') } |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (!$run) { throw 'Run npm run plugins:compare first.' }
-npm run smoke:winui-ui -- -PluginsDir target\fixture-plugins\com.sumafile.hello -PluginComparison $run.FullName
-npm run smoke:desktop -- -PluginComparison $run.FullName
+npm run build:winui
+npm run check:winui
+npm run smoke:winui-ui -- -PluginsDir target\fixture-plugins\com.sumafile.hello
+npm run smoke:desktop
 ```
 
-The [set importer](../../scripts/lib/plugin-set.mjs) accepts only the approved layout and
-checks the expected index digest before staging. A local comparison supplies a build-time
-digest for test use. Step 4 must pin the actual release archive digest independently before
-downloaded packages can become a default input.
+The [bootstrap](../../scripts/lib/plugin-inputs.mjs) keeps the checkout under
+`target/plugin-source/<first 12 characters of commit>`, with its SDK in
+`.sdk/SumaFile`. The [producer and importer](../../scripts/prepare-plugins.mjs)
+check the commits, manifest IDs, versions, compatible SDK range, file lists, individual
+SHA-256 values, ZIP entries and dependency notices. The host writes `bundled.json`
+and exchanges the whole `target/plugin-stage/<configuration>` directory after
+verification. The template and SFTP test server live under `target/plugin-stage/Debug/test-tools`.
+The Hello fixture, host SDK and plugin contracts stay in SumaFile.
+
+Debug and Release have separate staging directories. Release always rebuilds in a
+fresh checkout and verifies the final payload against the imported files. CI and
+Release reject local source arguments. Never run two builds of one configuration
+in the same checkout simultaneously. Save completed output before cleaning `target`.
+
+### Source backups and offline builds
+
+Keep the app source, the plugin and SDK Git histories, and the pinned Windows
+toolchains, NuGet packages and Cargo caches together. Keep the repository licenses
+and 7-Zip sources. For example, run the following in SumaFile once the changes are
+committed. Choose an empty backup directory outside the app checkout.
+
+```powershell
+$backup = 'D:\Backups\SumaFile'
+New-Item -ItemType Directory -Path $backup -ErrorAction Stop
+git bundle create "$backup\host.bundle" --branches --tags
+git -C ..\sumafile-plugins bundle create "$backup\plugins.bundle" --branches --tags
+git clone -b WorkingBranch "$backup\host.bundle" "$backup\app"
+git clone --no-checkout "$backup\plugins.bundle" "$backup\plugins"
+Set-Location "$backup\app"
+$pin = Get-Content plugins.lock.json -Raw | ConvertFrom-Json
+git -C ..\plugins cat-file -e "$($pin.commit)^{commit}"
+git cat-file -e "$($pin.sdkCommit)^{commit}"
+npm run build:plugins -- -Source ..\plugins -SdkSource .
+npm run release:build -- -SkipChecks -RequireInstaller
+npm run check:packages
+```
+
+Check each command's exit code. Create the bundles in full repositories with
+local branches containing the pins. If a commit exists only on a remote branch,
+preserve it locally before creating the backup. For an offline rebuild use populated
+restore caches and the matching offline NuGet source. The SDK checkout never builds
+the app, so an older host pin cannot recursively trigger a plugin build. Back up
+uncommitted changes separately. Git bundles contain only committed history.
 
 ### What changed in the first comparison
 
@@ -80,8 +101,10 @@ Neither set adds a private copy of the host SDK.
 The Windows checks cover failed imports, altered DLLs and ZIPs, stale manifests, unsafe
 paths, wrong configurations and a failed directory rename. They also cover a failed SDK
 fetch followed by a successful retry. Test the app against both sets again whenever
-the pin changes. The remaining switch requires a separate installed upgrade rehearsal
-with a backed-up profile. Building and extracting the installers alone cannot check that path.
+the pin changes. The [lifecycle rehearsal](../../scripts/smoke-winui-plugin-lifecycle.ps1)
+uses private installer identities, directories and registry keys. Supply a pre-Auto-Tagger
+0.8.6 checkout with its matching payload via `-PreviousRoot`. It checks both installers,
+per-plugin and no-plugin selections, upgrade, retained user files and removal.
 
 ## Testing Auto-Tagger in SumaFile
 
@@ -115,7 +138,7 @@ releases is more overhead than the time saved, stay on A. All three options allo
 
 ## What moves
 
-The original five plugins use version `1.0.0` and Auto-Tagger uses `0.1.0`. All target SDK `1.2.0`.
+The original five plugins use version `1.0.0` and Auto-Tagger uses `0.2.1`. All target SDK `1.2.0`.
 Preserve their IDs, settings,
 permissions, data directories and distribution on the first move.
 
@@ -132,7 +155,7 @@ Move the starter template with the examples. Keep the Hello fixture, its Rust ba
 signed test vectors in SumaFile so the host can test discovery, signatures and activation alone.
 Keep the [author guide](../PLUGINS.md) with the SDK and link it to the new examples.
 
-### Proposed layout
+### Plugin repository layout
 
 ```text
 sumafile-plugins/
@@ -232,7 +255,7 @@ in source backups so a prepared offline build can reproduce the same set.
    larger UI helpers separately. Test every affected consumer. Removing or disabling one
    plugin must leave all others working.
 
-## Windows checks before switching
+## Windows regression checks
 
 - **Plugin repository** — Run locked Rust and .NET builds, formatting, lint, dependency
   checks, model and report tests, shared UI tests, template tests, real 7-Zip operations,
@@ -245,7 +268,7 @@ in source backups so a prepared offline build can reproduce the same set.
   Require the expected plugins and test server before running integration tests so a missing
   fixture cannot turn a failure into a skip. Update the [release build](../../scripts/build-winui-release.ps1),
   packaging checks, maintenance policies and [transfer validation](../../scripts/transfer-validation/platform.mjs).
-  Give [the 7-Zip comparison tool](../../tools/sevenz-evaluation/Cargo.toml) an explicit pinned
+  Give [the 7-Zip comparison tool](../../tools/sevenz-evaluation/README.md) an explicit pinned
   source checkout for its optional comparison against the backend crate.
 - **Both together** — Run the [Windows checks](TECHNICAL_DEBT.md#verification-and-rollback),
   staging and copy-target tests, and [desktop smoke](WINUI_RUNTIME_VERIFICATION.md) with
@@ -261,7 +284,7 @@ in source backups so a prepared offline build can reproduce the same set.
 
 ## Rollback
 
-Keep the existing build available until the first external set passes the rehearsal.
+Keep the pre-switch host revision and both external Git pins until release verification is complete.
 Before release, revert the switch if behavior differs. After release, restore the last
 compatible host and plugin pins and ship a corrective patch through the normal updater.
 Avoid uninstalling to roll back because it can remove plugin data and approvals.

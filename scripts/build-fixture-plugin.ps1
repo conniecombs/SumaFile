@@ -13,14 +13,10 @@ $cargoProfileDir = if ($Configuration -eq "Release") { "release" } else { "debug
 
 Push-Location $root
 try {
-    $cargoArgs = @("build", "-p", "hello-plugin-backend")
+    $cargoArgs = @("build", "--locked", "--target-dir", "target", "-p", "hello-plugin-backend")
     if ($Configuration -eq "Release") { $cargoArgs += "--release" }
     & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE." }
-
-    # The loopback SFTP test server the remote plugin's tests and smokes run against. Built, never staged.
-    & cargo build --locked -p sumafile-remote-test-server
-    if ($LASTEXITCODE -ne 0) { throw "cargo build of sumafile-remote-test-server failed with exit code $LASTEXITCODE." }
 
     & dotnet build $fixtureProject -c $Configuration --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE." }

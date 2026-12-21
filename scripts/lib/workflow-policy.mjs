@@ -198,6 +198,18 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   command('ci.yml', 'repo-checks', /^npm run check\s*$/, 'repository checks');
   command('ci.yml', 'repo-checks', /^npm ci\b/, 'locked JavaScript install');
   command('ci.yml', 'security', /^node scripts\/cargo-audit-release\.mjs$/, 'Rust security audit');
+  for (const [file, id, audit] of [['ci.yml', 'quality', 'security'], ['release.yml', 'checks', 'checks']]) {
+    const current = job(file, id);
+    const commands = runs(current);
+    const plugins = commands.indexOf('npm run build:plugins -- -Test');
+    check(action(current, 'actions/setup-node') && action(current, 'actions/setup-dotnet')
+      && plugins >= 0 && plugins < commands.findIndex(line => /^cargo test\b/.test(line)),
+    `${file}/${id}: build and test pinned plugins before Rust integration tests`);
+    command(file, audit, /^node scripts\/cargo-audit-release\.mjs --plugins$/, 'pinned plugin audit');
+  }
+  const transferNode = action(workflows['transfer-validation.yml']?.jobs?.validate, 'actions/setup-node');
+  check(transferNode && transferNode.if === undefined,
+    'Transfer validation: every group needs Node to prepare pinned inputs');
   command('ci.yml', 'build', /^cargo build\b.*simplefile-service.*--locked.*--release/, 'backend build');
   needs('ci.yml', 'build', ['quality', 'repo-checks', 'security']);
   needs('ci.yml', 'winui', ['quality']);

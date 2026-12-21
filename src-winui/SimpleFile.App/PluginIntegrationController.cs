@@ -184,7 +184,7 @@ internal sealed class PluginIntegrationController(
                 () => IsCurrent(cts) ? window.Root : null,
                 PluginDisplayName,
                 () => IsCurrent(cts) ? window.PickFolderAsync() : Task.FromResult<string?>(null),
-                (message, isError) => Notify(cts, pluginId, message, isError)),
+                (message, isError) => Notify(cts, pluginId, message, isError), _pluginWorkspace),
             Workspace = _pluginWorkspace,
             Log = AppendPluginLog,
             // The current client, so a reconnected service is used; ReconnectBackendAsync then registers the

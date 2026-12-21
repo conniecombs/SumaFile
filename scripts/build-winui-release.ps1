@@ -7,7 +7,7 @@ param(
     [switch]$RequireInstaller,
     [switch]$RequireUpdaterSignature,
     [switch]$Clean,
-    [string]$Configuration = "Release"
+    [ValidateSet("Release")][string]$Configuration = "Release"
 )
 
 Set-StrictMode -Version 3.0
@@ -19,7 +19,7 @@ $payloadDir = Join-Path $distRoot "payload"
 $iconPath = Join-Path $root "packaging\winui\icon.ico"
 $appProject = Join-Path $root "src-winui\SimpleFile.App\SimpleFile.App.csproj"
 
-# Install-BundledPlugins and Assert-BundledPlugins stage and check payload\plugins and its bundled.json.
+# Validate the imported plugin set again in the finished payload.
 . (Join-Path $PSScriptRoot "lib\plugin-staging.ps1")
 # Resolve-WixBin and New-WinUIMsi build the MSI (WiX v3 with WixUtilExtension).
 . (Join-Path $PSScriptRoot "lib\wix-msi.ps1")
@@ -327,7 +327,8 @@ function New-WinUIPayload {
     }
     Copy-Item -LiteralPath $videoExe -Destination (Join-Path $Destination "sumafile-video.exe") -Force
     Copy-Item -LiteralPath (Join-Path $root "crates\sumafile-media\LICENSE-oculante.txt") -Destination (Join-Path $Destination "LICENSE-oculante.txt") -Force
-    Install-BundledPlugins -Root (Join-Path $Destination "plugins") -Configuration Release
+    Copy-Item -LiteralPath (Join-Path $root 'target\plugin-stage\Release\plugins') -Destination $Destination -Recurse
+    Invoke-Native node @("scripts/prepare-plugins.mjs", "--configuration", "Release", "--verify", $Destination)
     Invoke-Native node @("scripts/write-third-party-notices.mjs", $Destination)
     Assert-Payload $Destination
 }
@@ -361,8 +362,8 @@ Write-Step "Build simplefile-service"
 $serviceExe = Build-ServiceExecutable
 
 if (-not $SkipChecks) {
-    # check:winui runs the C# tests, whose fixtures the test project copies after its build: the Hello plugin and
-    # the SFTP test server (build-fixture-plugin.ps1), and the staged remote and Git plugins with their bundled.json
+    # check:winui runs the C# tests, whose fixtures the test project copies after its build: the Hello plugin
+    # (build-fixture-plugin.ps1), the SFTP test server and staged plugins with their bundled.json
     # (build-plugins.ps1, Debug). The CI winui job runs the same two scripts before check:winui.
     Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-fixture-plugin.ps1")
     Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-plugins.ps1", "-Configuration", "Debug")
@@ -381,9 +382,8 @@ if (-not $SkipChecks) {
 
 Invoke-Native cargo @("build", "-p", "sumafile-media", "--bin", "sumafile-media", "--locked", "--release")
 Invoke-Native cargo @("build", "-p", "sumafile-video", "--bin", "sumafile-video", "--locked", "--release")
-Invoke-Native cargo @("build", "-p", "sumafile-sevenzip-backend", "--locked", "--release")
-Invoke-Native cargo @("build", "-p", "sumafile-remote-backend", "--locked", "--release")
-Invoke-Native cargo @("build", "-p", "sumafile-git-backend", "--locked", "--release")
+Write-Step "Import pinned Release plugins and offline marketplace"
+Invoke-Native node @("scripts/prepare-plugins.mjs", "--configuration", "Release")
 
 Write-Step "Publish WinUI unpackaged host"
 Invoke-Native dotnet @(
@@ -397,26 +397,6 @@ Invoke-Native dotnet @(
 $publishDir = Find-PublishDirectory
 if (-not $publishDir) {
     throw "dotnet publish did not produce SumaFile.exe under src-winui\\SimpleFile.App\\bin\\**\\publish."
-}
-
-# The App publish does not build plugin projects; Install-BundledPlugins stages each plugin UI from bin\Release.
-# The list must name exactly the UI projects of the staging table, so no bundled UI is staged from an old build.
-$pluginUiProjects = @(
-    "plugins\remote\ui\SumaFile.Remote\SumaFile.Remote.csproj",
-    "plugins\git\ui\SumaFile.Git\SumaFile.Git.csproj"
-)
-$stagedUiProjects = @($script:BundledPluginIds | Where-Object { $script:BundledPluginUiProjects[$_] } |
-    ForEach-Object { $script:BundledPluginUiProjects[$_].Project })
-if (($pluginUiProjects -join "|") -cne ($stagedUiProjects -join "|")) {
-    throw "The release build's plugin UI projects [$($pluginUiProjects -join ', ')] differ from the staging table's [$($stagedUiProjects -join ', ')]."
-}
-foreach ($pluginUiProject in $pluginUiProjects) {
-    Write-Step "Build the plugin UI $(Split-Path -Leaf $pluginUiProject)"
-    Invoke-Native dotnet @(
-        "build", (Join-Path $root $pluginUiProject),
-        "-c", "Release",
-        "--nologo"
-    )
 }
 
 New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe -Destination $payloadDir

@@ -1,0 +1,25 @@
+using System.Text.Json;
+
+namespace SimpleFile.Tests;
+
+/// <summary>Only source checks need the plugin checkout. Integration tests consume the staged outputs.</summary>
+internal static class PluginTestInputs
+{
+    public static string HostRoot => Path.GetDirectoryName(UiAuditSprint3Tests.FindRepoRoot())!;
+
+    public static string SourceRoot
+    {
+        get
+        {
+            using var pin = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(HostRoot, "plugins.lock.json")));
+            var commit = pin.RootElement.GetProperty("commit").GetString()!;
+            var path = Path.Combine(HostRoot, "target", "plugin-source", commit[..12]);
+            if (!File.Exists(Path.Combine(path, "sdk.lock.json")))
+            {
+                throw new DirectoryNotFoundException($"Run scripts/build-plugins.ps1 to prepare {path}.");
+            }
+
+            return path;
+        }
+    }
+}

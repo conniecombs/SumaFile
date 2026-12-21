@@ -75,11 +75,14 @@ jobs:
     name: Release quality gates
     needs: validate
     runs-on: windows-2025
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Rust
         uses: ./.github/actions/setup-rust
@@ -97,6 +100,11 @@ jobs:
           workspaces: .
           key: release-quality
 
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
@@ -107,6 +115,9 @@ jobs:
       # (sumafile-video) cannot start without it.
       - name: Install Media Foundation
         uses: ./.github/actions/setup-media-foundation
+
+      - name: Test and stage the pinned plugins for host integration
+        run: npm run build:plugins -- -Test
 
       - name: Run Rust tests
         run: cargo test --locked --all-features
@@ -127,6 +138,9 @@ jobs:
 
       - name: Audit Rust dependencies
         run: node scripts/cargo-audit-release.mjs
+
+      - name: Audit pinned plugin dependencies
+        run: node scripts/cargo-audit-release.mjs --plugins
 
   transfer-validation:
     needs: validate
@@ -159,6 +173,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Rust
         uses: ./.github/actions/setup-rust

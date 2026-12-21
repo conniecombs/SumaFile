@@ -425,7 +425,6 @@ if (!pluginProtocol) {
   const engineMethodSources = [
     'crates/simplefile-service/src/plugin_archive/mod.rs',
     'crates/hello-plugin-backend/src/main.rs',
-    'plugins/sevenzip/backend/src/handler.rs',
   ];
   for (const sourcePath of engineMethodSources) {
     const source = readRepo(sourcePath);
@@ -490,103 +489,4 @@ if (!pluginProtocol) {
       `Checked plugin protocol v1: ${hostMethods.length} host methods, ${engineMethods.length} archive engine methods, SDK ${pluginProtocol.sdkVersion}.`,
     );
   }
-}
-
-// Plugin-owned protocols (plugins/<name>/protocol.json): each plugin's methods and events must be
-// string literals in every file of its literalSources (the backend's handler, and the C# client once it
-// exists), and each documented error text must start a string literal in every source that produces it.
-// `events` is optional; a plugin that declares it must document at least one.
-const pluginProtocols = [
-  {
-    dir: 'plugins/remote',
-    id: 'com.sumafile.remote',
-    label: 'remote',
-    literalSources: [
-      'plugins/remote/backend/src/handler.rs',
-      'plugins/remote/ui/SumaFile.Remote.Model/RemoteProtocol.cs',
-    ],
-  },
-  {
-    dir: 'plugins/git',
-    id: 'com.sumafile.git',
-    label: 'git',
-    literalSources: ['plugins/git/backend/src/handler.rs', 'plugins/git/ui/SumaFile.Git.Model/GitProtocol.cs'],
-  },
-];
-
-const objectKeys = (value) =>
-  value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : [];
-
-for (const { dir, id, label, literalSources } of pluginProtocols) {
-  const protocolFile = `${dir}/protocol.json`;
-  const protocolPath = join(repoRoot, protocolFile);
-  const protocol = existsSync(protocolPath) ? JSON.parse(readFileSync(protocolPath, 'utf8')) : null;
-  if (!protocol) {
-    fail(`missing ${protocolFile}`);
-    continue;
-  }
-  const exitCodeBefore = process.exitCode;
-  process.exitCode = undefined;
-  if (protocol.plugin !== id) {
-    fail(`${protocolFile} plugin must be ${id}`);
-  }
-  const methods = objectKeys(protocol.methods);
-  const events = objectKeys(protocol.events);
-  const errors = objectKeys(protocol.errors);
-  if (methods.length === 0) {
-    fail(`${protocolFile} methods must be a non-empty object keyed by method name`);
-  }
-  if ('events' in protocol && events.length === 0) {
-    fail(`${protocolFile} events must be a non-empty object keyed by event name`);
-  }
-  for (const method of methods) {
-    const entry = protocol.methods[method];
-    if (!entry || !('params' in entry) || !('result' in entry)) {
-      fail(`${label} plugin method ${method} needs params and result`);
-    }
-    for (const event of [entry?.emits, entry?.progressEvent].filter(Boolean)) {
-      if (!events.includes(event)) {
-        fail(`${label} plugin method ${method} names an undocumented event ${event}`);
-      }
-    }
-  }
-  for (const sourcePath of literalSources) {
-    if (!existsSync(join(repoRoot, sourcePath))) {
-      fail(`${label} plugin literal source ${sourcePath} is missing`);
-      continue;
-    }
-    const source = readRepo(sourcePath);
-    for (const name of [...methods, ...events]) {
-      if (!source.includes(`"${name}"`)) {
-        fail(`${label} plugin method or event ${name} is not a string literal in ${sourcePath}`);
-      }
-    }
-  }
-  for (const key of errors) {
-    const entry = protocol.errors[key];
-    const text = typeof entry?.text === 'string' ? entry.text : '';
-    const sources = Array.isArray(entry?.sources) ? entry.sources : [];
-    if (text.length === 0 || sources.length === 0) {
-      fail(`${label} plugin error ${key} needs a text and at least one source`);
-      continue;
-    }
-    // The backend builds these texts with format!, so the literal starts with the text before
-    // its first <placeholder>: "remote session not found: {session_id}" matches
-    // "remote session not found: <id>".
-    const placeholder = text.indexOf('<');
-    const prefix = placeholder === -1 ? text : text.slice(0, placeholder);
-    for (const sourcePath of sources) {
-      if (!existsSync(join(repoRoot, sourcePath))) {
-        fail(`${label} plugin error ${key} names a missing source ${sourcePath}`);
-      } else if (!readRepo(sourcePath).includes(`"${prefix}`)) {
-        fail(`${label} plugin error ${key} text "${prefix}" does not start a string literal in ${sourcePath}`);
-      }
-    }
-  }
-  if (!process.exitCode) {
-    console.log(
-      `Checked ${label} plugin protocol: ${methods.length} methods, ${events.length} events, ${errors.length} error texts.`,
-    );
-  }
-  process.exitCode = process.exitCode || exitCodeBefore;
 }

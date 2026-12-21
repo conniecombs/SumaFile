@@ -1,13 +1,13 @@
 {
   "repository": "https://github.com/conniecombs/sumafile-plugins.git",
-  "commit": "2ea40217f9155c2759aea78a02ffb3a91fe219ee",
-  "sdkCommit": "a3caf07d07e338bb77ed1e42cead744b2a39da12",
+  "commit": "18763c56a9a26f8751069a4d214758c70ba2534b",
+  "sdkCommit": "09712b8234f7d739042790380679d32a17d09f7b",
   "versions": {
     "com.sumafile.sevenzip": "1.0.0",
     "com.sumafile.remote": "1.0.0",
     "com.sumafile.git": "1.0.0",
     "com.sumafile.textinspector": "1.0.0",
     "com.sumafile.filemix": "1.0.0",
-    "com.sumafile.intelligentautotagger": "0.1.0"
+    "com.sumafile.intelligentautotagger": "0.2.1"
   }
 }

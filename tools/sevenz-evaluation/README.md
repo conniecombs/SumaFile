@@ -1,10 +1,7 @@
 # sevenz-rust2 evaluation
 
-> **Status.** This is the dated record of an evaluation that ended on
-> 2026-11-07; the tool is not built by CI and is not maintained. Its own
-> `Cargo.lock` was written against SumaFile 1.0.4 and no longer matches the
-> workspace crates it depends on by path, so the `--locked` commands below
-> fail until that lock file is refreshed (run them once without `--locked`).
+> **Status.** The original evaluation ended on 2026-11-07. This optional
+> comparison runs outside CI. Its reference engine follows `plugins.lock.json`.
 
 The 2026-11-07 evaluation **rejected a complete replacement of bundled 7-Zip**.
 `sevenz-rust2` 0.25.0 cannot decode Deflate64 inside a `.7z` archive that the
@@ -17,7 +14,7 @@ archive implementation. Its lockfile pins its own dependencies; it does not
 alter the shipping workspace's dependencies. The baseline uses the current
 SumaFile archive source with the evaluator's dependency lockfile.
 
-The reference engine is the SumaFile 7-Zip plugin with the bundled 26.03
+The reference engine is the SumaFile 7-Zip plugin with its bundled
 `7za.exe`. The core no longer handles `.7z` itself, so the tool links the
 plugin's library (`plugins/sevenzip/backend`), resolves the binary the way the
 plugin does (no override, so the bundled `7za.exe`, which plugin staging copies
@@ -28,20 +25,27 @@ staging. `SIMPLEFILE_7Z` is not used.
 
 ## Reproduce
 
-From the repository root on Windows:
+From the repository root on Windows, run the launcher. It checks out the exact
+plugin and SDK revisions, prepares an isolated Cargo manifest from `Cargo.toml.in`
+and builds the tool using its own lockfile. The backend library and the reference
+7-Zip executable both come from that same verified plugin checkout.
 
 ```powershell
-cargo run --release --locked --manifest-path tools/sevenz-evaluation/Cargo.toml --target-dir target
+node tools/sevenz-evaluation/run.mjs
 ```
 
 For just the compatibility checks:
 
 ```powershell
-cargo run --release --locked --manifest-path tools/sevenz-evaluation/Cargo.toml --target-dir target -- --compatibility-only
+node tools/sevenz-evaluation/run.mjs --compatibility-only
 ```
 
+If a dependency change requires a new lockfile, run
+`node tools/sevenz-evaluation/run.mjs --refresh-lock` and review the diff.
+This updates only the evaluation lockfile.
+
 The tool generates fixtures in a new `test-results/sevenz-evaluation/run-*`
-directory. It uses the SumaFile 7-Zip plugin with the bundled 26.03 `7za.exe`
+directory. It uses the SumaFile 7-Zip plugin with the bundled `7za.exe`
 as the reference, without changing an installed copy of SumaFile or touching
 user archives. It writes `results.json`
 and returns **exit code 2 when compatibility fails**. Cargo reports this expected

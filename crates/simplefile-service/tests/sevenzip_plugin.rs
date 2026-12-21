@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use support::{
-    built_exe, launch_plugin, temp_dir, FakeHost, PluginProcess, Service, Unregister, REGISTRY_LOCK,
+    launch_plugin, temp_dir, FakeHost, PluginProcess, Service, Unregister, REGISTRY_LOCK,
 };
 
 const SEVEN_ZIP_ID: &str = "com.sumafile.sevenzip";
@@ -21,31 +21,29 @@ const CANCELLED: &str = "Archive operation cancelled";
 /// `sha256("hello")`.
 const HELLO_SHA256: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
-fn bundled_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("third_party")
-        .join("7zip")
-        .join("win-x64")
+// Always exercise the imported set, even when Cargo uses a custom target directory.
+fn bundled_file(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/plugin-stage/Debug/plugins")
+        .join(SEVEN_ZIP_ID)
+        .join(name);
+    assert!(
+        path.is_file(),
+        "{} is missing. Run npm run build:plugins before the service tests.",
+        path.display()
+    );
+    path
 }
 
 fn bundled_7za() -> PathBuf {
-    bundled_dir().join("7za.exe")
+    bundled_file("7za.exe")
 }
 
 /// The backend in a temp plugin folder beside the bundled 7-Zip files, as
 /// the release lays out `plugins\com.sumafile.sevenzip`.
 fn sevenzip_backend() -> PluginProcess {
-    let bundled = bundled_dir();
-    let files: Vec<PathBuf> = ["7za.exe", "7za.dll", "7zxa.dll", "License.txt"]
-        .iter()
-        .map(|name| bundled.join(name))
-        .collect();
-    for file in &files {
-        assert!(file.is_file(), "{} is missing", file.display());
-    }
-    launch_plugin(&built_exe("sumafile-sevenzip-backend"), &files)
+    let files = ["7za.exe", "7za.dll", "7zxa.dll", "License.txt"].map(bundled_file);
+    launch_plugin(&bundled_file("sumafile-sevenzip-backend.exe"), &files)
 }
 
 async fn register_sevenzip(service: &Service, backend: &PluginProcess) -> Unregister {

@@ -96,7 +96,8 @@ the beta. Keep the old installer or ZIP if you might want to go back.
 Both installers offer 7-Zip, Remote and Git by default. The portable ZIP
 includes those three. Git requires Git for Windows on `PATH`. Text Inspector,
 File Mix and [Intelligent Auto-Tagger](docs/REFERENCE.md#intelligent-auto-tagger) are optional.
-Auto-Tagger suggests labels locally with a separate SigLIP 2 model. Plugins run with your Windows permissions.
+Auto-Tagger suggests labels locally with a separate SigLIP 2 model. Automatic tagging
+is off by default. Plugins run with your Windows permissions.
 [Choose trusted plugins](docs/REFERENCE.md#plugins) or [write one](docs/PLUGINS.md).
 
 ## Settings and data locations
@@ -167,6 +168,9 @@ attestation, run `gh attestation verify <file> --repo conniecombs/SumaFile`.
 ## Development
 
 The WinUI 3 app talks to a Rust file service over a Windows named pipe.
+The six first-party plugins and the starter template live in
+[sumafile-plugins](https://github.com/conniecombs/sumafile-plugins). Windows builds use the
+[plugin and SDK revisions](plugins.lock.json) selected by SumaFile.
 See the [build instructions](docs/development/README.md#build-from-source),
 [architecture](docs/development/ARCHITECTURE.md) and [contributor guide](docs/CONTRIBUTING.md).
 
@@ -182,7 +186,7 @@ has been tested and where more testing is needed.
 
 Copyright © 2024–2026 conniecombs. SumaFile is distributed under the
 [MIT License](LICENSE). Third-party components keep their own licenses,
-including [7-Zip](third_party/7zip/win-x64/License.txt). Open **Settings → About →
+including [7-Zip](https://github.com/conniecombs/sumafile-plugins/blob/main/third_party/7zip/win-x64/License.txt). Open **Settings → About →
 Third-party notices** for the package inventory and available license texts.
 
 [paired-folders]: docs/assets/screenshots/paired-folders.png

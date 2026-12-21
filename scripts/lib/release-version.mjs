@@ -6,8 +6,7 @@ const crates = ['simplefile-core', 'simplefile-ipc', 'simplefile-service'];
 const pluginCrate = 'crates/sumafile-plugin/Cargo.toml';
 const ipcRequirement = /^(simplefile-ipc\s*=\s*\{[^}\n]*\bversion\s*=\s*")([^"]+)(")/m;
 // A src-winui project referenced by another project: NuGet writes "SimpleFile.<Name>": "[<version>, )" into the lock
-// file of every project that reaches it, and versions it with the app (src-winui/Directory.Build.props). The plugin
-// projects (SumaFile.*, Example.*) version on their own and are never rewritten.
+// file of every project that reaches it, and versions it with the app (src-winui/Directory.Build.props).
 const projectReference = /("SimpleFile\.[A-Za-z]+": "\[)([^,\]]+)(, \)")/g;
 const skippedFolders = new Set(['.git', 'bin', 'obj', 'node_modules', 'target', 'dist', 'test-results']);
 const fixedFiles = ['Cargo.lock', 'src-winui/Directory.Build.props', 'crates/simplefile-core/src/lib.rs',
@@ -16,24 +15,26 @@ const fixedFiles = ['Cargo.lock', 'src-winui/Directory.Build.props', 'crates/sim
 /** Every file a version bump may edit, apart from the lock files (see isNugetLockPath). The maintenance `release` recipe allows exactly these. */
 export const releaseVersionFiles = [...crates.map(crate => `crates/${crate}/Cargo.toml`), pluginCrate, ...fixedFiles];
 
-/** True for a path findNugetLocks can return: a packages.lock.json outside hidden and build-output folders. */
+/** Only the host projects and the Hello fixture participate in host version changes. */
 export function isNugetLockPath(path) {
+  if (typeof path !== 'string') return false;
   const parts = path.split('/');
-  return parts.at(-1) === 'packages.lock.json'
-    && parts.slice(0, -1).every(part => part && !part.startsWith('.') && !skippedFolders.has(part));
+  return parts[0] === 'src-winui' && parts.at(-1) === 'packages.lock.json'
+    && (parts.length === 3 || path === 'src-winui/SimpleFile.Tests/Fixtures/HelloPlugin/packages.lock.json')
+    && /^[\w-][\w.-]*$/.test(parts[1]) && !skippedFolders.has(parts[1]);
 }
 
-/** Every packages.lock.json in the repository (App, Tests, PluginHost, the plugins, the template, the Hello fixture), sorted. */
+/** Ignore the independently versioned plugin checkout, even during a nightly stamp. */
 export function findNugetLocks(root) {
   const found = [];
   const walk = relative => {
-    for (const entry of readdirSync(resolve(root, relative || '.'), { withFileTypes: true })) {
-      const child = relative ? `${relative}/${entry.name}` : entry.name;
+    for (const entry of readdirSync(resolve(root, relative), { withFileTypes: true })) {
+      const child = `${relative}/${entry.name}`;
       if (entry.isDirectory() && !entry.name.startsWith('.') && !skippedFolders.has(entry.name)) walk(child);
-      else if (entry.isFile() && entry.name === 'packages.lock.json') found.push(child);
+      else if (entry.isFile() && isNugetLockPath(child)) found.push(child);
     }
   };
-  walk('');
+  walk('src-winui');
   return found.sort();
 }
 export function parseVersion(input) {

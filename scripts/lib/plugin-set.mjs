@@ -236,18 +236,37 @@ export function verifySet(root, configuration, expectedSha256) {
   return index;
 }
 
-export function importSet(root, destination, configuration, expectedSha256) {
+export function importSet(root, destination, configuration, expectedSha256, build = undefined) {
   const inside = relative(resolve(root), resolve(destination));
   assert(isAbsolute(inside) || inside === '..' || inside.startsWith('..' + sep), 'Output overlaps plugin set');
   const index = verifySet(root, configuration, expectedSha256);
   const paths = [...layout(configuration).keys()];
-  return replaceTree(destination, [...paths, 'plugins/bundled.json'], next => {
+  // The build record and test tools travel with the same directory rename.
+  // They are siblings of the shipping folders and never enter the payload.
+  const allowed = [...paths, 'plugins/bundled.json'];
+  const tools = new Map();
+  if (build) {
+    allowed.push('receipt.json');
+    if (configuration === 'Debug') {
+      tools.set('test-tools/sumafile-remote-test-server.exe', 'target/debug/sumafile-remote-test-server.exe');
+      const template = 'templates/sumafile-plugin/ui/Example.Plugin/bin/Debug/net10.0-windows/';
+      for (const file of ['Example.Plugin.dll', 'Example.Plugin.deps.json', 'plugin.json']) {
+        tools.set('test-tools/template/' + file, template + file);
+      }
+      allowed.push(...tools.keys());
+    }
+  }
+  return replaceTree(destination, allowed, next => {
     for (const path of paths) {
       const file = copy(root, path, next, path);
       assert.equal(fileHash(file), index.files[path], `Staged file changed: ${path}`);
     }
     const plugins = bundled.map(({ id }) => ({ id, manifestSha256: fileHash(join(next, manifest(id))) }));
     writeFileSync(join(next, 'plugins/bundled.json'), JSON.stringify({ plugins }));
+    if (build) {
+      for (const [path, file] of tools) copy(build.dir, file, next, path);
+      writeFileSync(join(next, 'receipt.json'), JSON.stringify({ index, inventory: build.inventory, notices: build.notices }));
+    }
     return index;
   });
 }
@@ -265,15 +284,28 @@ export function compareSets(first, second, configuration, firstSha256, secondSha
 // Read the actual portable files without touching them or trusting a claimed revision.
 export function comparePortable(payload, candidate, sha256) {
   const b = verifySet(candidate, 'Release', sha256);
-  const expected = [...layout('Release').keys(), 'plugins/bundled.json'];
+  return differencesBetween(inspectPayload(payload, 'Release'), b);
+}
+
+function inspectPayload(payload, configuration) {
+  const expected = [...layout(configuration).keys(), 'plugins/bundled.json'];
   for (const folder of ['plugins', 'marketplace']) {
     const prefix = folder + '/';
     checkTree(join(payload, folder), expected.filter(f => f.startsWith(prefix)).map(f => f.slice(prefix.length)));
   }
-  const a = inspectContents(payload, 'Release');
+  const a = inspectContents(payload, configuration);
   const plugins = bundled.map(({ id }) => ({ id, manifestSha256: a.files[manifest(id)] }));
   assert.deepEqual(json(readFileSync(join(payload, 'plugins/bundled.json'))), { plugins }, 'Unexpected portable approvals');
-  return differencesBetween(a, b);
+  return a;
+}
+
+// Run again after MSBuild publish and the final payload copy. No rebuilt files
+// or extra marketplace packages are acceptable at this point.
+export function verifyPayload(payload, configuration, index) {
+  assert.equal(index.configuration, configuration, 'Unexpected build configuration');
+  const actual = inspectPayload(payload, configuration);
+  assert.deepEqual(actual.files, index.files, 'Published plugin files differ from the imported set');
+  assert.deepEqual(actual.plugins, index.plugins, 'Published plugin metadata differs from the imported set');
 }
 
 function differencesBetween(a, b) {

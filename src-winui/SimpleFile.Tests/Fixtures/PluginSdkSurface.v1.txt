@@ -29,6 +29,8 @@ SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task DeleteAsync
 SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task RenameAsync(System.String, System.String, System.Threading.CancellationToken)
 SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.PluginFileResult] TransferAsync(SimpleFile.PluginSdk.PluginFileTransfer, System.IProgress`1[SimpleFile.PluginSdk.PluginFileProgress], System.Threading.CancellationToken)
 SimpleFile.PluginSdk.IPluginFileSession: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.PluginFolder] ListAsync(System.String, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginFolderLabels: <type>
+SimpleFile.PluginSdk.IPluginFolderLabels: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.IPluginLabelFolder] ConfirmLabelFolderAsync(System.String, Boolean, Boolean, System.Threading.CancellationToken)
 SimpleFile.PluginSdk.IPluginHost: <type>
 SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginDecorations Decorations
 SimpleFile.PluginSdk.IPluginHost: SimpleFile.PluginSdk.IPluginDecorations get_Decorations()
@@ -50,6 +52,9 @@ SimpleFile.PluginSdk.IPluginHost: System.IDisposable OnBackendEvent[T](System.St
 SimpleFile.PluginSdk.IPluginHost: System.String PluginId
 SimpleFile.PluginSdk.IPluginHost: System.String get_PluginId()
 SimpleFile.PluginSdk.IPluginHost: System.Threading.Tasks.Task`1[T] InvokeBackendAsync[T](System.String, System.Object, System.Threading.CancellationToken)
+SimpleFile.PluginSdk.IPluginLabelFolder: <type>
+SimpleFile.PluginSdk.IPluginLabelFolder: System.String Root
+SimpleFile.PluginSdk.IPluginLabelFolder: System.String get_Root()
 SimpleFile.PluginSdk.IPluginLabels: <type>
 SimpleFile.PluginSdk.IPluginLabels: System.Threading.Tasks.Task`1[SimpleFile.PluginSdk.PluginLabel[]] ListLabelsAsync(System.Threading.CancellationToken)
 SimpleFile.PluginSdk.IPluginLabels: System.Threading.Tasks.Task`1[System.Int32] AddLabelsAsync(SimpleFile.PluginSdk.PluginLabelAddition[], System.Threading.CancellationToken)

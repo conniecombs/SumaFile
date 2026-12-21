@@ -17,11 +17,11 @@ before it.
 
 | Job | What it runs |
 | --- | --- |
-| Rust quality gate | `cargo fmt --all -- --check`, Clippy with warnings denied, `cargo test --locked --all-features --no-fail-fast` (every test binary runs even after one has failed, so one run shows every failure), the transfer engine's recovery and crash tests once more on an exFAT disk and on a FAT32 disk, and a packaging dry run of the `simplefile-ipc` and `sumafile-plugin` crates. A formatting failure uploads the repair as the `rustfmt-repair` artifact |
+| Rust quality gate | `cargo fmt --all -- --check`, Clippy with warnings denied, `npm run build:plugins -- -Test` for the separate plugin workspace, `cargo test --locked --all-features --no-fail-fast` (every test binary runs even after one has failed, so one run shows every failure), the transfer engine's recovery and crash tests once more on an exFAT disk and on a FAT32 disk, and a packaging dry run of the `simplefile-ipc` and `sumafile-plugin` crates. A formatting failure uploads the repair as the `rustfmt-repair` artifact |
 | Repo checks | `npm ci --ignore-scripts`, `npm run check`, `npm run test:maintenance` |
-| Security checks | The Rust dependency audit, `node scripts/cargo-audit-release.mjs` |
+| Security checks | `npm run check:security` audits both the host and pinned plugin dependency graphs |
 | Build (Windows x64) | A locked release build of `simplefile-service` |
-| WinUI host | Builds the service, the Hello fixture plugin and the bundled plugins, tests plugin staging, then runs `npm run check:winui`, `npm run pack:sdk`, `npm run build:winui`, the release-hash check, the 10,000-entry UI smoke with the Hello fixture, the startup budget check, the same UI smoke with `-NoPlugins`, and the packaging check. It uploads the reports and screenshots as the `sumafile-winui-runtime` artifact |
+| WinUI host | Builds the service, the Hello fixture and the six pinned plugins, tests plugin staging, then runs `npm run check:winui`, `npm run pack:sdk`, `npm run build:winui`, the release-hash check, the 10,000-entry UI smoke with the Hello fixture, the startup budget check, the same UI smoke with `-NoPlugins`, and the packaging check. It uploads the reports and screenshots as the `sumafile-winui-runtime` artifact |
 | Installer verification | Calls `installer-smoke.yml` after Rust, repo checks, security and the x64 build pass. It can overlap WinUI. The aggregate requires both when the installer is scheduled. It runs only for a manual dispatch, a push to `WorkingBranch`, a Dependabot pull request, or a branch whose name starts with `connie/maintenance/` |
 | Transfer benchmark kit | Calls `transfer-benchmark.yml`. Only in a run started by hand with that option; see [Options of a run started by hand](#options-of-a-run-started-by-hand) |
 | Guide pictures as a pull request | Opens a pull request with the pictures this run's UI smoke took for the transfer guide. Only in a run started by hand with that option, after a passing WinUI host job. It is the one job of CI that can write to the repository |
@@ -483,6 +483,7 @@ installer results and the merge decision.
 npm run check
 npm run test:maintenance
 dotnet restore src-winui/SimpleFile.sln --locked-mode
+cargo build --locked -p simplefile-service
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 npm run build:plugins
 npm run check:winui
@@ -493,7 +494,7 @@ npm run smoke:winui-ui -- -Counts 10000 -MaxWindowWidth 1000
 npm run smoke:winui-ui
 ```
 
-`check:winui` needs the fixture plugin and the bundled plugins that the two
+`check:winui` needs the service, Hello fixture and pinned plugin files that the three
 lines before it stage, as the CI job does. `check:release` needs
 `cargo-audit`. `-MaxWindowWidth 1000` reproduces a desktop that caps the
 window width.

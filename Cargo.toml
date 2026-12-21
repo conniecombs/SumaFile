@@ -1,5 +1,7 @@
 [workspace]
 resolver = "2"
+# Pinned plugin crates inherit dependencies and package fields from their own workspace.
+exclude = ["target/plugin-source"]
 members = [
   "crates/simplefile-core",
   "crates/sumafile-imaging",
@@ -11,11 +13,6 @@ members = [
   "crates/sumafile-plugin",
   "crates/sumafile-transfer",
   "crates/hello-plugin-backend",
-  "plugins/sevenzip/backend",
-  "plugins/remote/backend",
-  "plugins/remote/test-server",
-  "plugins/git/backend",
-  "templates/sumafile-plugin/backend",
 ]
 
 # Release builds are optimized across the crates of each program ("thin" link-time optimization). Measured on the

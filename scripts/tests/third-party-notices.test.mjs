@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { nugetComponents, renderNotices, rustComponents } from '../lib/third-party-notices.mjs';
+import { pluginComponents, nugetComponents, renderNotices, rustComponents } from '../lib/third-party-notices.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'sumafile-notices-'));
@@ -124,4 +124,16 @@ test('changed files, unsafe names and mismatched license references stop notice 
     writeFileSync(join(dir, 'sources.json'), JSON.stringify(pins));
     assert.throws(() => renderNotices([component], dir), expected);
   }
+});
+
+test('the import preserves optional plugin notices and rejects mismatched text and IDs', t => {
+  const folder = fixture(t);
+  writeFileSync(join(folder, 'LICENSE'), 'sample license');
+  const item = { ecosystem: 'NuGet', name: 'Optional', version: '1.0', license: 'MIT', source: 'registry', folder };
+  const { index, text } = renderNotices([item]);
+  const imported = pluginComponents(index, text);
+  assert.deepEqual(renderNotices(imported), { index, text });
+  assert.throws(() => pluginComponents(index, text + 'changed'), /inventory/);
+  index.packages[0].notices[0].id++;
+  assert.throws(() => pluginComponents(index, text), /notice/);
 });

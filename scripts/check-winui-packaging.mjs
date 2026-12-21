@@ -57,40 +57,13 @@ const requiredFiles = [
   'crates/sumafile-plugin/Cargo.toml',
   'crates/sumafile-plugin/README.md',
   'crates/simplefile-ipc/README.md',
-  'third_party/7zip/win-x64/7za.exe',
-  'third_party/7zip/win-x64/7za.dll',
-  'third_party/7zip/win-x64/7zxa.dll',
-  'third_party/7zip/win-x64/License.txt',
+  'plugins.lock.json',
   'scripts/build-plugins.ps1',
+  'scripts/prepare-plugins.mjs',
+  'scripts/lib/plugin-inputs.mjs',
+  'scripts/lib/plugin-set.mjs',
   'scripts/lib/plugin-staging.ps1',
   'scripts/test-plugin-staging.ps1',
-  'plugins/text-inspector/plugin.json',
-  'plugins/text-inspector/ui/SumaFile.TextInspector/SumaFile.TextInspector.csproj',
-  'plugins/file-mix/plugin.json',
-  'plugins/file-mix/ui/SumaFile.FileMix/SumaFile.FileMix.csproj',
-  'plugins/intelligent-auto-tagger/plugin.json',
-  'plugins/intelligent-auto-tagger/models.json',
-  'plugins/intelligent-auto-tagger/ui/SumaFile.IntelligentAutoTagger/SumaFile.IntelligentAutoTagger.csproj',
-  'plugins/sevenzip/plugin.json',
-  'plugins/sevenzip/backend/Cargo.toml',
-  'plugins/remote/plugin.json',
-  'plugins/remote/protocol.json',
-  'plugins/remote/backend/Cargo.toml',
-  'plugins/remote/test-server/Cargo.toml',
-  'plugins/remote/ui/SumaFile.Remote/SumaFile.Remote.csproj',
-  'plugins/remote/ui/SumaFile.Remote.Model/SumaFile.Remote.Model.csproj',
-  'plugins/git/plugin.json',
-  'plugins/git/protocol.json',
-  'plugins/git/backend/Cargo.toml',
-  'plugins/git/ui/SumaFile.Git/SumaFile.Git.csproj',
-  'plugins/git/ui/SumaFile.Git.Model/SumaFile.Git.Model.csproj',
-  // Phase 5: the plugin template. CI builds and tests it; nothing stages it into the payload.
-  'templates/sumafile-plugin/plugin.json',
-  'templates/sumafile-plugin/README.md',
-  'templates/sumafile-plugin/stage.ps1',
-  'templates/sumafile-plugin/backend/Cargo.toml',
-  'templates/sumafile-plugin/ui/Example.Plugin/Example.Plugin.csproj',
-  'templates/sumafile-plugin/ui/Example.Plugin/ExamplePlugin.cs',
 ];
 
 for (const relativePath of requiredFiles) {
@@ -235,14 +208,11 @@ const buildSnippets = [
   'MainWindow.xbf',
   // The absence check for 1.0.4's tools\7zip; stagingSnippets police the plugin folder's file list.
   'tools\\7zip',
-  'sumafile-sevenzip-backend',
-  'sumafile-remote-backend',
-  'SumaFile.Remote.csproj',
-  'sumafile-git-backend',
-  'SumaFile.Git.csproj',
+  'scripts/prepare-plugins.mjs',
+  '"--configuration", "Release"',
+  '"--verify", $Destination',
   // The release pipeline stages the C# tests' fixtures (the Hello plugin, the SFTP test server) before check:winui.
   'build-fixture-plugin.ps1',
-  'Install-BundledPlugins',
   'Assert-BundledPlugins',
   // The payload carries no app-owned plugin files (a user plugin, plugin data, approvals, the plugin log).
   'Get-AppOwnedPluginItems',
@@ -338,10 +308,22 @@ requireSnippet(appCsproj, 'SimpleFile.App.csproj', '<AssemblyName>SumaFile</Asse
 requireSnippet(appCsproj, 'SimpleFile.App.csproj', 'SumaFile.png');
 requireSnippet(appCsproj, 'SimpleFile.App.csproj', 'SumaFile.ico');
 requireSnippet(appCsproj, 'SimpleFile.App.csproj', 'CopyBundledPlugins');
+for (const ui of ['TextInspector', 'FileMix', 'IntelligentAutoTagger']) {
+  requireSnippet(appCsproj, 'SimpleFile.App.csproj', 'SumaFile.' + ui + '.sfplugin');
+}
+if (/<ProjectReference[^>]+[\\/]plugins[\\/]/i.test(appCsproj)) fail('Product plugins must come from the pinned set.');
+const pin = JSON.parse(readText('plugins.lock.json'));
+for (const field of ['commit', 'sdkCommit']) {
+  if (!/^[0-9a-f]{40}$/.test(pin[field])) fail('Expected a full revision for ' + field);
+}
+for (const id of ['git', 'remote', 'sevenzip', 'filemix', 'textinspector', 'intelligentautotagger']) {
+  if (!pin.versions['com.sumafile.' + id]) fail('Missing plugin version for ' + id);
+}
+if (Object.keys(pin.versions).length !== 6) fail('Unexpected plugin in plugins.lock.json');
 
 // The staging library is what polices the bundled plugin folder's contents.
 const stagingSnippets = [
-  'third_party\\7zip\\win-x64',
+  'target\\plugin-stage',
   '7za.exe',
   '7za.dll',
   '7zxa.dll',
@@ -477,11 +459,7 @@ for (const file of scriptFiles('scripts')) {
 // host crates. Later plugin crates join this list.
 const pluginCrateManifests = [
   'crates/sumafile-transfer/Cargo.toml',
-  'plugins/sevenzip/backend/Cargo.toml',
-  'plugins/remote/backend/Cargo.toml',
-  'plugins/remote/test-server/Cargo.toml',
-  'plugins/git/backend/Cargo.toml',
-  'templates/sumafile-plugin/backend/Cargo.toml',
+  'crates/sumafile-plugin/Cargo.toml',
 ];
 
 for (const manifest of pluginCrateManifests) {

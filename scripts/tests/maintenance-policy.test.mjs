@@ -19,6 +19,13 @@ test('known formatter and generator failures receive deterministic recipes', () 
   assert.equal(classifyFailure(fixture()).recipe, 'rustfmt');
   assert.equal(classifyFailure(fixture('Run repo checks', 'Protocol.Generated.cs is stale. Run npm run generate:ipc-bindings.')).recipe, 'generated');
 });
+test('plugin advisories require a reviewed pin update and cannot trigger a host lock repair', () => {
+  const input = fixture('Audit pinned plugin dependencies', 'RUSTSEC-2026-0123');
+  input.jobs[0].name = 'Security checks';
+  assert.equal(classifyFailure(input).action, 'review');
+  input.jobs[0].steps[0].name = 'Audit Rust dependencies';
+  assert.equal(classifyFailure(input).recipe, 'security');
+});
 test('network retry is limited to infrastructure steps and one attempt', () => {
   const input = fixture('Setup Rust', 'ECONNRESET');
   assert.equal(classifyFailure(input).action, 'retry');
@@ -65,28 +72,32 @@ test('the release recipe may publish every file the version bump edits', () => {
   // A dry run on the repository itself: nothing is written.
   const { changes } = planReleaseVersion(sourceRoot, '9.9.9');
   const files = [...changes].map(([file, contents]) => modified(file, readFileSync(resolve(sourceRoot, file), 'utf8'), contents));
-  for (const file of ['crates/sumafile-plugin/Cargo.toml', 'plugins/git/ui/SumaFile.Git/packages.lock.json',
-    'plugins/remote/ui/SumaFile.Remote/packages.lock.json', 'src-winui/SimpleFile.PluginHost/packages.lock.json']) {
+  for (const file of ['crates/sumafile-plugin/Cargo.toml', 'src-winui/SimpleFile.App/packages.lock.json',
+    'src-winui/SimpleFile.Tests/packages.lock.json', 'src-winui/SimpleFile.PluginHost/packages.lock.json']) {
     assert.ok(changes.has(file), `${file} is edited by the bump`);
   }
   for (const file of files) assert.ok(allowedRepairPath('release', file.filename), `${file.filename} is allowed`);
   assert.equal(validateRepairFiles('release', files), true);
   // A lock file in build output, or any other file, is still refused.
-  for (const path of ['src-winui/SimpleFile.App/obj/packages.lock.json', '.github/workflows/release.yml', 'crates/simplefile-core/src/fs.rs']) {
+  for (const path of ['src-winui/SimpleFile.App/obj/packages.lock.json', '.github/workflows/release.yml', 'crates/simplefile-core/src/fs.rs',
+    'plugins.lock.json', 'plugins/git/ui/SumaFile.Git/packages.lock.json', 'target/plugin-source/revision/src-winui/App/packages.lock.json']) {
     assert.equal(allowedRepairPath('release', path), false, path);
   }
 });
 test('the formatter recipe covers every workspace member and nothing outside it', () => {
   const members = /^members\s*=\s*\[([^\]]*)\]/m.exec(readFileSync(resolve(sourceRoot, 'Cargo.toml'), 'utf8'))[1]
     .match(/"[^"]+"/g).map(member => member.slice(1, -1));
-  assert.ok(members.length >= 15, `${members.length} members`);
+  for (const required of ['crates/simplefile-service', 'crates/sumafile-plugin', 'crates/hello-plugin-backend']) {
+    assert.ok(members.includes(required), required);
+  }
   for (const member of members) {
     for (const path of [`${member}/src/lib.rs`, `${member}/tests/listing.rs`, `${member}/benches/copy.rs`, `${member}/examples/probe.rs`, `${member}/build.rs`]) {
       assert.ok(allowedRepairPath('rustfmt', path), path);
     }
   }
   for (const path of ['crates/simplefile-core/Cargo.toml', 'crates/not-a-member/src/lib.rs', 'tools/sevenz-evaluation/src/main.rs',
-    'crates/simplefile-core/target/debug/build/out.rs', 'scripts/check.rs', 'crates/simplefile-core/src/../../../evil.rs']) {
+    'crates/simplefile-core/target/debug/build/out.rs', 'scripts/check.rs', 'crates/simplefile-core/src/../../../evil.rs',
+    'plugins/remote/backend/src/lib.rs', 'templates/sumafile-plugin/backend/src/main.rs']) {
     assert.equal(allowedRepairPath('rustfmt', path), false, path);
   }
 });
@@ -184,11 +195,12 @@ test('the nuget-locks recipe needs the lock-file error on a current Dependabot N
 test('the nuget-locks allowlist is the project files and lock files of the .NET projects', () => {
   const file = path => ({ filename: path, status: 'modified', additions: 1, deletions: 1 });
   for (const path of ['src-winui/SimpleFile.Core/SimpleFile.Core.csproj', 'src-winui/SimpleFile.App/packages.lock.json',
-    'src-winui/SimpleFile.Tests/Fixtures/HelloPlugin/packages.lock.json', 'plugins/git/ui/SumaFile.Git/packages.lock.json',
-    'plugins/remote/ui/SumaFile.Remote.Model/SumaFile.Remote.Model.csproj', 'templates/sumafile-plugin/ui/Example.Plugin/packages.lock.json']) {
+    'src-winui/SimpleFile.Tests/Fixtures/HelloPlugin/packages.lock.json']) {
     assert.equal(validateRepairFiles('nuget-locks', [file(path)]), true, path);
   }
   for (const path of ['src-winui/Directory.Build.props', 'src-winui/SimpleFile.App/MainWindow.xaml.cs', 'Cargo.lock',
+    'plugins.lock.json', 'plugins/git/ui/SumaFile.Git/packages.lock.json', 'plugins/remote/ui/SumaFile.Remote.Model/SumaFile.Remote.Model.csproj',
+    'templates/sumafile-plugin/ui/Example.Plugin/packages.lock.json',
     'src-winui/SimpleFile.sln', '.github/workflows/ci.yml', 'package-lock.json']) {
     assert.equal(validateRepairFiles('nuget-locks', [file(path)]), false, path);
   }

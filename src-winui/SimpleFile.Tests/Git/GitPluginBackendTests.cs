@@ -17,22 +17,6 @@ using Xunit;
 namespace SimpleFile.Tests.Git;
 
 /// <summary>
-/// A test that needs the staged Git plugin. It skips with <see cref="GitBackendHarness.NotStagedMessage"/> when the
-/// plugin is not staged (a machine without <c>scripts/build-plugins.ps1</c>'s output, such as a Linux build), except on
-/// GitHub Actions, whose WinUI job stages it first: there the test runs and fails with that message.
-/// </summary>
-public sealed class GitPluginFactAttribute : FactAttribute
-{
-    public GitPluginFactAttribute()
-    {
-        if (!GitBackendHarness.IsStaged && !GitBackendHarness.StagingRequired)
-        {
-            Skip = GitBackendHarness.NotStagedMessage;
-        }
-    }
-}
-
-/// <summary>
 /// The real host drives the real Git backend: the staged <c>com.sumafile.git</c> folder, trusted through its
 /// <c>bundled.json</c>, launched by the real <see cref="PluginManager"/> and its <c>ProcessLauncher</c>, against a
 /// repository the git CLI made. The harness sets process-wide git variables, so these tests run in the
@@ -45,7 +29,7 @@ public class GitPluginBackendTests
     private static readonly TimeSpan GitWait = TimeSpan.FromSeconds(30);
     private const string UnicodeFolder = "café 資料";
 
-    [GitPluginFact]
+    [Fact]
     public async Task GitPlugin_IsTrustedThroughBundledJsonAndStartsAtStartup()
     {
         await using var harness = await GitBackendHarness.StartAsync();
@@ -72,7 +56,7 @@ public class GitPluginBackendTests
         Assert.DoesNotContain(GitBackendHarness.PluginId, harness.ApprovalsText() ?? "", StringComparison.Ordinal);
     }
 
-    [GitPluginFact]
+    [Fact]
     public async Task Decorations_ThroughTheRealHost_MarkTheChangedChildren()
     {
         await using var harness = await GitBackendHarness.StartAsync();
@@ -150,7 +134,7 @@ public class GitPluginBackendTests
         }
     }
 
-    [GitPluginFact]
+    [Fact]
     public async Task Decorations_OutsideARepository_AreEmpty()
     {
         await using var harness = await GitBackendHarness.StartAsync();
@@ -179,7 +163,7 @@ public class GitPluginBackendTests
         Assert.Null(pane.For(file));
     }
 
-    [GitPluginFact]
+    [Fact]
     public async Task StageCommitAndDiff_ThroughTheRealHost_ChangeTheRepository()
     {
         await using var harness = await GitBackendHarness.StartAsync();
@@ -219,7 +203,7 @@ public class GitPluginBackendTests
         Assert.Empty(harness.Rows.All);
     }
 
-    [GitPluginFact]
+    [Fact]
     public async Task FetchCancelledFromItsRow_StopsGitAndFailsTheRow()
     {
         await using var harness = await GitBackendHarness.StartAsync();
@@ -278,7 +262,7 @@ public class GitPluginBackendTests
         Assert.Equal(1, row.Ends);
     }
 
-    [GitPluginFact]
+    [Fact]
     public async Task DisablingThePlugin_StopsTheBackendProcess()
     {
         await using var harness = await GitBackendHarness.StartAsync();

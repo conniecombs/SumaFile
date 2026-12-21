@@ -7,8 +7,7 @@
 #   {"plugins":[{"id":"com.sumafile.sevenzip","manifestSha256":"<64 lowercase hex>"},...]}
 # The host trusts a plugin it finds in its install root under that hash without a consent dialog.
 
-# Every bundled plugin, in staging and bundled.json order. Each id needs a branch in Get-BundledPluginSources and
-# Get-BundledPluginFreshnessFiles.
+# Stable IDs and order match the host-owned approvals.
 $script:BundledPluginIds = @('com.sumafile.sevenzip', 'com.sumafile.remote', 'com.sumafile.git')
 $script:BundledListFileName = 'bundled.json'
 $script:SetupPluginFolder = '.sumafile-setup'
@@ -18,35 +17,13 @@ $script:MarketplacePackages = [ordered]@{
     'SumaFile.IntelligentAutoTagger' = 'com.sumafile.intelligentautotagger'
 }
 
-$script:SevenZipBackendExe = 'sumafile-sevenzip-backend.exe'
-# third_party\7zip\win-x64 ships readme.txt too; the plugin folder does not carry it.
-$script:SevenZipBundleFiles = @('7za.exe', '7za.dll', '7zxa.dll', 'License.txt', 'SUMAFILE_BUNDLE.md')
-
-$script:RemoteBackendExe = 'sumafile-remote-backend.exe'
-# The remote plugin's UI: the code-built WinUI assembly, its WinUI-free model and the deps file the host's
-# AssemblyDependencyResolver reads. The other files a 19041 library build emits (projections, .pri, runtimes\) are
-# never staged: the host supplies them.
-$script:RemoteUiProject = 'plugins\remote\ui\SumaFile.Remote\SumaFile.Remote.csproj'
-$script:RemoteUiFiles = @('SumaFile.Remote.dll', 'SumaFile.Remote.Model.dll', 'SumaFile.Remote.deps.json')
-
-$script:GitBackendExe = 'sumafile-git-backend.exe'
-# The Git plugin's UI, staged like the remote plugin's: the code-built WinUI assembly, its WinUI-free model and the
-# deps file. The backend runs git.exe from PATH; the plugin folder carries no git.
-$script:GitUiProject = 'plugins\git\ui\SumaFile.Git\SumaFile.Git.csproj'
-$script:GitUiFiles = @('SumaFile.Git.dll', 'SumaFile.Git.Model.dll', 'SumaFile.Git.deps.json')
-
-# Per bundled plugin: its backend exe (named when that source is missing) and the cargo package that builds it.
-$script:BundledPluginBackends = @{
-    'com.sumafile.sevenzip' = @{ Exe = $script:SevenZipBackendExe; Package = 'sumafile-sevenzip-backend' }
-    'com.sumafile.remote'   = @{ Exe = $script:RemoteBackendExe; Package = 'sumafile-remote-backend' }
-    'com.sumafile.git'      = @{ Exe = $script:GitBackendExe; Package = 'sumafile-git-backend' }
-}
-
-# Per bundled plugin with a C# UI: its project (named, with the build command, when a UI source is missing) and the
-# staged names that build produces.
-$script:BundledPluginUiProjects = @{
-    'com.sumafile.remote' = @{ Project = $script:RemoteUiProject; Files = $script:RemoteUiFiles }
-    'com.sumafile.git'    = @{ Project = $script:GitUiProject; Files = $script:GitUiFiles }
+$script:BundledFiles = @{
+    'com.sumafile.sevenzip' = @('plugin.json', 'sumafile-sevenzip-backend.exe',
+        '7za.exe', '7za.dll', '7zxa.dll', 'License.txt', 'SUMAFILE_BUNDLE.md')
+    'com.sumafile.remote' = @('plugin.json', 'sumafile-remote-backend.exe',
+        'SumaFile.Remote.dll', 'SumaFile.Remote.Model.dll', 'SumaFile.Remote.deps.json')
+    'com.sumafile.git' = @('plugin.json', 'sumafile-git-backend.exe',
+        'SumaFile.Git.dll', 'SumaFile.Git.Model.dll', 'SumaFile.Git.deps.json')
 }
 
 function Get-PluginStagingRepoRoot {
@@ -65,72 +42,13 @@ function Get-PluginStagingSha256([string]$Path) {
     ([System.BitConverter]::ToString($digest) -replace '-', '').ToLowerInvariant()
 }
 
-function Get-SevenZipPluginSources([string]$Configuration) {
-    # Ordered: staged file name -> source path in the repository.
-    $repo = Get-PluginStagingRepoRoot
-    $cargoProfile = if ($Configuration -eq 'Release') { 'release' } else { 'debug' }
-    $sources = [ordered]@{
-        'plugin.json'             = Join-Path $repo 'plugins\sevenzip\plugin.json'
-        $script:SevenZipBackendExe = Join-Path $repo "target\$cargoProfile\$($script:SevenZipBackendExe)"
-    }
-    $bundleDir = Join-Path $repo 'third_party\7zip\win-x64'
-    foreach ($name in $script:SevenZipBundleFiles) { $sources[$name] = Join-Path $bundleDir $name }
-    $sources
-}
-
-function Get-RemotePluginSources([string]$Configuration) {
-    # Ordered: staged file name -> source path in the repository.
-    $repo = Get-PluginStagingRepoRoot
-    $cargoProfile = if ($Configuration -eq 'Release') { 'release' } else { 'debug' }
-    $uiConfiguration = if ($Configuration -eq 'Release') { 'Release' } else { 'Debug' }
-    $uiOutput = Join-Path $repo "plugins\remote\ui\SumaFile.Remote\bin\$uiConfiguration\net10.0-windows10.0.19041.0"
-    $sources = [ordered]@{
-        'plugin.json'            = Join-Path $repo 'plugins\remote\plugin.json'
-        $script:RemoteBackendExe = Join-Path $repo "target\$cargoProfile\$($script:RemoteBackendExe)"
-    }
-    foreach ($name in $script:RemoteUiFiles) { $sources[$name] = Join-Path $uiOutput $name }
-    $sources
-}
-
-function Get-GitPluginSources([string]$Configuration) {
-    # Ordered: staged file name -> source path in the repository.
-    $repo = Get-PluginStagingRepoRoot
-    $cargoProfile = if ($Configuration -eq 'Release') { 'release' } else { 'debug' }
-    $uiConfiguration = if ($Configuration -eq 'Release') { 'Release' } else { 'Debug' }
-    $uiOutput = Join-Path $repo "plugins\git\ui\SumaFile.Git\bin\$uiConfiguration\net10.0-windows10.0.19041.0"
-    $sources = [ordered]@{
-        'plugin.json'         = Join-Path $repo 'plugins\git\plugin.json'
-        $script:GitBackendExe = Join-Path $repo "target\$cargoProfile\$($script:GitBackendExe)"
-    }
-    foreach ($name in $script:GitUiFiles) { $sources[$name] = Join-Path $uiOutput $name }
-    $sources
-}
-
 function Get-BundledPluginSources {
-    # Ordered: staged file name -> source path in the repository, for one bundled plugin.
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][string]$Id,
-        [ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug'
-    )
-    switch -CaseSensitive ($Id) {
-        'com.sumafile.sevenzip' { return Get-SevenZipPluginSources $Configuration }
-        'com.sumafile.remote' { return Get-RemotePluginSources $Configuration }
-        'com.sumafile.git' { return Get-GitPluginSources $Configuration }
-        default { throw "Unknown bundled plugin $Id." }
-    }
-}
-
-function Get-BundledPluginFreshnessFiles {
-    # The staged names Assert-BundledPluginsFresh compares with their sources: the files a rebuild changes.
-    [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$Id)
-    switch -CaseSensitive ($Id) {
-        'com.sumafile.sevenzip' { return @($script:SevenZipBackendExe, 'plugin.json') }
-        'com.sumafile.remote' { return @($script:RemoteBackendExe, 'SumaFile.Remote.dll', 'SumaFile.Remote.Model.dll', 'SumaFile.Remote.deps.json', 'plugin.json') }
-        'com.sumafile.git' { return @($script:GitBackendExe, 'SumaFile.Git.dll', 'SumaFile.Git.Model.dll', 'SumaFile.Git.deps.json', 'plugin.json') }
-        default { throw "Unknown bundled plugin $Id." }
-    }
+    param([string]$Id, [ValidateSet('Debug','Release')][string]$Configuration = 'Debug')
+    if ($script:BundledPluginIds -cnotcontains $Id) { throw "Unknown bundled plugin $Id." }
+    $base = Join-Path (Get-PluginStagingRepoRoot) "target\plugin-stage\$Configuration\plugins\$Id"
+    $sources = [ordered]@{}
+    foreach ($name in $script:BundledFiles[$Id]) { $sources[$name] = Join-Path $base $name }
+    $sources
 }
 
 # Marketplace packages require separate consent. Installers can also offer a
@@ -245,46 +163,6 @@ function Assert-BundledPluginList {
     if ($entries.Count -ne $PluginIds.Count) { throw "$listPath lists $($entries.Count) plugins; expected $($PluginIds.Count)." }
 }
 
-function Install-BundledPlugins {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][string]$Root,
-        [ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug'
-    )
-    # Every source is checked before the root is touched, so a missing one leaves the previous staging whole.
-    $sourcesById = [ordered]@{}
-    foreach ($id in $script:BundledPluginIds) {
-        $sources = Get-BundledPluginSources -Id $id -Configuration $Configuration
-        $backend = $script:BundledPluginBackends[$id]
-        $ui = $script:BundledPluginUiProjects[$id]
-        foreach ($entry in $sources.GetEnumerator()) {
-            $source = $entry.Value
-            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-                if ($backend -and $entry.Key -ceq $backend.Exe) {
-                    throw "Plugin backend for $id not found at $source. Run cargo build --locked -p $($backend.Package)$(if ($Configuration -eq 'Release') { ' --release' })."
-                }
-                if ($ui -and $ui.Files -ccontains $entry.Key) {
-                    throw "Plugin UI file $($entry.Key) for $id not found at $source. Run dotnet build $($ui.Project.Replace('\', '/')) -c $Configuration --nologo."
-                }
-                throw "Bundled plugin $id source file not found: $source"
-            }
-        }
-        $sourcesById[$id] = $sources
-    }
-
-    $rootPath = Resolve-PluginStagingPath $Root
-    foreach ($id in $sourcesById.Keys) {
-        $pluginDir = Join-Path $rootPath $id
-        if (Test-Path -LiteralPath $pluginDir) { Remove-Item -LiteralPath $pluginDir -Recurse -Force }
-        New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
-        foreach ($entry in $sourcesById[$id].GetEnumerator()) {
-            Copy-Item -LiteralPath $entry.Value -Destination (Join-Path $pluginDir $entry.Key)
-        }
-    }
-
-    Write-BundledPluginList -Root $rootPath -PluginIds $script:BundledPluginIds
-}
-
 function Assert-BundledPlugins {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Root)
@@ -315,7 +193,7 @@ function Assert-BundledPluginsFresh {
     foreach ($id in $script:BundledPluginIds) {
         $pluginDir = Join-Path $rootPath $id
         $sources = Get-BundledPluginSources -Id $id -Configuration $Configuration
-        foreach ($name in (Get-BundledPluginFreshnessFiles -Id $id)) {
+        foreach ($name in $sources.Keys) {
             $staged = Join-Path $pluginDir $name
             $source = $sources[$name]
             $fresh = (Test-Path -LiteralPath $staged -PathType Leaf) -and (Test-Path -LiteralPath $source -PathType Leaf) -and
@@ -323,28 +201,6 @@ function Assert-BundledPluginsFresh {
             if (-not $fresh) { throw "Bundled plugin $id in $rootPath is stale. Run scripts/build-plugins.ps1 and rebuild." }
         }
     }
-}
-
-# A test-only app copy lets the host exercise its real install-root trust rules.
-# Import into a fresh directory before copying the host. Never merge with a user's
-# installed plugins, saved approvals or logs.
-function New-PluginComparisonApp {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)][string]$Comparison,
-        [Parameter(Mandatory = $true)][string]$AppExe,
-        [Parameter(Mandatory = $true)][string]$Destination
-    )
-    $driver = Join-Path (Get-PluginStagingRepoRoot) 'scripts\compare-plugin-builds.mjs'
-    & node $driver --import-debug $Comparison --destination $Destination | Out-Host
-    if ($LASTEXITCODE) { throw 'Could not import the pinned Debug plugin set.' }
-    Get-ChildItem -LiteralPath (Split-Path -Parent $AppExe) -Force |
-        Where-Object { $_.Name -notin (@('plugins', 'marketplace', $script:AppOwnedPluginDataFolder) + $script:AppOwnedPluginFiles) -and
-            $_.Name -notlike 'plugin-approvals.json.*.tmp' } |
-        Copy-Item -Destination $Destination -Recurse
-    Assert-BundledPlugins -Root (Join-Path $Destination 'plugins')
-    Assert-MarketplacePackages -Root (Join-Path $Destination 'marketplace')
-    Join-Path $Destination 'SumaFile.exe'
 }
 
 # App-owned plugin items: what the app itself writes into its install folder (phase 4: every plugin file lives

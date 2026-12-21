@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -21,7 +21,8 @@ const missing = version.error || version.status !== 0 || Number(version.stdout.t
   : false;
 
 test('every PowerShell script parses', { skip: missing }, () => {
-  const files = [...identityInputs(root)].filter(file => file.toLowerCase().endsWith('.ps1'));
+  // Git still lists a removed script until its deletion is staged.
+  const files = [...identityInputs(root)].filter(file => file.toLowerCase().endsWith('.ps1') && existsSync(path.join(root, file)));
   const parsed = pwsh(['-Command', `
     $files = @([Console]::In.ReadToEnd() | ConvertFrom-Json)
     $found = @()

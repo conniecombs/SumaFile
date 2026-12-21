@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { checkoutPlugins } from '../lib/plugin-inputs.mjs';
 import { root, windows } from './engine.mjs';
 
 // Hardware runners can substitute a measurement adapter without controlling
@@ -89,7 +90,12 @@ export async function filesystem(c) {
 
 export async function network(c) {
   await c.service('offload short replies, limits, refusal and fallback', ['progress::on_server::']);
+  const plugins = checkoutPlugins();
   await c.cargo('loopback FTP and SFTP, interruptions and provider contracts', [
+    '--manifest-path',
+    join(plugins, 'Cargo.toml'),
+    '--target-dir',
+    join(plugins, 'target'),
     '-p',
     'sumafile-remote-backend',
     '--lib',

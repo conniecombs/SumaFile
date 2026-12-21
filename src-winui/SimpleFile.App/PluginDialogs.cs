@@ -9,8 +9,9 @@ namespace SimpleFile.App;
 /// One plugin's dialogs, shown through <see cref="DialogHost"/> so they queue behind any other open
 /// dialog. The message and confirm dialogs name the plugin; a dialog the plugin builds (ShowDialogAsync) shows as built.
 /// </summary>
-internal sealed class PluginDialogs : IPluginDialogs
+internal sealed class PluginDialogs : IPluginDialogs, IPluginFolderLabels
 {
+    private readonly PluginWorkspaceView? _workspace;
     private readonly string _pluginId;
     private readonly DispatcherQueue _dispatcher;
     private readonly Func<XamlRoot?> _xamlRoot;
@@ -18,6 +19,7 @@ internal sealed class PluginDialogs : IPluginDialogs
     private readonly Func<Task<string?>> _pickFolder;
     private readonly Action<string, bool> _notify;
 
+    /// <param name="workspace">Optional folder authorization for this window.</param>
     /// <param name="notify">
     /// Shows a message-bar text titled with the plugin's name (message, isError); called on the window's thread.
     /// </param>
@@ -27,8 +29,10 @@ internal sealed class PluginDialogs : IPluginDialogs
         Func<XamlRoot?> xamlRoot,
         Func<string, string> pluginName,
         Func<Task<string?>> pickFolder,
-        Action<string, bool> notify)
+        Action<string, bool> notify,
+        PluginWorkspaceView? workspace = null)
     {
+        _workspace = workspace;
         _pluginId = pluginId;
         _dispatcher = dispatcher;
         _xamlRoot = xamlRoot;
@@ -60,6 +64,22 @@ internal sealed class PluginDialogs : IPluginDialogs
             dialog.PrimaryButtonText = string.IsNullOrWhiteSpace(confirmLabel) ? "OK" : confirmLabel;
             dialog.DefaultButton = ContentDialogButton.Primary;
             return await ShowAsync(dialog, ct) == ContentDialogResult.Primary;
+        });
+
+    public Task<IPluginLabelFolder?> ConfirmLabelFolderAsync(string folder, bool recursive, bool automatic, CancellationToken ct) =>
+        PluginUiDispatch.RunAsync<IPluginLabelFolder?>(_dispatcher, async () =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var view = _workspace ?? throw new InvalidOperationException("Folder labeling is unavailable.");
+            var target = recursive ? "this folder and its subfolders" : "this folder only";
+            var method = automatic ? "Matching labels will be added without individual review."
+                : "You will review each group of suggestions before adding labels.";
+            var dialog = CreateDialog("Allow folder labeling?",
+                $"Allow label additions in {target}?\n\n{folder}\n\n{method} Each changed group has its own Undo.", "Cancel");
+            dialog.PrimaryButtonText = automatic ? "Allow automatic additions" : "Review folder";
+            if (await ShowAsync(dialog, ct) != ContentDialogResult.Primary) return null;
+            ct.ThrowIfCancellationRequested();
+            return view.OpenFolder(folder, recursive);
         });
 
     public Task<string?> PickFolderAsync(CancellationToken ct) =>
