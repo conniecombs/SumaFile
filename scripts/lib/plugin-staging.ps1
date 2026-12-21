@@ -324,6 +324,28 @@ function Assert-BundledPluginsFresh {
     }
 }
 
+# A test-only app copy lets the host exercise its real install-root trust rules.
+# Import into a fresh directory before copying the host. Never merge with a user's
+# installed plugins, saved approvals or logs.
+function New-PluginComparisonApp {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Comparison,
+        [Parameter(Mandatory = $true)][string]$AppExe,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+    $driver = Join-Path (Get-PluginStagingRepoRoot) 'scripts\compare-plugin-builds.mjs'
+    & node $driver --import-debug $Comparison --destination $Destination | Out-Host
+    if ($LASTEXITCODE) { throw 'Could not import the pinned Debug plugin set.' }
+    Get-ChildItem -LiteralPath (Split-Path -Parent $AppExe) -Force |
+        Where-Object { $_.Name -notin (@('plugins', 'marketplace', $script:AppOwnedPluginDataFolder) + $script:AppOwnedPluginFiles) -and
+            $_.Name -notlike 'plugin-approvals.json.*.tmp' } |
+        Copy-Item -Destination $Destination -Recurse
+    Assert-BundledPlugins -Root (Join-Path $Destination 'plugins')
+    Assert-MarketplacePackages -Root (Join-Path $Destination 'marketplace')
+    Join-Path $Destination 'SumaFile.exe'
+}
+
 # App-owned plugin items: what the app itself writes into its install folder (phase 4: every plugin file lives
 # there). The installers own the bundled plugin folders and bundled.json; everything else listed here is the app's,
 # so a payload never carries it, an upgrade keeps it and an uninstall removes it.

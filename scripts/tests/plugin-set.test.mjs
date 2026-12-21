@@ -1,0 +1,249 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs, {
+  appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { comparePortable, compareSets, exportSet, importSet, verifySet } from '../lib/plugin-set.mjs';
+import { checkPin } from '../compare-plugin-builds.mjs';
+
+const cli = fileURLToPath(new URL('../lib/plugin-set.mjs', import.meta.url));
+const root = mkdtempSync(join(tmpdir(), "SumaFile's plugin set "));
+const fixture = join(root, 'build');
+const original = join(root, 'original');
+const sourceCommit = 'a'.repeat(40);
+const sdkCommit = 'b'.repeat(40);
+const git = 'plugins/com.sumafile.git';
+const gitUi = 'plugins/git/ui/SumaFile.Git/bin/Debug/net10.0-windows10.0.19041.0';
+const pkg = 'marketplace/SumaFile.FileMix.sfplugin';
+const sha256 = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+const data = path => JSON.parse(readFileSync(path, 'utf8'));
+let pin;
+after(() => rmSync(root, { recursive: true, force: true }));
+
+function write(folder, file, bytes = file) {
+  const path = join(folder, file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, bytes);
+}
+
+// Build real ZIPs, including the two complete manifests. No build output or
+// project checkout is needed by the import path or by these tests.
+function zipPackages(source) {
+  execFileSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', [
+    '-NoProfile', '-NonInteractive', '-Command', String.raw`
+      $ErrorActionPreference = 'Stop'
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      foreach ($ui in @('SumaFile.TextInspector', 'SumaFile.FileMix')) {
+        $file = [IO.Path]::Combine($env:SF_BUILD, 'target/marketplace/Debug', "$ui.sfplugin")
+        [IO.File]::Delete($file)
+        [IO.Compression.ZipFile]::CreateFromDirectory([IO.Path]::Combine($env:SF_BUILD, $ui), $file)
+      }`,
+  ], { env: { ...process.env, SF_BUILD: source } });
+}
+
+before(() => {
+  for (const [folder, assembly] of [
+    ['sevenzip'], ['remote', 'SumaFile.Remote'], ['git', 'SumaFile.Git'],
+    ['text-inspector', 'SumaFile.TextInspector'], ['file-mix', 'SumaFile.FileMix'],
+  ]) {
+    const optional = folder.includes('-');
+    const backend = `sumafile-${folder}-backend.exe`;
+    const manifest = JSON.stringify({
+      id: 'com.sumafile.' + folder.replace('-', ''), version: '1.0.0', sdkVersion: '1.1.0',
+      ui: assembly && { assembly: assembly + '.dll' },
+      backend: optional ? undefined : { executable: backend },
+    });
+    write(fixture, `plugins/${folder}/plugin.json`, manifest);
+    if (optional) {
+      write(fixture, `${assembly}/plugin.json`, manifest);
+      write(fixture, `${assembly}/${assembly}.dll`);
+      write(fixture, `${assembly}/${assembly}.deps.json`, '{}');
+    } else {
+      write(fixture, `target/debug/${backend}`);
+      if (assembly) {
+        const bin = `plugins/${folder}/ui/${assembly}/bin/Debug/net10.0-windows10.0.19041.0`;
+        for (const suffix of ['.dll', '.Model.dll', '.deps.json', '.pdb']) {
+          write(fixture, `${bin}/${assembly}${suffix}`);
+        }
+      }
+    }
+  }
+  for (const file of ['7za.exe', '7za.dll', '7zxa.dll', 'License.txt', 'SUMAFILE_BUNDLE.md']) {
+    write(fixture, `third_party/7zip/win-x64/${file}`);
+  }
+  mkdirSync(join(fixture, 'target/marketplace/Debug'), { recursive: true });
+  zipPackages(fixture);
+  pin = execFileSync(process.execPath, [cli, 'export', fixture, original, 'Debug', sourceCommit, sdkCommit],
+    { encoding: 'utf8' }).trim();
+});
+
+function clone(from = original) {
+  const dir = mkdtempSync(join(root, 'copy-'));
+  cpSync(from, dir, { recursive: true });
+  return dir;
+}
+
+test('the app pin independently constrains source, SDK, plugin IDs and versions', () => {
+  const index = data(join(original, 'set.json'));
+  const versions = Object.fromEntries(index.plugins.map(p => [p.id, p.version]));
+  const expected = { commit: sourceCommit, sdkCommit, versions };
+  checkPin(index, expected);
+  assert.throws(() => checkPin({ ...index, sourceCommit: sdkCommit }, expected), /plugin revision/);
+  assert.throws(() => checkPin({ ...index, sdkCommit: sourceCommit }, expected), /host SDK/);
+  assert.throws(() => checkPin({ ...index, plugins: index.plugins.slice(1) }, expected), /versions/);
+  const changed = structuredClone(index);
+  changed.plugins[0].version = '1.0.1';
+  assert.throws(() => checkPin(changed, expected), /versions/);
+});
+
+test('export and independently import all five with a host-owned bundled list and unopened packages', () => {
+  assert.equal(pin, sha256(join(original, 'set.json')));
+  assert.equal(pin, exportSet(fixture, join(root, 'repeat'), 'Debug', sourceCommit, sdkCommit));
+  const stage = join(root, 'stage');
+  const index = importSet(original, stage, 'Debug', pin);
+  assert.equal(index.sourceCommit, sourceCommit);
+  assert.equal(index.sdkCommit, sdkCommit);
+  assert.equal(index.plugins.length, 5);
+  assert.equal(Object.keys(index.files).length, 19);
+  for (const [path, hash] of Object.entries(index.files)) {
+    assert.equal(sha256(join(stage, path)), hash);
+    assert(!path.endsWith('.pdb'));
+  }
+  assert.deepEqual(readdirSync(stage).sort(), ['marketplace', 'plugins']);
+  assert.deepEqual(data(join(stage, 'plugins/bundled.json')), {
+    plugins: ['sevenzip', 'remote', 'git'].map(folder => {
+      const id = 'com.sumafile.' + folder;
+      return { id, manifestSha256: sha256(join(stage, 'plugins', id, 'plugin.json')) };
+    }),
+  });
+  assert.equal(sha256(join(stage, pkg)), sha256(join(fixture, 'target/marketplace/Debug/SumaFile.FileMix.sfplugin')));
+});
+
+test('changed DLL, changed marketplace package, missing file, extra paths and wrong pin or configuration leave prior staging intact', () => {
+  const stage = join(root, 'keep');
+  importSet(original, stage, 'Debug', pin);
+  for (const file of [git + '/SumaFile.Git.dll', pkg]) {
+    const changed = clone();
+    appendFileSync(join(changed, file), 'changed');
+    assert.throws(() => importSet(changed, stage, 'Debug', pin), /SHA-256 mismatch/);
+    assert.equal(sha256(join(stage, file)), sha256(join(original, file)));
+  }
+  const missing = clone();
+  rmSync(join(missing, git, 'SumaFile.Git.Model.dll'));
+  assert.throws(() => importSet(missing, stage, 'Debug', pin), /missing files/);
+  const extra = clone();
+  write(extra, 'plugins/bundled.json', '{}');
+  assert.throws(() => importSet(extra, stage, 'Debug', pin), /Unexpected/);
+  assert.throws(() => importSet(original, stage, 'Release', pin), /configuration/);
+  assert.throws(() => importSet(original, stage, 'Debug', '0'.repeat(64)), /SHA-256 mismatch for set.json/);
+  assert.equal(sha256(join(stage, git, 'SumaFile.Git.Model.dll')), sha256(join(original, git, 'SumaFile.Git.Model.dll')));
+});
+
+test('index metadata, SDK compatibility and IDs are independently checked even if the supplied digest matches', () => {
+  const repro = clone();
+  const index = join(repro, 'set.json');
+  const forged = data(index);
+  forged.files['../outside'] = '0'.repeat(64);
+  writeFileSync(index, JSON.stringify(forged));
+  assert.throws(() => verifySet(repro, 'Debug', sha256(index)), /metadata/);
+  const source = clone(fixture);
+  const path = join(source, 'plugins/git/plugin.json');
+  const manifest = data(path);
+  for (const [key, value, message] of [
+    ['version', '1', /Invalid version/], ['sdkVersion', '1.2.0', /Incompatible SDK/],
+    ['id', 'com.sumafile.remote', /Unexpected plugin ID/],
+  ]) {
+    writeFileSync(path, JSON.stringify({ ...manifest, [key]: value }));
+    assert.throws(() => exportSet(source, repro, 'Debug', sourceCommit, sdkCommit), message);
+  }
+});
+
+test('extra ZIP entries and stale marketplace manifests abort publication of the set', () => {
+  const source = clone(fixture);
+  const dest = clone();
+  appendFileSync(join(source, 'plugins/file-mix/plugin.json'), ' ');
+  assert.throws(() => exportSet(source, dest, 'Debug', sourceCommit, sdkCommit), /Stale marketplace/);
+  write(source, 'SumaFile.FileMix/SimpleFile.PluginSdk.dll');
+  zipPackages(source);
+  assert.throws(() => exportSet(source, dest, 'Debug', sourceCommit, sdkCommit), /Unexpected entries/);
+  assert.equal(sha256(join(dest, 'set.json')), pin);
+});
+
+test('a portable comparison checks actual publish bytes and the host approval list', () => {
+  const release = clone();
+  const payload = join(root, 'portable');
+  const metadata = data(join(release, 'set.json'));
+  metadata.configuration = 'Release';
+  write(release, 'set.json', JSON.stringify(metadata));
+  const hash = sha256(join(release, 'set.json'));
+  importSet(release, payload, 'Release', hash);
+  const compare = () => comparePortable(payload, release, hash);
+  assert.deepEqual(compare(), []);
+  const dependency = git + '/SumaFile.Git.deps.json';
+  appendFileSync(join(payload, dependency), ' ');
+  assert.deepEqual(compare().map(d => d.file), [dependency]);
+  write(payload, 'plugins/bundled.json', '{"plugins":[]}');
+  assert.throws(compare, /portable approvals/);
+});
+
+test('refuses overlapping output and unrelated destination content', () => {
+  const outside = join(root, 'unrelated');
+  write(outside, 'user.txt', 'keep');
+  assert.throws(() => importSet(original, outside, 'Debug', pin), /Unexpected or missing/);
+  assert.throws(() => importSet(original, join(original, 'output'), 'Debug', pin), /overlap/);
+  assert.deepEqual(readdirSync(outside), ['user.txt']);
+});
+
+test('refuses links in the plugin set and through ancestors of the target', () => {
+  const outside = join(root, 'external');
+  write(outside, 'user.txt', 'keep');
+  const link = join(root, 'junction');
+  symlinkSync(outside, link, 'junction');
+  assert.throws(() => importSet(original, join(link, 'output'), 'Debug', pin), /Unsafe output/);
+  const copy = clone();
+  symlinkSync(outside, join(copy, 'plugins', 'link'), 'junction');
+  assert.throws(() => verifySet(copy, 'Debug', pin), /Link or special file/);
+  assert.deepEqual(readdirSync(outside), ['user.txt']);
+});
+
+test('a failed publication restores the previous tree and leaves no partial output', t => {
+  const stage = join(root, 'restore');
+  importSet(original, stage, 'Debug', pin);
+  const before = readdirSync(root);
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === stage && from.endsWith('new')) throw Error('Simulated rename failure');
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => importSet(original, stage, 'Debug', pin), /Simulated rename failure/);
+    assert.equal(mock.mock.callCount(), 3);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(readdirSync(root), before);
+  assert.equal(sha256(join(stage, pkg)), sha256(join(original, pkg)));
+});
+
+test('comparison reports recompiled binary changes but fails on altered manifests or bundled tools', () => {
+  const source = clone(fixture);
+  const second = join(root, 'second');
+  appendFileSync(join(source, gitUi, 'SumaFile.Git.dll'), 'rebuilt');
+  const compare = () => {
+    const sha = exportSet(source, second, 'Debug', 'c'.repeat(40), sdkCommit);
+    return compareSets(original, second, 'Debug', pin, sha);
+  };
+  assert.deepEqual(compare().differences.map(d => d.file), [git + '/SumaFile.Git.dll']);
+  appendFileSync(join(source, 'third_party/7zip/win-x64/7za.exe'), 'changed');
+  assert.throws(compare, /Different 7-Zip payload/);
+  appendFileSync(join(source, 'plugins/git/plugin.json'), ' ');
+  assert.throws(compare, /Different manifest/);
+});

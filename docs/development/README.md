@@ -58,6 +58,7 @@ and [release runbook](../../.github/RELEASE.md).
 - [Architecture](ARCHITECTURE.md) describes the WinUI host, Rust service, data stores and process boundaries.
 - [Look up service methods and tests by command or event](PARITY_GATE.md).
 - [Plugin development](../PLUGINS.md) covers the SDK, example project and package layout.
+- [Plugin repository plan](PLUGIN_REPOSITORY_PLAN.md) compares ways to share code and ship the five first-party plugins from a separate repository.
 - [Transfer engine](TRANSFER_ENGINE.md) details copy strategies, retries and recovery. [Route calibration](TRANSFER_CALIBRATION.md) explains how to inspect routing decisions.
 
 ## Validate a change

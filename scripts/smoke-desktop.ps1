@@ -7,6 +7,7 @@ param(
     [switch]$IncludeFtp,   # Optional Python 3 + pyftpdlib, bound to loopback only.
     [switch]$IncludeScale, # Optional 4 million empty files in two trees.
     [switch]$SkipBuild,
+    [string]$PluginComparison, # Test a verified Debug set in a disposable app copy.
     [switch]$SecondaryMonitor, # Exercise detaching a tab on another display.
     [ValidateSet('system','light','dark')] [string]$Theme = 'system',
     [switch]$ProjectPlugins, # Keep Marketplace packages outside the disposable app payload.
@@ -292,6 +293,10 @@ try {
         if ($Scenario -contains 'Performance') { Invoke-DesktopBuild cargo build --release --locked -p simplefile-service }
         & "$PSScriptRoot\build-plugins.ps1"
         Invoke-DesktopBuild dotnet build src-winui/SimpleFile.sln -c Debug '-p:Optimize=true'
+    }
+    if ($PluginComparison) {
+        . "$PSScriptRoot\lib\plugin-staging.ps1"
+        $app = New-PluginComparisonApp -Comparison $PluginComparison -AppExe $app -Destination "$folders\candidate"
     }
     if ($Scenario -contains 'Desktop' -or $Scenario -contains 'Professional') {
         Invoke-DesktopBuild dotnet build "$assets\ArgProbe.csproj" -c Debug -o "$folders\arg-probe\bin\Debug\net10.0"

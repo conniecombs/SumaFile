@@ -34,6 +34,7 @@
     "check:security": "node scripts/cargo-audit-release.mjs",
     "check:release": "npm run check && npm run check:rust && npm run check:security",
     "build:plugins": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1",
+    "plugins:compare": "node scripts/compare-plugin-builds.mjs",
     "build:winui": "dotnet build src-winui/SimpleFile.sln -c Debug",
     "build:winui:release": "npm run release:build",
     "check:winui": "npm run check:window-architecture && dotnet test src-winui/SimpleFile.Tests/SimpleFile.Tests.csproj -c Debug --nologo",

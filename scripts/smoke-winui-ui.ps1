@@ -10,6 +10,8 @@ param(
     [int]$TimeoutSeconds = 600,
     # A plugin folder (holding plugin.json) or a roots folder of plugin folders; each is pre-approved.
     [string]$PluginsDir,
+    # A completed Debug comparison. Exercise its verified set in an isolated copy of the real app.
+    [string]$PluginComparison,
     [switch]$NoPlugins,
     # Run the real sign-in prompt without changing Windows Credential Manager.
     [switch]$SessionPasswords,
@@ -27,6 +29,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 # ConvertTo-NativeArgument and Invoke-GitProcess.
 . (Join-Path $PSScriptRoot 'lib\smoke-common.ps1')
 if ($PluginsDir -and $NoPlugins) { throw 'Use -PluginsDir or -NoPlugins, not both.' }
+if ($PluginComparison -and !$PluginsDir) { throw 'Use -PluginComparison with the Hello fixture in -PluginsDir.' }
 
 # git for the Git plugin's fixtures: the smoke's own configuration, no repository found above the test root, and
 # none taken from the environment this script was started in.
@@ -338,6 +341,12 @@ if ($PluginsDir) {
     $pluginRoots = if (Test-Path -LiteralPath (Join-Path $pluginsPath 'plugin.json')) { Split-Path -Parent $pluginsPath } else { $pluginsPath }
     $pluginFolders = @(Get-ChildItem -LiteralPath $pluginRoots -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'plugin.json') })
     if ($pluginFolders.Count -eq 0) { throw "No plugin folders with plugin.json under $pluginRoots." }
+    if ($PluginComparison) {
+        $hello = Get-Content -LiteralPath (Join-Path $pluginFolders[0].FullName 'plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($pluginFolders.Count -ne 1 -or $hello.id -cne 'com.sumafile.hello') {
+            throw 'The comparison fixture root must contain only Hello. Other plugins could shadow the candidate.'
+        }
+    }
 }
 if (-not $SkipBuild) {
     Push-Location -LiteralPath $root
@@ -376,11 +385,13 @@ $aviWriter = Join-Path $root 'target\debug\examples\write-test-avi.exe'
 if (-not (Test-Path -LiteralPath $aviWriter)) { throw "write-test-avi.exe is missing: $aviWriter. Run without -SkipBuild." }
 # build:winui copies whatever target\plugins holds, so -SkipBuild could otherwise test an old bundled plugin.
 $bundledPluginsRoot = Join-Path (Split-Path -Parent $exe) 'plugins'
-if (Test-Path -LiteralPath (Join-Path $bundledPluginsRoot 'bundled.json')) {
-    Assert-BundledPluginsFresh -Root $bundledPluginsRoot -Configuration Debug
-} elseif ($PluginsDir) {
-    # The plugin-mode smoke always checks the bundled plugins; they must never be skipped silently.
-    throw "Bundled plugins missing from $bundledPluginsRoot. Run scripts/build-plugins.ps1 and rebuild."
+if (-not $PluginComparison) {
+    if (Test-Path -LiteralPath (Join-Path $bundledPluginsRoot 'bundled.json')) {
+        Assert-BundledPluginsFresh -Root $bundledPluginsRoot -Configuration Debug
+    } elseif ($PluginsDir) {
+        # The plugin-mode smoke always checks the bundled plugins; they must never be skipped silently.
+        throw "Bundled plugins missing from $bundledPluginsRoot. Run scripts/build-plugins.ps1 and rebuild."
+    }
 }
 $sevenZa = Join-Path $root 'third_party\7zip\win-x64\7za.exe'
 if (($PluginsDir -or $NoPlugins) -and -not (Test-Path -LiteralPath $sevenZa)) { throw "7-Zip is missing: $sevenZa" }
@@ -391,6 +402,12 @@ $runName = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGui
 $testRoot = Join-Path $uiSmokeRoot $runName
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 [System.IO.File]::WriteAllText((Join-Path $testRoot '.sumafile-ui-smoke'), 'disposable UI test data')
+if ($PluginComparison) {
+    $isolated = Join-Path $testRoot 'app'
+    $exe = New-PluginComparisonApp -Comparison $PluginComparison -AppExe $exe -Destination $isolated
+    $bundledPluginsRoot = Join-Path $isolated 'plugins'
+    $sevenZa = Join-Path $bundledPluginsRoot 'com.sumafile.sevenzip\7za.exe'
+}
 foreach ($name in @('empty', 'destination', 'state')) { New-Item -ItemType Directory -Path (Join-Path $testRoot $name) | Out-Null }
 # Every mode: git is isolated wherever the app's Git backend could run it, and the smoke's own git calls use the same
 # empty config. It lives with the app's state.
