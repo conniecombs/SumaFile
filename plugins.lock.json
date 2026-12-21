@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/conniecombs/sumafile-plugins.git",
-  "commit": "dd9907e7f6560d29333f773bc8d09043d8a0535b",
+  "commit": "7452626183f2c5fc1824b97d6415e114c3d9c944",
   "sdkCommit": "09712b8234f7d739042790380679d32a17d09f7b",
   "versions": {
     "com.sumafile.sevenzip": "1.0.0",

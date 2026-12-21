@@ -240,8 +240,8 @@ internal sealed class SiglipEngine : IAsyncDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 var binding = new LearningModelBinding(_session);
-                using var ids = TensorInt64Bit.CreateFromArray([count, Width], tokens);
-                using var pixels = TensorFloat.CreateFromArray([decoded.Count, 3, side, side], input);
+                using var ids = TensorInt64Bit.CreateFromArray(new long[] { count, Width }, tokens);
+                using var pixels = TensorFloat.CreateFromArray(new long[] { decoded.Count, 3, side, side }, input);
                 binding.Bind("input_ids", ids);
                 binding.Bind("pixel_values", pixels);
                 var result = _session.Evaluate(binding, "");

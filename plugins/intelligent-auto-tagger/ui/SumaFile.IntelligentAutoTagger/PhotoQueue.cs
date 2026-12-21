@@ -31,7 +31,12 @@ internal sealed record PhotoQueue(string[] Paths, string Signature)
         }
         files.Sort((a, b) => string.CompareOrdinal(a.FullName, b.FullName));
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(new { version = 1, root, automatic, options, modelDigest }));
+        // Serialize the policy explicitly. Internal option properties would be omitted by default JSON reflection.
+        hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            version = 2, root, automatic, modelDigest, options.Folder, options.Labels, options.Floor, options.Limit,
+            options.Vocabulary, options.Recursive, options.AllowAutomatic, options.AutoFloor, options.Margin, options.Device
+        }));
         var paths = new string[files.Count];
         for (int i = 0; i < files.Count; i++)
         {
