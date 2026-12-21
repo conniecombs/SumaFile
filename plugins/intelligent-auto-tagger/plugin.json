@@ -36,7 +36,7 @@
     { "key": "limit", "type": "integer", "label": "Suggestions per image", "description": "Choose from 1 to 5.", "default": 3 },
     { "key": "recursive", "type": "boolean", "label": "Include subfolders in folder runs", "description": "Skips linked folders and offline placeholders. Each run asks for permission.", "default": false },
     { "key": "automatic", "type": "boolean", "label": "Enable automatic tagging commands", "description": "Only explicit Auto-tag commands can add the top label without per-file review. Runs ask once before starting.", "default": false },
-    { "key": "autoFloor", "type": "integer", "label": "Automatic score in thousandths", "description": "1 to 1000. Start at 100 (0.100). This is a match score, not a probability of being correct.", "default": 100 },
+    { "key": "autoFloor", "type": "integer", "label": "Automatic score in thousandths", "description": "1 to 1000. Start at 10 (0.010). The score measures a match, not the probability of being correct.", "default": 10 },
     { "key": "margin", "type": "integer", "label": "Minimum lead over runner-up in thousandths", "description": "0 to 1000. Start at 10 (0.010). Ties are always skipped.", "default": 10 }
   ]
 }

@@ -19,7 +19,7 @@ internal sealed record Options(string Folder, Candidate[] Labels, int Floor, int
     internal string Vocabulary { get; init; } = "configured";
     internal bool Recursive { get; init; }
     internal bool AllowAutomatic { get; init; }
-    internal int AutoFloor { get; init; } = 100;
+    internal int AutoFloor { get; init; } = 10;
     internal int Margin { get; init; } = 10;
     internal string Device { get; init; } = "cpu";
 
