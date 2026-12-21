@@ -1119,7 +1119,7 @@ to the same review as installation from a file.
 
 [Intelligent Auto-Tagger](../plugins/intelligent-auto-tagger) uses SDK 1.2's
 `IPluginLabels` to match suggestions to the current library and add only
-reviewed labels in one undoable edit. It embeds the model manifest in its
+reviewed or explicitly approved automatic labels in one undoable edit per group. It embeds the model manifest in its
 assembly. The weights and tokenizer live outside the catalog and installer.
 
 The examples [File mix](../plugins/file-mix) and [Text inspector](../plugins/text-inspector)

@@ -110,7 +110,7 @@ function Assert-DesktopReport([string]$Name, $Report) {
         if ('com.sumafile.intelligentautotagger' -notin $installed.id -or 'tagger-unconfigured' -notin $results.scenario) {
             throw 'Marketplace did not run the optional Auto-Tagger.'
         }
-        if ($TaggerModel -and 'tagger-photo-review' -notin $results.scenario) { throw 'Missing real photo review.' }
+        if ($TaggerModel -and ('tagger-photo-review' -notin $results.scenario -or 'tagger-folder' -notin $results.scenario)) { throw 'Missing real photo review.' }
     }
     if ($Name -eq 'Desktop' -and $PointerInput -and 'details-pointer' -notin $results.scenario) { throw 'Missing Details pointer check.' }
     if ($Name -eq 'Performance') {

@@ -14,10 +14,11 @@ internal static class Review
         Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
     };
 
-    internal static async Task<Selection[]> ShowAsync(IPluginDialogs dialogs, Batch batch, bool canApply, CancellationToken ct)
+    internal static async Task<Selection[]?> ShowAsync(IPluginDialogs dialogs, Batch batch, bool canApply, CancellationToken ct, string? groupStatus = null)
     {
         var checks = new List<(CheckBox Box, Selection Choice)>();
         var body = new StackPanel { Spacing = 12, MaxWidth = 460, Padding = new Thickness(0, 0, 12, 0) };
+        if (groupStatus != null) body.Children.Add(Text(groupStatus));
         body.Children.Add(Text(canApply
             ? "Check the labels to add. Existing labels stay in place."
             : "Preview only. This build cannot write labels here. Use SumaFile’s label picker to add them manually."));
@@ -93,7 +94,13 @@ internal static class Review
 
         if (checks.Count > 0) Update();
         else dialog.CloseButtonText = "Close";
+        if (groupStatus != null)
+        {
+            dialog.CloseButtonText = "Pause";
+            dialog.SecondaryButtonText = "Skip group";
+        }
         var result = await dialogs.ShowDialogAsync(dialog, ct);
+        if (result == PluginDialogResult.None) return null;
         return result == PluginDialogResult.Primary
             ? checks.Where(pair => pair.Box.IsChecked == true).Select(pair => pair.Choice).ToArray()
             : [];

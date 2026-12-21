@@ -115,7 +115,7 @@ releases is more overhead than the time saved, stay on A. All three options allo
 
 ## What moves
 
-The original five plugins use version `1.0.0` and Auto-Tagger uses `0.1.0`. All target SDK `1.2.0`.
+The original five plugins use version `1.0.0` and Auto-Tagger uses `0.2.0`. All target SDK `1.2.0`.
 Preserve their IDs, settings,
 permissions, data directories and distribution on the first move.
 

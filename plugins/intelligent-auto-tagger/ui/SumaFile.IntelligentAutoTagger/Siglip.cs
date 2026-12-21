@@ -1,39 +1,144 @@
-using System.Security.Cryptography;
-using System.Text.Json;
+using System.Runtime.InteropServices;
 using Windows.AI.MachineLearning;
 
 namespace SumaFile.IntelligentAutoTagger;
 
-internal sealed record Batch(string Model, ImageResult[] Images);
+internal sealed record Batch(string Model, ImageResult[] Images)
+{
+    internal string Device { get; init; } = "cpu";
+}
 
 internal static class Siglip
 {
-    private const int Width = 64;
-    private const int BatchSize = 4;
-
-    private static async Task<FileStream> VerifiedAsync(string folder, JsonElement spec, CancellationToken ct)
+    internal static async Task<Batch> AnalyzeAsync(Options options, string[] paths, Action<int> progress, CancellationToken ct)
     {
-        var file = spec.GetProperty("file").GetString()!;
-        long size = spec.GetProperty("size").GetInt64();
-        var stream = LocalImage.Open(Path.Combine(folder, file), size);
+        await using var engine = new SiglipEngine();
+        return await engine.AnalyzeAsync(options, paths, progress, ct);
+    }
+}
+
+// One serialized Windows ML session per active plugin. A timer can release an idle
+// session only when it owns the same gate used for loading, scoring and unloading.
+internal sealed class SiglipEngine : IAsyncDisposable
+{
+    private const int Width = SiglipTokenizer.ContextLength;
+    private const int BatchSize = 4;
+    private const int IdleMs = 5 * 60 * 1000;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Timer _timer;
+    private long _lastUse;
+    private Runtime? _runtime;
+    private bool _disposed;
+    internal int LoadCount { get; private set; }
+
+    internal SiglipEngine() => _timer = new Timer(_ => Expire(), null, Timeout.Infinite, Timeout.Infinite);
+
+    private void Expire()
+    {
+        if (!_gate.Wait(0)) return; // AnalyzeAsync rearms the timer before releasing the gate.
         try
         {
-            if (stream.Length != size ||
-                Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)) != spec.GetProperty("sha256").GetString())
-                throw new InvalidDataException($"The local {file} does not match the pinned SigLIP 2 pack.");
-            stream.Position = 0;
-            return stream;
+            if (!_disposed && Environment.TickCount64 - _lastUse >= IdleMs) Release();
         }
-        catch { stream.Dispose(); throw; }
+        finally { _gate.Release(); }
     }
 
-    private static async Task<long[]> PromptsAsync(Options options, JsonElement spec, CancellationToken ct)
+    private void Release()
     {
-        using var stream = await VerifiedAsync(options.Folder, spec, ct);
-        var bytes = new byte[stream.Length];
-        await stream.ReadExactlyAsync(bytes, ct);
-        var tokenizer = new SiglipTokenizer(bytes);
-        // This FixRes export uses right padding with zero through position 64. It has no attention_mask input.
+        var runtime = _runtime;
+        _runtime = null;
+        runtime?.Dispose();
+    }
+
+    internal async Task UnloadAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try { Release(); }
+        finally { _gate.Release(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _timer.Dispose();
+            Release();
+        }
+        finally { _gate.Release(); }
+    }
+
+    // Call off the UI thread. Cached native objects are never shared across parallel evaluations.
+    internal async Task<Batch> AnalyzeAsync(Options options, string[] paths, Action<int> progress,
+        CancellationToken ct, string? device = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (paths.Length is < 1 or > Options.MaxFiles)
+            throw new InvalidDataException($"Select 1 to {Options.MaxFiles} images at a time.");
+        bool directX = string.Equals(device, "directx", StringComparison.OrdinalIgnoreCase);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_runtime == null || !_runtime.Matches(options.Folder, directX))
+            {
+                Release();
+                _runtime = await Runtime.LoadAsync(options.Folder, directX, ct);
+                LoadCount++;
+            }
+            var runtime = _runtime;
+            var tokens = Prompts(options, runtime.Tokenizer, ct);
+            var results = new ImageResult[paths.Length];
+            for (int start = 0; start < paths.Length; start += BatchSize)
+            {
+                var decoded = new List<(int Index, LocalImage Image)>();
+                int end = Math.Min(paths.Length, start + BatchSize);
+                for (int index = start; index < end; index++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try { decoded.Add((index, await LocalImage.ReadAsync(paths[index], runtime.Pack.Side, ct))); }
+                    catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                    {
+                        results[index] = new ImageResult(paths[index], [], null, null,
+                            ex is InvalidDataException ? ex.Message : "Could not open or decode this image.");
+                    }
+                }
+                if (decoded.Count > 0)
+                {
+                    var scores = runtime.Evaluate(tokens, options.Labels.Length, decoded, ct);
+                    for (int i = 0; i < decoded.Count; i++)
+                    {
+                        var (index, image) = decoded[i];
+                        var matches = options.Rank(scores.AsSpan(i * options.Labels.Length, options.Labels.Length));
+                        results[index] = new ImageResult(paths[index], matches, image.Pixels, image.Digest, null);
+                    }
+                }
+                progress(end);
+            }
+            string display = runtime.Device switch
+            {
+                "directx" => "DirectX session",
+                "cpu-fallback" => "CPU fallback",
+                _ => "CPU"
+            };
+            return new Batch($"{display} · {runtime.Pack.Name}", results) { Device = runtime.Device };
+        }
+        finally
+        {
+            if (!_disposed && _runtime != null)
+            {
+                _lastUse = Environment.TickCount64;
+                _timer.Change(IdleMs, Timeout.Infinite);
+            }
+            _gate.Release();
+        }
+    }
+
+    private static long[] Prompts(Options options, SiglipTokenizer tokenizer, CancellationToken ct)
+    {
+        // The pinned FixRes export uses right padding with zero through position 64 and no attention_mask.
         var tokens = new long[options.Labels.Length * Width];
         for (int i = 0; i < options.Labels.Length; i++)
         {
@@ -45,75 +150,116 @@ internal static class Siglip
         return tokens;
     }
 
-    // Run off the UI thread. The combined graph encodes all prompts once per small group of images.
-    internal static async Task<Batch> AnalyzeAsync(Options options, string[] paths, Action<int> progress, CancellationToken ct)
+    private sealed class Runtime : IDisposable
     {
-        ct.ThrowIfCancellationRequested();
-        if (paths.Length is < 1 or > Options.MaxFiles)
-            throw new InvalidDataException($"Select 1 to {Options.MaxFiles} images at a time.");
-        using var pins = Options.Resource("models.json");
-        using var doc = JsonDocument.Parse(pins);
-        var pack = doc.RootElement;
-        LocalImage.RequireLocal(options.Folder);
-        var graph = Path.Combine(options.Folder, "model_quantized.onnx");
-        LocalImage.RequireLocal(graph);
-        long size = new FileInfo(graph).Length;
-        var spec = pack.GetProperty("models").EnumerateArray().SingleOrDefault(m => m.GetProperty("size").GetInt64() == size);
-        if (spec.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Unknown SigLIP 2 model size.");
-        int side = spec.GetProperty("side").GetInt32();
-        using var modelStream = await VerifiedAsync(options.Folder, spec, ct);
-        var tokens = await PromptsAsync(options, pack.GetProperty("tokenizer"), ct);
-        ct.ThrowIfCancellationRequested();
-        // Keep a read handle open over the verified file during the native model load.
-        using var model = LearningModel.LoadFromFilePath(modelStream.Name);
-        using var session = new LearningModelSession(model, new LearningModelDevice(LearningModelDeviceKind.Cpu));
-        using var ids = TensorInt64Bit.CreateFromArray([options.Labels.Length, Width], tokens);
-        var results = new ImageResult[paths.Length];
-        for (int start = 0; start < paths.Length; start += BatchSize)
+        private readonly string _folder;
+        private readonly bool _requestedDirectX;
+        private readonly LearningModel _model;
+        private LearningModelSession _session;
+        private readonly long _graphTime;
+        private readonly long _tokenizerTime;
+        internal ModelPack Pack { get; }
+        internal SiglipTokenizer Tokenizer { get; }
+        internal string Device { get; private set; }
+
+        private Runtime(string folder, ModelPack pack, SiglipTokenizer tokenizer, LearningModel model,
+            bool directX, CancellationToken ct)
         {
-            var decoded = new List<(int Index, LocalImage Image)>();
-            int end = Math.Min(paths.Length, start + BatchSize);
-            for (int index = start; index < end; index++)
+            _folder = folder;
+            _requestedDirectX = directX;
+            Pack = pack;
+            Tokenizer = tokenizer;
+            _model = model;
+            _graphTime = Timestamp(pack.Graph);
+            _tokenizerTime = Timestamp(pack.Tokenizer);
+            Device = directX ? "directx" : "cpu";
+            try { _session = Create(directX); }
+            catch (Exception ex) when (CanRetry(ex, ct))
+            {
+                Device = "cpu-fallback";
+                _session = Create(false);
+            }
+        }
+
+        private LearningModelSession Create(bool directX) => new(_model, new LearningModelDevice(directX
+            ? LearningModelDeviceKind.DirectXHighPerformance : LearningModelDeviceKind.Cpu));
+
+        // Windows ML may partition a DirectX session across devices. Do not promise that all
+        // operators ran on the GPU. Retry unsupported sessions once on CPU, never cancellation.
+        private bool CanRetry(Exception ex, CancellationToken ct) => Device == "directx" && !ct.IsCancellationRequested
+            && ex is COMException or InvalidOperationException or ArgumentException or NotSupportedException or InvalidDataException;
+
+        private long Timestamp(ModelAsset asset)
+        {
+            string path = Path.Combine(_folder, asset.FileName);
+            LocalImage.RequireLocal(path);
+            var file = new FileInfo(path);
+            if (file.Length != asset.Size) throw new InvalidDataException($"Unexpected length for {asset.FileName}.");
+            return file.LastWriteTimeUtc.Ticks;
+        }
+
+        // Reuse only already-verified in-memory data. Any fresh load always checks both hashes,
+        // including when settings were changed outside the model manager.
+        internal bool Matches(string folder, bool directX) =>
+            directX == _requestedDirectX && string.Equals(_folder, folder, StringComparison.Ordinal)
+            && _graphTime == Timestamp(Pack.Graph) && _tokenizerTime == Timestamp(Pack.Tokenizer);
+
+        internal static async Task<Runtime> LoadAsync(string folder, bool directX, CancellationToken ct)
+        {
+            var pack = ModelPacks.Identify(folder);
+            using var graph = await ModelPacks.OpenVerifiedAsync(folder, pack.Graph, ct);
+            using var stream = await ModelPacks.OpenVerifiedAsync(folder, pack.Tokenizer, ct);
+            var bytes = new byte[stream.Length];
+            await stream.ReadExactlyAsync(bytes, ct);
+            var tokenizer = new SiglipTokenizer(bytes);
+            ct.ThrowIfCancellationRequested();
+            // Keep both verified file handles open through native load and stamp capture.
+            var model = LearningModel.LoadFromFilePath(graph.Name);
+            try { return new Runtime(folder, pack, tokenizer, model, directX, ct); }
+            catch { model.Dispose(); throw; }
+        }
+
+        internal float[] Evaluate(long[] tokens, int count, List<(int Index, LocalImage Image)> decoded, CancellationToken ct)
+        {
+            int side = Pack.Side;
+            int stride = 3 * side * side;
+            var input = new float[decoded.Count * stride];
+            for (int i = 0; i < decoded.Count; i++) decoded[i].Image.WriteTensor(input.AsSpan(i * stride, stride));
+            try { return Run(); }
+            catch (Exception ex) when (CanRetry(ex, ct))
             {
                 ct.ThrowIfCancellationRequested();
-                try { decoded.Add((index, await LocalImage.ReadAsync(paths[index], side, ct))); }
-                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
-                {
-                    results[index] = new ImageResult(paths[index], [], null, null,
-                        ex is InvalidDataException ? ex.Message : "Could not open or decode this image.");
-                }
+                var cpu = Create(false);
+                _session.Dispose();
+                _session = cpu;
+                Device = "cpu-fallback";
+                return Run();
             }
-            if (decoded.Count > 0) Score(options, paths, session, ids, side, decoded, results, ct);
-            progress(end);
-        }
-        return new Batch(spec.GetProperty("name").GetString()!, results);
-    }
 
-    private static void Score(Options options, string[] paths, LearningModelSession session, TensorInt64Bit ids, int side,
-        List<(int Index, LocalImage Image)> decoded, ImageResult[] results, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        var binding = new LearningModelBinding(session);
-        int n = decoded.Count;
-        int stride = 3 * side * side;
-        var input = new float[n * stride];
-        for (int i = 0; i < n; i++) decoded[i].Image.WriteTensor(input.AsSpan(i * stride, stride));
-        using var pixels = TensorFloat.CreateFromArray([n, 3, side, side], input);
-        binding.Bind("input_ids", ids);
-        binding.Bind("pixel_values", pixels);
-        var result = session.Evaluate(binding, "");
-        ct.ThrowIfCancellationRequested();
-        if (!result.Succeeded) throw new InvalidDataException($"Windows ML evaluation failed ({result.ErrorStatus}).");
-        using var tensor = (TensorFloat)result.Outputs["logits_per_image"];
-        int count = options.Labels.Length;
-        if (tensor.Shape.Count != 2 || tensor.Shape[0] != n || tensor.Shape[1] != count)
-            throw new InvalidDataException("Unexpected SigLIP 2 output shape.");
-        var scores = tensor.GetAsVectorView().ToArray();
-        for (int i = 0; i < n; i++)
+            float[] Run()
+            {
+                ct.ThrowIfCancellationRequested();
+                var binding = new LearningModelBinding(_session);
+                using var ids = TensorInt64Bit.CreateFromArray([count, Width], tokens);
+                using var pixels = TensorFloat.CreateFromArray([decoded.Count, 3, side, side], input);
+                binding.Bind("input_ids", ids);
+                binding.Bind("pixel_values", pixels);
+                var result = _session.Evaluate(binding, "");
+                ct.ThrowIfCancellationRequested();
+                if (!result.Succeeded) throw new InvalidDataException($"Windows ML evaluation failed ({result.ErrorStatus}).");
+                using var tensor = (TensorFloat)result.Outputs["logits_per_image"];
+                if (tensor.Shape.Count != 2 || tensor.Shape[0] != decoded.Count || tensor.Shape[1] != count)
+                    throw new InvalidDataException("Unexpected SigLIP 2 output shape.");
+                var scores = tensor.GetAsVectorView().ToArray();
+                if (scores.Any(value => !float.IsFinite(value))) throw new InvalidDataException("Invalid Windows ML scores.");
+                return scores;
+            }
+        }
+
+        public void Dispose()
         {
-            var (index, image) = decoded[i];
-            var matches = options.Rank(scores.AsSpan(i * count, count));
-            results[index] = new ImageResult(paths[index], matches, image.Pixels, image.Digest, null);
+            _session.Dispose();
+            _model.Dispose();
         }
     }
 }

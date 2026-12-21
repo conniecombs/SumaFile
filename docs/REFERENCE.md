@@ -580,21 +580,34 @@ To write a plugin, start with the [plugin guide](PLUGINS.md) and the
 
 1. Install **Intelligent Auto-Tagger** from **Settings → Plugins → Plugin marketplace**
    and review the requested access, or select it in Windows setup.
-2. Use `scripts\Get-AutoTaggerModel.ps1` from the matching `sumafile-plugins` checkout
+2. Run **Manage image tagging models** from the command palette to verify or switch packs,
+   request a download from Hugging Face or unload the session. You can also use
+   `scripts\Get-AutoTaggerModel.ps1` from the matching `sumafile-plugins` checkout
    to prepare a local SigLIP 2 Base pack. The recommended 224 pack takes about 412 MB
    including the tokenizer. The 384 pack uses about 414 MB and takes longer to process.
-   The helper also accepts an existing pack through `-FromFolder`. The plugin itself
-   never downloads weights or sends photos to a service.
+   The helper also accepts an existing pack through `-FromFolder`. Only an explicit download contacts Hugging Face. Photo inference runs locally.
+   CPU is the default. DirectX is optional and can fall back to CPU.
 3. In **Settings → Plugins → Intelligent Auto-Tagger**, set **SigLIP 2 folder** to the
    directory containing `model_quantized.onnx` and `tokenizer.json`. Choose your
-   **Photo labels**. For example, `Pets=a pet, Beach, Sunset` maps the search term
-   “a pet” to your **Pets** label. Create any missing names in **Manage labels**.
+   **Photo labels**. For example, `Pets=cat|dog, Beach, Sunset` maps two synonyms
+   to **Pets**. Use **library** to score existing names or **both** to combine them. Create any missing names in **Manage labels**.
 4. Select 1–32 local JPEG, PNG, BMP or single-page TIFF images and run **Suggest image labels**.
    The plugin compares the photos to your list on the CPU. Scores rank matches and can
    be wrong. Only existing, unambiguous label names have checkboxes.
 5. Select the suggestions you want and choose **Add checked**. The plugin adds labels
    to SumaFile's library and preserves the photos and prior labels. **Cancel** leaves
    everything as it was. **Undo** reverses the batch, and **Redo** restores it.
+
+Choose **Review labels for this folder** for a whole folder. Subfolders require an
+explicit setting. Review, skip or pause groups of 32. Cancel via Transfers and use
+**Resume tagging this folder** to continue after a new confirmation. Navigation
+invalidates approval. Changed files or settings may require starting over.
+
+**Auto-tag selected images** and **Auto-tag this folder** require enabling automatic
+commands in Settings and approving the run. The strongest matching existing label
+must clear both the configured score and lead over the runner-up. A higher
+threshold can miss valid labels. Review a sample before choosing thresholds.
+Use Undo once per changed group.
 
 ## Known Limitations
 
