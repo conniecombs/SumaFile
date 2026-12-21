@@ -341,6 +341,11 @@ jobs:
         if: ${{ !cancelled() && (success() || inputs.keep_going) }}
         run: npm run smoke:winui-ui -- -Counts 10000 -SkipBuild -NoPlugins
 
+      - name: Verify each Windows plugin alone and alongside its peers
+        if: ${{ !cancelled() && (success() || inputs.keep_going) }}
+        shell: pwsh
+        run: ./scripts/smoke-desktop.ps1 -Scenario Marketplace -SkipBuild -TimeoutSeconds 480
+
       - name: Upload WinUI runtime reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -356,6 +361,8 @@ jobs:
             test-results/ui-smoke/**/workspace-polish.png
             test-results/ui-smoke/**/conflict-polish.png
             test-results/ui-smoke/**/rename-polish.png
+            test-results/desktop/**/Marketplace/report.json
+            test-results/desktop/**/marketplace/progress.json
           if-no-files-found: warn
           retention-days: 14
 

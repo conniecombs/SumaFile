@@ -138,7 +138,7 @@ function inspect(root, configuration, sourceCommit, sdkCommit, expectedFiles) {
 
 // Demand exact directory contents too, including case. Never follow a junction
 // when reading a set or replacing an earlier staging tree.
-function checkTree(root, paths) {
+function checkTree(root, paths, { allowEmpty = false } = {}) {
   assert(lstatSync(root).isDirectory(), `Expected a directory at ${root}`);
   const actual = [];
   function visit(prefix) {
@@ -154,6 +154,9 @@ function checkTree(root, paths) {
     }
   }
   visit('');
+  // A CI cache may restore only the directory layout. Accept this for an
+  // old destination after validating every directory and rejecting links.
+  if (allowEmpty && actual.length === 0) return;
   assert.deepEqual(actual.sort(), paths.toSorted(), `Unexpected or missing files in ${root}`);
 }
 
@@ -190,7 +193,7 @@ function replaceTree(destination, allowed, populate) {
     checkTree(next, allowed);
     const existing = lstatSync(target, { throwIfNoEntry: false });
     if (existing) {
-      if (readdirSync(target).length) checkTree(target, allowed);
+      checkTree(target, allowed, { allowEmpty: true });
       renameSync(target, old);
     }
     try {
@@ -236,6 +239,21 @@ export function verifySet(root, configuration, expectedSha256) {
   return index;
 }
 
+const debugTools = new Map([
+  ['test-tools/sumafile-remote-test-server.exe', 'target/debug/sumafile-remote-test-server.exe'],
+  ...['Example.Plugin.dll', 'Example.Plugin.deps.json', 'plugin.json'].map(file => [
+    'test-tools/template/' + file, 'templates/sumafile-plugin/ui/Example.Plugin/bin/Debug/net10.0-windows/' + file,
+  ]),
+]);
+
+// Archive names are defined by the host, including non-shipping Debug fixtures.
+export function archiveEntries(configuration) {
+  const paths = ['LICENSE.txt', 'THIRD-PARTY.json', 'THIRD-PARTY-NOTICES.txt', 'set.sha256', 'set/set.json'];
+  for (const path of layout(configuration).keys()) paths.push('set/' + path);
+  if (configuration === 'Debug') paths.push(...debugTools.keys());
+  return paths;
+}
+
 export function importSet(root, destination, configuration, expectedSha256, build = undefined) {
   const inside = relative(resolve(root), resolve(destination));
   assert(isAbsolute(inside) || inside === '..' || inside.startsWith('..' + sep), 'Output overlaps plugin set');
@@ -244,18 +262,8 @@ export function importSet(root, destination, configuration, expectedSha256, buil
   // The build record and test tools travel with the same directory rename.
   // They are siblings of the shipping folders and never enter the payload.
   const allowed = [...paths, 'plugins/bundled.json'];
-  const tools = new Map();
-  if (build) {
-    allowed.push('receipt.json');
-    if (configuration === 'Debug') {
-      tools.set('test-tools/sumafile-remote-test-server.exe', 'target/debug/sumafile-remote-test-server.exe');
-      const template = 'templates/sumafile-plugin/ui/Example.Plugin/bin/Debug/net10.0-windows/';
-      for (const file of ['Example.Plugin.dll', 'Example.Plugin.deps.json', 'plugin.json']) {
-        tools.set('test-tools/template/' + file, template + file);
-      }
-      allowed.push(...tools.keys());
-    }
-  }
+  const tools = build && configuration === 'Debug' ? debugTools : new Map();
+  if (build) allowed.push('receipt.json', ...tools.keys());
   return replaceTree(destination, allowed, next => {
     for (const path of paths) {
       const file = copy(root, path, next, path);
@@ -264,8 +272,10 @@ export function importSet(root, destination, configuration, expectedSha256, buil
     const plugins = bundled.map(({ id }) => ({ id, manifestSha256: fileHash(join(next, manifest(id))) }));
     writeFileSync(join(next, 'plugins/bundled.json'), JSON.stringify({ plugins }));
     if (build) {
-      for (const [path, file] of tools) copy(build.dir, file, next, path);
-      writeFileSync(join(next, 'receipt.json'), JSON.stringify({ index, inventory: build.inventory, notices: build.notices }));
+      for (const [path, file] of tools) copy(build.dir, build.archiveSha256 ? path : file, next, path);
+      writeFileSync(join(next, 'receipt.json'), JSON.stringify({
+        index, inventory: build.inventory, notices: build.notices, archiveSha256: build.archiveSha256,
+      }));
     }
     return index;
   });

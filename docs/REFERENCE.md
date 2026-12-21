@@ -658,8 +658,8 @@ npm run dev
 ```
 
 `npm run dev` builds the Rust service, stages all six plugins and starts the WinUI app.
-The [plugin build](development/README.md#build-the-plugins) needs Git for Windows
-and the [pinned sources](../plugins.lock.json). To choose a service binary, set the override first.
+The [plugin build](development/README.md#build-the-plugins) uses the
+[pinned Debug archive](../plugins.lock.json). To choose a service binary, set the override first.
 
 ```powershell
 $env:SIMPLEFILE_SERVICE_PATH = "R:\path\to\simplefile-service.exe"
@@ -690,9 +690,11 @@ Run these from the repository root.
 | Command | Purpose |
 | --- | --- |
 | `npm run dev`, `npm run dev:winui` | Build the service, stage the pinned plugins and run the WinUI app |
-| `npm run build:plugins` | Build and verify six plugins under `target/plugin-stage/Debug`. Add `-- -Test` to run their own tests. |
-| `npm run build:plugins -- -Source ..\sumafile-plugins` | Use the pinned commit from a local repository for Debug development |
+| `npm run build:plugins` | Verify and stage the Debug ZIP. Add `-- -Test` to test and compare the pinned sources. |
+| `npm run build:plugins -- -Configuration Release` | Verify and stage the Release ZIP |
+| `npm run build:plugins -- -Source ..\sumafile-plugins` | Build Debug from pinned Git sources locally. Add `-SdkSource .` to supply the SDK commit from this checkout. |
 | `npm run plugins:verify` | Check the imported Debug files against the recorded build and source pins |
+| `npm run plugins:review -- <version> <commit> [release-directory]` | Validate both candidate ZIPs, cache them and print [proposed lockfile JSON](development/PLUGIN_REPOSITORY_PLAN.md#review-a-plugin-set) |
 | `npm run build:winui` | Stage the pinned plugins and build the WinUI solution in Debug |
 | `npm run generate:ipc-bindings` | Regenerate the Rust and C# IPC bindings from `ipc/schema` |
 | `npm run generate:open-with-policy` | Regenerate the Open With policy both sides share |
@@ -763,7 +765,7 @@ SumaFile/
 |   |-- simplefile-service/     The file service process
 |   |-- sumafile-transfer/      Transfer policy, staging, recovery, tuning
 |   `-- sumafile-plugin/        Helper crate for plugin backends
-|-- plugins.lock.json           Reviewed plugin and SDK revisions and plugin versions
+|-- plugins.lock.json           Plugin and SDK revisions, plugin versions and archive pins
 |-- ipc/schema/                 The app-to-service contract and the plugin protocol
 |-- packaging/winui/            NSIS, WiX, and Windows assets
 |-- scripts/                    Checks, release scripts, smoke tests, codegen

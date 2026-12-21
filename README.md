@@ -170,7 +170,7 @@ attestation, run `gh attestation verify <file> --repo conniecombs/SumaFile`.
 The WinUI 3 app talks to a Rust file service over a Windows named pipe.
 The six first-party plugins and the starter template live in
 [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins). Windows builds use the
-[plugin and SDK revisions](plugins.lock.json) selected by SumaFile.
+[verified plugin archives and source revisions](plugins.lock.json) selected by SumaFile.
 See the [build instructions](docs/development/README.md#build-from-source),
 [architecture](docs/development/ARCHITECTURE.md) and [contributor guide](docs/CONTRIBUTING.md).
 

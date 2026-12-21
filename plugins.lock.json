@@ -1,13 +1,26 @@
 {
   "repository": "https://github.com/conniecombs/sumafile-plugins.git",
-  "commit": "5c87b2b572f6a13beca34e7d8973c5a5a8af2b82",
+  "commit": "4139d34e90d248e91921290ccf0cb70f95452403",
   "sdkCommit": "09712b8234f7d739042790380679d32a17d09f7b",
   "versions": {
     "com.sumafile.sevenzip": "1.0.0",
     "com.sumafile.remote": "1.0.1",
     "com.sumafile.git": "1.0.1",
-    "com.sumafile.textinspector": "1.0.0",
-    "com.sumafile.filemix": "1.0.0",
+    "com.sumafile.textinspector": "1.0.1",
+    "com.sumafile.filemix": "1.0.1",
     "com.sumafile.intelligentautotagger": "0.2.1"
+  },
+  "archives": {
+    "version": "1.0.0",
+    "Debug": {
+      "url": "https://github.com/conniecombs/sumafile-plugins/releases/download/plugin-set-v1.0.0/sumafile-plugins-1.0.0-win-x64-Debug.zip",
+      "sha256": "d43003a62e0009cdf31e0681fe4c9400ba594a8fb7c7efd5b303e18f8bf1d68e",
+      "metadataSha256": "606c94891d93d346a797e63d2e228fc270c46f86463a3a72664f4629eec20600"
+    },
+    "Release": {
+      "url": "https://github.com/conniecombs/sumafile-plugins/releases/download/plugin-set-v1.0.0/sumafile-plugins-1.0.0-win-x64-Release.zip",
+      "sha256": "b7ec35cfbd635d0cc79cf3123a1a97a18ac0dc55b6cd80ada36b7ddc7a6c52f7",
+      "metadataSha256": "d1153a3fe88b6fe55def56786f2e6582be68d229ad5258a2329813a11047f5a4"
+    }
   }
 }

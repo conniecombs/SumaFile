@@ -284,13 +284,54 @@ test('final host packaging must preserve every imported byte, every approval and
   assert.throws(() => verifyPayload(payload, 'Debug', index), /missing/);
 });
 
-test('incomplete Debug tools cannot replace the payload or its receipt', () => {
+function debugBuild() {
   const dir = clone(fixture);
   const server = 'target/debug/sumafile-remote-test-server.exe';
   write(dir, server);
   for (const file of ['plugin.json', 'Example.Plugin.deps.json', 'Example.Plugin.dll']) {
     write(dir, 'templates/sumafile-plugin/ui/Example.Plugin/bin/Debug/net10.0-windows/' + file);
   }
+  return { dir, server };
+}
+
+test('a cached Debug stage containing only expected directories accepts a complete import', () => {
+  const { dir, server } = debugBuild();
+  const stage = join(root, 'cached-debug');
+  for (const path of [git, 'plugins/com.sumafile.remote', 'plugins/com.sumafile.sevenzip', 'marketplace']) {
+    mkdirSync(join(stage, path), { recursive: true });
+  }
+  assert.throws(() => verifySet(stage, 'Debug', pin), /Unexpected or missing/);
+  mkdirSync(join(stage, 'test-tools/template'), { recursive: true });
+  importSet(original, stage, 'Debug', pin, { dir, notices: 'new' });
+  const receipt = data(join(stage, 'receipt.json'));
+  assert.equal(receipt.notices, 'new');
+  assert.equal(readFileSync(join(stage, 'test-tools/sumafile-remote-test-server.exe'), 'utf8'), server);
+  verifyPayload(stage, 'Debug', receipt.index);
+});
+
+test('an empty directory exception never admits partial files, unexpected folders or junctions', () => {
+  const stage = join(root, 'partial');
+  const manifest = join(stage, git, 'plugin.json');
+  write(stage, git + '/plugin.json', 'keep');
+  assert.throws(() => importSet(original, stage, 'Debug', pin), /Unexpected or missing/);
+  assert.equal(readFileSync(manifest, 'utf8'), 'keep');
+
+  const unknown = join(root, 'unknown');
+  mkdirSync(join(unknown, git, 'personal'), { recursive: true });
+  assert.throws(() => importSet(original, unknown, 'Debug', pin), /Unexpected directory/);
+  assert.deepEqual(readdirSync(join(unknown, git)), ['personal']);
+
+  const linked = join(root, 'linked');
+  const outside = join(root, 'empty-external');
+  mkdirSync(outside);
+  mkdirSync(linked);
+  symlinkSync(outside, join(linked, 'plugins'), 'junction');
+  assert.throws(() => importSet(original, linked, 'Debug', pin), /Link or special file/);
+  assert.deepEqual(readdirSync(outside), []);
+});
+
+test('incomplete Debug tools cannot replace the payload or its receipt', () => {
+  const { dir, server } = debugBuild();
   const stage = join(root, 'debug-stage');
   importSet(original, stage, 'Debug', pin, { dir, notices: 'old' });
   rmSync(join(dir, server));

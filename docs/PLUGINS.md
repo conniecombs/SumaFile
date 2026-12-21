@@ -1235,8 +1235,8 @@ is part of SumaFile’s host tests.
 From SumaFile, run `npm run build:plugins`. Both `npm run dev:winui` and
 `npm run build:winui` run that step automatically.
 
-1. The build reads [plugins.lock.json](../plugins.lock.json), checks out the specified
-   plugin and SDK commits, and builds all six plugins in the separate workspace.
+1. The build reads [plugins.lock.json](../plugins.lock.json), retrieves the Debug
+   ZIP from the cache or pinned URL and checks its SHA-256 before extraction.
 2. SumaFile checks the IDs, versions, manifests, files and marketplace archives.
    It creates its own `bundled.json` from the three verified bundled manifests.
 3. The Debug import writes `target/plugin-stage/Debug/plugins` for 7-Zip, Remote and Git
@@ -1244,15 +1244,15 @@ From SumaFile, run `npm run build:plugins`. Both `npm run dev:winui` and
    Auto-Tagger. The Debug app replaces each bundled plugin folder while preserving
    user-installed plugins and data. The test server and template stay in
    `target/plugin-stage/Debug/test-tools`, outside the app.
-4. Release builds use a clean checkout and a separate `target/plugin-stage/Release`.
-   Local source overrides are limited to Debug development.
+4. Release builds import the pinned Release ZIP into `target/plugin-stage/Release`.
+   CI and Release reject local source overrides.
 
-Run `npm run plugins:verify` to check the Debug import or
-`npm run build:plugins -- -Test` to run the implementation tests.
-For offline Debug builds use `npm run build:plugins -- -Source ..\sumafile-plugins`
+Run `npm run plugins:verify` to check the Debug import. `npm run build:plugins -- -Test`
+also tests the pinned source and compares it with the Debug archive. For local
+Debug builds from Git, use `npm run build:plugins -- -Source ..\sumafile-plugins`
 with a repository containing the pinned commit. See the
 [build instructions](development/README.md#build-the-plugins) and
-[backup and restore plan](development/PLUGIN_REPOSITORY_PLAN.md).
+[backup and restore plan](development/PLUGIN_REPOSITORY_PLAN.md#source-backups-and-offline-builds).
 
 ## Packages
 

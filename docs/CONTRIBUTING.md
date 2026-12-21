@@ -43,17 +43,17 @@ and starts the app.
 | `crates/simplefile-ipc` | Framing and generated protocol names |
 | `crates/sumafile-transfer` | Transfer policy, staging, ownership records, retry and tuning |
 | `crates/sumafile-plugin` | The helper crate for plugin backends |
-| [plugins.lock.json](../plugins.lock.json) | Plugin and SDK commits and the six expected versions |
+| [plugins.lock.json](../plugins.lock.json) | Plugin and SDK commits, six plugin versions, Debug and Release URLs and hashes |
 | [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins) | Git, Remote, 7-Zip, Text Inspector, File Mix, Intelligent Auto-Tagger and the [starter template](https://github.com/conniecombs/sumafile-plugins/tree/main/templates/sumafile-plugin) |
 | `ipc/schema/` | The IPC contract both sides are generated from and checked against |
 | `scripts/`, `.github/workflows/` | Checks, build, smoke and release tooling |
 
 To change a plugin, work in a clone of `sumafile-plugins` and run
-`node scripts/build.mjs --check-only` there. To test an accepted revision
-in SumaFile, update the pin, then run `npm run build:plugins -- -Test`.
-See [building plugins](development/README.md#build-the-plugins) for offline
-sources and [the migration plan](development/PLUGIN_REPOSITORY_PLAN.md)
-for backup and release checks.
+`node scripts/build.mjs --check-only` there. Follow the
+[plugin set review](development/PLUGIN_REPOSITORY_PLAN.md#review-a-plugin-set)
+before and after publication. Update the host lockfile with the reviewed pins,
+then run `npm run build:plugins -- -Test`. See [building plugins](development/README.md#build-the-plugins)
+for local Debug development.
 
 ## Rules that keep the two sides in step
 

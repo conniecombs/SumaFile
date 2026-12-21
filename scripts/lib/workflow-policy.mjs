@@ -218,6 +218,7 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     [/^npm run build:winui\s*$/, 'XAML application build'],
     [/scripts\/check-winui-release-hash\.ps1/, 'behavioral release hashing check'],
     [/^npm run smoke:winui-ui\b/, 'real application UI smoke'],
+    [/^\.\/scripts\/smoke-desktop\.ps1 -Scenario Marketplace\b/, 'standalone and combined plugin smoke'],
     [/^node scripts\/check-winui-packaging\.mjs$/, 'packaging checks'],
     [/^npm run pack:sdk\s*$/, 'plugin SDK pack (dry run)'],
   ]) command('ci.yml', 'winui', pattern, description);

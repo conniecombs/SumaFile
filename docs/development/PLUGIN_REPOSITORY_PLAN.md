@@ -9,80 +9,118 @@ SumaFile continues to decide which plugins ship, how installers present them and
 
 ## Current checkpoint
 
-**Priorities 5A and 5B retain Option A.** The Windows app builds a verified source revision from
-[plugins.lock.json](../../plugins.lock.json). The same importer runs during development,
-CI, nightly and release builds, including builds with `-SkipChecks`. There is no
-runtime download. Option C needs a versioned plugin archive and an independently
-reviewed digest before the app can consume prebuilt packages.
-
-Git and Remote use 1.0.1. Their backend executables now link the shared logger.
-7-Zip, Text Inspector and File Mix remain at 1.0.0. Intelligent Auto-Tagger 0.2.1
-is an optional marketplace package. Its model remains a separate opt-in.
-Keep both pinned Git commits available. **Before pushing a host change**, confirm
-a fresh checkout can fetch the exact plugin and SDK revisions on the build runners.
-A local commit alone can only be used on machines with its Git objects.
+**Option C** uses a verified prebuilt ZIP for each Windows x64 configuration.
+[plugins.lock.json](../../plugins.lock.json) pins the plugin and SDK commits, six
+plugin versions, `archives.version` and each configuration's `url`, `sha256` and
+`metadataSha256`. The app itself never downloads plugin sets. Auto-Tagger's
+model remains a separate opt-in.
 
 ### Windows development
 
-Use the [Windows toolchain](README.md#build-from-source). To seed the cache from a sibling
-checkout, run the first command below. Omit `-Source ..\sumafile-plugins` to fetch
-from the configured repository. A local source supplies Git objects for the exact
-pin. Edit and commit changes in the plugin repository and review the new pin before
-testing them with SumaFile. Working files from that repository are never copied.
+Run these commands from SumaFile with the [Windows toolchain](README.md#build-from-source).
 
 ```powershell
-npm run build:plugins -- -Source ..\sumafile-plugins -Test
+npm run build:plugins
 npm run plugins:verify
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
-npm run build:winui
-npm run check:winui
-npm run smoke:winui-ui -- -PluginsDir target\fixture-plugins\com.sumafile.hello
-npm run smoke:desktop
+npm run build:plugins -- -Configuration Release
+npm run build:plugins -- -Test
 ```
 
-The [bootstrap](../../scripts/lib/plugin-inputs.mjs) keeps the checkout under
-`target/plugin-source/<first 12 characters of commit>`, with its SDK in
-`.sdk/SumaFile`. The [producer and importer](../../scripts/prepare-plugins.mjs)
-check the commits, manifest IDs, versions, compatible SDK range, file lists, individual
-SHA-256 values, ZIP entries and dependency notices. The host writes `bundled.json`
-and exchanges the whole `target/plugin-stage/<configuration>` directory after
-verification. The template and SFTP test server live under `target/plugin-stage/Debug/test-tools`.
-The Hello fixture, host SDK and plugin contracts stay in SumaFile.
+The first and third commands import the corresponding ZIP. The build checks the
+digest even on a cache hit in `target/plugin-archives/<sha256>.zip`. If the archive
+is unavailable or fails verification, the build stops. There is no source fallback.
+`-Test` tests the pinned Debug sources and compares the result with the archive.
+Manifests and 7-Zip files must match. Review reported binary and packaging differences.
+The archive supplies the staged files. Keep both Git revisions fetchable for CI.
 
-Debug and Release have separate staging directories. Release always rebuilds in a
-fresh checkout and verifies the final payload against the imported files. CI and
-Release reject local source arguments. Never run two builds of one configuration
-in the same checkout simultaneously. Save completed output before cleaning `target`.
+For local Debug development, supply Git repositories containing the pinned commits.
+Omit `-SdkSource .` to use the default SDK source. The build uses committed objects
+only and ignores working files. CI and Release reject local overrides.
+
+```powershell
+npm run build:plugins -- -Source ..\sumafile-plugins -SdkSource .
+dotnet build src-winui\SimpleFile.sln -c Debug
+```
+
+Build the solution directly to keep the source-built stage. `npm run build:winui`
+and `npm run dev:winui` both restage the pinned Debug archive. The [bootstrap](../../scripts/lib/plugin-inputs.mjs)
+keeps the plugin checkout in `target/plugin-source/<first 12 characters of commit>`
+with the SDK in `.sdk/SumaFile`. Keep that checkout clean.
+
+The [importer](../../scripts/prepare-plugins.mjs) checks the configuration, revisions,
+SDK compatibility, IDs, versions, allowed paths, hashes, marketplace packages and
+dependency notices. SumaFile generates `bundled.json`. The template and SFTP test
+server stay in `target/plugin-stage/Debug/test-tools`, outside the app.
+
+The importer verifies a fresh tree before replacing `target/plugin-stage/<configuration>`.
+CI can leave empty directories behind. Only expected directories qualify for this
+exception, and the whole tree must contain zero files. Unknown paths, links, junctions
+and partial payloads stop replacement. A failed swap restores the previous stage.
+Avoid simultaneous builds of the same configuration in one checkout.
+
+### Review a plugin set
+
+[Plugin set 1.0.0](https://github.com/conniecombs/sumafile-plugins/releases/tag/plugin-set-v1.0.0)
+is the first published set. Use an unused version for each new set. For example,
+in a clean `sumafile-plugins` checkout, run `.\scripts\new-plugin-set.ps1 -Version 1.0.1`.
+It builds and tests both configurations. From the SumaFile checkout, review those
+local ZIPs before publication.
+
+```powershell
+$commit = git -C ..\sumafile-plugins rev-parse HEAD
+npm run plugins:review -- 1.0.1 $commit ..\sumafile-plugins\artifacts\releases\1.0.1
+```
+
+The review command validates both ZIPs, checks that their manifests agree, caches
+the archives and prints candidate lockfile JSON. It leaves the lockfile untouched.
+Compare the hashes with the producer's checksums and review the source, SDK,
+permissions, versions, dependencies and licenses separately.
+
+After the maintainer publishes the approved set at the reviewed commit, repeat
+`npm run plugins:review -- 1.0.1 $commit` without the directory. Check the exact
+published bytes before updating the host lockfile. Investigate any differences
+from the reviewed files. Never move a tag or replace an existing asset. Run the
+[Windows checks](#windows-regression-checks) with the new pin before merging.
 
 ### Source backups and offline builds
 
-Keep the app source, the plugin and SDK Git histories, and the pinned Windows
-toolchains, NuGet packages and Cargo caches together. Keep the repository licenses
-and 7-Zip sources. For example, run the following in SumaFile once the changes are
-committed. Choose an empty backup directory outside the app checkout.
+Save both verified ZIPs alongside the Git histories. Git bundles omit the archive
+cache and uncommitted work. Keep the Windows toolchains, NuGet and Cargo caches,
+licenses and 7-Zip sources. In full clones, ensure local branches or tags contain
+both pinned commits. From SumaFile, choose a new backup directory and populate
+the cache before going offline.
 
 ```powershell
+npm run build:plugins
+npm run build:plugins -- -Configuration Release
 $backup = 'D:\Backups\SumaFile'
-New-Item -ItemType Directory -Path $backup -ErrorAction Stop
+New-Item -ItemType Directory -Path "$backup\archives" -ErrorAction Stop
+$pin = Get-Content plugins.lock.json -Raw | ConvertFrom-Json
+foreach ($config in 'Debug', 'Release') {
+    $hash = $pin.archives.$config.sha256
+    Copy-Item -LiteralPath ".\target\plugin-archives\$hash.zip" -Destination "$backup\archives"
+}
 git bundle create "$backup\host.bundle" --branches --tags
 git -C ..\sumafile-plugins bundle create "$backup\plugins.bundle" --branches --tags
+```
+
+Restore in fresh directories with populated package caches and an offline NuGet
+source. Check each command's exit code.
+
+```powershell
 git clone -b WorkingBranch "$backup\host.bundle" "$backup\app"
 git clone --no-checkout "$backup\plugins.bundle" "$backup\plugins"
 Set-Location "$backup\app"
+New-Item -ItemType Directory -Path target
+Copy-Item -LiteralPath "$backup\archives" -Destination target\plugin-archives -Recurse
 $pin = Get-Content plugins.lock.json -Raw | ConvertFrom-Json
 git -C ..\plugins cat-file -e "$($pin.commit)^{commit}"
 git cat-file -e "$($pin.sdkCommit)^{commit}"
 npm run build:plugins -- -Source ..\plugins -SdkSource .
+npm run build:plugins
 npm run release:build -- -SkipChecks -RequireInstaller
 npm run check:packages
 ```
-
-Check each command's exit code. Create the bundles in full repositories with
-local branches containing the pins. If a commit exists only on a remote branch,
-preserve it locally before creating the backup. For an offline rebuild use populated
-restore caches and the matching offline NuGet source. The SDK checkout never builds
-the app, so an older host pin cannot recursively trigger a plugin build. Back up
-uncommitted changes separately. Git bundles contain only committed history.
 
 ### What changed in the first comparison
 
@@ -99,13 +137,8 @@ UI descriptors name the Windows x64 runtime pack. The standalone packages target
 marketplace and keep this distinction visible during the step 4 installer rehearsal.
 Neither set adds a private copy of the host SDK.
 
-The Windows checks cover failed imports, altered DLLs and ZIPs, stale manifests, unsafe
-paths, wrong configurations and a failed directory rename. They also cover a failed SDK
-fetch followed by a successful retry. Test the app against both sets again whenever
-the pin changes. The [lifecycle rehearsal](../../scripts/smoke-winui-plugin-lifecycle.ps1)
-uses private installer identities, directories and registry keys. Supply a pre-Auto-Tagger
-0.8.6 checkout with its matching payload via `-PreviousRoot`. It checks both installers,
-per-plugin and no-plugin selections, upgrade, retained user files and removal.
+The regression checks cover failed imports, altered DLLs and ZIPs, stale manifests,
+unsafe paths, wrong configurations, a failed directory rename and SDK fetch retries.
 
 ## Testing Auto-Tagger in SumaFile
 
@@ -132,16 +165,13 @@ the missing-model notice and removal. No test downloads a model automatically.
 | **B. Prebuilt packages** | SumaFile downloads a specific Windows plugin build and checks its hash. Plugin developers build and test in the plugin repo. | App contributors and release jobs can use the exact same tested binaries. | A new integration build is needed to try a plugin change in the app. Artifacts must remain available for older releases. |
 | **C. Packages with a local source option** | Use B by default. An explicit development flag builds a local checkout into the same staging format. | Fast app builds and direct plugin debugging. Release inputs stay fixed. | CI must exercise both paths and prevent local overrides from reaching releases. |
 
-**Start with A and move to C for regular use.** Build one packaging script in the
-plugin repo and one importer in SumaFile. Once the external build passes the same Windows checks
-as the current build, switch the importer to verified packages by default. If maintaining binary
-releases is more overhead than the time saved, stay on A. All three options allow the same code sharing.
+Option A established the handoff. Option C keeps that source path available for
+development while CI, nightly and release packaging use the reviewed archives.
 
 ## What moves
 
 All six plugins target SDK `1.2.0`. See the [lockfile](../../plugins.lock.json) for versions.
-Preserve their IDs, settings,
-permissions, data directories and distribution on the first move.
+Preserve their IDs, settings, permissions, data directories and distribution.
 
 | Plugin and stable ID | Move to `sumafile-plugins` | Delivery in the portable app |
 | --- | --- | --- |
@@ -152,9 +182,9 @@ permissions, data directories and distribution on the first move.
 | File Mix · `com.sumafile.filemix` | Managed UI, report code and tests | Offline marketplace `.sfplugin` |
 | Intelligent Auto-Tagger · `com.sumafile.intelligentautotagger` | Managed UI, model pins, local inference, model helper and tests | Offline marketplace `.sfplugin`, separate model pack |
 
-Move the starter template with the examples. Keep the Hello fixture, its Rust backend and the
-signed test vectors in SumaFile so the host can test discovery, signatures and activation alone.
-Keep the [author guide](../PLUGINS.md) with the SDK and link it to the new examples.
+The starter template lives with the examples. SumaFile keeps the Hello fixture,
+its Rust backend, the signed test vectors and the [author guide](../PLUGINS.md)
+with the SDK.
 
 ### Plugin repository layout
 
@@ -166,6 +196,7 @@ sumafile-plugins/
   plugins/
     sevenzip/  remote/  git/  text-inspector/  file-mix/  intelligent-auto-tagger/
     shared/ui/                           C# helpers compiled into each consumer
+    shared/reports/                      SDK-only report command for two plugins
   crates/                                Private Rust libraries and test support
   templates/sumafile-plugin/             Starter UI and backend
   third_party/7zip/win-x64/              Tools, license and provenance
@@ -184,13 +215,14 @@ sumafile-plugins/
   forwarding. In the plugin workspace, run `cargo test --locked -p sumafile-git-backend --test process`
   and repeat with `sumafile-remote-backend`. Check each backend with `cargo tree -p <package> -e normal`.
   The normal dependencies should include the logger and exclude the test host.
-- **5C — C# assessment.** Git and Remote already compile `Xaml.cs` and `ListRows.cs`
-  from `plugins/shared/ui`. Keep their splitters separate because sizing, keyboard and
-  accessibility behavior differ. The next candidate is the report command shared by
-  File Mix and Text Inspector. Link an SDK-only source file for cancellation, execution
-  and error handling. Keep command IDs, titles and report generation in each plugin.
-  Test unknown commands, cancellation, errors and independent removal before adopting it.
-  This would require no WinUI reference or additional package files.
+- **5C — Report commands.** File Mix and Text Inspector compile
+  `plugins/shared/reports/ReportCommand.cs` into their own assemblies. This SDK-only
+  helper handles background execution, cancellation and errors. Each plugin owns
+  its command ID, title, lifecycle and report logic. Git and Remote continue to
+  share `Xaml.cs` and `ListRows.cs` and keep their distinct splitter behavior.
+- **5D — Independent operation.** Exercise each plugin with its peers disabled or
+  removed in turn. The [Windows checks](#windows-regression-checks) cover both
+  desktop behavior and the two installers.
 - **Larger C# helpers.** Defer a shared DLL. Larger libraries can use
   project references with a private copy of the DLL in each consuming package. First extend
   the [file allowlists](../../scripts/lib/plugin-staging.ps1) and test both plugins loading,
@@ -206,26 +238,19 @@ sumafile-plugins/
 Keep the dependency order simple. **SumaFile SDK and protocol → plugin build → app packaging.**
 The host can build its SDK and run its own contract tests without fetching any product plugins.
 
-1. **SumaFile supplies the contract.** Keep `SimpleFile.PluginHost`, `SimpleFile.PluginSdk`,
-   the plugin IPC schema, `simplefile-ipc` and `sumafile-plugin` with the host. Remote also
-   uses [sumafile-transfer](../../crates/sumafile-transfer/Cargo.toml), which the service
-   uses and which has `publish = false`. Keep one owner for it. The plugin repo pins one
-   SumaFile commit for these inputs. Initially use that checkout to run `npm run pack:sdk`,
-   reference the local NuGet package compile-only and resolve all three crates by path,
-   including their test features. Automate the checkout location. A versioned SDK archive
-   can later replace the checkout. [Public registry publication](../PLUGINS.md#packages)
-   is unnecessary.
-2. **The plugin build produces one Windows x64 set.** Separate Debug, Release and test-only
-   outputs. Include three plugin folders, three unopened marketplace packages, a dependency
-   and license inventory, and a machine-readable file list with hashes, IDs, versions,
-   SDK requirements and source revisions. Keep the Remote test server and template test
-   output out of shipping payloads. Build without app updater keys.
-3. **SumaFile selects the set.** Add a reviewed `plugins.lock.json` with the repository,
-   full commit, expected IDs and versions. For prebuilt sets, pin each archive's location,
-   configuration and SHA-256. Never resolve a moving branch or “latest” during release.
-   Check the archive digest, entry paths and file allowlists before extraction. Verify
-   file hashes and SDK compatibility in a fresh directory before staging. A missing,
-   unexpected or incompatible input fails the build. Keep the previous good staging intact.
+1. **SumaFile supplies the contract.** The host owns `SimpleFile.PluginHost`,
+   `SimpleFile.PluginSdk`, the plugin IPC schema, `simplefile-ipc`, `sumafile-plugin`
+   and [sumafile-transfer](../../crates/sumafile-transfer/Cargo.toml). The plugin
+   repository pins these inputs in `sdk.lock.json`. It packs the SDK locally for
+   compile-time use and references the Rust crates by path.
+2. **The plugin build produces two Windows x64 ZIPs.** Each contains three
+   plugin folders, three unopened marketplace packages, a license, a dependency
+   inventory, notices and a file index with hashes, IDs, versions, SDK requirements
+   and source revisions. Only Debug includes the Remote test server and template.
+3. **SumaFile selects the set.** Review the source and both archive pins together.
+   Verify the archive digest and allowed entries before extraction. Check file
+   hashes and SDK compatibility in a fresh directory before staging. Keep the
+   previous good stage intact on failure.
 4. **SumaFile owns trust and delivery.** Generate `bundled.json` from the approved IDs
    and staged manifest bytes in SumaFile. That file covers manifests only, so it cannot
    substitute for verifying the complete archive. Preserve the [offline marketplace](../PLUGINS.md#offline-marketplace),
@@ -233,9 +258,8 @@ The host can build its SDK and run its own contract tests without fetching any p
    path. Merge the plugin inventory into [third-party notices](../../scripts/write-third-party-notices.mjs),
    including optional packages and 7-Zip. Keep updater signing in the app release job.
 
-For the first packaged release, attach the archives and inventory to a versioned release in
-`sumafile-plugins`. A SumaFile pull request updates the pin and shows the changed IDs, versions,
-permissions and dependencies. Publishing a plugin set alone changes no user's installation.
+[Review the set](#review-a-plugin-set) in a separate SumaFile change. Publishing
+a plugin set alone changes no user's installation.
 
 For an SDK change, land a backward-compatible contract first, build the updated plugins against
 that revision, then review the new pin in SumaFile. Test the current set against the candidate
@@ -244,62 +268,51 @@ in source backups so a prepared offline build can reproduce the same set.
 
 ## Migration sequence
 
-1. **Define the handoff in SumaFile.** Make the first pull request on `WorkingBranch`
-   a round trip through the current [build](../../scripts/build-plugins.ps1) and
-   [staging](../../scripts/lib/plugin-staging.ps1) scripts. Export the six existing plugins
-   into a clean directory, then import them without reading source. Compare manifests,
-   file hashes and installer choices. Prove that an altered DLL, a missing file or a wrong
-   configuration leaves the last good staging untouched. Keep the current release path active.
-2. **Establish the new repository.** From a disposable clone, filter history to the plugin
-   paths, tests, template, tools and license. Review the result for public release, record
-   the commit mapping and leave SumaFile history intact. If a history import is impractical,
-   take a snapshot with its exact source revision and attribution. Replace the imports from
-   `src-winui` with local build rules. Pin toolchains and lockfiles and prove a clean checkout
-   can bootstrap the SDK and build.
-3. **Compare both builds.** Start with Text Inspector and File Mix, then Git for a UI plus
-   backend, Remote for transfers and SFTP, and 7-Zip for native tools. Compare the external
-   set to the baseline and explain any binary differences. Require identical manifests,
-   intended file lists, behavior and installer choices. Run the Windows checks below.
-4. **Switch the app.** Pin the accepted set. Route development, CI, nightly builds, releases
-   and source backup instructions through the importer. Remove direct project references,
-   Cargo members and duplicate source only after a full release rehearsal. Repeat in a
-   clean app checkout. Verify the local development option and reject it in release jobs.
-5. **Start sharing more code.** Extract the common test harness, then assess the logger and
-   larger UI helpers separately. Test every affected consumer. Removing or disabling one
-   plugin must leave all others working.
+1. **Define the handoff.** Export and import a clean plugin set with the host
+   [build](../../scripts/build-plugins.ps1) and [staging](../../scripts/lib/plugin-staging.ps1)
+   scripts. Test integrity checks and rollback.
+2. **Establish the plugin repository.** Preserve history and attribution, pin
+   toolchains and prove a clean checkout can bootstrap the SDK.
+3. **Compare both builds.** Check manifests, file lists, behavior and installer
+   choices against the [baseline](#what-changed-in-the-first-comparison).
+4. **Switch to pinned sources.** Route all host builds through the importer and
+   remove duplicate source after a full release rehearsal.
+5. **Share code and test isolation.** Cover the process harness (5A), logger (5B),
+   report commands (5C) and independent operation and installation (5D).
+6. **Adopt Option C.** Review both archive pins, test the source path against
+   Debug, and rehearse a clean Release build using only the approved Release ZIP.
 
 ## Windows regression checks
 
 - **Plugin repository** — Run locked Rust and .NET builds, formatting, lint, dependency
   checks, model and report tests, shared UI tests, template tests, real 7-Zip operations,
-  Git repository tests and loopback FTP/SFTP transfers. Move the Git, Remote and 7-Zip
-  source checks out of [the host schema checker](../../scripts/check-ipc-schema.mjs).
-  Keep host IPC and SDK compatibility checks in SumaFile.
-- **SumaFile repository** — Replace the [app's marketplace project references](../../src-winui/SimpleFile.App/SimpleFile.App.csproj)
-  and the [test project's model and report dependencies](../../src-winui/SimpleFile.Tests/SimpleFile.Tests.csproj)
-  with staged inputs or tests in the plugin repo. Run mixed backend tests through the host.
-  Require the expected plugins and test server before running integration tests so a missing
-  fixture cannot turn a failure into a skip. Update the [release build](../../scripts/build-winui-release.ps1),
-  packaging checks, maintenance policies and [transfer validation](../../scripts/transfer-validation/platform.mjs).
-  Give [the 7-Zip comparison tool](../../tools/sevenz-evaluation/README.md) an explicit pinned
-  source checkout for its optional comparison against the backend crate.
+  Git repository tests and loopback FTP/SFTP transfers. Exercise unknown report
+  commands, cancellation and errors in both consumers.
+- **SumaFile repository** — Run `npm run build:plugins -- -Test`, check the host SDK
+  and IPC contract and exercise all three backends together. Run
+  `.\scripts\smoke-desktop.ps1 -Scenario Marketplace`. First exercise each
+  plugin with the other five off or absent. With all six installed,
+  disable each in turn, check the other five, run a report and re-enable it.
+  Repeat with `-ProjectPlugins` to reverse the removal order for the two reports.
 - **Both together** — Run the [Windows checks](TECHNICAL_DEBT.md#verification-and-rollback),
   staging and copy-target tests, and [desktop smoke](WINUI_RUNTIME_VERIFICATION.md) with
   and without plugins. Exercise the real app-local bundled directory as well as the Hello
   fixture. A development root override replaces discovery defaults and cannot prove bundled
   trust. Check backend loss and restart, SDK mismatch, invalid signatures and disabled plugins.
-- **Release rehearsal** — Run `npm run check:packages` on built packages. Verify the portable
-  ZIP, NSIS and MSI on clean installs and upgrades from 0.8.6 using disposable profiles.
-  Exercise default, individual and no-plugin selections. Check that user-installed copies of
-  optional plugins take precedence over installer copies, disabled plugins stay disabled, settings
-  and data survive, and marketplace replacements require approval again. Confirm a marketplace
-  package cannot overwrite a bundled ID. Test an offline rebuild from the saved inputs.
+- **Release rehearsal** — Run `npm run check:packages`. In PowerShell 7.2 or later,
+  run the [lifecycle rehearsal](../../scripts/smoke-winui-plugin-lifecycle.ps1)
+  with `-PreviousRoot` pointing to a pre-Auto-Tagger 0.8.6 checkout. Both checkouts
+  need their matching `dist\winui\payload`. The rehearsal isolates NSIS and MSI
+  identities, paths and registry keys. Check individual and empty selections, then
+  remove each plugin from a full install and verify the remaining five, approvals
+  and private data. Cover upgrades, user-installed overrides, disabled state and
+  renewed consent after marketplace replacements. Confirm a marketplace package
+  cannot overwrite a bundled ID. Test an offline rebuild from the saved inputs.
 
 ## Rollback
 
-Keep the pre-switch host revision and both external Git pins until release verification is complete.
-Before release, revert the switch if behavior differs. After release, restore the last
-compatible host and plugin pins and ship a corrective patch through the normal updater.
-Avoid uninstalling to roll back because it can remove plugin data and approvals.
-Keep automatic plugin downloads, independent plugin updaters and changes to the consent
-model outside this migration.
+Restore the last compatible lockfile, including both archive and metadata hashes,
+the plugin and SDK commits and all six versions. Restage and verify both configurations.
+For a rollback to Option A, restore the matching host importer and lockfile together.
+After a release, ship the correction through the normal app updater. Avoid uninstalling
+the app because this can remove plugin data and approvals.

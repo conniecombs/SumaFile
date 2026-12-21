@@ -114,6 +114,9 @@ free space and time to create and remove four million entries.
   package lifecycle and a loopback transfer in a real connection pane.
   The index check resizes a narrow window and toggles live updates
   while keeping the unsaved exclusions and the same selected root.
+  `Marketplace` exercises each plugin as the only active provider.
+  With all six plugins installed, it then disables each in turn,
+  checks its five peers, runs a report and re-enables the plugin.
   Use `-ProjectPlugins` to exercise installation into the same kind of
   separate package directory used by the local launcher.
 

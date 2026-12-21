@@ -662,8 +662,9 @@ turn, and non-square pixels are checked by hand: see
 
 ## Plugins
 
-[plugins.lock.json](../../plugins.lock.json) identifies the source revisions and
-all six product versions. The [build](README.md#build-the-plugins) verifies the
+[plugins.lock.json](../../plugins.lock.json) pins the plugin and SDK revisions,
+six plugin versions and separate Debug and Release archive URLs. Each archive
+and its metadata have SHA-256 pins. The [build](README.md#build-the-plugins) verifies the
 plugin set and assembles `target/plugin-stage/<configuration>/plugins` and
 `marketplace`. SumaFile builds the approval list for 7-Zip, Remote and Git.
 Text Inspector, File Mix and Intelligent Auto-Tagger ship as optional offline packages.

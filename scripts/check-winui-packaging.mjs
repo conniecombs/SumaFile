@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { archivePin } from './lib/plugin-archives.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -60,6 +61,9 @@ const requiredFiles = [
   'plugins.lock.json',
   'scripts/build-plugins.ps1',
   'scripts/prepare-plugins.mjs',
+  'scripts/expand-plugin-archive.ps1',
+  'scripts/review-plugin-set.mjs',
+  'scripts/lib/plugin-archives.mjs',
   'scripts/lib/plugin-inputs.mjs',
   'scripts/lib/plugin-set.mjs',
   'scripts/lib/plugin-staging.ps1',
@@ -313,6 +317,7 @@ for (const ui of ['TextInspector', 'FileMix', 'IntelligentAutoTagger']) {
 }
 if (/<ProjectReference[^>]+[\\/]plugins[\\/]/i.test(appCsproj)) fail('Product plugins must come from the pinned set.');
 const pin = JSON.parse(readText('plugins.lock.json'));
+for (const configuration of ['Debug', 'Release']) archivePin(configuration, pin);
 for (const field of ['commit', 'sdkCommit']) {
   if (!/^[0-9a-f]{40}$/.test(pin[field])) fail('Expected a full revision for ' + field);
 }

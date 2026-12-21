@@ -18,6 +18,12 @@ test('all configured workflow contracts pass', () => {
   const { workflows, dependabot } = source();
   assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
 });
+test('the Windows UI gate requires independent plugin checks', () => {
+  const { workflows, dependabot } = source();
+  const job = workflows['ci.yml'].jobs.winui;
+  job.steps = job.steps.filter(step => !step.run?.includes('smoke-desktop.ps1'));
+  assert.match(validateWorkflows(workflows, dependabot, readScript).join('\n'), /standalone and combined plugin smoke/);
+});
 test('Rust integration and release gates use the tested pin and audit its own lock file', () => {
   for (const [file, gate, audit] of [['ci.yml', 'quality', 'security'], ['release.yml', 'checks', 'checks']]) {
     const { workflows, dependabot } = source();

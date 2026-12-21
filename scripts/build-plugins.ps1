@@ -1,5 +1,6 @@
 #requires -Version 5.1
-# The pinned producer builds all six plugins. The host verifies and imports one complete set.
+# Use the reviewed Windows archive by default. -Source selects local Debug development.
+# -Test also builds and tests the pinned source before staging the reviewed Debug archive.
 [CmdletBinding()]
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug',

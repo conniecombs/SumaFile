@@ -72,11 +72,3 @@ export function checkPin(index, expected = pin) {
   assert.deepEqual(Object.fromEntries(index.plugins.map(p => [p.id, p.version])),
     expected.versions, 'Unexpected plugin versions');
 }
-
-// Release builds get a new tree, including a new SDK. Ignored Debug files are never inputs.
-export function releaseCheckout(cache, work) {
-  const dir = join(work, 'source');
-  checkout(dir, cache, pin.commit);
-  checkout(join(dir, '.sdk', 'SumaFile'), join(cache, '.sdk', 'SumaFile'), pin.sdkCommit);
-  return dir;
-}

@@ -96,7 +96,7 @@ function Assert-DesktopReport([string]$Name, $Report) {
         'Index' { 'index-add-filter-reveal','keep-unsaved-index-edits' }
         'Start' { 'queue-before-close' }
         'Resume' { 'restart-queue','queue-path-review','transfer-results' }
-        'Marketplace' { 'marketplace-install-review-run-remove' }
+        'Marketplace' { 'marketplace-install-review-run-remove','plugin-standalone','plugin-independent-disable' }
         { $_ -in 'Ftp','Sftp' } { 'connected-main-pane' }
         default { throw "No desktop checks defined for $Name" }
     }
@@ -105,10 +105,22 @@ function Assert-DesktopReport([string]$Name, $Report) {
         if ($item -notin $results.scenario) { throw "$Name did not exercise $item" }
     }
     if ($Name -eq 'Marketplace') {
-        $installed = @($results | Where-Object scenario -eq 'marketplace-install-review-run-remove')
-        if ('com.sumafile.intelligentautotagger' -notin $installed.id -or 'tagger-unconfigured' -notin $results.scenario) {
-            throw 'Marketplace did not run the optional Auto-Tagger.'
+        $installed = @($results | Where-Object { $_.scenario -eq 'marketplace-install-review-run-remove' -and $_.passed })
+        $cycles = @($results | Where-Object scenario -eq 'plugin-independent-disable')
+        $alone = @($results | Where-Object scenario -eq 'plugin-standalone')
+        $packages = 'textinspector','filemix','intelligentautotagger'
+        foreach ($plugin in $packages + @('sevenzip','remote','git')) {
+            $id = "com.sumafile.$plugin"
+            $only = @($alone | Where-Object id -eq $id)
+            if ($only.Count -ne 1 -or !$only[0].passed) { throw "Missing standalone run for $id." }
+            $cycle = @($cycles | Where-Object id -eq $id)
+            $reportId = if ($plugin -eq 'textinspector') { 'com.sumafile.filemix' } else { 'com.sumafile.textinspector' }
+            if ($cycle.Count -ne 1 -or !$cycle[0].passed -or $cycle[0].peers -ne 5 -or $cycle[0].report -ne $reportId) {
+                throw "Missing independent disable, peer report or re-enable for $id."
+            }
+            if ($plugin -in $packages -and $id -notin $installed.id) { throw "Missing install, approval, run or removal for $id." }
         }
+        if ('tagger-unconfigured' -notin $results.scenario) { throw 'Marketplace did not run the optional Auto-Tagger.' }
         if ($TaggerModel -and ('tagger-photo-review' -notin $results.scenario -or 'tagger-folder' -notin $results.scenario)) { throw 'Missing real photo review.' }
     }
     if ($Name -eq 'Desktop' -and $PointerInput -and 'details-pointer' -notin $results.scenario) { throw 'Missing Details pointer check.' }

@@ -7,8 +7,8 @@
 Use x64 Windows with the Windows SDK (10.0.19041 or later), MSVC build tools and
 Git for Windows on `PATH`. Install the pinned versions of [Node.js](../../.node-version),
 [Rust](../../rust-toolchain.toml) and the [.NET SDK](../../global.json).
-Run the following from the repository root in PowerShell. For a local-only
-plugin revision, [prepare the pinned checkout](#build-the-plugins) before running checks.
+Run the following from the repository root in PowerShell. For offline builds,
+[restore the plugin archives](PLUGIN_REPOSITORY_PLAN.md#source-backups-and-offline-builds) first.
 
 ```powershell
 npm ci --ignore-scripts
@@ -18,37 +18,38 @@ npm run dev
 
 ### Build the plugins
 
-`npm run dev:winui` and `npm run build:winui` both run `npm run build:plugins`.
-It fetches the exact [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins) revision
-and SDK in [plugins.lock.json](../../plugins.lock.json). The first build needs
-network access unless those revisions and package dependencies are available locally.
+`npm run dev:winui` and `npm run build:winui` run `npm run build:plugins`.
+This imports the Debug ZIP from [plugins.lock.json](../../plugins.lock.json),
+checking its SHA-256 even when cached in `target/plugin-archives/<sha256>.zip`.
+If the archive is unavailable or invalid, the build stops. The three bundled
+plugins and three offline marketplace packages go to `target/plugin-stage/Debug`.
 
-The pinned checkout lives in `target/plugin-source/<first 12 hex digits of the plugin commit>`.
-Keep it clean. The host verifies and stages the three bundled plugins and three
-offline marketplace packages in `target/plugin-stage/Debug`. To inspect the imported
-files, run `npm run plugins:verify`.
+- `npm run plugins:verify` checks the staged Debug files.
+- `npm run build:plugins -- -Configuration Release` imports the separate Release ZIP.
+- `npm run build:plugins -- -Test` also tests and compares the pinned Debug source
+  build with the archive. It needs the pinned plugin and SDK commits.
 
-For offline Debug development, supply a local repository containing the pinned commit.
-The host checkout must also contain the pinned SDK commit. If it doesn't, add
-`-SdkSource` followed by the path to a SumaFile repository that does.
+For local Debug builds from source, supply a Git repository containing the pinned
+plugin commit. Optionally add `-SdkSource` and a SumaFile repository containing
+the pinned SDK commit. Build the solution directly to retain the source-built files.
 
 ```powershell
 npm run build:plugins -- -Source ..\sumafile-plugins
-npm run build:winui
+dotnet build src-winui\SimpleFile.sln -c Debug
 ```
 
-Local sources supply Git objects only. CI and Release builds reject these overrides.
-To work on plugin code, edit a separate clone and run `node scripts/build.mjs --check-only`
-in that clone.
+Only committed Git objects are used. CI and Release reject these overrides.
+Work on plugin changes in a separate [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins)
+clone and [review the new set](PLUGIN_REPOSITORY_PLAN.md#review-a-plugin-set) before updating the pin.
 
 ### Run from a source backup
 
 To run a build without installing it, from a checkout or a restored source
 archive, use the commands below. If you’re working from an archive, extract
 the whole project to a short, writable path including hidden configuration folders.
-Use the [plugin backup and restore instructions](PLUGIN_REPOSITORY_PLAN.md)
-to preserve both pinned revisions for offline use. The host source archive alone
-doesn’t contain plugin sources, build output, settings or recovery data.
+Use the [plugin backup and restore instructions](PLUGIN_REPOSITORY_PLAN.md#source-backups-and-offline-builds)
+to preserve both ZIPs and Git revisions for offline use. The host source archive
+alone omits plugin sources, build output, settings and recovery data.
 
 ```powershell
 npm ci --ignore-scripts

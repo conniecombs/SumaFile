@@ -192,9 +192,11 @@ requires both to pass before it can stage a draft.
    `npm run check:winui` suite, including the architecture checks.
 4. **Build Windows x64.** Runs `scripts/build-winui-release.ps1 -SkipChecks
    -RequireInstaller -RequireUpdaterSignature`. The script builds
-   the host services and imports the six plugins from the revision in
-   [plugins.lock.json](../plugins.lock.json). Both that commit and its SDK
-   must be fetchable from a clean runner before tagging. The host verifies
+   the host services and imports all six plugins from the Release ZIP pinned in
+   [plugins.lock.json](../plugins.lock.json). Before tagging, verify a clean runner
+   can fetch the plugin and SDK commits and validate both published ZIPs against
+   the [reviewed archive and metadata hashes](../docs/development/PLUGIN_REPOSITORY_PLAN.md#review-a-plugin-set).
+   Release has no source fallback, even with `-SkipChecks`. The host verifies
    the three bundled plugins and three optional marketplace packages again
    after publishing for `win-x64`, then builds the portable ZIP, NSIS and MSI.
    It signs the NSIS setup for the updater, writes `latest-winui.json`, and

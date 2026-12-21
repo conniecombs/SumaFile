@@ -161,20 +161,40 @@ function Assert-PrivateFiles([string]$Path, [switch]$Seed) {
 }
 
 $features = 'SevenZip','Remote','Git','TextInspector','FileMix','IntelligentAutoTagger'
-function Assert-Selection([string]$Path, [string]$Selected) {
-    foreach ($feature in $features) {
-        $id = 'com.sumafile.' + $feature.ToLowerInvariant()
-        $name = if ($feature -in 'SevenZip','Remote','Git') { $id } else { ".sumafile-setup\$id" }
-        $manifest = "$Path\plugins\$name\plugin.json"
-        if ((Test-Path -LiteralPath $manifest -PathType Leaf) -ne ($feature -eq $Selected)) {
-            throw "Unexpected $feature selection in $Path with $Selected selected."
+function Assert-Selection([string]$Path, [string[]]$Selected) {
+    $payload = "$current\dist\winui\payload"
+    $setup = "$run\after\setup-plugins"
+    foreach ($source in "$payload\plugins", $setup) {
+        $target = if ($source -eq $setup) { "$Path\plugins\.sumafile-setup" } else { "$Path\plugins" }
+        if ((Get-FileHash -LiteralPath "$target\bundled.json").Hash -ne (Get-FileHash -LiteralPath "$source\bundled.json").Hash) {
+            throw "Incorrect bundled.json in $target."
         }
     }
-    foreach ($file in Get-ChildItem -LiteralPath "$current\dist\winui\payload\marketplace" -File) {
+    foreach ($feature in $features) {
+        $id = 'com.sumafile.' + $feature.ToLowerInvariant()
+        $bundled = $feature -in 'SevenZip','Remote','Git'
+        $source = if ($bundled) { "$payload\plugins\$id" } else { "$setup\$id" }
+        $target = if ($bundled) { "$Path\plugins\$id" } else { "$Path\plugins\.sumafile-setup\$id" }
+        if ($feature -notin $Selected) {
+            if ((Test-Path -LiteralPath $target) -and (Get-ChildItem -LiteralPath $target -File -Recurse -Force)) {
+                throw "Unselected $feature left files in $target."
+            }
+            continue
+        }
+        if (!(Test-Path -LiteralPath "$target\plugin.json" -PathType Leaf)) { throw "Missing $feature in $Path." }
+        foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force) {
+            $relative = [IO.Path]::GetRelativePath($source, $file.FullName)
+            if ((Get-FileHash -LiteralPath "$target\$relative").Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+                throw "Incorrect installed $feature file $relative."
+            }
+        }
+    }
+    foreach ($file in Get-ChildItem -LiteralPath "$payload\marketplace" -File) {
         if ((Get-FileHash "$Path\marketplace\$($file.Name)").Hash -ne (Get-FileHash $file.FullName).Hash) {
             throw "Incorrect offline marketplace package $($file.Name)."
         }
     }
+    Assert-PrivateFiles $Path
 }
 
 function Assert-Removed([string]$Path, [string]$Key) {
@@ -219,9 +239,16 @@ function Test-NsisFixture {
             $options = foreach ($feature in $features) { "/$feature=$([int]($feature -eq $selected))" }
             Invoke-SilentSetup "$run\after\setup.exe" (@('/S') + $options)
             Assert-Selection $nsis $selected
-            Assert-PrivateFiles $nsis
         }
         Confirm-Stage 'NSIS no plugins and each independent selection'
+        $all = foreach ($feature in $features) { "/$feature=1" }
+        foreach ($removed in $features) {
+            Invoke-SilentSetup "$run\after\setup.exe" (@('/S') + $all)
+            Assert-Selection $nsis $features
+            Invoke-SilentSetup "$run\after\setup.exe" @('/S',"/$removed=0")
+            Assert-Selection $nsis ($features -ne $removed)
+        }
+        Confirm-Stage 'NSIS removing each plugin preserves the other five and private files'
     } finally {
         if (Test-Path -LiteralPath "HKCU:\$nsisKey") { Uninstall-NsisFixture }
     }
@@ -272,9 +299,15 @@ function Test-MsiFixture {
             $remove = ($features | Where-Object { $_ -ne $selected }) -join ','
             Invoke-MsiFixture "only-$selected" @('/i',$v2,$destination,"ADDLOCAL=$add","REMOVE=$remove")
             Assert-Selection $msi $selected
-            Assert-PrivateFiles $msi
         }
         Confirm-Stage 'MSI no plugins and each independent selection'
+        foreach ($removed in $features) {
+            Invoke-MsiFixture "all-before-$removed" @('/i',$v2,$destination,"ADDLOCAL=MainFeature,$($features -join ',')")
+            Assert-Selection $msi $features
+            Invoke-MsiFixture "without-$removed" @('/i',$v2,$destination,"REMOVE=$removed")
+            Assert-Selection $msi ($features -ne $removed)
+        }
+        Confirm-Stage 'MSI removing each plugin preserves the other five and private files'
     } finally {
         foreach ($product in $two,$one) {
             if (Test-MsiProductRegistered $product) {
