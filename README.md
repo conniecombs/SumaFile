@@ -8,7 +8,7 @@
 
 <div align="center">
 
-[![Source version](https://img.shields.io/badge/version-0.8.5-2563eb)](docs/RELEASE_0.8.5.md)
+[![Source version](https://img.shields.io/badge/version-0.8.6-2563eb)](docs/RELEASE_0.8.6.md)
 [![CI](https://github.com/conniecombs/SumaFile/actions/workflows/ci.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/ci.yml)
 [![Installer checks](https://github.com/conniecombs/SumaFile/actions/workflows/installer-smoke.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/installer-smoke.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2563eb)](LICENSE)
@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <strong>SumaFile 0.8.5 Public Beta</strong><br>
+  <strong>SumaFile 0.8.6 Public Beta</strong><br>
   A dual-pane file manager for Windows 10 and 11
 </p>
 
@@ -116,10 +116,10 @@ first or remove the `SumaFile.Remote.*` entries in Credential Manager.
 
 ## Release notes
 
-[Notes for this source version](docs/RELEASE_0.8.5.md) · [Changelog](docs/CHANGELOG.md) ·
+[Notes for this source version](docs/RELEASE_0.8.6.md) · [Changelog](docs/CHANGELOG.md) ·
 [Roadmap](docs/ROADMAP.md)
 
-The Setup filename for this revision is `SumaFile_0.8.5_x64-winui-setup.exe`.
+The Setup filename for this revision is `SumaFile_0.8.6_x64-winui-setup.exe`.
 The latest published build can differ from this checkout.
 
 <details>
@@ -159,8 +159,9 @@ Remove private paths and credentials from logs and screenshots.
 ## Security
 
 Report vulnerabilities privately through the [security policy](docs/SECURITY.md).
-The updater verifies a separate signature on Setup. To check a release
-file’s build attestation, run `gh attestation verify <file> --repo conniecombs/SumaFile`.
+The [release workflow](docs/SECURITY.md#setup-upgrades) uses the updater to
+verify a separate signature on Setup before publishing. To check a release file’s build
+attestation, run `gh attestation verify <file> --repo conniecombs/SumaFile`.
 
 ## Development
 

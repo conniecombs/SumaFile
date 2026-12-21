@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.8.6] — Public Beta
+
+- Keep late Sync results from replacing the current preview and reject
+  decisions based on an outdated review.
+- Allow Settings to reopen after a failed launch. Use the same queue
+  rules to start transfers and explain waits.
+- Keep **Unpack folder here** tied to the original selection while you
+  resolve conflicts. Redo preserves folders left after a partial move
+  and folders you recreated before Undo.
+- Check transfer receipts and recovery across the app and file service.
+  Run each basic release check once and verify the signed Setup before
+  publishing.
+- Add [photo examples](assets/screenshots/photo-sets/README.md) for browsing,
+  previewing, renaming and finding duplicates. [Read the upgrade notes](RELEASE_0.8.6.md).
+
 ## [0.8.5] — Public Beta
 
 - Recover from an empty Settings search, reach the right cache control

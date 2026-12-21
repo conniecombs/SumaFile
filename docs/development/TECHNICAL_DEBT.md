@@ -1,8 +1,9 @@
 # SumaFile engineering plan
 
-**Priorities 1–7 are implemented locally.** Choose
+**Priorities 1–7 and 8A are implemented locally.** Choose
 [further extractions](#8-choose-the-next-extraction-from-evidence) from
 recurring maintenance problems. See
+[validation for 8A](../VALIDATION.md#unpack-folder-here-and-086),
 [validation for 7](../VALIDATION.md#release-checks-and-dialog-visibility),
 [validation for 4–6](../VALIDATION.md#window-queue-and-transfer-decisions)
 and [validation for 1–3](../VALIDATION.md#service-contract-transfer-receipts-and-test-reliability)
@@ -17,6 +18,7 @@ for measured results, skips and open timing questions.
 | [5. Transfer queue](#5-give-the-queue-one-admission-rule) | The same decision chooses the first eligible job and explains the wait for each blocked job. |
 | [6. Rust transfer decisions](#6-split-rust-transfer-decisions-from-file-operations) | Stopped batches, retry rounds, directory scans and progress accounting have independent tests. |
 | [7. Release automation](#7-give-each-release-check-one-owner) | Each selected check runs once. The manual build controls basic checks and installer tests independently. |
+| [8A. Unpack folders](#8a-unpack-folders) | A single selection supplies the plan and the cleanup paths. Redo can remove only empty folders created by Undo. |
 
 The [0.8.5 record](#085-public-beta) and [earlier work](#previous-work)
 describe previous changes and local tests. Preserve the existing WinUI,
@@ -240,13 +242,35 @@ lists the existing risks and tests for all 11 warnings.
 
 | Trigger | Next change | Proof |
 | --- | --- | --- |
-| Workflow or unpack changes repeatedly touch planning and execution together | Isolate path and collision decisions in `WorkflowPlan` or `UnpackFoldersAsync` before changing effects | Invalid input writes nothing. Partial success gives Undo only for owned items. |
+| Workflow changes repeatedly touch planning and execution together | Review path and collision decisions in `WorkflowPlan` | Invalid input writes nothing. Partial success gives Undo only for owned items. |
 | Index scan or preview lifetime changes | Separate publishing a completed `FileNameCatalog` scan from traversal, or isolate Quick Look session cleanup | Cancellation retains the prior index. Rapid selection cannot publish stale previews or leak handles. |
 | Plugin approval or settings migration changes | Separate one decision in [PluginManager](../../src-winui/SimpleFile.PluginHost/PluginManager.cs) from discovery and activation | Changed plugins require the correct consent. A failed migration preserves legacy data. Test unload and reload with the fixture plugin. |
 
 Defer new projects, abstraction layers and storage migrations until a
 specific change needs them. Keep dependency updates separate from behavior
 changes so each can be reverted independently.
+
+### 8A. Unpack folders
+
+The public beta history starts at `67258eb`. Two changes in the original
+repository explain why unpacking warranted work. The [first review](https://github.com/conniecombs/SumaFile-Legacy/commit/49e94c264655ed6f38f40156b1fe22cda6ffe800)
+changed the common-parent check alongside move and rollback rules. The
+[follow-up](https://github.com/conniecombs/SumaFile-Legacy/commit/87406e464b887256373900a195d20c78fc6d61bd)
+changed the collision prompt alongside recovery after a lost reply.
+The same pattern did not recur in `WorkflowPlan` and `WorkflowRun`.
+
+[UnpackFoldersAsync](../../src-winui/SimpleFile.Core/WorkspaceControllers/WorkspaceFileOpsController.cs)
+captures the selected paths before it waits for directory listings.
+`PlanUnpackAsync` reads the names and asks once if they conflict.
+[UnpackPlanner](../../src-winui/SimpleFile.Core/UnpackPlanner.cs) still chooses
+the destinations. Only an accepted plan reaches `ExecuteUnpackAsync`.
+The single-folder archive path stays separate.
+
+[Regression tests](../../src-winui/SimpleFile.Tests/UnpackFoldersTests.cs)
+change the selection during the question and before Redo. They also check
+cancellation, partial moves and a folder recreated by the user. Undo
+records what moved and restores missing folders. Redo cleans up only the
+folders that the successful Undo created and that are now empty.
 
 ## Verification and rollback
 

@@ -2,6 +2,72 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Unpack folder here and 0.8.6
+
+**20–21 December 2026 UTC.** Windows x64, [priority 8A](development/TECHNICAL_DEBT.md#8a-unpack-folders)
+and the 0.8.6 version changes on top of `ee0cac4`. The runs used disposable
+profiles and generated files on RAM-backed NTFS. Test selections overlap.
+
+- [Unpack regressions](../src-winui/SimpleFile.Tests/UnpackFoldersTests.cs)
+  reproduced removal of an unrelated empty folder when the selection
+  changed during the collision question or before Redo. Another case
+  reproduced Redo removing a folder left after a failed move. Tracking
+  the original paths alone still removed a folder the user had recreated.
+  Tracking the folders created by Undo fixed that case too. All 116
+  focused unpack and workflow tests passed, including cancellation
+  while answering, partial success, rollback and archive behavior.
+- 4,256 .NET tests passed. Four live Windows Search integrations skipped
+  in both test locations. The architecture check passed with 10 remaining
+  long-method warnings, down from 11. The new unpack methods stayed below
+  the warning threshold without a change to the limits.
+- All 2,354 default Rust tests passed, along with formatting, Clippy and
+  the dependency audit. Node.js passed 459 tests and skipped 12 on
+  Windows, including 11 that use a script in place of the GitHub CLI.
+  The repository checks, plugin staging, SDK and crate packaging and
+  release hashing passed.
+- All 173 core transfer cases passed with seed 4031, 10,000 generated
+  inputs and three crash sweeps. The transfer and IPC subset passed
+  787 tests. All three Sync scale tests passed. After comparing two
+  trees of two million files and 300 directories each, the second
+  comparison found 2,000,300 unchanged entries.
+- All eight opt-in Rust tests ran, including FTPS over loopback,
+  duplicate scanning, a 250,000-row filter, the queue and transfer
+  benchmarks, paired copies, the validation driver and the signed updater.
+  The 15-minute endurance run completed 13,665 cycles with 3,248 KiB
+  of retained private memory growth and no growth in handles or threads.
+  Four post-load tests passed.
+- One Desktop attempt exited during the window-tab check without a
+  report. It counted as a failure. The full rerun on the same binary
+  passed all 176 observations across 13 scenarios with no dialog
+  findings. The reason for the earlier exit remains unknown.
+- The 10,000-entry host runs passed 58 observations with plugins and
+  54 without. Both exercised the Unpack dialog. Peak UI heartbeat gaps
+  of 1,247 ms and 18,200 ms exceeded the 1,000 ms warning threshold.
+  After freeing memory, sequential runs covering both 10,000 and
+  100,000 entries passed 60 observations with plugins and 56 without.
+  The respective peak gaps fell to 880 ms and 764 ms. The plugin run
+  met the startup budget at 436 ms. The standard run passed 52
+  observations with a peak gap of 798 ms. All three passed the
+  Unpack dialog and file checks.
+- All 50 transfer pairs against `ee0cac4` passed manifest checks. Median
+  paired throughput losses were 9.1% for small files, 5.4% for the large
+  file and 7.7% for nested folders. None met the strict regression rule.
+  Concurrent tests and builds exhausted most of the Windows commit
+  limit. The RAM disk warned of a possible failed write. These timings
+  cannot establish a performance change. After freeing memory, all
+  source files matched both test checkouts and all three packages
+  matched their recorded hashes.
+- A local build using a disposable updater key passed startup, packaged
+  file operations, MSI extraction and launch, and signed Setup verification.
+  All 622 ZIP files and 629 files in each installer matched the payloads.
+  Portable split and two-way sync hashes matched. A missing service
+  triggered repair instructions. The app and updater both reported 0.8.6.
+
+These tests did not install, upgrade or uninstall the app on the host.
+The EFS certificate, virtual disk and SMB share tests need a disposable
+Windows environment. The optional mouse injection tests were omitted.
+No release was published.
+
 ## Release checks and dialog visibility
 
 **20 December 2026 UTC.** Windows x64, local changes on top of `b8f5c55`,

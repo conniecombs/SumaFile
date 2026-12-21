@@ -138,6 +138,58 @@ public sealed class UnpackFoldersTests : IDisposable
         Assert.False(workspace.Undo.CanUndo);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChangingTheSelectionCannotRedirectCleanupOrRedo(bool duringQuestion)
+    {
+        var album = Folder("Album", "cover.jpg");
+        var unrelated = Folder("Unrelated");
+        File.WriteAllText(Path.Combine(_root, "cover.jpg"), "existing");
+        var selection = new[] { album };
+        var workspace = await WorkspaceAsync(RealService());
+
+        var outcome = await workspace.UnpackFoldersAsync(selection, _ =>
+        {
+            if (duringQuestion) selection[0] = unrelated;
+            return Task.FromResult<UnpackCollisionAnswer?>(UnpackCollisionAnswer.KeepBothNumbered);
+        });
+
+        Assert.True(Directory.Exists(unrelated));
+        Assert.False(Directory.Exists(album));
+        Assert.Empty(outcome.Remaining);
+        selection[0] = unrelated;
+        await workspace.Undo.UndoAsync();
+        Assert.Equal(["cover.jpg"], Names(album));
+        await workspace.Undo.RedoAsync();
+        Assert.True(Directory.Exists(unrelated));
+        Assert.False(Directory.Exists(album));
+        Assert.Equal("existing", File.ReadAllText(Path.Combine(_root, "cover.jpg")));
+        Assert.Equal("cover.jpg", File.ReadAllText(Path.Combine(_root, "cover (1).jpg")));
+    }
+
+    [Fact]
+    public async Task CancellingWhileAnsweringDoesNotStartTheMoveOrRemoveEmptyFolders()
+    {
+        var folders = new[] { Folder("Empty"), Folder("Album", "cover.jpg") };
+        File.WriteAllText(Path.Combine(_root, "cover.jpg"), "existing");
+        using var stop = new CancellationTokenSource();
+        var service = RealService();
+        var workspace = await WorkspaceAsync(service);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            workspace.UnpackFoldersAsync(folders, _ =>
+            {
+                stop.Cancel();
+                return Task.FromResult<UnpackCollisionAnswer?>(UnpackCollisionAnswer.KeepBothNumbered);
+            }, stop.Token));
+
+        Assert.Empty(service.Moves);
+        Assert.True(Directory.Exists(folders[0]));
+        Assert.Equal(["cover.jpg"], Names(folders[1]));
+        Assert.False(workspace.Undo.CanUndo);
+    }
+
     /// <summary>The folder's own name is taken while its items move: a single folder is asked about it too.</summary>
     [Fact]
     public async Task AFolderThatHoldsAFolderOfItsOwnNameIsUnpacked()
@@ -153,6 +205,45 @@ public sealed class UnpackFoldersTests : IDisposable
         Assert.Equal("inner", File.ReadAllText(Path.Combine(_root, "Album - Album", "inner.txt")));
         Assert.Empty(outcome.Remaining);
         Assert.Equal("Unpack folder", workspace.Undo.NextUndoDescription);
+    }
+
+    [Fact]
+    public async Task RedoKeepsAnEmptyFolderTheUserRecreatedBeforeUndo()
+    {
+        var album = Folder("Album", "cover.jpg");
+        var workspace = await WorkspaceAsync(RealService());
+        await workspace.UnpackFoldersAsync([album], NotAsked);
+        Directory.CreateDirectory(album);
+
+        await workspace.Undo.UndoAsync();
+        Assert.Equal(["cover.jpg"], Names(album));
+        await workspace.Undo.RedoAsync();
+
+        Assert.Equal(["Album", "cover.jpg"], Names(_root));
+        Assert.Empty(Names(album));
+    }
+
+    [Fact]
+    public async Task RedoLeavesAFolderThatTheOriginalUnpackDidNotRemove()
+    {
+        var first = Folder("Album 1", "cover.jpg");
+        var second = Folder("Album 2", "cover.jpg");
+        var service = RealService();
+        service.Refuse = item => item.Source == Path.Combine(second, "cover.jpg") ? "in use" : null;
+        var workspace = await WorkspaceAsync(service);
+
+        var outcome = await workspace.UnpackFoldersAsync([first, second], Answer(UnpackCollisionAnswer.KeepBothNumbered));
+        Assert.Equal(new UnpackOutcome(2, [second], 1, 0, 1, false), outcome, SameOutcome);
+        await workspace.Undo.UndoAsync();
+        Assert.Equal(["cover.jpg"], Names(first));
+        Assert.Equal(["cover.jpg"], Names(second));
+
+        // The user empties the failed folder independently of the unpack.
+        File.Move(Path.Combine(second, "cover.jpg"), Path.Combine(_root, "saved.jpg"));
+        await workspace.Undo.RedoAsync();
+
+        Assert.Equal(["Album 2", "cover.jpg", "saved.jpg"], Names(_root));
+        Assert.Empty(Names(second));
     }
 
     [Fact]
@@ -382,7 +473,9 @@ public sealed class UnpackFoldersTests : IDisposable
 
         await workspace.Undo.RedoAsync();
 
-        Assert.Equal(["a.mp3", "b.mp3", "c.mp3"], Names(_root));
+        // The retry reused the user's Album 1 and recreated only Album 2.
+        Assert.Equal(["Album 1", "a.mp3", "b.mp3", "c.mp3"], Names(_root));
+        Assert.Empty(Names(folders[0]));
     }
 
     /// <summary>
@@ -484,6 +577,8 @@ public sealed class UnpackFoldersTests : IDisposable
         Assert.Equal(UnpackText.NotInOnePlace, refused.Message);
         Assert.Empty(service.Moves);
         Assert.True(File.Exists(Path.Combine(here, "a.mp3")));
+        Assert.True(Directory.Exists(elsewhere));
+        Assert.False(workspace.Undo.CanUndo);
     }
 
     /// <summary>Inside an archive nothing is on disk: one folder is unpacked as it always was, and nobody is asked.</summary>

@@ -29,8 +29,10 @@ in the same folder and check **Settings → About**. For an MSI or portable
 installation, use the [matching package](../README.md#install).
 
 The updater checks the primary release feed. If you need help with a
-release candidate or nightly, include the full version from **Settings →
-About** and the package filename.
+release candidate, nightly or manual build, include the full version
+from **Settings → About** and the package filename. For a manual build,
+include the Actions run link so maintainers can check which installer
+tests ran.
 
 ## Reporting a problem
 

@@ -322,7 +322,7 @@ from the tagged commit. Anyone can check a downloaded file against it with
 the GitHub CLI:
 
 ```bash
-gh attestation verify SumaFile_0.8.5_x64-winui-setup.exe --repo conniecombs/SumaFile
+gh attestation verify SumaFile_0.8.6_x64-winui-setup.exe --repo conniecombs/SumaFile
 ```
 
 An attestation is not a code signature: Windows SmartScreen does not read it,
@@ -369,7 +369,7 @@ maintenance workflow and the merge gate.
 ## Versioning
 
 Starting at `v0.8.0`, publish Public Beta builds with a plain numeric tag
-such as `v0.8.5`. These are the primary releases for the 0.x series, so
+such as `v0.8.6`. These are the primary releases for the 0.x series, so
 GitHub Latest serves the beta installers and update manifest. A tag with
 a suffix, such as `-rc.1`, stays out of Latest. Legacy 1.x tags and
 downloads belong to the original project. Before leaving 0.x, plan the

@@ -1,6 +1,6 @@
 [package]
 name = "simplefile-core"
-version = "0.8.5"
+version = "0.8.6"
 description = "Reusable SumaFile backend domain types and utilities"
 authors = ["SumaFile Team"]
 license = "MIT"
