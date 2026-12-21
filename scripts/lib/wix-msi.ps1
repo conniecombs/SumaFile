@@ -83,7 +83,11 @@ function Set-WixPluginGroups {
     if (!$main) { throw "No component group in $Path." }
     if ($SetupPlugins) {
         $prefix = '$(var.SetupPluginsDir)\'
-        $choices = @{ 'com.sumafile.textinspector' = 'TextInspector'; 'com.sumafile.filemix' = 'FileMix' }
+        $choices = @{
+            'com.sumafile.textinspector' = 'TextInspector'
+            'com.sumafile.filemix' = 'FileMix'
+            'com.sumafile.intelligentautotagger' = 'IntelligentAutoTagger'
+        }
     }
     else {
         $prefix = '$(var.PayloadDir)\plugins\'

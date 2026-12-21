@@ -92,7 +92,9 @@ function compare() {
   // Finish the isolated build first, then snapshot all host outputs together.
   // The existing staging check rejects a concurrent host rebuild during export.
   buildCandidate(config, options.source, candidate);
-  for (const [folder, name] of [['text-inspector', 'TextInspector'], ['file-mix', 'FileMix']]) {
+  for (const [folder, name] of [
+    ['text-inspector', 'TextInspector'], ['file-mix', 'FileMix'], ['intelligent-auto-tagger', 'IntelligentAutoTagger'],
+  ]) {
     run('dotnet', 'build', join('plugins', folder, 'ui', 'SumaFile.' + name),
       '-c', config, '-p:RestoreLockedMode=true');
   }
@@ -106,7 +108,7 @@ function compare() {
   importSet(next, join(work, 'staged'), config, after);
   ps('scripts/test-plugin-comparison.ps1', '-Root', work, '-Configuration', config);
   writeFileSync(join(work, 'comparison.json'), JSON.stringify({ ...report, before, after }, null, 2) + '\n');
-  console.log('Matched manifest bytes, file lists and installer selections for all five plugins.');
+  console.log('Matched manifest bytes, file lists and installer selections for all six plugins.');
   console.log(report.differences.length, 'source build differences to review in', join(work, 'comparison.json'));
   if (report.portableDifferences) console.log(report.portableDifferences.length, 'portable payload differences to review.');
 }

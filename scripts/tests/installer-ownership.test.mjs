@@ -57,12 +57,23 @@ test('nothing is ended before the user has chosen to install', () => {
   assert.doesNotMatch(processes, /"(?:7za|git)\.exe"/iu);
 });
 
-test('both installers expose the same five independent plugins and defaults', () => {
-  for (const [id, level] of Object.entries({ SevenZip: 1, Remote: 1, Git: 1, TextInspector: 2, FileMix: 2 })) {
+test('both installers expose the same six independent plugins and defaults', () => {
+  assert.match(product, /<Property Id="INSTALLLEVEL" Value="1" \/>/u);
+  const levels = { SevenZip: 1, Remote: 1, Git: 1, TextInspector: 2, FileMix: 2, IntelligentAutoTagger: 2 };
+  for (const [id, level] of Object.entries(levels)) {
     assert.match(nsis, new RegExp(`^Section ${level === 2 ? '/o ' : ''}"[^"]+" ${id}\\s*$`, 'mu'));
     assert.ok(nsis.includes(`!insertmacro LoadPlugin ${id}`));
     assert.ok(nsis.includes(`!insertmacro SavePlugin ${id}`));
     assert.match(product, new RegExp(`<Feature Id="${id}"[^>]* Level="${level}"[^>]*>\\s*<ComponentGroupRef Id="${id}PluginFiles"`, 'u'));
+  }
+});
+
+test('optional plugins only replace copies owned by setup', () => {
+  for (const id of ['textinspector', 'filemix', 'intelligentautotagger']) {
+    const folder = `$INSTDIR\\plugins\\.sumafile-setup\\com.sumafile.${id}`;
+    assert.ok(nsis.includes(`RMDir /r "${folder}"`));
+    assert.ok(nsis.includes(`SetOutPath "${folder}"`));
+    assert.ok(!nsis.includes(`$INSTDIR\\plugins\\com.sumafile.${id}`));
   }
 });
 

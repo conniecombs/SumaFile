@@ -2,7 +2,7 @@
 
 **Windows x64** · [SumaFile 0.8.6 baseline](https://github.com/conniecombs/SumaFile/commit/f23534f74624d7b8d6f6acd8ab5c61ab4927dcb9) · [Plugin repository](https://github.com/conniecombs/sumafile-plugins)
 
-All five first-party plugins now share **one Cargo workspace and one .NET solution** in
+All six first-party plugins now share **one Cargo workspace and one .NET solution** in
 `conniecombs/sumafile-plugins`. A contributor can change a shared library and update every
 consumer in one pull request. Each plugin keeps its own manifest, version and installable files.
 SumaFile continues to decide which plugins ship, how installers present them and when to ask for consent.
@@ -14,7 +14,7 @@ current development and release builds working while the pinned external build r
 them. The copy in SumaFile remains the release baseline until step 4. Mirror any intervening
 product fixes in both repositories and review a new pin before switching.
 
-The [source pin](../../plugins.lock.json) records the plugin and SDK revisions plus the five
+The [source pin](../../plugins.lock.json) records the plugin and SDK revisions plus the six
 expected versions. The plugin repository uses `main`. SumaFile uses `WorkingBranch` for this
 migration. Only the pinned commits supply build inputs. Start from the [Windows setup](README.md#build-from-source)
 and run each command separately, without a concurrent host rebuild.
@@ -83,6 +83,23 @@ fetch followed by a successful retry. Test the app against both sets again whene
 the pin changes. The remaining switch requires a separate installed upgrade rehearsal
 with a backed-up profile. Building and extracting the installers alone cannot check that path.
 
+## Testing Auto-Tagger in SumaFile
+
+Use the matching local `sumafile-plugins` checkout for `scripts\Get-AutoTaggerModel.ps1`
+and `scripts\Get-AutoTaggerSamples.ps1`. Point the following command at their output
+folders. The test copies `chelsea.png` and `dog.jpg` into an isolated Debug app
+fixture and adds a deliberately corrupt file. It exercises marketplace approval,
+model validation, missing labels, thresholding, cancel, changed-file rejection,
+applying suggestions, native label search, repeat, Undo, Redo and removal.
+
+```powershell
+.\scripts\smoke-desktop.ps1 -Scenario Marketplace -TaggerModel $model -TaggerSamples $samples -Theme Light
+.\scripts\smoke-desktop.ps1 -Scenario Marketplace -TaggerModel $model -TaggerSamples $samples -Theme Dark -ProjectPlugins -SkipBuild
+```
+
+Without the two asset arguments the test still covers installation, consent,
+the missing-model notice and removal. No test downloads a model automatically.
+
 ## How the two repositories work together
 
 | Option | How SumaFile gets its plugins | Benefit | Cost |
@@ -98,7 +115,8 @@ releases is more overhead than the time saved, stay on A. All three options allo
 
 ## What moves
 
-All five currently declare plugin version `1.0.0` and SDK `1.1.0`. Preserve their IDs, settings,
+The original five plugins use version `1.0.0` and Auto-Tagger uses `0.1.0`. All target SDK `1.2.0`.
+Preserve their IDs, settings,
 permissions, data directories and distribution on the first move.
 
 | Plugin and stable ID | Move to `sumafile-plugins` | Delivery in the portable app |
@@ -108,6 +126,7 @@ permissions, data directories and distribution on the first move.
 | Git · `com.sumafile.git` | Backend, UI, model, protocol and tests. Keep using the user's `git.exe`. | Bundled |
 | Text Inspector · `com.sumafile.textinspector` | Managed UI, report code and tests | Offline marketplace `.sfplugin` |
 | File Mix · `com.sumafile.filemix` | Managed UI, report code and tests | Offline marketplace `.sfplugin` |
+| Intelligent Auto-Tagger · `com.sumafile.intelligentautotagger` | Managed UI, model pins, local inference, model helper and tests | Offline marketplace `.sfplugin`, separate model pack |
 
 Move the starter template with the examples. Keep the Hello fixture, its Rust backend and the
 signed test vectors in SumaFile so the host can test discovery, signatures and activation alone.
@@ -121,7 +140,7 @@ sumafile-plugins/
   SumaFile.Plugins.sln                   WinUI, model and test projects
   Directory.Build.props, Directory.Build.targets, Directory.Packages.props
   plugins/
-    sevenzip/  remote/  git/  text-inspector/  file-mix/
+    sevenzip/  remote/  git/  text-inspector/  file-mix/  intelligent-auto-tagger/
     shared/ui/                           C# helpers compiled into each consumer
   crates/                                Private Rust libraries and test support
   templates/sumafile-plugin/             Starter UI and backend
@@ -161,7 +180,7 @@ The host can build its SDK and run its own contract tests without fetching any p
    can later replace the checkout. [Public registry publication](../PLUGINS.md#packages)
    is unnecessary.
 2. **The plugin build produces one Windows x64 set.** Separate Debug, Release and test-only
-   outputs. Include three plugin folders, two unopened marketplace packages, a dependency
+   outputs. Include three plugin folders, three unopened marketplace packages, a dependency
    and license inventory, and a machine-readable file list with hashes, IDs, versions,
    SDK requirements and source revisions. Keep the Remote test server and template test
    output out of shipping payloads. Build without app updater keys.
@@ -174,7 +193,7 @@ The host can build its SDK and run its own contract tests without fetching any p
 4. **SumaFile owns trust and delivery.** Generate `bundled.json` from the approved IDs
    and staged manifest bytes in SumaFile. That file covers manifests only, so it cannot
    substitute for verifying the complete archive. Preserve the [offline marketplace](../PLUGINS.md#offline-marketplace),
-   all five independent NSIS and MSI choices and the installer-only `plugins/.sumafile-setup`
+   all six independent NSIS and MSI choices and the installer-only `plugins/.sumafile-setup`
    path. Merge the plugin inventory into [third-party notices](../../scripts/write-third-party-notices.mjs),
    including optional packages and 7-Zip. Keep updater signing in the app release job.
 
@@ -191,7 +210,7 @@ in source backups so a prepared offline build can reproduce the same set.
 
 1. **Define the handoff in SumaFile.** Make the first pull request on `WorkingBranch`
    a round trip through the current [build](../../scripts/build-plugins.ps1) and
-   [staging](../../scripts/lib/plugin-staging.ps1) scripts. Export the five existing plugins
+   [staging](../../scripts/lib/plugin-staging.ps1) scripts. Export the six existing plugins
    into a clean directory, then import them without reading source. Compare manifests,
    file hashes and installer choices. Prove that an altered DLL, a missing file or a wrong
    configuration leaves the last good staging untouched. Keep the current release path active.

@@ -94,8 +94,9 @@ the beta. Keep the old installer or ZIP if you might want to go back.
 ### Plugins
 
 Both installers offer 7-Zip, Remote and Git by default. The portable ZIP
-includes those three. Git requires Git for Windows on `PATH`. Text Inspector
-and File Mix are optional. Plugins run with your Windows permissions.
+includes those three. Git requires Git for Windows on `PATH`. Text Inspector,
+File Mix and [Intelligent Auto-Tagger](docs/REFERENCE.md#intelligent-auto-tagger) are optional.
+Auto-Tagger suggests labels locally with a separate SigLIP 2 model. Plugins run with your Windows permissions.
 [Choose trusted plugins](docs/REFERENCE.md#plugins) or [write one](docs/PLUGINS.md).
 
 ## Settings and data locations

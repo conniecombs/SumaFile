@@ -1109,6 +1109,11 @@ file against its scanned digest before using the regular installer. The
 plugin's manifest, signature state and requested access remain subject
 to the same review as installation from a file.
 
+[Intelligent Auto-Tagger](../plugins/intelligent-auto-tagger) uses SDK 1.2's
+`IPluginLabels` to match suggestions to the current library and add only
+reviewed labels in one undoable edit. It embeds the model manifest in its
+assembly. The weights and tokenizer live outside the catalog and installer.
+
 The examples [File mix](../plugins/file-mix) and [Text inspector](../plugins/text-inspector)
 contain a manifest, a managed assembly and its dependency descriptor.
 A managed UI that has no file-based dependencies can opt into

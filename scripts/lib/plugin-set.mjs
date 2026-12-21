@@ -17,6 +17,7 @@ const bundled = [
 const optional = [
   { folder: 'text-inspector', id: 'com.sumafile.textinspector', ui: 'SumaFile.TextInspector' },
   { folder: 'file-mix', id: 'com.sumafile.filemix', ui: 'SumaFile.FileMix' },
+  { folder: 'intelligent-auto-tagger', id: 'com.sumafile.intelligentautotagger', ui: 'SumaFile.IntelligentAutoTagger' },
 ];
 const sevenZip = ['7za.exe', '7za.dll', '7zxa.dll', 'License.txt', 'SUMAFILE_BUNDLE.md'];
 const backend = folder => `sumafile-${folder}-backend.exe`;
@@ -59,7 +60,7 @@ function fileHash(file) {
   return sha.digest('hex');
 }
 
-// Inspect both optional packages with the same .NET ZIP reader as the installer.
+// Inspect the optional packages with the same .NET ZIP reader as the installer.
 // Read flat entries in memory. The child process sees paths as data, never as commands.
 function readMarketplace(root) {
   const script = String.raw`

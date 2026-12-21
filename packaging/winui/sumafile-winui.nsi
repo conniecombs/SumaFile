@@ -123,6 +123,7 @@ Section "SumaFile (required)" CoreSection
   RMDir /r "$INSTDIR\plugins\com.sumafile.git"
   RMDir /r "$INSTDIR\plugins\.sumafile-setup\com.sumafile.textinspector"
   RMDir /r "$INSTDIR\plugins\.sumafile-setup\com.sumafile.filemix"
+  RMDir /r "$INSTDIR\plugins\.sumafile-setup\com.sumafile.intelligentautotagger"
 
   SetOutPath "$INSTDIR"
   File /r /x plugins "${PAYLOAD}\*.*"
@@ -155,6 +156,11 @@ SectionEnd
 Section /o "File Mix" FileMix
   SetOutPath "$INSTDIR\plugins\.sumafile-setup\com.sumafile.filemix"
   File /r "${SETUP_PLUGINS}\com.sumafile.filemix\*.*"
+SectionEnd
+
+Section /o "Intelligent Auto-Tagger" IntelligentAutoTagger
+  SetOutPath "$INSTDIR\plugins\.sumafile-setup\com.sumafile.intelligentautotagger"
+  File /r "${SETUP_PLUGINS}\com.sumafile.intelligentautotagger\*.*"
 SectionEnd
 
 !define PluginKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
@@ -192,6 +198,7 @@ Function .onInit
   !insertmacro LoadPlugin Git
   !insertmacro LoadPlugin TextInspector
   !insertmacro LoadPlugin FileMix
+  !insertmacro LoadPlugin IntelligentAutoTagger
   ClearErrors
 FunctionEnd
 
@@ -202,6 +209,7 @@ FunctionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${Git} "Show repository status and Git commands. Requires Git for Windows."
   !insertmacro MUI_DESCRIPTION_TEXT ${TextInspector} "Inspect encoding, line endings, line counts and trailing whitespace."
   !insertmacro MUI_DESCRIPTION_TEXT ${FileMix} "Summarize a selection or folder by file extension and size."
+  !insertmacro MUI_DESCRIPTION_TEXT ${IntelligentAutoTagger} "Suggest image tags locally. Requires a separate SigLIP 2 model pack."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 !macro SavePlugin NAME
@@ -217,6 +225,7 @@ Section -Register
   !insertmacro SavePlugin Git
   !insertmacro SavePlugin TextInspector
   !insertmacro SavePlugin FileMix
+  !insertmacro SavePlugin IntelligentAutoTagger
 
   CreateDirectory "$SMPROGRAMS"
   Delete "$SMPROGRAMS\SimpleFile (WinUI).lnk"

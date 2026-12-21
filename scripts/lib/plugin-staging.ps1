@@ -15,6 +15,7 @@ $script:SetupPluginFolder = '.sumafile-setup'
 $script:MarketplacePackages = [ordered]@{
     'SumaFile.TextInspector' = 'com.sumafile.textinspector'
     'SumaFile.FileMix' = 'com.sumafile.filemix'
+    'SumaFile.IntelligentAutoTagger' = 'com.sumafile.intelligentautotagger'
 }
 
 $script:SevenZipBackendExe = 'sumafile-sevenzip-backend.exe'
@@ -166,7 +167,7 @@ function Assert-MarketplacePackages {
 
 function New-SetupPluginStage {
     # Only installer inputs go here. The portable ZIP still contains the
-    # three default plugins and the two unopened marketplace packages.
+    # three default plugins and the three unopened marketplace packages.
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Marketplace, [Parameter(Mandatory = $true)][string]$Destination)
     Assert-MarketplacePackages -Root $Marketplace

@@ -3120,6 +3120,7 @@ public class PluginManagerTests : IAsyncLifetime
     [Theory]
     [InlineData("com.sumafile.textinspector")]
     [InlineData("com.sumafile.filemix")]
+    [InlineData("com.sumafile.intelligentautotagger")]
     public async Task SetupChoice_OnlyTheInstalledCopyIsBundledAndDisabledStaysDisabled(string id)
     {
         var setup = Path.Combine(Root, ".sumafile-setup");
@@ -3146,6 +3147,7 @@ public class PluginManagerTests : IAsyncLifetime
     [Theory]
     [InlineData("com.sumafile.textinspector")]
     [InlineData("com.sumafile.filemix")]
+    [InlineData("com.sumafile.intelligentautotagger")]
     public async Task SetupChoice_MarketplaceCopyTakesPriorityAndDoesNotInheritTrust(string id)
     {
         var setup = Path.Combine(Root, ".sumafile-setup");
@@ -3165,10 +3167,12 @@ public class PluginManagerTests : IAsyncLifetime
         Assert.True(File.Exists(Path.Combine(shipped, "plugin.json")));
     }
 
-    [Fact]
-    public async Task SetupChoice_ChangedManifestNeedsConsent()
+    [Theory]
+    [InlineData("com.sumafile.textinspector")]
+    [InlineData("com.sumafile.filemix")]
+    [InlineData("com.sumafile.intelligentautotagger")]
+    public async Task SetupChoice_ChangedManifestNeedsConsent(string id)
     {
-        const string id = "com.sumafile.filemix";
         var setup = Path.Combine(Root, ".sumafile-setup");
         var folder = WritePlainPlugin(setup, id);
         WriteBundledList(setup, (id, PluginPackageHash.ComputeManifestHash(folder)));

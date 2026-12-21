@@ -49,6 +49,9 @@
     <ProjectReference Include="..\..\plugins\file-mix\ui\SumaFile.FileMix\SumaFile.FileMix.csproj" ReferenceOutputAssembly="false" Private="false" />
     <Content Include="..\..\target\marketplace\$(Configuration)\SumaFile.FileMix.sfplugin"
              Link="marketplace\SumaFile.FileMix.sfplugin" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <ProjectReference Include="..\..\plugins\intelligent-auto-tagger\ui\SumaFile.IntelligentAutoTagger\SumaFile.IntelligentAutoTagger.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <Content Include="..\..\target\marketplace\$(Configuration)\SumaFile.IntelligentAutoTagger.sfplugin"
+             Link="marketplace\SumaFile.IntelligentAutoTagger.sfplugin" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="..\SimpleFile.PluginHost\SimpleFile.PluginHost.csproj" />
     <ProjectReference Include="..\SimpleFile.PluginSdk\SimpleFile.PluginSdk.csproj" />
   </ItemGroup>
