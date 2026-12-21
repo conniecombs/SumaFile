@@ -1,0 +1,30 @@
+{
+  "id": "com.sumafile.intelligentautotagger",
+  "name": "Intelligent Auto-Tagger",
+  "description": "Suggest photo labels locally with SigLIP 2. Add checked labels to selected images with support for Undo.",
+  "version": "0.1.0",
+  "publisher": { "name": "SumaFile Team" },
+  "sdkVersion": "1.2.0",
+  "ui": {
+    "assembly": "SumaFile.IntelligentAutoTagger.dll",
+    "entryType": "SumaFile.IntelligentAutoTagger.Plugin",
+    "loadFromMemory": true
+  },
+  "permissions": ["read-selected-files", "read-local-model", "read-labels", "add-selected-labels"],
+  "contributions": {
+    "commands": [
+      { "id": "suggest", "label": "Suggest image labels", "group": "Intelligent Auto-Tagger" }
+    ],
+    "contextMenu": [
+      { "group": "Inspect", "items": [
+        { "command": "suggest", "label": "Suggest image labels", "when": "selectionCount >= 1" }
+      ] }
+    ]
+  },
+  "settings": [
+    { "key": "model", "type": "path", "label": "SigLIP 2 folder", "description": "Choose the local folder created by Get-AutoTaggerModel.ps1. The plugin never downloads models." },
+    { "key": "labels", "type": "string", "label": "Photo labels", "description": "Enter up to 40 comma-separated labels. Use Birds=a bird for a custom search term. Only matching existing labels can be added.", "default": "Cat, Dog, Bird, Flower, Beach, Mountain, Forest, Sunset, Car, Building, Food, Coffee, Portrait, Snow, Boat, Bicycle" },
+    { "key": "floor", "type": "integer", "label": "Minimum match score in thousandths", "description": "Start at 1 (score 0.001). Set 0 for ranking only. Increase to hide weak matches. This score is model-specific.", "default": 1 },
+    { "key": "limit", "type": "integer", "label": "Suggestions per image", "description": "Choose from 1 to 5.", "default": 3 }
+  ]
+}

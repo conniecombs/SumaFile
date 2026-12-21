@@ -26,6 +26,7 @@ test('every packages.lock.json is found, the plugin, template and fixture ones i
     'templates/sumafile-plugin/ui/Example.Plugin/packages.lock.json',
     'plugins/text-inspector/ui/SumaFile.TextInspector/packages.lock.json',
     'plugins/file-mix/ui/SumaFile.FileMix/packages.lock.json',
+    'plugins/intelligent-auto-tagger/ui/SumaFile.IntelligentAutoTagger/packages.lock.json',
   ]) assert.ok(nugetLocks.includes(file), `${file} is found`);
   assert.ok(nugetLocks.every(file => !/(^|\/)(bin|obj|node_modules|target)\//.test(file)), 'build output is skipped');
   // The lock files that name a src-winui project today; each one is rewritten by a bump.

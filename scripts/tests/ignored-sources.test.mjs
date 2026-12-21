@@ -30,6 +30,7 @@ test('.NET build output is still ignored', { skip: !inWorkTree }, () => {
     'src-winui/SimpleFile.Core/bin/Debug/net10.0/SimpleFile.Core.dll',
     'plugins/git/ui/SumaFile.Git/bin/Release/SumaFile.Git.dll',
     'plugins/file-mix/ui/SumaFile.FileMix/bin/x64/Debug/net10.0-windows/SumaFile.FileMix.deps.json',
+    'plugins/intelligent-auto-tagger/ui/SumaFile.IntelligentAutoTagger/bin/Release/SumaFile.IntelligentAutoTagger.dll',
     '.sumafile-local/profile/transfer-queue/job.json',
     'src-winui/SimpleFile.App/obj/project.assets.json',
   ]) {

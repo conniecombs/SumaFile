@@ -2,7 +2,7 @@
   "protocolVersion": 1,
   "jsonrpc": "2.0",
   "framing": "same as v1",
-  "sdkVersion": "1.1.0",
+  "sdkVersion": "1.2.0",
   "commandLine": ["--pipe-name <name>", "--data-dir <dir>"],
   "launchToken": {
     "variable": "SUMAFILE_PLUGIN_AUTH_STDIN",

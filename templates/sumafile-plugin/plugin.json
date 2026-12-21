@@ -3,7 +3,7 @@
   "name": "Example plugin",
   "version": "0.1.0",
   "publisher": { "name": "Example Publisher" },
-  "sdkVersion": "1.1.0",
+  "sdkVersion": "1.2.0",
   "ui": { "assembly": "Example.Plugin.dll", "entryType": "Example.Plugin.ExamplePlugin" },
   "backend": { "executable": "example-plugin-backend.exe", "args": [], "activateOn": "first-call", "acceptsMultipleClients": false },
   "permissions": ["backend-process"],

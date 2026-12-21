@@ -1,6 +1,6 @@
 [package]
 name = "sumafile-plugin"
-version = "1.1.0"
+version = "1.2.0"
 description = "Helper crate for SumaFile plugin backends served over a named pipe"
 authors = ["SumaFile Team"]
 license = "MIT"

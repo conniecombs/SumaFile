@@ -11,6 +11,8 @@ param(
     [switch]$SecondaryMonitor, # Exercise detaching a tab on another display.
     [ValidateSet('system','light','dark')] [string]$Theme = 'system',
     [switch]$ProjectPlugins, # Keep Marketplace packages outside the disposable app payload.
+    [string]$TaggerModel,   # Optional local SigLIP 2 pack for Marketplace.
+    [string]$TaggerSamples, # Directory containing the public chelsea.png and dog.jpg fixtures.
     [switch]$PointerInput, # Only the Desktop scenario. Requires an idle desktop.
     [switch]$KeepFixtures,
     [ValidateRange(1,100)] [int]$LinkedPanePasses = 1, # Repeat linked navigation, pane swaps and layout restores in Desktop.
@@ -24,6 +26,7 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The desktop checks need a Windows desktop session.' }
+if ([bool]$TaggerModel -ne [bool]$TaggerSamples) { throw "Supply TaggerModel and TaggerSamples together." }
 if ($StressSwitches) { $PopulatedPeer = $true }
 if ($IncludeFtp) { $Scenario += 'Ftp' }
 if ($IncludeScale) { $Scenario += 'Scale' }
@@ -101,6 +104,13 @@ function Assert-DesktopReport([string]$Name, $Report) {
     $results = @($Report.results)
     foreach ($item in $required) {
         if ($item -notin $results.scenario) { throw "$Name did not exercise $item" }
+    }
+    if ($Name -eq 'Marketplace') {
+        $installed = @($results | Where-Object scenario -eq 'marketplace-install-review-run-remove')
+        if ('com.sumafile.intelligentautotagger' -notin $installed.id -or 'tagger-unconfigured' -notin $results.scenario) {
+            throw 'Marketplace did not run the optional Auto-Tagger.'
+        }
+        if ($TaggerModel -and 'tagger-photo-review' -notin $results.scenario) { throw 'Missing real photo review.' }
     }
     if ($Name -eq 'Desktop' -and $PointerInput -and 'details-pointer' -notin $results.scenario) { throw 'Missing Details pointer check.' }
     if ($Name -eq 'Performance') {
@@ -224,6 +234,12 @@ function Invoke-DesktopScenario([string]$Name) {
                 Get-ChildItem -LiteralPath (Split-Path -Parent $app) -Exclude plugins-data,plugin-approvals.json,plugins.log |
                     Copy-Item -Destination "$fixture\app" -Recurse
                 $program = "$fixture\app\SumaFile.exe"
+                if ($TaggerModel) {
+                    $settings.SUMAFILE_SMOKE_TAGGER_MODEL = (Resolve-Path -LiteralPath $TaggerModel).Path
+                    New-Item -ItemType Directory -Path "$fixture\Photos" | Out-Null
+                    Copy-Item -LiteralPath "$TaggerSamples\chelsea.png","$TaggerSamples\dog.jpg" -Destination "$fixture\Photos"
+                    [IO.File]::WriteAllText("$fixture\Photos\unreadable.png", 'invalid image')
+                }
                 if ($ProjectPlugins) {
                     $settings.Remove('SUMAFILE_PLUGIN_ROOTS')
                     $settings.SUMAFILE_PLUGIN_PACKAGE_ROOT = "$fixture\profile\plugins"

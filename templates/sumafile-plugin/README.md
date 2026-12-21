@@ -178,7 +178,7 @@ publish either, so a copy outside it builds against a local SumaFile checkout (`
 `C:\src\SumaFile`). The guide explains these steps under [Packages](../../docs/PLUGINS.md#packages), including the
 NuGet cache to clear after packing the SDK again. With the template's files they are:
 
-1. In the checkout, pack the SDK. This writes `<checkout>\target\packages\SumaFile.PluginSdk.1.1.0.nupkg`:
+1. In the checkout, pack the SDK. This writes `<checkout>\target\packages\SumaFile.PluginSdk.1.2.0.nupkg`:
 
    ```powershell
    cd <checkout>
@@ -201,7 +201,7 @@ NuGet cache to clear after packing the SDK again. With the template's files they
    then run `dotnet restore --force-evaluate` in `ui/Example.Plugin` to rewrite `packages.lock.json`:
 
    ```xml
-   <PackageReference Include="SumaFile.PluginSdk" Version="1.1.0" ExcludeAssets="runtime" PrivateAssets="all" />
+   <PackageReference Include="SumaFile.PluginSdk" Version="1.2.0" ExcludeAssets="runtime" PrivateAssets="all" />
    ```
 
 4. In `backend/Cargo.toml`, point both dependencies on `sumafile-plugin` at the checkout's crate. The crate needs
@@ -222,7 +222,7 @@ NuGet cache to clear after packing the SDK again. With the template's files they
 outside the repository the props file sets the same defaults itself. A copy outside any Cargo workspace builds on its
 own, with `backend\target` as its target folder; a copy inside another workspace joins that workspace's `members`.
 
-The SDK version in the package reference is the plugin's `sdkVersion` (`1.1.0`). Which SDK versions a SumaFile build
+The SDK version in the package reference is the plugin's `sdkVersion` (`1.2.0`). Which SDK versions a SumaFile build
 loads, and the assembly versions a plugin is bound to, are in the guide under
 [`plugin.json` reference](../../docs/PLUGINS.md#pluginjson-reference) and
 [Host-shared assemblies](../../docs/PLUGINS.md#host-shared-assemblies).

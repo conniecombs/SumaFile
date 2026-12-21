@@ -6,7 +6,7 @@
   "publisher": {
     "name": "SumaFile Team"
   },
-  "sdkVersion": "1.1.0",
+  "sdkVersion": "1.2.0",
   "ui": {
     "assembly": "SumaFile.FileMix.dll",
     "entryType": "SumaFile.FileMix.Plugin",

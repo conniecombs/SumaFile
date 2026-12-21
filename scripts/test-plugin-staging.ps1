@@ -3,7 +3,7 @@
 # the list is valid JSON without a BOM for more than one plugin, and the checker reports a stale hash and a
 # missing id. Then the app-owned plugin items of an install folder (Case 8, which stages the real Debug bundled
 # plugins, so run scripts/build-plugins.ps1 first), the pre-release plugin locations (Case 9), the installer smokes'
-# helpers (Case 10) and the Git plugin's staging table (Case 11).
+# helpers (Case 10), the Git plugin's staging table (Case 11) and optional marketplace packages (Case 12).
 # Prints "Plugin staging tests passed." or throws.
 [CmdletBinding()]
 param()
@@ -300,12 +300,16 @@ if (-not $gitUi -or $gitUi.Project -cne 'plugins\git\ui\SumaFile.Git\SumaFile.Gi
     throw 'Case 11: the UI table must build plugins\git\ui\SumaFile.Git\SumaFile.Git.csproj into its three staged files.'
 }
 
-# 12. Only the two optional, separately approved managed packages belong in marketplace.
+# 12. Only the three optional, separately approved managed packages belong in marketplace.
+$optional = @('TextInspector', 'FileMix', 'IntelligentAutoTagger')
 $catalog = Join-Path ([System.IO.Path]::GetTempPath()) ('sumafile-catalog-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $catalog | Out-Null
 try {
     Assert-Throws { Assert-MarketplacePackages -Root $catalog } 'Missing marketplace package' 'Case 12 missing'
-    foreach ($short in @('TextInspector', 'FileMix')) {
+    foreach ($short in $optional) {
+        if ($short -eq 'IntelligentAutoTagger') {
+            Assert-Throws { Assert-MarketplacePackages -Root $catalog } 'SumaFile.IntelligentAutoTagger.sfplugin' 'Case 12 missing tagger'
+        }
         $assembly = "SumaFile.$short"
         $zip = [System.IO.Compression.ZipFile]::Open((Join-Path $catalog "$assembly.sfplugin"), 'Create')
         try {
@@ -318,11 +322,11 @@ try {
         } finally { $zip.Dispose() }
     }
     Assert-MarketplacePackages -Root $catalog
-    $zip = [System.IO.Compression.ZipFile]::Open((Join-Path $catalog 'SumaFile.FileMix.sfplugin'), 'Update')
-    try { $null = $zip.CreateEntry('unwanted.dll') } finally { $zip.Dispose() }
+    $zip = [System.IO.Compression.ZipFile]::Open((Join-Path $catalog 'SumaFile.IntelligentAutoTagger.sfplugin'), 'Update')
+    try { $null = $zip.CreateEntry('model_quantized.onnx') } finally { $zip.Dispose() }
     Assert-Throws { Assert-MarketplacePackages -Root $catalog } 'Unexpected marketplace package contents' 'Case 12 extra'
 } finally {
-    foreach ($short in @('TextInspector', 'FileMix')) {
+    foreach ($short in $optional) {
         [System.IO.File]::Delete((Join-Path $catalog "SumaFile.$short.sfplugin"))
     }
     [System.IO.Directory]::Delete($catalog)

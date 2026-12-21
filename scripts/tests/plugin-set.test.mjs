@@ -21,6 +21,7 @@ const sdkCommit = 'b'.repeat(40);
 const git = 'plugins/com.sumafile.git';
 const gitUi = 'plugins/git/ui/SumaFile.Git/bin/Debug/net10.0-windows10.0.19041.0';
 const pkg = 'marketplace/SumaFile.FileMix.sfplugin';
+const tagger = 'marketplace/SumaFile.IntelligentAutoTagger.sfplugin';
 const sha256 = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const data = path => JSON.parse(readFileSync(path, 'utf8'));
 let pin;
@@ -32,14 +33,14 @@ function write(folder, file, bytes = file) {
   writeFileSync(path, bytes);
 }
 
-// Build real ZIPs, including the two complete manifests. No build output or
+// Build real ZIPs, including the complete manifests. No build output or
 // project checkout is needed by the import path or by these tests.
 function zipPackages(source) {
   execFileSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', [
     '-NoProfile', '-NonInteractive', '-Command', String.raw`
       $ErrorActionPreference = 'Stop'
       Add-Type -AssemblyName System.IO.Compression.FileSystem
-      foreach ($ui in @('SumaFile.TextInspector', 'SumaFile.FileMix')) {
+      foreach ($ui in @('SumaFile.TextInspector', 'SumaFile.FileMix', 'SumaFile.IntelligentAutoTagger')) {
         $file = [IO.Path]::Combine($env:SF_BUILD, 'target/marketplace/Debug', "$ui.sfplugin")
         [IO.File]::Delete($file)
         [IO.Compression.ZipFile]::CreateFromDirectory([IO.Path]::Combine($env:SF_BUILD, $ui), $file)
@@ -51,11 +52,12 @@ before(() => {
   for (const [folder, assembly] of [
     ['sevenzip'], ['remote', 'SumaFile.Remote'], ['git', 'SumaFile.Git'],
     ['text-inspector', 'SumaFile.TextInspector'], ['file-mix', 'SumaFile.FileMix'],
+    ['intelligent-auto-tagger', 'SumaFile.IntelligentAutoTagger'],
   ]) {
     const optional = folder.includes('-');
     const backend = `sumafile-${folder}-backend.exe`;
     const manifest = JSON.stringify({
-      id: 'com.sumafile.' + folder.replace('-', ''), version: '1.0.0', sdkVersion: '1.1.0',
+      id: 'com.sumafile.' + folder.replaceAll('-', ''), version: '1.0.0', sdkVersion: '1.2.0',
       ui: assembly && { assembly: assembly + '.dll' },
       backend: optional ? undefined : { executable: backend },
     });
@@ -102,15 +104,15 @@ test('the app pin independently constrains source, SDK, plugin IDs and versions'
   assert.throws(() => checkPin(changed, expected), /versions/);
 });
 
-test('export and independently import all five with a host-owned bundled list and unopened packages', () => {
+test('export and independently import all six with a host-owned bundled list and unopened packages', () => {
   assert.equal(pin, sha256(join(original, 'set.json')));
   assert.equal(pin, exportSet(fixture, join(root, 'repeat'), 'Debug', sourceCommit, sdkCommit));
   const stage = join(root, 'stage');
   const index = importSet(original, stage, 'Debug', pin);
   assert.equal(index.sourceCommit, sourceCommit);
   assert.equal(index.sdkCommit, sdkCommit);
-  assert.equal(index.plugins.length, 5);
-  assert.equal(Object.keys(index.files).length, 19);
+  assert.equal(index.plugins.length, 6);
+  assert.equal(Object.keys(index.files).length, 20);
   for (const [path, hash] of Object.entries(index.files)) {
     assert.equal(sha256(join(stage, path)), hash);
     assert(!path.endsWith('.pdb'));
@@ -122,13 +124,14 @@ test('export and independently import all five with a host-owned bundled list an
       return { id, manifestSha256: sha256(join(stage, 'plugins', id, 'plugin.json')) };
     }),
   });
+  assert.equal(sha256(join(stage, tagger)), sha256(join(fixture, 'target/marketplace/Debug/SumaFile.IntelligentAutoTagger.sfplugin')));
   assert.equal(sha256(join(stage, pkg)), sha256(join(fixture, 'target/marketplace/Debug/SumaFile.FileMix.sfplugin')));
 });
 
 test('changed DLL, changed marketplace package, missing file, extra paths and wrong pin or configuration leave prior staging intact', () => {
   const stage = join(root, 'keep');
   importSet(original, stage, 'Debug', pin);
-  for (const file of [git + '/SumaFile.Git.dll', pkg]) {
+  for (const file of [git + '/SumaFile.Git.dll', pkg, tagger]) {
     const changed = clone();
     appendFileSync(join(changed, file), 'changed');
     assert.throws(() => importSet(changed, stage, 'Debug', pin), /SHA-256 mismatch/);
@@ -156,7 +159,7 @@ test('index metadata, SDK compatibility and IDs are independently checked even i
   const path = join(source, 'plugins/git/plugin.json');
   const manifest = data(path);
   for (const [key, value, message] of [
-    ['version', '1', /Invalid version/], ['sdkVersion', '1.2.0', /Incompatible SDK/],
+    ['version', '1', /Invalid version/], ['sdkVersion', '1.3.0', /Incompatible SDK/],
     ['id', 'com.sumafile.remote', /Unexpected plugin ID/],
   ]) {
     writeFileSync(path, JSON.stringify({ ...manifest, [key]: value }));
@@ -230,6 +233,7 @@ test('a failed publication restores the previous tree and leaves no partial outp
     syncBuiltinESMExports();
   }
   assert.deepEqual(readdirSync(root), before);
+  assert.equal(sha256(join(stage, tagger)), sha256(join(fixture, 'target/marketplace/Debug/SumaFile.IntelligentAutoTagger.sfplugin')));
   assert.equal(sha256(join(stage, pkg)), sha256(join(original, pkg)));
 });
 

@@ -17,6 +17,7 @@ const bundled = [
 const optional = [
   { folder: 'text-inspector', id: 'com.sumafile.textinspector', ui: 'SumaFile.TextInspector' },
   { folder: 'file-mix', id: 'com.sumafile.filemix', ui: 'SumaFile.FileMix' },
+  { folder: 'intelligent-auto-tagger', id: 'com.sumafile.intelligentautotagger', ui: 'SumaFile.IntelligentAutoTagger' },
 ];
 const sevenZip = ['7za.exe', '7za.dll', '7zxa.dll', 'License.txt', 'SUMAFILE_BUNDLE.md'];
 const backend = folder => `sumafile-${folder}-backend.exe`;
@@ -59,7 +60,7 @@ function fileHash(file) {
   return sha.digest('hex');
 }
 
-// Inspect both optional packages with the same .NET ZIP reader as the installer.
+// Inspect the optional packages with the same .NET ZIP reader as the installer.
 // Read flat entries in memory. The child process sees paths as data, never as commands.
 function readMarketplace(root) {
   const script = String.raw`
@@ -118,7 +119,7 @@ function inspectContents(root, configuration, expectedFiles) {
     assert.equal(doc.ui?.assembly, ui && `${ui}.dll`, `Unexpected UI assembly for ${id}`);
     assert.equal(doc.backend?.executable, pkg ? undefined : backend(folder), `Unexpected backend for ${id}`);
     assert.match(doc.version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, `Invalid version for ${id}`);
-    assert.match(doc.sdkVersion, /^1\.[01]\.(0|[1-9]\d*)$/, `Incompatible SDK for ${id}`);
+    assert.match(doc.sdkVersion, /^1\.[012]\.(0|[1-9]\d*)$/, `Incompatible SDK for ${id}`);
     const metadata = { id, version: doc.version, sdkVersion: doc.sdkVersion, manifestSha256: digest(bytes) };
     if (pkg) metadata.entries = pkg.entries;
     return metadata;

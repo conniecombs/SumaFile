@@ -495,8 +495,8 @@ for help reading the logs.
 ## Plugins
 
 Both [Windows installers](../README.md#plugins) let you choose plugins individually.
-The portable ZIP includes the three defaults and offers Text Inspector and
-File Mix through the offline marketplace.
+The portable ZIP includes the three defaults and offers Text Inspector,
+File Mix and Intelligent Auto-Tagger through the offline marketplace.
 
 | Plugin | ID | Setup default |
 | --- | --- | --- |
@@ -505,12 +505,13 @@ File Mix through the offline marketplace.
 | [Git integration](#git-and-developer-tools) | `com.sumafile.git` | Selected |
 | Text Inspector | `com.sumafile.textinspector` | Optional |
 | File Mix | `com.sumafile.filemix` | Optional |
+| [Intelligent Auto-Tagger](#intelligent-auto-tagger) | `com.sumafile.intelligentautotagger` | Optional |
 
 SumaFile checks a bundled plugin's folder and manifest against its local
 `bundled.json` catalog. A matching bundled plugin can load without an
 approval prompt. Disable it in **Settings → Plugins** or use the installer
-to change the installed components. If you installed Text Inspector or
-File Mix yourself, your copy takes precedence over the setup copy.
+to change the installed components. If you installed an optional plugin yourself,
+your copy takes precedence over the setup copy.
 
 **Settings → Plugins** shows each plugin's status and flags any that need
 attention. Choose **Open** to inspect a plugin or change its settings.
@@ -520,7 +521,7 @@ The overview offers the following actions.
 - **Plugin marketplace** browses the included offline catalog or a folder
   of packages you choose. Review and enable each optional plugin separately.
   **Text inspector** reports encoding and line endings. **File mix** shows
-  the size and count of each file type.
+  the size and count of each file type. **Intelligent Auto-Tagger** suggests image labels.
 - **Install from file…** installs a `.sfplugin` package (a zip of a plugin
   folder) into the plugins folder. A package that would replace a bundled
   plugin is refused.
@@ -557,9 +558,9 @@ it scans the plugin folder at startup or on **Rescan**.
 
 | Path under the installation folder | Contents |
 | --- | --- |
-| `marketplace\` | Offline packages for Text Inspector and File Mix |
+| `marketplace\` | Offline packages for Text Inspector, File Mix and Intelligent Auto-Tagger |
 | `plugins\<id>\` | Default plugins and packages you installed |
-| `plugins\.sumafile-setup\<id>\` | Installer copies of Text Inspector and File Mix |
+| `plugins\.sumafile-setup\<id>\` | Installer copies of Text Inspector, File Mix and Intelligent Auto-Tagger |
 | `plugins-data\<id>\` | Plugin data, including Remote connection profiles |
 | `plugin-approvals.json` | Your enable and disable decisions |
 | `plugins.log` | Plugin errors and other log messages |
@@ -574,6 +575,26 @@ center offers Restart. `plugins.log` has the details.
 
 To write a plugin, start with the [plugin guide](PLUGINS.md) and the
 [example plugin](../templates/sumafile-plugin/README.md).
+
+### Intelligent Auto-Tagger
+
+1. Install **Intelligent Auto-Tagger** from **Settings → Plugins → Plugin marketplace**
+   and review the requested access, or select it in Windows setup.
+2. Use `scripts\Get-AutoTaggerModel.ps1` from the matching `sumafile-plugins` checkout
+   to prepare a local SigLIP 2 Base pack. The recommended 224 pack takes about 412 MB
+   including the tokenizer. The 384 pack uses about 414 MB and takes longer to process.
+   The helper also accepts an existing pack through `-FromFolder`. The plugin itself
+   never downloads weights or sends photos to a service.
+3. In **Settings → Plugins → Intelligent Auto-Tagger**, set **SigLIP 2 folder** to the
+   directory containing `model_quantized.onnx` and `tokenizer.json`. Choose your
+   **Photo labels**. For example, `Pets=a pet, Beach, Sunset` maps the search term
+   “a pet” to your **Pets** label. Create any missing names in **Manage labels**.
+4. Select 1–32 local JPEG, PNG, BMP or single-page TIFF images and run **Suggest image labels**.
+   The plugin compares the photos to your list on the CPU. Scores rank matches and can
+   be wrong. Only existing, unambiguous label names have checkboxes.
+5. Select the suggestions you want and choose **Add checked**. The plugin adds labels
+   to SumaFile's library and preserves the photos and prior labels. **Cancel** leaves
+   everything as it was. **Undo** reverses the batch, and **Redo** restores it.
 
 ## Known Limitations
 
@@ -716,7 +737,7 @@ SumaFile/
 |   |-- simplefile-service/     The file service process
 |   |-- sumafile-transfer/      Transfer policy, staging, recovery, tuning
 |   `-- sumafile-plugin/        Helper crate for plugin backends
-|-- plugins/                    Git, Remote, 7-Zip, Text Inspector and File Mix
+|-- plugins/                    Git, Remote, 7-Zip, Text Inspector, File Mix and Intelligent Auto-Tagger
 |-- templates/sumafile-plugin/  Starting point for a third-party plugin
 |-- ipc/schema/                 The app-to-service contract and the plugin protocol
 |-- packaging/winui/            NSIS, WiX, and Windows assets

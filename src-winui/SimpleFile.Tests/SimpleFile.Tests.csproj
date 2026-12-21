@@ -34,6 +34,7 @@
   <ItemGroup>
     <Compile Include="..\..\plugins\text-inspector\ui\SumaFile.TextInspector\Report.cs" Link="Marketplace\SumaFile.TextInspector.cs" />
     <Compile Include="..\..\plugins\file-mix\ui\SumaFile.FileMix\Report.cs" Link="Marketplace\SumaFile.FileMix.cs" />
+    <Compile Include="..\SimpleFile.App\PluginLabelEdits.cs" Link="PluginLabelEdits.cs" />
     <Compile Remove="Fixtures\HelloPlugin\**" />
     <None Remove="Fixtures\HelloPlugin\**" />
     <Content Remove="Fixtures\HelloPlugin\**" />

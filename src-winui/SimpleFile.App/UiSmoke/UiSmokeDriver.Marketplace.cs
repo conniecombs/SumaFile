@@ -35,7 +35,7 @@ internal sealed partial class UiSmokeDriver
             const string browserTitle = "Plugin marketplace";
             var store = await SmokeOpenDialogAsync(_window.Content.XamlRoot, browserTitle);
             var list = (ListView)store.FindName("Catalog");
-            await SmokeWaitAsync(() => list.Items.Count >= 2 && store.IsPrimaryButtonEnabled, "local marketplace");
+            await SmokeWaitAsync(() => list.Items.Count >= 3 && store.IsPrimaryButtonEnabled, "local marketplace");
             var item = list.Items.OfType<MarketplaceItem>().Single(match => match.Manifest?.Id == id);
             SmokeAssert(item.CanInstall && !item.IsBundled && !item.Unavailable, "Package cannot be installed.");
             list.SelectedItem = item;
@@ -62,7 +62,7 @@ internal sealed partial class UiSmokeDriver
                 browsing = _pluginUi.ShowMarketplaceAsync();
                 store = await SmokeOpenDialogAsync(_window.Content.XamlRoot, browserTitle);
                 list = (ListView)store.FindName("Catalog");
-                await SmokeWaitAsync(() => list.Items.Count >= 2 && store.IsPrimaryButtonEnabled, "browse installed");
+                await SmokeWaitAsync(() => list.Items.Count >= 3 && store.IsPrimaryButtonEnabled, "browse installed");
                 ((ComboBox)store.FindName("Filter")).SelectedIndex = 2;
                 list.SelectedItem = list.Items.OfType<MarketplaceItem>().Single(i => i.Manifest?.Id == id);
                 await Task.Delay(560);
@@ -73,14 +73,18 @@ internal sealed partial class UiSmokeDriver
             SmokeInvoke(Primary(consent));
             await browsing;
             SmokeAssert(Record().State == PluginState.Enabled, "Approval was lost.");
-            var running = _commands.RunAppCommandAsync($"plugin:{id}:{command}");
-            var output = await SmokeOpenDialogAsync(_window.Content.XamlRoot, title);
-            await Task.Delay(540);
-            SmokeAssert(SmokeDescendants<TextBlock>(output).Any(label => label.Text.Contains(expected, StringComparison.Ordinal)),
-                $"Incorrect {title} report.");
-            await SmokeCaptureAsync(output, Path.Combine(root, $"marketplace-{command}-result.png"));
-            SmokeCloseDialog(output);
-            await running;
+            if (command == "suggest") await SmokeAutoTaggerAsync(root, id, results);
+            else
+            {
+                var running = _commands.RunAppCommandAsync($"plugin:{id}:{command}");
+                var output = await SmokeOpenDialogAsync(_window.Content.XamlRoot, title);
+                await Task.Delay(540);
+                SmokeAssert(SmokeDescendants<TextBlock>(output).Any(label => label.Text.Contains(expected, StringComparison.Ordinal)),
+                    $"Incorrect {title} report.");
+                await SmokeCaptureAsync(output, Path.Combine(root, $"marketplace-{command}-result.png"));
+                SmokeCloseDialog(output);
+                await running;
+            }
             await manager.DisableAsync(id, default);
             await manager.RemovePackageAsync(Record().Discovered.Folder, folder, default);
             SmokeAssert(!Directory.Exists(Path.Combine(folder, id)) && manager.Plugins.All(rec => rec.Id != id), "Removal failed.");
@@ -89,6 +93,7 @@ internal sealed partial class UiSmokeDriver
 
         await Exercise("com.sumafile.textinspector", "Text inspector", "inspect", "1 CRLF", true);
         await Exercise("com.sumafile.filemix", "File mix", "summarize", ".txt", false);
+        await Exercise("com.sumafile.intelligentautotagger", "Intelligent Auto-Tagger", "suggest", "", true);
     }
 }
 #endif

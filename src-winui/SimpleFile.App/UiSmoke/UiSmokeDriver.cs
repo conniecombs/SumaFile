@@ -1496,7 +1496,7 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         return panelId + "," + bottomId;
     }
 
-    private static async Task<ContentDialog> SmokeOpenDialogAsync(XamlRoot root, string title)
+    private static async Task<ContentDialog> SmokeOpenDialogAsync(XamlRoot root, string title, int timeoutSeconds = 10)
     {
         ContentDialog? dialog;
         var opening = Stopwatch.StartNew();
@@ -1504,7 +1504,7 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
             .FirstOrDefault(item => Equals(item.Title, title) && item.IsLoaded
                 && SmokeFindDialogButton(item, "CloseButton") is not null)) is null)
         {
-            SmokeAssert(opening.Elapsed < TimeSpan.FromSeconds(10), $"The dialog '{title}' did not open within 10 s");
+            SmokeAssert(opening.Elapsed < TimeSpan.FromSeconds(timeoutSeconds), $"The dialog '{title}' did not open within {timeoutSeconds} s");
             await Task.Delay(25);
         }
 
