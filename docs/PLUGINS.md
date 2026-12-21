@@ -531,6 +531,14 @@ enabled (see [`commands`](#commands)).
 | `Panels` (`IPluginPanels`) | `ShowAsync(panelId, ct)`, `Hide(panelId)`, `IsVisible(panelId)` for the plugin's own panels. |
 | `Decorations` (`IPluginDecorations`) | `Invalidate()` asks the plugin's row decoration provider again. |
 
+Folder runs use a separate optional capability on `host.Dialogs`. Check for
+`IPluginFolderLabels`, then call `ConfirmLabelFolderAsync` with the active local
+folder, subfolder preference, automatic mode and cancellation token. The host
+asks before granting access and returns null on decline. Dispose the returned
+`IPluginLabelFolder` when the command ends. It implements `IPluginLabels` for
+that directory. Each submission is undoable. Navigating away invalidates
+the grant and resuming requires fresh confirmation.
+
 With SDK 1.2, check `host.Workspace is IPluginLabels labels` before offering label edits.
 `await labels.ListLabelsAsync(ct)` returns existing label IDs and names. After review, call
 `await labels.AddLabelsAsync(additions, ct)` once with one `PluginLabelAddition` per changed file.

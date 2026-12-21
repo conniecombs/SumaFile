@@ -35,7 +35,18 @@ internal sealed class PluginLabelEdits(Func<ExplorerWorkspace?> current, Func<IR
         return copy;
     }
 
-    public async Task<int> AddAsync(PluginLabelAddition[] request, CancellationToken ct)
+    internal sealed record Folder(string Root, bool Recursive, Func<bool> IsCurrent)
+    {
+        public bool Includes(string path)
+        {
+            var prefix = Path.EndsInDirectorySeparator(Root) ? Root : Root + Path.DirectorySeparatorChar;
+            // Ordinal avoids crossing into a differently cased sibling on case-sensitive Windows directories.
+            return path.StartsWith(prefix, StringComparison.Ordinal) && path.Length > prefix.Length &&
+                (Recursive || !path.AsSpan(prefix.Length).Contains(Path.DirectorySeparatorChar));
+        }
+    }
+
+    public async Task<int> AddAsync(PluginLabelAddition[] request, CancellationToken ct, Folder? folder = null)
     {
         ct.ThrowIfCancellationRequested();
         if (request.Length == 0) return 0;
@@ -75,6 +86,12 @@ internal sealed class PluginLabelEdits(Func<ExplorerWorkspace?> current, Func<IR
         {
             if (Workspace != workspace || PathRules.IsRecycleBinPath(workspace.Active.Path))
                 throw new InvalidOperationException("Select files in the current workspace outside the Recycle Bin.");
+            if (folder != null)
+            {
+                if (!folder.IsCurrent() || request.Any(item => !folder.Includes(item.Path)))
+                    throw new InvalidOperationException("The approved folder changed. Open it and resume the run.");
+                return;
+            }
             var allowed = selected().ToHashSet(StringComparer.Ordinal);
             if (request.Any(item => !allowed.Contains(item.Path)))
                 throw new InvalidOperationException("The selection changed. Select the files and try again.");
