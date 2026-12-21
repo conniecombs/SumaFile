@@ -17,7 +17,7 @@ public class GitPluginManifestTests
         var m = r.Manifest!;
         Assert.Equal("com.sumafile.git", m.Id);
         Assert.Equal("Git", m.Name);
-        Assert.Equal("1.0.0", m.Version);
+        Assert.Equal(PluginTestInputs.PinnedVersion(m.Id), m.Version);
         Assert.Equal(SimpleFile.PluginSdk.PluginSdk.Version, m.SdkVersion);
         Assert.Equal(new PluginPublisher("SumaFile Team", "https://github.com/conniecombs/SumaFile", null), m.Publisher);
         Assert.Equal(new PluginUiSpec("SumaFile.Git.dll", "SumaFile.Git.GitPlugin"), m.Ui);

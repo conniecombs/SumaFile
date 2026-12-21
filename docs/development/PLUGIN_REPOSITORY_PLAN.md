@@ -9,14 +9,15 @@ SumaFile continues to decide which plugins ship, how installers present them and
 
 ## Current checkpoint
 
-**Priority 4 uses Option A.** The Windows app builds a verified source revision from
+**Priorities 5A and 5B retain Option A.** The Windows app builds a verified source revision from
 [plugins.lock.json](../../plugins.lock.json). The same importer runs during development,
 CI, nightly and release builds, including builds with `-SkipChecks`. There is no
 runtime download. Option C needs a versioned plugin archive and an independently
 reviewed digest before the app can consume prebuilt packages.
 
-The original five plugins use version 1.0.0. Intelligent Auto-Tagger 0.2.1 targets
-SDK 1.2.0 and is an optional marketplace package. Its model remains a separate opt-in.
+Git and Remote use 1.0.1. Their backend executables now link the shared logger.
+7-Zip, Text Inspector and File Mix remain at 1.0.0. Intelligent Auto-Tagger 0.2.1
+is an optional marketplace package. Its model remains a separate opt-in.
 Keep both pinned Git commits available. **Before pushing a host change**, confirm
 a fresh checkout can fetch the exact plugin and SDK revisions on the build runners.
 A local commit alone can only be used on machines with its Git objects.
@@ -138,7 +139,7 @@ releases is more overhead than the time saved, stay on A. All three options allo
 
 ## What moves
 
-The original five plugins use version `1.0.0` and Auto-Tagger uses `0.2.1`. All target SDK `1.2.0`.
+All six plugins target SDK `1.2.0`. See the [lockfile](../../plugins.lock.json) for versions.
 Preserve their IDs, settings,
 permissions, data directories and distribution on the first move.
 
@@ -173,12 +174,24 @@ sumafile-plugins/
 
 ### Where code should be shared
 
-- **Rust** — Centralize dependency versions in the workspace. After the move, extract the
-  repeated Git and Remote named-pipe test harness into a development-only crate first.
-  Their stderr logger is a second candidate. Link common code into each backend and keep
-  Git and FTP/SFTP behavior in their respective plugins.
-- **C#** — Carry over the [existing linked UI helpers](https://github.com/conniecombs/SumaFile/blob/f23534f74624d7b8d6f6acd8ab5c61ab4927dcb9/plugins/Directory.Build.targets)
-  and centralize NuGet versions. Compile small helpers into each UI. Larger libraries can use
+- **5A — Windows process tests.** Git and Remote use `crates/plugin-test-host` as a
+  dev-dependency in the plugin workspace. It starts the backend, checks the handshake
+  against its manifest, handles named-pipe requests and notifications, and checks exit
+  on disconnect. Git supplies its isolated configuration. Remote supplies its private
+  metadata database and owns its server and credential fixtures.
+- **5B — Diagnostics.** Both executables link `crates/plugin-log` and pass their own
+  binary name. Warnings and errors still reach `plugins.log` through the host's stderr
+  forwarding. In the plugin workspace, run `cargo test --locked -p sumafile-git-backend --test process`
+  and repeat with `sumafile-remote-backend`. Check each backend with `cargo tree -p <package> -e normal`.
+  The normal dependencies should include the logger and exclude the test host.
+- **5C — C# assessment.** Git and Remote already compile `Xaml.cs` and `ListRows.cs`
+  from `plugins/shared/ui`. Keep their splitters separate because sizing, keyboard and
+  accessibility behavior differ. The next candidate is the report command shared by
+  File Mix and Text Inspector. Link an SDK-only source file for cancellation, execution
+  and error handling. Keep command IDs, titles and report generation in each plugin.
+  Test unknown commands, cancellation, errors and independent removal before adopting it.
+  This would require no WinUI reference or additional package files.
+- **Larger C# helpers.** Defer a shared DLL. Larger libraries can use
   project references with a private copy of the DLL in each consuming package. First extend
   the [file allowlists](../../scripts/lib/plugin-staging.ps1) and test both plugins loading,
   upgrading and unloading independently. The optional packages currently contain exactly

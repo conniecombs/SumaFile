@@ -675,7 +675,7 @@ public class PluginManifestReaderTests
         Assert.Empty(r.Errors);
         var m = r.Manifest!;
         Assert.Equal("FTP/SFTP connections", m.Name);
-        Assert.Equal("1.0.0", m.Version);
+        Assert.Equal(PluginTestInputs.PinnedVersion(m.Id), m.Version);
         Assert.Equal("SumaFile Team", m.Publisher.Name);
         Assert.Equal("SumaFile.Remote.dll", m.Ui!.Assembly);
         Assert.Equal("SumaFile.Remote.RemotePlugin", m.Ui.EntryType);
