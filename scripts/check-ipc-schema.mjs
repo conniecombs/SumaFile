@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import {
   activeServiceCommands,
   readDispatchSource,
@@ -98,41 +99,52 @@ const handlers = new Set(activeServiceCommands(serviceDispatch, rustConstants));
 const schemaMethods = new Set(
   Object.keys(commands.methods || {}).filter((name) => !name.startsWith('ipc.')),
 );
+const pilotMethods = new Set(Object.keys(commands.pilotMethods));
+const allMethods = new Set([...schemaMethods, ...pilotMethods]);
 
-// commands.json is the count: adding a method changes it there and nowhere else.
+// Both dispatch tables share one source file. Only ordinary methods count in
+// a normal handshake, including when the pilot feature is compiled in.
 if (commands.domainMethodCount !== schemaMethods.size) {
   fail(`commands.json domainMethodCount is ${commands.domainMethodCount}, but it lists ${schemaMethods.size} domain methods`);
 }
-if (handlers.size !== commands.domainMethodCount) {
-  fail(`expected ${commands.domainMethodCount} domain handlers (commands.json), found ${handlers.size}`);
+for (const name of pilotMethods) {
+  if (name.startsWith('ipc.') || Object.hasOwn(commands.methods, name)) {
+    fail(`pilot method overlaps the ordinary service contract: ${name}`);
+  }
 }
 if (protocol.protocolVersion !== 1 || commands.protocolVersion !== 1) {
   fail('schema protocolVersion must be 1');
 }
 
-for (const name of setDifference(handlers, schemaMethods)) {
+for (const name of setDifference(handlers, allMethods)) {
   fail(`schema missing domain handler: ${name}`);
 }
-for (const name of setDifference(schemaMethods, handlers)) {
+for (const name of setDifference(allMethods, handlers)) {
   fail(`schema has extra domain method: ${name}`);
 }
 const csharpMethods = new Set(
   [...protocolCs.matchAll(/=\s*"([a-z0-9_.]+)"/g)]
     .map((match) => match[1])
-    .filter((name) => schemaMethods.has(name)),
+    .filter((name) => allMethods.has(name)),
 );
-for (const name of setDifference(schemaMethods, csharpMethods)) {
+for (const name of setDifference(allMethods, csharpMethods)) {
   fail(`schema method missing from SimpleFile.Ipc Protocol.Generated.cs: ${name}`);
 }
 const rustGeneratedMethods = new Set(rustConstants.values());
-for (const name of setDifference(schemaMethods, rustGeneratedMethods)) {
+for (const name of setDifference(allMethods, rustGeneratedMethods)) {
   fail(`schema method missing from simplefile-ipc protocol_generated.rs: ${name}`);
 }
-for (const name of setDifference(rustGeneratedMethods, schemaMethods)) {
+for (const name of setDifference(rustGeneratedMethods, allMethods)) {
   fail(`simplefile-ipc generated method not present in schema: ${name}`);
 }
-if (!protocolGeneratedRs.includes(`pub const DOMAIN_METHOD_COUNT: usize = ${commands.domainMethodCount};`)) {
-  fail('simplefile-ipc generated DOMAIN_METHOD_COUNT is stale');
+for (const [rust, csharp, count] of [
+  ['DOMAIN_METHOD_COUNT', 'DomainMethodCount', commands.domainMethodCount],
+  ['PILOT_DOMAIN_METHOD_COUNT', 'PilotDomainMethodCount', pilotMethods.size],
+]) {
+  if (!protocolGeneratedRs.includes(`pub const ${rust}: usize = ${count};`)
+    || !protocolCs.includes(`public const int ${csharp} = ${count};`)) {
+    fail(`generated IPC method counts are stale for ${rust}`);
+  }
 }
 if (!serviceDispatch.includes('is_domain_method(&request.method)')) {
   fail('service dispatcher must use generated domain method metadata for unknown-method routing');
@@ -271,6 +283,8 @@ const requiredGoldens = [
   'needs_elevation.error.json',
   'operation-progress.event.json',
   'transfer-receipts.sequences.json',
+  'local-copy-receipt.json',
+  'local-copy-snapshot.json',
   'list_directory.chunk.event.json',
   'update-chunk.event.json',
   'file-entry.result.json',
@@ -317,6 +331,43 @@ if (!progress?.params?.operation_id) {
   fail('operation-progress golden must include operation_id');
 }
 
+const copy = readJson('goldens/local-copy-receipt.json');
+const snapshot = readJson('goldens/local-copy-snapshot.json');
+const operation = copy?.submit?.params?.operationId;
+const ack = copy?.acknowledge?.params;
+for (const request of [copy?.submit, copy?.lookup, copy?.acknowledge, snapshot?.request]) {
+  if (!pilotMethods.has(request?.method)) {
+    fail(`local copy method must be pilot-only: ${request?.method}`);
+  }
+  if (request?.params?.operationId !== operation || !/^[a-f0-9]{32}$/.test(operation)) {
+    fail('local copy requests must use the same lowercase queue ID');
+  }
+}
+for (const status of ['completed', 'failed', 'needsReview']) {
+  const receipt = copy?.[status]?.result;
+  if (receipt?.status !== status || receipt.operationId !== operation
+    || !receipt.sourceRevision || !receipt.reason
+    || receipt.source !== copy.submit.params.source || receipt.destination !== copy.submit.params.destination
+    || receipt.attemptId !== `${operation}-1` || receipt.receiptId !== `${operation}-1-terminal`
+    || !/^[a-f0-9]{64}$/.test(receipt.intentDigest) || receipt.intentDigest !== ack?.intentDigest
+    || receipt.receiptId !== ack?.receiptId || receipt.sequence !== 2 || receipt.sequence !== ack?.sequence
+    || receipt.undoEligible !== (status === 'completed')
+    || (status === 'completed' ? !receipt.revision : receipt.revision != null)) {
+    fail(`local-copy-receipt golden has an inconsistent ${status} result`);
+  }
+}
+
+for (const [highWater, key] of ['proposed', 'accepted', 'terminal', 'projected'].entries()) {
+  const page = snapshot[key]?.result;
+  const receipt = highWater < 2 ? null : copy.completed.result;
+  if (page?.operationId !== operation || !page.epoch || page.epoch !== snapshot.proposed.result.epoch
+    || page.highWater !== highWater || page.acknowledged !== (highWater === 3)
+    || page.state !== (receipt?.status ?? key) || page.receiptCount !== (receipt ? 1 : 0)
+    || !isDeepStrictEqual(page.receipt, receipt)) {
+    fail(`local-copy-snapshot golden has an inconsistent ${key} result`);
+  }
+}
+
 const updateChunk = readJson('goldens/update-chunk.event.json');
 if (!Array.isArray(updateChunk?.params) || updateChunk.params.length !== 2) {
   fail('update-chunk golden params must be a two-element array');
@@ -345,7 +396,7 @@ if (goldenFiles.length < requiredGoldens.length) {
 
 if (!process.exitCode) {
   console.log(
-    `Checked IPC v1 schema: ${schemaMethods.size} domain methods, ${eventCounts.declared} declared events (${eventCounts.required} required), ${requiredGoldens.length} required goldens.`,
+    `Checked IPC v1 schema: ${schemaMethods.size} domain methods, ${pilotMethods.size} pilot methods, ${eventCounts.declared} declared events (${eventCounts.required} required), ${requiredGoldens.length} required goldens.`,
   );
 }
 

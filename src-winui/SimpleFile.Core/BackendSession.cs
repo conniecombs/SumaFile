@@ -325,7 +325,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     internal sealed class ServiceIdentityException(string message) : UnauthorizedAccessException(message);
 
     /// <summary>The process serving <paramref name="pipe"/>; null where Windows cannot be asked.</summary>
-    private static int? ServerProcessId(NamedPipeClientStream pipe)
+    internal static int? ServerProcessId(NamedPipeClientStream pipe)
     {
         if (!OperatingSystem.IsWindows())
         {

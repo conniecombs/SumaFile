@@ -1,0 +1,89 @@
+{
+  "submit": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "submit_local_copy",
+    "params": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "source": "D:\\fixture\\input\\photo.jpg",
+      "destination": "D:\\fixture\\output\\photo.jpg"
+    }
+  },
+  "lookup": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "get_local_copy_receipt",
+    "params": {
+      "operationId": "c1361d246222446899a03208b65ade76"
+    }
+  },
+  "acknowledge": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "acknowledge_local_copy",
+    "params": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+      "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0",
+      "sequence": 2
+    }
+  },
+  "acknowledged": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": true
+  },
+  "completed": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "attemptId": "c1361d246222446899a03208b65ade76-1",
+      "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+      "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0",
+      "sequence": 2,
+      "status": "completed",
+      "reason": "published",
+      "source": "D:\\fixture\\input\\photo.jpg",
+      "sourceRevision": "source-revision",
+      "destination": "D:\\fixture\\output\\photo.jpg",
+      "revision": "owned-revision",
+      "undoEligible": true
+    }
+  },
+  "needsReview": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "attemptId": "c1361d246222446899a03208b65ade76-1",
+      "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+      "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0",
+      "sequence": 2,
+      "status": "needsReview",
+      "reason": "ownershipUncertain",
+      "source": "D:\\fixture\\input\\photo.jpg",
+      "sourceRevision": "source-revision",
+      "destination": "D:\\fixture\\output\\photo.jpg",
+      "revision": null,
+      "undoEligible": false
+    }
+  },
+  "failed": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "attemptId": "c1361d246222446899a03208b65ade76-1",
+      "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+      "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0",
+      "sequence": 2,
+      "status": "failed",
+      "reason": "destinationExists",
+      "source": "D:\\fixture\\input\\photo.jpg",
+      "sourceRevision": "source-revision",
+      "destination": "D:\\fixture\\output\\photo.jpg",
+      "undoEligible": false
+    }
+  }
+}

@@ -83,8 +83,14 @@ const methods = commands.methods ?? {};
 const methodNames = Object.keys(methods);
 const controlMethods = methodNames.filter((name) => name.startsWith('ipc.'));
 const domainMethods = methodNames.filter((name) => !name.startsWith('ipc.'));
+const pilotMethods = Object.keys(commands.pilotMethods);
 const emittedEvents = Object.keys(events.emitted ?? {});
 
+for (const name of pilotMethods) {
+  if (name.startsWith('ipc.') || Object.hasOwn(methods, name)) {
+    fail(`pilot method ${name} overlaps the ordinary service contract.`);
+  }
+}
 if (commands.domainMethodCount !== domainMethods.length) {
   fail(`commands.json domainMethodCount=${commands.domainMethodCount}, but found ${domainMethods.length} domain methods.`);
 }
@@ -256,6 +262,10 @@ const wrappers = [
   { method: 'calculate_folder_size', signature: 'public Task<ulong> CalculateFolderSizeAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<ulong>(Protocol.CalculateFolderSizeMethod, new { path }, ct)' },
   { method: 'count_folder_items', signature: 'public Task<ulong> CountFolderItemsAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<ulong>(Protocol.CountFolderItemsMethod, new { path }, ct)' },
   { method: 'compare_with_progress', signature: 'public Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default)', body: 'InvokeAsync<TransferComparison>(Protocol.CompareWithProgressMethod, new { sources, destination, operationId }, ct)' },
+  { method: 'submit_local_copy', signature: 'public Task<LocalCopyReceipt> SubmitLocalCopyAsync(string operationId, string source, string destination, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyReceipt>(Protocol.SubmitLocalCopyMethod, new { operationId, source, destination }, ct)' },
+  { method: 'get_local_copy_receipt', signature: 'public Task<LocalCopyReceipt> GetLocalCopyReceiptAsync(string operationId, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyReceipt>(Protocol.GetLocalCopyReceiptMethod, new { operationId }, ct)' },
+  { method: 'get_local_copy_snapshot', signature: 'public Task<LocalCopySnapshot> GetLocalCopySnapshotAsync(string operationId, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopySnapshot>(Protocol.GetLocalCopySnapshotMethod, new { operationId }, ct)' },
+  { method: 'acknowledge_local_copy', signature: 'public Task<bool> AcknowledgeLocalCopyAsync(string operationId, string receiptId, string intentDigest, long sequence, CancellationToken ct = default)', body: 'InvokeAsync<bool>(Protocol.AcknowledgeLocalCopyMethod, new { operationId, receiptId, intentDigest, sequence }, ct)' },
   { method: 'copy_with_progress', signature: 'public Task<TransferResult[]> CopyWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)', body: 'InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct)' },
   { method: 'move_with_progress', signature: 'public Task<TransferResult[]> MoveWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)', body: 'InvokeAsync<TransferResult[]>(Protocol.MoveWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct)' },
   { method: 'copy_with_progress', signature: 'public Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)', body: 'InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction, savedScan = "use" }, ct)' },
@@ -308,11 +318,11 @@ const wrappers = [
 
 const generatedWrapperMethods = new Set(wrappers.map((wrapper) => wrapper.method));
 for (const wrapper of wrappers) {
-  if (!methods[wrapper.method]) {
+  if (!methods[wrapper.method] && !pilotMethods.includes(wrapper.method)) {
     fail(`wrapper references unknown schema method ${wrapper.method}.`);
   }
 }
-for (const method of methodNames) {
+for (const method of [...methodNames, ...pilotMethods]) {
   if (
     !manualClientMethods.has(method)
     && !intentionallyUnexposedClientMethods.has(method)
@@ -334,6 +344,7 @@ function renderCsharpProtocol() {
     'public static partial class Protocol',
     '{',
     `    public const int DomainMethodCount = ${domainMethods.length};`,
+    `    public const int PilotDomainMethodCount = ${pilotMethods.length};`,
   ];
 
   for (const tag of binaryTags) {
@@ -344,7 +355,7 @@ function renderCsharpProtocol() {
   for (const method of controlMethods) {
     lines.push(`    public const string ${methodConstName(method)} = ${quote(method)};`);
   }
-  for (const method of domainMethods) {
+  for (const method of [...domainMethods, ...pilotMethods]) {
     lines.push(`    public const string ${methodConstName(method)} = ${quote(method)};`);
   }
 
@@ -360,6 +371,15 @@ function renderCsharpProtocol() {
   );
   for (const method of domainMethods) {
     lines.push(`        ${quote(method)},`);
+  }
+  lines.push(
+    '    ];',
+    '',
+    '    public static IReadOnlyList<string> PilotDomainMethods { get; } =',
+    '    [',
+  );
+  for (const method of pilotMethods) {
+    lines.push(`        ${methodConstName(method)},`);
   }
   lines.push(
     '    ];',
@@ -439,6 +459,7 @@ function renderRustProtocol() {
     '//! Generated by scripts/generate-ipc-bindings.mjs from ipc/schema/v1.',
     '',
     `pub const DOMAIN_METHOD_COUNT: usize = ${domainMethods.length};`,
+    `pub const PILOT_DOMAIN_METHOD_COUNT: usize = ${pilotMethods.length};`,
     '',
   ];
 
@@ -453,7 +474,7 @@ function renderRustProtocol() {
   for (const eventName of emittedEvents) {
     lines.push(`pub const ${rustEventConstName(eventName)}: &str = ${quote(eventName)};`);
   }
-  for (const method of domainMethods) {
+  for (const method of [...domainMethods, ...pilotMethods]) {
     lines.push(`pub const ${rustMethodConstName(method)}: &str = ${quote(method)};`);
   }
 
@@ -462,6 +483,14 @@ function renderRustProtocol() {
     'pub const DOMAIN_METHODS: &[&str] = &[',
   );
   for (const method of domainMethods) {
+    lines.push(`    ${rustMethodConstName(method)},`);
+  }
+  lines.push(
+    '];',
+    '',
+    'pub const PILOT_DOMAIN_METHODS: &[&str] = &[',
+  );
+  for (const method of pilotMethods) {
     lines.push(`    ${rustMethodConstName(method)},`);
   }
   const hostOwnedMethods = domainMethods.filter((name) => methods[name]?.hostOwned);
@@ -506,6 +535,10 @@ function renderRustProtocol() {
     'pub fn is_domain_method(method: &str) -> bool {',
     '    DOMAIN_METHODS.contains(&method)',
     '}',
+    '',
+    'pub fn is_pilot_method(method: &str) -> bool {',
+    '    PILOT_DOMAIN_METHODS.contains(&method)',
+    '}',
   );
   return lines.join('\n');
 }
@@ -515,5 +548,5 @@ writeOrCheck('src-winui/SimpleFile.Ipc/NamedPipeJsonClient.Generated.cs', render
 writeOrCheck('crates/simplefile-ipc/src/protocol_generated.rs', renderRustProtocol());
 
 if (!process.exitCode && checkOnly) {
-  console.log(`IPC bindings are current (${domainMethods.length} domain methods, ${emittedEvents.length} emitted events).`);
+  console.log(`IPC bindings are current (${domainMethods.length} domain methods, ${pilotMethods.length} pilot methods, ${emittedEvents.length} emitted events).`);
 }

@@ -387,6 +387,33 @@ pub(crate) fn transfer_items_with_tuning_blocking(
     )
 }
 
+#[cfg(all(windows, feature = "local-copy-pilot"))]
+pub(crate) fn copy_staged_file(
+    source: String,
+    folder: String,
+    pass: String,
+) -> Result<Vec<TransferResult>, TransferBatchError> {
+    transfer_with_policy_blocking(
+        "copy",
+        Request::Selection {
+            sources: vec![source],
+            conflict_action: "create-only".into(),
+        },
+        folder,
+        pass,
+        Arc::new(AtomicBool::new(false)),
+        &|_| {},
+        &|_| {},
+        &|| tuning::Policy {
+            flush_on_close: true,
+            verify_contents: Some(true),
+            server_side_copy: false,
+            high_level_retries: 0,
+            ..Default::default()
+        },
+    )
+}
+
 /// Older clients still ask for a review token. No destination is locked.
 pub(crate) fn review_transfer_hold(_destination: &str, _expected: &str) -> Result<String, String> {
     Ok(String::new())

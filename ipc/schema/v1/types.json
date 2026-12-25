@@ -347,6 +347,17 @@
       "fields": ["path", "result", "error"],
       "notes": "One path of move_to_trash_each or restore_recycle_bin_each. error is null when the path was done; result is what the path became (its Recycle Bin item, or where it was restored), null when that is not known."
     },
+    "LocalCopyReceipt": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["operationId", "attemptId", "receiptId", "intentDigest", "sequence", "status", "reason", "source", "sourceRevision", "destination", "revision", "undoEligible"],
+      "optional": ["revision"],
+      "notes": "Durable terminal outcome for one local copy. sequence is 2 for this single-attempt pilot. sourceRevision identifies the accepted source. status is completed, failed or needsReview. reason is published, destinationExists, ownershipUncertain, interrupted or inspectionFailed. Only completed with undoEligible true and a nonempty owned destination revision can be eligible for Undo."
+    },
+    "LocalCopySnapshot": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["operationId", "epoch", "highWater", "state", "receiptCount", "receipt", "acknowledged"],
+      "notes": "Single-job view in the isolated pilot. epoch is an opaque service lifetime identifier. highWater is 0 for proposed, 1 for accepted, 2 for a terminal outcome and 3 after projection acknowledgement. state is proposed, accepted, completed, needsReview or failed. receipt is always present and null until terminal. receiptCount is 0 or 1. Acknowledgement preserves the terminal state and LocalCopyReceipt."
+    },
     "TransferResult": {
       "source": "crates/simplefile-service/src/progress.rs",
       "fields": ["source", "destination", "changes", "streams_omitted", "revision"],

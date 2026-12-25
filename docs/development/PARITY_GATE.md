@@ -103,6 +103,10 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `copy_entry_resolved` | Conflict-aware copy / undo | Redo of an undone copy (`UndoStack.PushCopy`) | Core `copy_entry_resolved` tests (`crates/simplefile-core/src/archive/tests.rs`); `UndoStackTests` covers the copy entry, not its redo call | Undo a copy, then redo | `PASS` |
 | `move_entry_resolved` | Conflict-aware move / undo | Undo and redo of a move (`UndoStack.PushMove`) | `FileOperationServiceTests` (`WorkspaceMove_CancelAfterSomeFilesCommit_RegistersEligibleUndoForCommittedItems`), `Sprint2WindowTests` (`PushMove_UndoResumesWithTheRemainingItemsAfterAFailure`) | Undo a move | `PASS` |
 | `get_entry_info` | Properties / type probe | Properties dialog | IPC wrapper + properties source-shape guard | Properties on file | `PASS` |
+| `submit_local_copy` | Submit one create-only file copy | Isolated service pilot only, with a typed IPC client | IPC schema and receipt golden | — | `WAIVED` |
+| `get_local_copy_receipt` | Query a durable copy outcome | Isolated service pilot only, with a typed IPC client | IPC schema and receipt golden | — | `WAIVED` |
+| `get_local_copy_snapshot` | Read one job's progress and receipt | Isolated service pilot only, with a typed IPC client | Snapshot golden and pipe tests | — | `WAIVED` |
+| `acknowledge_local_copy` | Acknowledge a saved copy outcome | Isolated service pilot only, after the history commit | IPC schema and receipt golden | — | `WAIVED` |
 | `copy_with_progress` | Copy + progress | Paste / drop / pane copy | `FileOperationServiceTests` | Copy large folder; cancel | `PASS` |
 | `move_with_progress` | Move + progress | Cut-paste / drop | `FileOperationServiceTests` | Move across folders | `PASS` |
 | `cancel_operation` | Progress cancel | Progress panel | `FileOperationServiceTests` + transfer cancel guard | Cancel mid-copy | `PASS` |

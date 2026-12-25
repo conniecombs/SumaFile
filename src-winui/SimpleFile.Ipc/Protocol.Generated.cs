@@ -8,6 +8,7 @@ namespace SimpleFile.Ipc;
 public static partial class Protocol
 {
     public const int DomainMethodCount = 112;
+    public const int PilotDomainMethodCount = 4;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -134,6 +135,10 @@ public static partial class Protocol
     public const string GetTagsForPathMethod = "get_tags_for_path";
     public const string GetAllFileTagsMethod = "get_all_file_tags";
     public const string GetFilesWithTagMethod = "get_files_with_tag";
+    public const string SubmitLocalCopyMethod = "submit_local_copy";
+    public const string GetLocalCopyReceiptMethod = "get_local_copy_receipt";
+    public const string GetLocalCopySnapshotMethod = "get_local_copy_snapshot";
+    public const string AcknowledgeLocalCopyMethod = "acknowledge_local_copy";
 
     public const string TransferChangesEvent = "transfer-changes";
     public const string TransferResultsEvent = "transfer-results";
@@ -261,6 +266,14 @@ public static partial class Protocol
         "get_tags_for_path",
         "get_all_file_tags",
         "get_files_with_tag",
+    ];
+
+    public static IReadOnlyList<string> PilotDomainMethods { get; } =
+    [
+        SubmitLocalCopyMethod,
+        GetLocalCopyReceiptMethod,
+        GetLocalCopySnapshotMethod,
+        AcknowledgeLocalCopyMethod,
     ];
 
     public static IReadOnlyList<string> HostOwnedMethods { get; } =

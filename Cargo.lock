@@ -2157,6 +2157,7 @@ dependencies = [
  "log",
  "opener",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "simplefile-core",

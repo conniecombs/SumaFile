@@ -218,6 +218,18 @@ public sealed partial class NamedPipeJsonClient
     public Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default)
         => InvokeAsync<TransferComparison>(Protocol.CompareWithProgressMethod, new { sources, destination, operationId }, ct);
 
+    public Task<LocalCopyReceipt> SubmitLocalCopyAsync(string operationId, string source, string destination, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyReceipt>(Protocol.SubmitLocalCopyMethod, new { operationId, source, destination }, ct);
+
+    public Task<LocalCopyReceipt> GetLocalCopyReceiptAsync(string operationId, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyReceipt>(Protocol.GetLocalCopyReceiptMethod, new { operationId }, ct);
+
+    public Task<LocalCopySnapshot> GetLocalCopySnapshotAsync(string operationId, CancellationToken ct = default)
+        => InvokeAsync<LocalCopySnapshot>(Protocol.GetLocalCopySnapshotMethod, new { operationId }, ct);
+
+    public Task<bool> AcknowledgeLocalCopyAsync(string operationId, string receiptId, string intentDigest, long sequence, CancellationToken ct = default)
+        => InvokeAsync<bool>(Protocol.AcknowledgeLocalCopyMethod, new { operationId, receiptId, intentDigest, sequence }, ct);
+
     public Task<TransferResult[]> CopyWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)
         => InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct);
 

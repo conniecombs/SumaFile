@@ -5,6 +5,8 @@ mod directory_readers;
 pub mod dispatch;
 pub mod interrupted_transfers;
 pub mod listing_views;
+#[cfg(all(windows, feature = "local-copy-pilot"))]
+pub mod local_copy;
 pub mod logging;
 pub mod media_provider;
 pub mod media_status;

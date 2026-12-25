@@ -1,3 +1,5 @@
+mod transfer_events;
+
 use super::io::{
     binary_response_id, encode_json_payload, queue_payload, write_binary_response, write_json,
     OutboundSink,
@@ -1264,7 +1266,7 @@ pub(super) fn spawn_copy_move_with_progress(
         let destination = params.destination;
         let conflict_action = params.conflict_action;
         let operation_type = if is_copy { "copy" } else { "move" };
-        let events_for_task = events.clone();
+        let (updates, drain) = transfer_events::start(events);
         let op_id_for_task = op_id.clone();
         let items = params.items;
         if is_copy && params.saved_scan.as_deref() == Some("use") {
@@ -1281,8 +1283,8 @@ pub(super) fn spawn_copy_move_with_progress(
         // before sending the one result and its exact retry/undo receipts.
         let mut result = scheduler
             .run_transfer(move || {
-                let emit = |update| events_for_task.emit_progress(&update);
-                let tuning = |update| events_for_task.emit("transfer-tuning", &update);
+                let emit = |update| updates.progress(update);
+                let tuning = |update| updates.tuning(update);
                 match items {
                     Some(items) => crate::progress::transfer_items_with_tuning_blocking(
                         operation_type,
@@ -1331,7 +1333,7 @@ pub(super) fn spawn_copy_move_with_progress(
             Ok(Err(error)) => Some(&mut error.outcome.committed),
             Err(_) => None,
         };
-        if let Some(committed) = committed {
+        if let Some(committed) = committed.as_deref() {
             if !is_copy {
                 // Labels follow what was moved, also when the move stopped part-way.
                 let moved: Vec<(String, String)> = committed
@@ -1345,6 +1347,11 @@ pub(super) fn spawn_copy_move_with_progress(
                     .await;
                 }
             }
+        }
+        // All workers have returned and released their permits. Keep the
+        // last progress update ahead of every receipt and the terminal reply.
+        let _ = drain.await;
+        if let Some(committed) = committed {
             // The merge receipts first: they name their item by its place
             // among the receipts, which the pieces below keep.
             if let Err(error) =
@@ -1384,10 +1391,11 @@ pub(super) fn spawn_compare_with_progress(
         } = job;
         let op_id_for_task = op_id.clone();
         let cancel_for_task = cancel.clone();
+        let (updates, drain) = transfer_events::start(events);
         let result = scheduler
             .run_transfer(move || {
-                let emit = |update| events.emit_progress(&update);
-                let tuning = |update| events.emit("transfer-tuning", &update);
+                let emit = |update| updates.progress(update);
+                let tuning = |update| updates.tuning(update);
                 crate::progress::compare_with_tuning_blocking(
                     params.sources,
                     params.destination,
@@ -1398,6 +1406,7 @@ pub(super) fn spawn_compare_with_progress(
                 )
             })
             .await;
+        let _ = drain.await;
         let response = scheduled_result_response(
             id,
             result,

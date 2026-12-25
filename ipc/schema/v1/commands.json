@@ -377,5 +377,27 @@
     "get_tags_for_path": { "params": { "path": "string" }, "result": "Tag[]" },
     "get_all_file_tags": { "params": null, "result": "TagMap" },
     "get_files_with_tag": { "params": { "tagId": "number" }, "result": "string[]" }
+  },
+  "pilotMethods": {
+    "submit_local_copy": {
+      "params": { "operationId": "string", "source": "string", "destination": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Isolated service pilot for one staged create-only file copy. operationId is the queue GUID as 32 lowercase hex digits. destination names the exact new file. Repeating the same accepted intent returns its saved outcome. Reusing an ID for a changed intent is refused."
+    },
+    "get_local_copy_receipt": {
+      "params": { "operationId": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Look up an accepted pilot copy after a lost response or restart. This call never starts a copy."
+    },
+    "get_local_copy_snapshot": {
+      "params": { "operationId": "string" },
+      "result": "LocalCopySnapshot",
+      "notes": "Read the isolated job state, receipt and acknowledgement together without submitting, recovering or acknowledging work."
+    },
+    "acknowledge_local_copy": {
+      "params": { "operationId": "string", "receiptId": "string", "intentDigest": "string", "sequence": "number" },
+      "result": "boolean",
+      "notes": "Isolated pilot only. Acknowledge the exact terminal receipt after committing its local history entry. sequence is the signed 64-bit integer 2. Acknowledgement retains the immutable receipt for replay."
+    }
   }
 }

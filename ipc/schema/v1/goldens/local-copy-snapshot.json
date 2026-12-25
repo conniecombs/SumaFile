@@ -1,0 +1,88 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "get_local_copy_snapshot",
+    "params": {
+      "operationId": "c1361d246222446899a03208b65ade76"
+    }
+  },
+  "proposed": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "epoch": "fixture-session-a",
+      "highWater": 0,
+      "state": "proposed",
+      "receiptCount": 0,
+      "receipt": null,
+      "acknowledged": false
+    }
+  },
+  "accepted": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "epoch": "fixture-session-a",
+      "highWater": 1,
+      "state": "accepted",
+      "receiptCount": 0,
+      "receipt": null,
+      "acknowledged": false
+    }
+  },
+  "terminal": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "epoch": "fixture-session-a",
+      "highWater": 2,
+      "state": "completed",
+      "receiptCount": 1,
+      "receipt": {
+        "operationId": "c1361d246222446899a03208b65ade76",
+        "attemptId": "c1361d246222446899a03208b65ade76-1",
+        "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+        "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0",
+        "sequence": 2,
+        "status": "completed",
+        "reason": "published",
+        "source": "D:\\fixture\\input\\photo.jpg",
+        "sourceRevision": "source-revision",
+        "destination": "D:\\fixture\\output\\photo.jpg",
+        "revision": "owned-revision",
+        "undoEligible": true
+      },
+      "acknowledged": false
+    }
+  },
+  "projected": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "epoch": "fixture-session-a",
+      "highWater": 3,
+      "state": "completed",
+      "receiptCount": 1,
+      "receipt": {
+        "operationId": "c1361d246222446899a03208b65ade76",
+        "attemptId": "c1361d246222446899a03208b65ade76-1",
+        "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+        "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0",
+        "sequence": 2,
+        "status": "completed",
+        "reason": "published",
+        "source": "D:\\fixture\\input\\photo.jpg",
+        "sourceRevision": "source-revision",
+        "destination": "D:\\fixture\\output\\photo.jpg",
+        "revision": "owned-revision",
+        "undoEligible": true
+      },
+      "acknowledged": true
+    }
+  }
+}

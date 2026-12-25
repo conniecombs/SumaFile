@@ -5107,7 +5107,17 @@ impl FileCopy<'_> {
         let mut reconciled = false;
         let use_inplace = promotion.is_none();
         if let Some(promotion) = promotion {
+            #[cfg(all(windows, feature = "local-copy-pilot"))]
+            crate::local_copy::before_promotion(
+                ctx.operation_id,
+                &stage.staged_path,
+                written_file.as_ref(),
+            )?;
             let receipt = self.publish(ctx, &mut stage, promotion, &mut written_file, &version)?;
+            #[cfg(all(windows, feature = "local-copy-pilot"))]
+            if let PromotionReceipt::Owned(handle) = &receipt {
+                crate::local_copy::after_promotion(ctx.operation_id, handle.as_ref());
+            }
             let renamed = match receipt {
                 PromotionReceipt::Owned(file) => file,
                 PromotionReceipt::Reconciled => {
@@ -5326,6 +5336,11 @@ fn resume_header(
     file_len: u64,
     source: RetrySource,
 ) -> Option<sumafile_transfer::resume::Header> {
+    // A new pilot ticket must never claim an unrelated legacy checkpoint.
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    if crate::local_copy::active() {
+        return None;
+    }
     (file_len >= resumable_from(dst)).then_some(())?;
     Some(sumafile_transfer::resume::Header {
         pass: ctx.operation_id.to_string(),

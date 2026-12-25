@@ -41,6 +41,12 @@ pub use metadata_preserve::{
     preserve_directory_streams, DirectoryMetadata,
 };
 pub use shortcut::{create_shortcut, ShortcutRequest};
+
+/// Inspect the already opened file without resolving a potentially replaced name.
+#[cfg(windows)]
+pub fn has_alternate_streams(file: &fs::File) -> io::Result<bool> {
+    alternate_stream_names(file).map(|streams| !streams.is_empty())
+}
 pub use tree::{list_subdirectories, list_subdirectories_with_hints, TreeHints};
 
 // ============================================================================

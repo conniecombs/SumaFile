@@ -122,6 +122,13 @@ fn handshake_then_home_dir() {
     let ready = reply(handshake);
     assert!(ready.error.is_none());
     assert!(state.handshake_done);
+    let result = ready.result.unwrap();
+    assert_eq!(result["methodCount"], simplefile_ipc::DOMAIN_METHOD_COUNT);
+    assert_eq!(result["transferRequestFrames"], true);
+    for method in simplefile_ipc::PILOT_DOMAIN_METHODS {
+        let response = reply(dispatch(&mut state, &request(method, 3, json!({}))));
+        assert_eq!(response.error.unwrap().code, ERR_METHOD_NOT_FOUND);
+    }
 
     let home = dispatch(&mut state, &request("get_home_dir", 2, json!({})));
     let response = reply(home);

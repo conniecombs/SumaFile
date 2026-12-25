@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "simplefile-service"
 path = "src/main.rs"
 
+[features]
+# Only the isolated receipt fixture opts into the service's fault-injection mode.
+local-copy-pilot = ["dep:rusqlite"]
+
 [dependencies]
 base64 = "0.23"
 chrono = "0.4"
@@ -35,6 +39,7 @@ sumafile-transfer = { path = "../sumafile-transfer", features = ["test-support"]
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.dev-dependencies]

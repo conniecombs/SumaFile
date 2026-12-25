@@ -77,6 +77,10 @@ where
             let dispatch_start = Instant::now();
             let (method, action) =
                 if state.handshake_done && payload.starts_with(transfer_request::MAGIC) {
+                    #[cfg(all(windows, feature = "local-copy-pilot"))]
+                    if crate::local_copy::active() {
+                        return Err("The copy fixture refuses framed legacy transfers".into());
+                    }
                     transfer_request::receive(&mut reader, payload).await?
                 } else {
                     // A malformed frame is the client's bug, not grounds to drop the

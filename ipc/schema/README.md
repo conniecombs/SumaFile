@@ -7,12 +7,57 @@ generated from these files and checked against them.
 | File | Role |
 | --- | --- |
 | `v1/protocol.json` | Framing, size limits, binary frames, error codes, the handshake, cancellation, operation ids |
-| `v1/commands.json` | Every method: the `ipc.*` control methods and the domain commands, with parameters and result types. `domainMethodCount` is the number of domain commands |
+| `v1/commands.json` | The `methods` table covers control and ordinary domain commands. The isolated copy fixture has a separate `pilotMethods` table. |
 | `v1/events.json` | Notifications. `emitted` lists the ones the service sends |
 | `v1/types.json` | The wire types and their field names |
 | `v1/goldens/` | Checked-in samples of requests, responses and events |
 | `v1/open-with-policy.json` | The Open With policy both sides share |
 | `plugin/` | The plugin protocol; see [its README](plugin/README.md) |
+
+## Isolated local copy pilot
+
+The ordinary handshake reports `domainMethodCount`. A service launched in
+the isolated copy fixture reports the size of `pilotMethods` instead. Each
+session accepts its own domain commands plus the shared control methods.
+
+The [local copy golden](v1/goldens/local-copy-receipt.json) shows three
+alternative terminal outcomes for one queue ID. After a lost response,
+look up that ID with `get_local_copy_receipt`. Commit the receipt and
+any eligible Undo revision to history before `acknowledge_local_copy`.
+Acknowledgement retains the receipt so a repeat lookup returns the same
+outcome.
+
+`get_local_copy_snapshot` reads one job without advancing it. The
+[snapshot examples](v1/goldens/local-copy-snapshot.json) show the service
+epoch and high-water mark across proposal, acceptance, terminal receipt
+and acknowledgement. The receipt stays unchanged after acknowledgement.
+
+The fixture uses a fresh fixed NTFS profile for one create-only file. Its
+version 4 queue ticket shares the ordinary GUID and exclusive `.busy` lease.
+The service binds the staged file identity to the accepted operation before
+publication. Only a verified rename through the original handle can supply an
+Undo revision. Recovery preserves an accepted copy with no durable outcome
+as `needsReview`, even when a file exists at the expected destination.
+
+### Run the copy tests on Windows
+
+With the usual .NET test fixtures staged and a temporary directory on
+fixed NTFS, run these commands from the repository root in PowerShell.
+Use the actual build output path if you set a custom Cargo target directory.
+
+```powershell
+cargo build --locked --offline -p simplefile-service --features local-copy-pilot
+cargo test --locked --offline -p simplefile-service --features local-copy-pilot --lib local_copy::
+$env:SUMAFILE_COPY_TEST_SERVICE = (Resolve-Path 'target\debug\simplefile-service.exe').Path
+dotnet test src-winui/SimpleFile.Tests --filter FullyQualifiedName~LocalCopyPilotTests
+```
+
+The .NET tests start a real service with disposable files and stop it at
+acceptance, publication, receipt and acknowledgement boundaries. They also
+exercise competing claims, failed projection, duplicate delivery and a
+destination replaced after success. Failed tests leave their temporary
+directories for inspection. Without `SUMAFILE_COPY_TEST_SERVICE`, the
+integration tests report a skip. The normal app has no pilot UI.
 
 ## Transfer receipts
 

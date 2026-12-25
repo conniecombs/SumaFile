@@ -76,8 +76,10 @@ public sealed class TransferQueueStore
         }
     }
 
+    internal string TicketPrefix(Guid id) => Path.Combine(_folder, id.ToString("N"));
+
     // Only a live job's exclusive lease prevents another window from claiming the same record.
-    private TransferTicket Take(Guid id) => new(id, Path.Combine(_folder, id.ToString("N")));
+    private TransferTicket Take(Guid id) => new(id, TicketPrefix(id));
 
     public TransferTicket Claim(Guid id, SavedTransfer? reviewed = null)
     {
@@ -163,9 +165,11 @@ public sealed class TransferTicket : IDisposable
     {
         _id = id;
         _path = prefix + ".queue";
-        _lease = new FileStream(prefix + ".busy", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
-            1, FileOptions.DeleteOnClose);
+        _lease = AcquireLease(prefix);
     }
+
+    internal static FileStream AcquireLease(string prefix) =>
+        new(prefix + ".busy", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
 
     internal void Create(IReadOnlyList<string> sources, string destination, bool move, IReadOnlyList<TransferItemRequest>? exact,
         TransferTarget? chosen, TransferPolicy? policy, bool syncReview = false)

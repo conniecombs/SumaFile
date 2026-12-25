@@ -51,6 +51,43 @@ fn protocol_constants_match_schema() {
 }
 
 #[test]
+fn pilot_methods_have_a_separate_handshake_count_and_dispatch_set() {
+    let commands = read_json("commands.json");
+    let pilot = object(&commands["pilotMethods"], "pilotMethods");
+    assert_eq!(pilot.len(), simplefile_ipc::PILOT_DOMAIN_METHOD_COUNT);
+    assert_eq!(pilot.len(), simplefile_ipc::PILOT_DOMAIN_METHODS.len());
+    for name in pilot.keys() {
+        assert!(simplefile_ipc::is_pilot_method(name));
+        assert!(!simplefile_ipc::is_domain_method(name));
+        assert!(!simplefile_ipc::is_control_method(name));
+        assert!(commands["methods"].get(name).is_none());
+    }
+    let examples = read_json("goldens/local-copy-receipt.json");
+    for request in ["submit", "lookup", "acknowledge"] {
+        assert!(simplefile_ipc::is_pilot_method(
+            examples[request]["method"].as_str().unwrap()
+        ));
+    }
+    let snapshot = read_json("goldens/local-copy-snapshot.json");
+    assert_eq!(
+        snapshot["request"]["method"],
+        simplefile_ipc::METHOD_GET_LOCAL_COPY_SNAPSHOT
+    );
+    assert!(simplefile_ipc::is_pilot_method(
+        simplefile_ipc::METHOD_GET_LOCAL_COPY_SNAPSHOT
+    ));
+    for phase in ["proposed", "accepted"] {
+        assert_eq!(snapshot[phase]["result"].get("receipt"), Some(&Value::Null));
+    }
+    for phase in ["terminal", "projected"] {
+        assert_eq!(
+            snapshot[phase]["result"]["receipt"],
+            examples["completed"]["result"]
+        );
+    }
+}
+
+#[test]
 fn commands_cover_domain_methods_plus_handshake() {
     let commands = read_json("commands.json");
     assert_eq!(

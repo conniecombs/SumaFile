@@ -38,6 +38,40 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         ));
     }
 
+    // This process has a disposable profile and one allowed queue ticket.
+    // Never give it a second, legacy path to mutate the same destination.
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    if crate::local_copy::active() && !is_control_method(&request.method) {
+        use crate::local_copy::{Acknowledge, Lookup, Submit};
+        return match request.method.as_str() {
+            METHOD_SUBMIT_LOCAL_COPY => match parse_params::<Submit>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {
+                    crate::local_copy::submit(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_GET_LOCAL_COPY_RECEIPT => match parse_params::<Lookup>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                    crate::local_copy::lookup(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_GET_LOCAL_COPY_SNAPSHOT => match parse_params::<Lookup>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                    crate::local_copy::snapshot(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_ACKNOWLEDGE_LOCAL_COPY => match parse_params::<Acknowledge>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                    crate::local_copy::acknowledge(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            _ => Dispatch::Reply(method_not_found(request)),
+        };
+    }
+
     if !is_control_method(&request.method) && !is_domain_method(&request.method) {
         return Dispatch::Reply(method_not_found(request));
     }
@@ -1022,16 +1056,20 @@ fn handshake(state: &mut SessionState, request: &JsonRpcRequest) -> JsonRpcRespo
     state
         .binary_hot_frames
         .store(params.binary_hot_frames, Ordering::Relaxed);
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    let pilot = crate::local_copy::active();
+    #[cfg(not(all(windows, feature = "local-copy-pilot")))]
+    let pilot = false;
     JsonRpcResponse::result(
         request.id.clone(),
         json!({
             "protocolVersion": PROTOCOL_VERSION,
             "appVersion": APP_VERSION,
             "identifier": APP_IDENTIFIER,
-            "methodCount": DOMAIN_METHOD_COUNT,
+            "methodCount": if pilot { PILOT_DOMAIN_METHOD_COUNT } else { DOMAIN_METHOD_COUNT },
             "binaryHotFrames": params.binary_hot_frames,
             "binaryFrameVersion": simplefile_ipc::BINARY_FRAME_VERSION,
-            "transferRequestFrames": true,
+            "transferRequestFrames": !pilot,
         }),
     )
 }

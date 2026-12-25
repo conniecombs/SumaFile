@@ -11,6 +11,7 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let startup = Instant::now();
+    let pilot = configure_profile()?;
     simplefile_service::logging::install();
     // How much to log is a stored setting. It is read beside the start, not
     // in it: the store may be opening for the first time.
@@ -24,7 +25,9 @@ async fn run() -> Result<(), String> {
     });
     // Copies of archive entries opened more than a day ago, which their
     // programs may still hold. Swept on a thread of its own.
-    simplefile_core::open_with::sweep_archive_open_temps_in_background();
+    if !pilot {
+        simplefile_core::open_with::sweep_archive_open_temps_in_background();
+    }
     // Only registers a provider; the media process starts when a thumbnail
     // or a preview first needs it.
     simplefile_service::media_provider::install();
@@ -111,6 +114,29 @@ async fn run() -> Result<(), String> {
         let _ = pipe;
         Err("simplefile-service requires Windows named pipes".to_string())
     }
+}
+
+// Check the explicit fixture root before opening settings or starting helpers.
+// A missing pilot feature or a dropped launch flag must not authorize legacy RPCs.
+fn configure_profile() -> Result<bool, String> {
+    if std::env::var_os("SUMAFILE_COPY_PILOT_ID").is_some() {
+        #[cfg(all(windows, feature = "local-copy-pilot"))]
+        return simplefile_service::local_copy::configure().map(|()| true);
+        #[cfg(not(all(windows, feature = "local-copy-pilot")))]
+        return Err("This service build does not support the copy pilot".into());
+    }
+    if let Some(profile) = std::env::var_os(sumafile_transfer::app_data::APP_DATA_DIR_ENV) {
+        let profile = std::path::Path::new(&profile);
+        if profile
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("profile"))
+            && !matches!(std::fs::symlink_metadata(profile.join("local-copy.owner")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err("This profile is reserved for an isolated local copy".into());
+        }
+    }
+    Ok(false)
 }
 
 /// A `SYNCHRONIZE` handle to the host process, opened once at startup.

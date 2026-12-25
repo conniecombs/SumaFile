@@ -668,6 +668,54 @@ public sealed class RenameRequest
     public string? ReviewedRevision { get; set; }
 }
 
+/// <summary>One immutable attempt outcome in the isolated local copy pilot.</summary>
+public sealed record LocalCopyReceipt
+{
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("attemptId")]
+    public required string AttemptId { get; init; }
+    [JsonPropertyName("receiptId")]
+    public required string ReceiptId { get; init; }
+    [JsonPropertyName("intentDigest")]
+    public required string IntentDigest { get; init; }
+    [JsonPropertyName("sequence")]
+    public required long Sequence { get; init; }
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+    [JsonPropertyName("reason")]
+    public required string Reason { get; init; }
+    [JsonPropertyName("source")]
+    public required string Source { get; init; }
+    [JsonPropertyName("sourceRevision")]
+    public required string SourceRevision { get; init; }
+    [JsonPropertyName("destination")]
+    public required string Destination { get; init; }
+    [JsonPropertyName("revision")]
+    public string? Revision { get; init; }
+    [JsonPropertyName("undoEligible")]
+    public required bool UndoEligible { get; init; }
+}
+
+/// <summary>Read-only view of one isolated queue ticket at a service epoch and high-water mark.</summary>
+public sealed record LocalCopySnapshot
+{
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("highWater")]
+    public required long HighWater { get; init; }
+    [JsonPropertyName("state")]
+    public required string State { get; init; }
+    [JsonPropertyName("receiptCount")]
+    public required int ReceiptCount { get; init; }
+    [JsonPropertyName("receipt")]
+    public required LocalCopyReceipt? Receipt { get; init; }
+    [JsonPropertyName("acknowledged")]
+    public required bool Acknowledged { get; init; }
+}
+
 public sealed class TransferResult
 {
     [JsonPropertyName("revision")]
