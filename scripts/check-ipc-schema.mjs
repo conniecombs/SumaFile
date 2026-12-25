@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -285,6 +286,10 @@ const requiredGoldens = [
   'transfer-receipts.sequences.json',
   'local-copy-receipt.json',
   'local-copy-snapshot.json',
+  'local-copy-page.json',
+  'local-copy-admission.json',
+  'local-copy-progress.json',
+  'local-copy-conflict.json',
   'list_directory.chunk.event.json',
   'update-chunk.event.json',
   'file-entry.result.json',
@@ -333,27 +338,39 @@ if (!progress?.params?.operation_id) {
 
 const copy = readJson('goldens/local-copy-receipt.json');
 const snapshot = readJson('goldens/local-copy-snapshot.json');
+const pages = readJson('goldens/local-copy-page.json');
+const admission = readJson('goldens/local-copy-admission.json');
+const counters = readJson('goldens/local-copy-progress.json');
+const preflight = readJson('goldens/local-copy-conflict.json');
 const operation = copy?.submit?.params?.operationId;
 const ack = copy?.acknowledge?.params;
-for (const request of [copy?.submit, copy?.lookup, copy?.acknowledge, snapshot?.request]) {
+const jobRequests = [
+  copy?.submit, copy?.lookup, copy?.acknowledge, snapshot?.request,
+  counters?.request, counters?.cancel, preflight?.request, preflight?.resolve,
+];
+for (const request of [...jobRequests, pages?.request, pages?.wait, admission?.get, admission?.set]) {
   if (!pilotMethods.has(request?.method)) {
     fail(`local copy method must be pilot-only: ${request?.method}`);
   }
+}
+for (const request of jobRequests) {
   if (request?.params?.operationId !== operation || !/^[a-f0-9]{32}$/.test(operation)) {
     fail('local copy requests must use the same lowercase queue ID');
   }
 }
-for (const status of ['completed', 'failed', 'needsReview']) {
-  const receipt = copy?.[status]?.result;
+for (const example of ['completed', 'failed', 'needsReview', 'cancelledBeforeStart']) {
+  const status = example === 'cancelledBeforeStart' ? 'failed' : example;
+  const receipt = copy?.[example]?.result;
   if (receipt?.status !== status || receipt.operationId !== operation
     || !receipt.sourceRevision || !receipt.reason
+    || (example === 'cancelledBeforeStart' && receipt.reason !== example)
     || receipt.source !== copy.submit.params.source || receipt.destination !== copy.submit.params.destination
     || receipt.attemptId !== `${operation}-1` || receipt.receiptId !== `${operation}-1-terminal`
     || !/^[a-f0-9]{64}$/.test(receipt.intentDigest) || receipt.intentDigest !== ack?.intentDigest
     || receipt.receiptId !== ack?.receiptId || receipt.sequence !== 2 || receipt.sequence !== ack?.sequence
     || receipt.undoEligible !== (status === 'completed')
     || (status === 'completed' ? !receipt.revision : receipt.revision != null)) {
-    fail(`local-copy-receipt golden has an inconsistent ${status} result`);
+    fail(`local-copy-receipt golden has an inconsistent ${example} result`);
   }
 }
 
@@ -365,6 +382,79 @@ for (const [highWater, key] of ['proposed', 'accepted', 'terminal', 'projected']
     || page.state !== (receipt?.status ?? key) || page.receiptCount !== (receipt ? 1 : 0)
     || !isDeepStrictEqual(page.receipt, receipt)) {
     fail(`local-copy-snapshot golden has an inconsistent ${key} result`);
+  }
+}
+
+const start = pages?.request?.params;
+if (!isDeepStrictEqual(start, { epoch: '', afterSequence: 0, throughSequence: 0, limit: 2 })) {
+  fail('local-copy-page golden must start with an empty cursor and a two-entry limit');
+}
+const changes = [
+  { sequence: 1, operationId: operation, state: 'accepted', receipt: null },
+  { sequence: 2, operationId: operation, state: 'completed', receipt: copy.completed.result },
+  { sequence: 3, operationId: operation, state: 'acknowledged', receipt: null },
+];
+let after = 0;
+for (const key of ['first', 'last', 'empty']) {
+  const page = pages?.[key]?.result;
+  const entries = changes.slice(after, after + 2);
+  after += entries.length;
+  if (!page?.epoch || page.epoch !== pages?.first?.result?.epoch || page.highWater !== changes.length
+    || page.nextSequence !== after || page.hasMore !== (after < changes.length)
+    || !isDeepStrictEqual(page.entries, entries)) {
+    fail(`local-copy-page golden has an inconsistent ${key} result`);
+  }
+}
+
+const wait = pages?.wait;
+if (wait?.params?.epoch !== pages?.empty?.result?.epoch || wait?.params?.afterSequence !== after
+  || pages?.idle?.result !== after || !Number.isSafeInteger(pages?.changed?.result) || pages.changed.result <= after
+  || pages.idle.id !== wait.id || pages.changed.id !== wait.id) {
+  fail('local-copy-page wait must return the applied cursor on timeout and a higher sequence on change');
+}
+
+const poll = counters?.request?.params;
+const cancel = counters?.cancel?.params;
+if (!poll?.epoch || cancel?.epoch !== poll.epoch || !/^[a-f0-9]{32}$/.test(cancel.commandId)
+  || cancel.expectedVersion !== 1 || counters.accepted?.result !== true || counters.replayed?.result !== true) {
+  fail('local-copy-progress golden must cancel the same active job and confirm a duplicate request');
+}
+for (const key of ['active', 'inactive']) {
+  const sample = counters?.[key]?.result;
+  const active = key === 'active';
+  if (sample?.active !== active || sample.operationId !== operation || sample.epoch !== poll?.epoch
+    || ![sample.sample, sample.bytesTransferred, sample.totalBytes].every(Number.isSafeInteger)
+    || sample.bytesTransferred < 0 || sample.bytesTransferred > sample.totalBytes
+    || (active ? sample.sample <= 0
+      : sample.sample !== 0 || sample.bytesTransferred !== 0 || sample.totalBytes !== 0)) {
+    fail(`local-copy-progress golden has an inconsistent ${key} sample`);
+  }
+}
+
+const reviewed = preflight?.conflict?.result;
+const decision = preflight?.resolve?.params;
+const conflictVersion = createHash('sha256').update([
+  'create-only-conflict-v1', operation, reviewed?.sourceRevision, reviewed?.destinationRevision,
+].join('\0')).digest('hex');
+if (!reviewed?.epoch || reviewed.epoch !== preflight.request?.params?.epoch || reviewed.operationId !== operation
+  || reviewed.sourceRevision !== copy.failed.result.sourceRevision || !reviewed.destinationRevision
+  || reviewed.conflictId !== `${operation}-destination` || reviewed.version !== conflictVersion
+  || decision?.epoch !== reviewed.epoch || decision.conflictId !== reviewed.conflictId
+  || decision.version !== reviewed.version || !/^[a-f0-9]{32}$/.test(decision.commandId)
+  || decision.decision !== 'skip' || copy.failed.result.reason !== 'destinationExists') {
+  fail('local-copy-conflict golden must bind skip to the reviewed revisions and the same copy job');
+}
+
+const freeze = admission?.set?.params;
+if (admission?.get?.params !== null || !freeze?.epoch || !/^[a-f0-9]{32}$/.test(freeze.commandId)
+  || freeze.expectedVersion !== 0 || freeze.frozen !== true) {
+  fail('local-copy-admission golden must read and then freeze the open profile');
+}
+for (const key of ['open', 'freezing', 'drained']) {
+  const state = admission?.[key]?.result;
+  if (!state?.epoch || state.epoch !== freeze?.epoch || state.version !== (key === 'open' ? 0 : 1)
+    || state.frozen !== (key !== 'open') || state.drained !== (key === 'drained')) {
+    fail(`local-copy-admission golden has an inconsistent ${key} result`);
   }
 }
 

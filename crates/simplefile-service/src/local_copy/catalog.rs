@@ -1,0 +1,595 @@
+//! The profile index is attached to the existing per-job SQLite ticket. Both
+//! databases use rollback journals and FULL synchronization on the same volume.
+//! Acceptance, publication outcome and ACK each commit with their replay entry.
+//! No transaction spans file I/O or a client round trip.
+use super::admission::{self, Admission, Freeze};
+use super::{
+    LocalCopyAdmission, LocalCopyChange, LocalCopyPage, LocalCopyReceipt, PageRequest, SetAdmission,
+};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use simplefile_core::checksum::sha256_bytes;
+use std::fs::{self, File, OpenOptions};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
+
+// Reserve space for both later transitions at admission. Never remove evidence
+// or forget an accepted GUID in order to make room for new work.
+const MAX_JOBS: i64 = 4096;
+const MAX_PENDING: i64 = 64;
+const MAX_COMMANDS: i64 = 4096;
+
+fn error(e: rusqlite::Error) -> String {
+    format!("Copy index: {e}")
+}
+
+fn ordinary(path: &Path) -> Result<(), String> {
+    let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("Expected an ordinary copy index file".into());
+    }
+    Ok(())
+}
+
+pub(super) struct Shared {
+    path: PathBuf,
+    _index: File,
+    pub(super) changes: Watermark,
+    waiters: Arc<Semaphore>,
+    pub(super) admission: Admission,
+    pub(super) live: super::live::Registry,
+    // Only serializes control calls. Workers never acquire this lock.
+    freeze: Mutex<Option<Freeze>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Watermark(watch::Sender<i64>);
+
+impl Watermark {
+    // Commits on different threads can return out of order. A slow consumer
+    // needs just the newest hint: every intervening event stays in SQLite.
+    fn publish(&self, sequence: i64) {
+        self.0.send_if_modified(|current| {
+            let changed = sequence > *current;
+            *current = (*current).max(sequence);
+            changed
+        });
+    }
+}
+
+pub(super) fn commit(
+    tx: rusqlite::Transaction<'_>,
+    changes: Option<&Watermark>,
+) -> Result<(), String> {
+    let current = match changes {
+        Some(_) => tx
+            .query_one(
+                "SELECT high_water FROM catalog.profile WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(error)?,
+        None => 0,
+    };
+    tx.commit().map_err(error)?;
+    if let Some(changes) = changes {
+        changes.publish(current);
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub(crate) struct Waiter {
+    receiver: watch::Receiver<i64>,
+    after: i64,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Waiter {
+    pub(crate) async fn next(&mut self) -> i64 {
+        let changed = self.receiver.wait_for(|value| *value > self.after);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), changed).await;
+        *self.receiver.borrow()
+    }
+}
+
+fn connection(path: &Path) -> Result<Connection, String> {
+    ordinary(path)?;
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(error)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
+        .map_err(error)?;
+    Ok(db)
+}
+
+impl Shared {
+    pub(super) fn open(profile: &Path) -> Result<Self, String> {
+        let path = profile.join("transfer-queue").join("copy-index.db");
+        let fresh = profile.join("local-copy.new");
+        let initialize = fresh.try_exists().map_err(|e| e.to_string())?;
+        if initialize {
+            ordinary(&fresh)?;
+            if !path.try_exists().map_err(|e| e.to_string())? {
+                File::create_new(&path).map_err(|e| e.to_string())?;
+            }
+        }
+        // A missing or truncated index after first use must never clear a
+        // freeze or let a different ticket take over an unresolved destination.
+        let index = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        let mut db = connection(&path)?;
+        let version: i64 = db
+            .query_one("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(error)?;
+        if initialize && version == 0 {
+            let tx = db.transaction().map_err(error)?;
+            tx.execute_batch("
+                CREATE TABLE profile(id INTEGER PRIMARY KEY CHECK(id=1),
+                    high_water INTEGER NOT NULL, jobs INTEGER NOT NULL,
+                    version INTEGER NOT NULL, frozen INTEGER NOT NULL CHECK(frozen IN (0,1)));
+                INSERT INTO profile VALUES(1,0,0,0,0);
+                CREATE TABLE changes(seq INTEGER PRIMARY KEY, operation TEXT NOT NULL, phase INTEGER NOT NULL,
+                    digest TEXT NOT NULL, body TEXT NOT NULL, checksum TEXT NOT NULL,
+                    UNIQUE(operation,phase));
+                CREATE TABLE pending(operation TEXT PRIMARY KEY, destination TEXT NOT NULL, checksum TEXT NOT NULL);
+                CREATE TABLE commands(id TEXT PRIMARY KEY, expected INTEGER NOT NULL, frozen INTEGER NOT NULL);
+                CREATE TABLE cancellations(id TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, expected INTEGER NOT NULL);
+                CREATE TABLE skips(id TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, version TEXT NOT NULL);
+                CREATE VIEW used_commands AS
+                    SELECT id FROM commands UNION ALL SELECT id FROM cancellations UNION ALL SELECT id FROM skips;
+                PRAGMA user_version=1;").map_err(error)?;
+            tx.commit().map_err(error)?;
+        } else if version != 1 {
+            return Err("Unsupported copy index version".into());
+        }
+        let (valid, frozen, high_water): (bool, bool, i64) = db
+            .query_one(
+                "SELECT high_water=(SELECT count(*) FROM changes)
+                AND high_water=coalesce((SELECT max(seq) FROM changes),0)
+                AND jobs=(SELECT count(*) FROM changes WHERE phase=1)
+                AND version=(SELECT count(*) FROM commands)
+                AND frozen=coalesce((SELECT frozen FROM commands WHERE expected=version-1),0),
+                frozen,high_water FROM profile WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(error)?;
+        if !valid || !(0..=MAX_JOBS * 3).contains(&high_water) {
+            return Err("Damaged copy index".into());
+        }
+        check_pending(&db, None)?;
+        let admission = Admission::default();
+        let freeze = frozen.then(|| admission.freeze()).transpose()?;
+        let shared = Self {
+            path,
+            _index: index,
+            changes: Watermark(watch::channel(high_water).0),
+            waiters: Arc::new(Semaphore::new(8)),
+            admission,
+            live: super::live::Registry::default(),
+            freeze: Mutex::new(freeze),
+        };
+        // Before admitting any writes, account for the entire isolated queue.
+        // A missing accepted ticket, a foreign schema or a live lease blocks
+        // startup. Never upgrade, claim or discard an unknown job here.
+        let jobs: i64 = db
+            .query_one("SELECT jobs FROM profile WHERE id=1", [], |r| r.get(0))
+            .map_err(error)?;
+        shared.validate_queue(profile, jobs)?;
+        if initialize {
+            fs::remove_file(fresh).map_err(|e| e.to_string())?;
+        }
+        Ok(shared)
+    }
+
+    fn validate_queue(&self, profile: &Path, expected: i64) -> Result<(), String> {
+        let mut accepted = 0;
+        for entry in fs::read_dir(profile.join("transfer-queue")).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if ext.eq_ignore_ascii_case("busy") {
+                // The Rust holder leaves a zero-byte marker behind. Only an
+                // incompatible live handle indicates another owner.
+                ordinary(&path)?;
+                let marker = OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(&path)
+                    .map_err(|e| format!("Cannot verify copy queue lease: {e}"))?;
+                if marker.metadata().map_err(|e| e.to_string())?.len() != 0 {
+                    return Err("Invalid copy queue lease".into());
+                }
+            }
+            if ext.eq_ignore_ascii_case("queue") {
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or("Invalid copy queue entry")?;
+                let snapshot = super::store::Job::snapshot_shared(profile, id, "startup", self)?;
+                if snapshot.high_water != 0 {
+                    accepted += 1;
+                }
+            }
+        }
+        if accepted != expected {
+            return Err("Missing accepted copy queue ticket".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn cancel(&self, request: &super::CancelRequest, open: bool) -> Result<(), String> {
+        let mut db = connection(&self.path)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let prior: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT operation,expected FROM cancellations WHERE id=?1",
+                [&request.command_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(error)?;
+        if let Some((operation, expected)) = prior {
+            if operation == request.operation_id && expected == request.expected_version {
+                return Ok(());
+            }
+            return Err("Conflicting cancellation command".into());
+        }
+        if !open {
+            return Err("Copy is not active or publication has begun".into());
+        }
+        let inserted = tx
+            .execute(
+                "INSERT INTO cancellations SELECT ?1,?2,?3
+             WHERE (SELECT max(phase) FROM changes WHERE operation=?2)=?3
+             AND NOT EXISTS(SELECT 1 FROM used_commands WHERE id=?1)",
+                params![
+                    request.command_id,
+                    request.operation_id,
+                    request.expected_version
+                ],
+            )
+            .map_err(error)?;
+        if inserted != 1 {
+            return Err("Stale cancellation or conflicting command".into());
+        }
+        tx.commit().map_err(error)
+    }
+
+    pub(super) fn subscribe(&self, after: i64) -> Result<Waiter, String> {
+        let receiver = self.changes.0.subscribe();
+        if after < 0 || after > *receiver.borrow() {
+            return Err("Invalid change cursor".into());
+        }
+        let permit = self
+            .waiters
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "Too many copy listeners")?;
+        Ok(Waiter {
+            receiver,
+            after,
+            _permit: permit,
+        })
+    }
+
+    pub(super) fn attach(&self, db: &Connection) -> Result<(), String> {
+        ordinary(&self.path)?;
+        db.execute(
+            "ATTACH DATABASE ?1 AS catalog",
+            [self.path.to_str().ok_or("Invalid copy index path")?],
+        )
+        .map_err(error)?;
+        db.execute_batch("PRAGMA catalog.synchronous=FULL;")
+            .map_err(error)?;
+        for query in ["PRAGMA main.journal_mode", "PRAGMA catalog.journal_mode"] {
+            let mode: String = db.query_one(query, [], |r| r.get(0)).map_err(error)?;
+            if mode != "delete" {
+                return Err("Copy tickets require SQLite rollback journals".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn control(
+        &self,
+        epoch: &str,
+        request: Option<SetAdmission>,
+    ) -> Result<LocalCopyAdmission, String> {
+        let mut freeze = self
+            .freeze
+            .lock()
+            .map_err(|_| "Copy admission unavailable")?;
+        let mut db = connection(&self.path)?;
+        let tx = db
+            .transaction_with_behavior(if request.is_some() {
+                TransactionBehavior::Immediate
+            } else {
+                TransactionBehavior::Deferred
+            })
+            .map_err(error)?;
+        let (mut version, mut frozen): (i64, bool) = tx
+            .query_one("SELECT version,frozen FROM profile WHERE id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(error)?;
+        if frozen != freeze.is_some() {
+            return Err("Copy admission needs recovery".into());
+        }
+        if let Some(cmd) = request {
+            if cmd.epoch != epoch || !valid_id(&cmd.command_id) {
+                return Err("Stale service epoch or invalid command ID".into());
+            }
+            let prior: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT expected,frozen FROM commands WHERE id=?1",
+                    [&cmd.command_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(error)?;
+            if let Some(prior) = prior {
+                if prior != (cmd.expected_version, cmd.frozen) {
+                    return Err("Conflicting admission command".into());
+                }
+            } else {
+                if cmd.expected_version != version
+                    || cmd.frozen == frozen
+                    || version >= MAX_COMMANDS
+                {
+                    return Err("Stale, redundant or over-limit admission transition".into());
+                }
+                let inserted = tx.execute(
+                    "INSERT INTO commands SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM used_commands WHERE id=?1)",
+                    params![cmd.command_id, version, cmd.frozen],
+                ).map_err(error)?;
+                if inserted != 1 {
+                    return Err("Conflicting admission command".into());
+                }
+                // Close the live gate before persisting freeze. On thaw, keep
+                // it closed through commit. Acceptance checks the DB as well.
+                if cmd.frozen {
+                    *freeze = Some(self.admission.freeze()?);
+                }
+                tx.execute(
+                    "UPDATE profile SET version=version+1, frozen=?1 WHERE id=1",
+                    [cmd.frozen],
+                )
+                .map_err(error)?;
+                frozen = cmd.frozen;
+                version += 1;
+            }
+        }
+        let unresolved: bool = tx
+            .query_one("SELECT EXISTS(SELECT 1 FROM pending)", [], |r| r.get(0))
+            .map_err(error)?;
+        tx.commit().map_err(error)?;
+        if !frozen {
+            *freeze = None;
+        }
+        let drained = match freeze.as_ref() {
+            Some(guard) => !unresolved && guard.is_drained()?,
+            None => false,
+        };
+        Ok(LocalCopyAdmission {
+            epoch: epoch.into(),
+            version,
+            frozen,
+            drained,
+        })
+    }
+
+    pub(super) fn page(&self, epoch: &str, request: PageRequest) -> Result<LocalCopyPage, String> {
+        let PageRequest {
+            epoch: caller,
+            after_sequence: after,
+            through_sequence: through,
+            limit,
+        } = request;
+        if !(1..=64).contains(&limit)
+            || after < 0
+            || through < 0
+            || !(caller == epoch || caller.is_empty() && after == 0 && through == 0)
+        {
+            return Err("Invalid copy page or stale service epoch".into());
+        }
+        let mut db = connection(&self.path)?;
+        let tx = db.transaction().map_err(error)?;
+        let current: i64 = tx
+            .query_one("SELECT high_water FROM profile WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .map_err(error)?;
+        let high_water = if through == 0 { current } else { through };
+        if high_water > current || after > high_water || current > MAX_JOBS * 3 {
+            return Err("Invalid copy page watermark".into());
+        }
+        let mut query = tx.prepare("SELECT seq,body,checksum FROM changes WHERE seq>?1 AND seq<=?2 ORDER BY seq LIMIT ?3").map_err(error)?;
+        let mut rows = query
+            .query(params![after, high_water, limit])
+            .map_err(error)?;
+        let mut entries = Vec::new();
+        let mut next = after;
+        while let Some(row) = rows.next().map_err(error)? {
+            let seq: i64 = row.get(0).map_err(error)?;
+            let body: String = row.get(1).map_err(error)?;
+            let checksum: String = row.get(2).map_err(error)?;
+            if seq != next + 1 || checksum != sha256_bytes(body.as_bytes()) {
+                return Err("Damaged copy change or sequence gap".into());
+            }
+            let change: LocalCopyChange = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            if change.sequence != seq {
+                return Err("Copy sequence mismatch".into());
+            }
+            next = seq;
+            entries.push(change);
+        }
+        if next != (after + limit).min(high_water) {
+            return Err("Incomplete copy page".into());
+        }
+        // A page can observe a committed transaction just before its writer
+        // publishes the hint. Allow immediate subscription at that cursor.
+        self.changes.publish(current);
+        Ok(LocalCopyPage {
+            epoch: epoch.into(),
+            high_water,
+            next_sequence: next,
+            has_more: next < high_water,
+            entries,
+        })
+    }
+}
+
+pub(super) fn valid_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+// Called exclusively inside the ticket's SQLite transaction.
+pub(super) fn accept(
+    db: &Connection,
+    id: &str,
+    digest: &str,
+    destination: &str,
+) -> Result<(), String> {
+    let (jobs, frozen): (i64, bool) = db
+        .query_one(
+            "SELECT jobs,frozen FROM catalog.profile WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(error)?;
+    if frozen || jobs >= MAX_JOBS {
+        return Err("Copy admission frozen or retention limit reached".into());
+    }
+    check_pending(db, Some(destination))?;
+    db.execute(
+        "INSERT INTO catalog.pending VALUES(?1,?2,?3)",
+        params![id, destination, pending_checksum(id, destination)],
+    )
+    .map_err(error)?;
+    db.execute("UPDATE catalog.profile SET jobs=jobs+1 WHERE id=1", [])
+        .map_err(error)?;
+    append(db, id, digest, "accepted", None)
+}
+
+fn pending_checksum(id: &str, destination: &str) -> String {
+    sha256_bytes(format!("{id}\0{destination}").as_bytes())
+}
+
+// A lost or misdirected pending row must not turn an abandoned acceptance
+// or an acknowledged review into permission to reuse that destination.
+fn check_pending(db: &Connection, destination: Option<&str>) -> Result<(), String> {
+    let schema = if destination.is_some() {
+        "catalog"
+    } else {
+        "main"
+    };
+    let consistent: bool = db
+        .query_one(
+            &format!(
+                "SELECT NOT EXISTS(
+            SELECT 1 FROM {schema}.changes a
+            LEFT JOIN {schema}.changes t ON a.operation=t.operation AND t.phase=2
+            LEFT JOIN {schema}.pending p ON a.operation=p.operation
+            WHERE a.phase=1 AND ((t.seq IS NULL OR json_extract(t.body,'$.state')='needsReview')
+                <> (p.operation IS NOT NULL))) AND NOT EXISTS(
+            SELECT 1 FROM {schema}.pending p WHERE NOT EXISTS(
+                SELECT 1 FROM {schema}.changes a WHERE a.operation=p.operation AND a.phase=1))"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    if !consistent {
+        return Err("Inconsistent destination reservations".into());
+    }
+    let mut pending = db
+        .prepare(&format!(
+            "SELECT operation,destination,checksum FROM {schema}.pending LIMIT ?1"
+        ))
+        .map_err(error)?;
+    let mut rows = pending.query([MAX_PENDING + 1]).map_err(error)?;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(error)? {
+        count += 1;
+        let id: String = row.get(0).map_err(error)?;
+        let target: String = row.get(1).map_err(error)?;
+        let checksum: String = row.get(2).map_err(error)?;
+        if checksum != pending_checksum(&id, &target) {
+            return Err("Damaged destination reservation".into());
+        }
+        if destination
+            .map(|dest| admission::same_name(dest, &target))
+            .transpose()?
+            .unwrap_or(false)
+        {
+            return Err("A previous copy still owns this destination or needs review".into());
+        }
+    }
+    if count > MAX_PENDING || (destination.is_some() && count == MAX_PENDING) {
+        return Err("Too many unresolved copies".into());
+    }
+    Ok(())
+}
+
+pub(super) fn append(
+    db: &Connection,
+    id: &str,
+    digest: &str,
+    state: &str,
+    receipt: Option<&LocalCopyReceipt>,
+) -> Result<(), String> {
+    let phase = match state {
+        "accepted" => 1,
+        "acknowledged" => 3,
+        _ => 2,
+    };
+    if phase == 2
+        && state != "needsReview"
+        && db
+            .execute("DELETE FROM catalog.pending WHERE operation=?1", [id])
+            .map_err(error)?
+            != 1
+    {
+        return Err("Missing destination reservation".into());
+    }
+    let sequence: i64 = db
+        .query_one(
+            "UPDATE catalog.profile SET high_water=high_water+1 WHERE id=1 RETURNING high_water",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    let change = LocalCopyChange {
+        sequence,
+        operation_id: id.into(),
+        state: state.into(),
+        receipt: receipt.cloned(),
+    };
+    let body = serde_json::to_string(&change).map_err(|e| e.to_string())?;
+    let checksum = sha256_bytes(body.as_bytes());
+    db.execute(
+        "INSERT INTO catalog.changes VALUES(?1,?2,?3,?4,?5,?6)",
+        params![sequence, id, phase, digest, body, checksum],
+    )
+    .map_err(error)?;
+    Ok(())
+}

@@ -38,12 +38,83 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
         ));
     }
 
-    // This process has a disposable profile and one allowed queue ticket.
+    // This process owns a disposable single-ticket or shared copy profile.
     // Never give it a second, legacy path to mutate the same destination.
     #[cfg(all(windows, feature = "local-copy-pilot"))]
     if crate::local_copy::active() && !is_control_method(&request.method) {
-        use crate::local_copy::{Acknowledge, Lookup, Submit};
+        use crate::local_copy::{
+            Acknowledge, Lookup, PageRequest, SetAdmission, Submit, WaitRequest,
+        };
         return match request.method.as_str() {
+            METHOD_GET_LOCAL_COPY_CONFLICT => {
+                match parse_params::<crate::local_copy::ConflictRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::inspect_conflict(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_RESOLVE_LOCAL_COPY_CONFLICT => {
+                match parse_params::<crate::local_copy::ResolveConflict>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::resolve_conflict(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_GET_LOCAL_COPY_PROGRESS => {
+                match parse_params::<crate::local_copy::ProgressRequest>(request) {
+                    Ok(params) => reply_result(request, crate::local_copy::progress(params)),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_CANCEL_LOCAL_COPY => {
+                match parse_params::<crate::local_copy::CancelRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                        crate::local_copy::cancel(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_WAIT_LOCAL_COPY_CHANGE => match parse_params::<WaitRequest>(request) {
+                Ok(params) => match crate::local_copy::subscribe(params) {
+                    Ok(waiter) => Dispatch::WaitLocalCopy {
+                        id: request.id.clone(),
+                        waiter,
+                    },
+                    Err(message) => Dispatch::Reply(JsonRpcResponse::application_error(
+                        request.id.clone(),
+                        message,
+                    )),
+                },
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_GET_LOCAL_COPY_PAGE => match parse_params::<PageRequest>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                    crate::local_copy::page(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_GET_LOCAL_COPY_ADMISSION => {
+                if !request.params.as_ref().is_none_or(Value::is_null) {
+                    return Dispatch::Reply(JsonRpcResponse::error(
+                        request.id.clone(),
+                        ERR_INVALID_PARAMS,
+                        "Copy admission status takes no arguments",
+                    ));
+                }
+                reply_blocking(
+                    request,
+                    BlockingLane::General,
+                    crate::local_copy::admission_state,
+                )
+            }
+            METHOD_SET_LOCAL_COPY_ADMISSION => match parse_params::<SetAdmission>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                    crate::local_copy::set_admission(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
             METHOD_SUBMIT_LOCAL_COPY => match parse_params::<Submit>(request) {
                 Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {
                     crate::local_copy::submit(params)

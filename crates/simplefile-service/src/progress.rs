@@ -392,6 +392,8 @@ pub(crate) fn copy_staged_file(
     source: String,
     folder: String,
     pass: String,
+    cancel: Arc<AtomicBool>,
+    report: &dyn Fn(u64),
 ) -> Result<Vec<TransferResult>, TransferBatchError> {
     transfer_with_policy_blocking(
         "copy",
@@ -401,8 +403,8 @@ pub(crate) fn copy_staged_file(
         },
         folder,
         pass,
-        Arc::new(AtomicBool::new(false)),
-        &|_| {},
+        cancel,
+        &|update| report(update.transferred),
         &|_| {},
         &|| tuning::Policy {
             flush_on_close: true,

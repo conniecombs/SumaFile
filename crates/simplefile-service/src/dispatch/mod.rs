@@ -142,6 +142,11 @@ pub(crate) enum DuplicateAction {
 #[derive(Debug)]
 pub(crate) enum Dispatch {
     Reply(JsonRpcResponse),
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    WaitLocalCopy {
+        id: Option<Value>,
+        waiter: crate::local_copy::Waiter,
+    },
     /// Reply with the job's result once it has run off the session loop.
     Blocking {
         id: Option<Value>,

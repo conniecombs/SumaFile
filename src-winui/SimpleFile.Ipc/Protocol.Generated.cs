@@ -8,7 +8,7 @@ namespace SimpleFile.Ipc;
 public static partial class Protocol
 {
     public const int DomainMethodCount = 112;
-    public const int PilotDomainMethodCount = 4;
+    public const int PilotDomainMethodCount = 12;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -138,6 +138,14 @@ public static partial class Protocol
     public const string SubmitLocalCopyMethod = "submit_local_copy";
     public const string GetLocalCopyReceiptMethod = "get_local_copy_receipt";
     public const string GetLocalCopySnapshotMethod = "get_local_copy_snapshot";
+    public const string GetLocalCopyPageMethod = "get_local_copy_page";
+    public const string WaitLocalCopyChangeMethod = "wait_local_copy_change";
+    public const string GetLocalCopyProgressMethod = "get_local_copy_progress";
+    public const string CancelLocalCopyMethod = "cancel_local_copy";
+    public const string GetLocalCopyConflictMethod = "get_local_copy_conflict";
+    public const string ResolveLocalCopyConflictMethod = "resolve_local_copy_conflict";
+    public const string GetLocalCopyAdmissionMethod = "get_local_copy_admission";
+    public const string SetLocalCopyAdmissionMethod = "set_local_copy_admission";
     public const string AcknowledgeLocalCopyMethod = "acknowledge_local_copy";
 
     public const string TransferChangesEvent = "transfer-changes";
@@ -273,6 +281,14 @@ public static partial class Protocol
         SubmitLocalCopyMethod,
         GetLocalCopyReceiptMethod,
         GetLocalCopySnapshotMethod,
+        GetLocalCopyPageMethod,
+        WaitLocalCopyChangeMethod,
+        GetLocalCopyProgressMethod,
+        CancelLocalCopyMethod,
+        GetLocalCopyConflictMethod,
+        ResolveLocalCopyConflictMethod,
+        GetLocalCopyAdmissionMethod,
+        SetLocalCopyAdmissionMethod,
         AcknowledgeLocalCopyMethod,
     ];
 

@@ -236,6 +236,9 @@ pub(super) fn spawn_blocking_reply(
     scheduler: BlockingScheduler,
     id: Option<Value>,
     job: crate::dispatch::BlockingJob,
+    #[cfg(all(windows, feature = "local-copy-pilot"))] slot: Option<
+        tokio::sync::OwnedSemaphorePermit,
+    >,
 ) {
     let lane = job.lane();
     let task = move || job.run();
@@ -245,6 +248,8 @@ pub(super) fn spawn_blocking_reply(
         // back to back could swap.
         let queued = scheduler.queue_in_order(task);
         tokio::spawn(async move {
+            #[cfg(all(windows, feature = "local-copy-pilot"))]
+            let _slot = slot;
             let response = match queued.await {
                 Ok(Ok(value)) => JsonRpcResponse::result(id, value),
                 Ok(Err(message)) => JsonRpcResponse::application_error(id, message),
@@ -258,6 +263,8 @@ pub(super) fn spawn_blocking_reply(
         return;
     }
     tokio::spawn(async move {
+        #[cfg(all(windows, feature = "local-copy-pilot"))]
+        let _slot = slot;
         let result = match lane {
             crate::dispatch::BlockingLane::Transfer => scheduler.run_transfer(task).await,
             _ => scheduler.run_general(task).await,

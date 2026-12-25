@@ -1,0 +1,511 @@
+//! Path ownership inside the process holding the profile lease. Storage
+//! concurrency and bandwidth still belong to the transfer worker.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use sumafile_transfer::staging::{file_id_from_handle, FileIdentity};
+use sumafile_transfer::volume;
+use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+use windows_sys::Win32::Storage::FileSystem::{
+    FileCaseSensitiveInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
+
+// Match the default transfer lane. Also bound the number of handles any
+// one operation may pin, including the ancestors of each requested path.
+const MAX_ACTIVE: usize = 8;
+const MAX_HANDLES: usize = 256;
+
+#[derive(Default)]
+struct State {
+    frozen: bool,
+    active: HashMap<String, Vec<Scope>>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Admission(Arc<Mutex<State>>);
+
+#[must_use]
+pub(super) struct Reservation {
+    admission: Admission,
+    id: String,
+    pins: Vec<File>,
+}
+
+#[must_use]
+pub(super) struct Freeze(Admission);
+
+impl Admission {
+    fn state(&self) -> Result<MutexGuard<'_, State>, String> {
+        self.0.lock().map_err(|_| "Profile admission failed".into())
+    }
+
+    pub(super) fn try_reserve(
+        &self,
+        operation_id: &str,
+        reads: &[&Path],
+        writes: &[&Path],
+    ) -> Result<Reservation, String> {
+        if operation_id.trim().is_empty() || (reads.is_empty() && writes.is_empty()) {
+            return Err("Missing operation or path".into());
+        }
+        // Count probes too. A freeze must not report a drained profile while
+        // another thread is acquiring handles. No file I/O under the mutex.
+        {
+            let mut state = self.state()?;
+            if state.frozen || state.active.len() >= MAX_ACTIVE {
+                return Err("Profile admission is frozen or full".into());
+            }
+            if state.active.contains_key(operation_id) {
+                return Err("Operation already active".into());
+            }
+            state.active.insert(operation_id.into(), Vec::new());
+        }
+        let mut reservation = Reservation {
+            admission: self.clone(),
+            id: operation_id.into(),
+            pins: Vec::new(),
+        };
+        let scopes = capture(reads, writes, &mut reservation.pins)?;
+        {
+            let mut state = self.state()?;
+            for (index, scope) in scopes.iter().enumerate() {
+                for other in scopes[..index]
+                    .iter()
+                    .chain(state.active.values().flatten())
+                {
+                    if scope.conflicts(other)? {
+                        return Err("Overlapping file operation".into());
+                    }
+                }
+            }
+            state.active.insert(operation_id.into(), scopes);
+        }
+        // Other requests now see the whole reservation. Re-open every name,
+        // including absent destinations, before giving the worker authority.
+        let fresh = capture(reads, writes, &mut Vec::new())?;
+        let state = self.state()?;
+        if state.frozen || state.active.get(operation_id) != Some(&fresh) {
+            return Err("Profile frozen or path identity changed during admission".into());
+        }
+        Ok(reservation)
+    }
+
+    /// Bind the staged handle before the exclusive rename. While the receipt
+    /// is being recorded, another spelling (including a new hard link) can
+    /// already identify the published file. Keep the original name claim too.
+    pub(super) fn bind_publication(
+        &self,
+        operation_id: &str,
+        staged: FileIdentity,
+    ) -> Result<(), String> {
+        let mut state = self.state()?;
+        if staged.1 == 0
+            || state.active.values().flatten().any(|scope| {
+                scope.leaf.object == Some(staged)
+                    || scope
+                        .ancestors
+                        .iter()
+                        .any(|entry| entry.object == Some(staged))
+            })
+        {
+            return Err("Unknown or already reserved staging identity".into());
+        }
+        let scopes = state
+            .active
+            .get_mut(operation_id)
+            .ok_or("No active reservation")?;
+        let mut writes = scopes.iter_mut().filter(|scope| scope.write);
+        let target = writes.next().ok_or("No reserved destination")?;
+        if writes.next().is_some()
+            || target.leaf.object.is_some()
+            || target.leaf.parent.0 != staged.0
+        {
+            return Err("Expected one absent destination on the staging volume".into());
+        }
+        // A freeze stops new grants. It must still let existing grants finish.
+        target.leaf.object = Some(staged);
+        Ok(())
+    }
+
+    pub(super) fn freeze(&self) -> Result<Freeze, String> {
+        let mut state = self.state()?;
+        if state.frozen {
+            return Err("Profile already frozen".into());
+        }
+        state.frozen = true;
+        Ok(Freeze(self.clone()))
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.pins.clear();
+        if let Ok(mut state) = self.admission.state() {
+            state.active.remove(&self.id);
+        }
+    }
+}
+
+impl Freeze {
+    pub(super) fn is_drained(&self) -> Result<bool, String> {
+        Ok(self.0.state()?.active.is_empty())
+    }
+}
+
+impl Drop for Freeze {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state() {
+            state.frozen = false;
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Entry {
+    parent: FileIdentity,
+    name: Vec<u16>,
+    object: Option<FileIdentity>,
+}
+
+impl Entry {
+    fn overlaps(&self, other: &Self) -> Result<bool, String> {
+        // Object identity includes hard links and existing short names.
+        // Name ownership survives a create or replacement at the same path.
+        if self.object.is_some() && self.object == other.object {
+            return Ok(true);
+        }
+        Ok(self.parent == other.parent && ordinal_equal(&self.name, &other.name)?)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Scope {
+    write: bool,
+    ancestors: Vec<Entry>,
+    leaf: Entry,
+}
+
+impl Scope {
+    fn conflicts(&self, other: &Self) -> Result<bool, String> {
+        if !self.write && !other.write {
+            return Ok(false);
+        }
+        // Compare each leaf to the other path, never two ancestors. Siblings
+        // may write concurrently even though their parents are identical.
+        for entry in &other.ancestors {
+            if self.leaf.overlaps(entry)? {
+                return Ok(true);
+            }
+        }
+        for entry in &self.ancestors {
+            if other.leaf.overlaps(entry)? {
+                return Ok(true);
+            }
+        }
+        self.leaf.overlaps(&other.leaf)
+    }
+}
+
+pub(super) fn same_name(a: &str, b: &str) -> Result<bool, String> {
+    ordinal_equal(
+        &a.encode_utf16().collect::<Vec<_>>(),
+        &b.encode_utf16().collect::<Vec<_>>(),
+    )
+}
+
+fn ordinal_equal(a: &[u16], b: &[u16]) -> Result<bool, String> {
+    let length = |name: &[u16]| i32::try_from(name.len()).map_err(|_| "Name too long");
+    // SAFETY: both slices remain live and their lengths are in UTF-16 units.
+    match unsafe { CompareStringOrdinal(a.as_ptr(), length(a)?, b.as_ptr(), length(b)?, 1) } {
+        0 => Err("Cannot compare Windows names".into()),
+        result => Ok(result == CSTR_EQUAL),
+    }
+}
+
+fn capture(reads: &[&Path], writes: &[&Path], pins: &mut Vec<File>) -> Result<Vec<Scope>, String> {
+    let mut scopes = Vec::new();
+    for (paths, write) in [(reads, false), (writes, true)] {
+        for path in paths {
+            scopes.push(inspect(path, write, pins)?);
+        }
+    }
+    Ok(scopes)
+}
+
+fn inspect(path: &Path, write: bool, pins: &mut Vec<File>) -> Result<Scope, String> {
+    let raw = path.to_str().ok_or("Invalid local path")?;
+    if !matches!(raw.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
+        return Err("Expected a local drive path".into());
+    }
+    let mut at = PathBuf::from(&raw[..3]);
+    let wide: Vec<_> = raw[..3].encode_utf16().chain([0]).collect();
+    if !volume::is_local_fixed_volume(&at)
+        || volume::windows_volume_file_system(&wide).as_deref() != Some("NTFS")
+        || fs::canonicalize(&at)
+            .map_err(|e| e.to_string())?
+            .parent()
+            .is_some()
+    {
+        return Err("Expected an ordinary fixed NTFS drive".into());
+    }
+    let mut parent = pin(&at, true, false, pins)?.ok_or("Missing volume root")?;
+    let mut ancestors = Vec::new();
+    let mut names = raw[3..].split('\\').peekable();
+    while let Some(name) = names.next() {
+        simplefile_core::utils::validate_name(name)?;
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        if name.encode_utf16().count() > 255
+            || matches!(stem.as_str(), "CONIN$" | "CONOUT$")
+            || ["COM", "LPT"]
+                .iter()
+                .any(|prefix| matches!(stem.strip_prefix(prefix), Some("¹" | "²" | "³")))
+        {
+            return Err("Unsupported Windows name".into());
+        }
+        let leaf = names.peek().is_none();
+        at.push(name);
+        let object = pin(&at, !leaf, write && leaf, pins)?;
+        let entry = Entry {
+            parent,
+            name: name.encode_utf16().collect(),
+            object,
+        };
+        if leaf {
+            return Ok(Scope {
+                write,
+                ancestors,
+                leaf: entry,
+            });
+        }
+        ancestors.push(entry);
+        parent = object.ok_or("Missing parent folder")?;
+    }
+    Err("Missing file name".into())
+}
+
+fn pin(
+    path: &Path,
+    ancestor: bool,
+    write: bool,
+    pins: &mut Vec<File>,
+) -> Result<Option<FileIdentity>, String> {
+    if pins.len() >= MAX_HANDLES {
+        return Err("Too many paths in one reservation".into());
+    }
+    let mut options = OpenOptions::new();
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
+    if write {
+        // Do not prevent the admitted writer from changing its own leaf.
+        options
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    } else {
+        options.read(true).share_mode(if ancestor {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        } else {
+            FILE_SHARE_READ
+        });
+    }
+    let handle = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if write && e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
+            return Ok(None)
+        }
+        Err(e) => return Err(format!("Cannot reserve [{}]: {e}", path.display())),
+    };
+    let meta = handle.metadata().map_err(|e| e.to_string())?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || !(meta.is_dir() || !ancestor && meta.is_file())
+    {
+        return Err("Expected an ordinary file or folder".into());
+    }
+    if meta.is_dir() {
+        let mut info = FILE_CASE_SENSITIVE_INFO::default();
+        // SAFETY: the handle is live and the buffer matches the information class.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle.as_raw_handle() as _,
+                FileCaseSensitiveInfo,
+                (&mut info as *mut FILE_CASE_SENSITIVE_INFO).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        };
+        if ok == 0 || info.Flags != 0 {
+            return Err("Expected a case-insensitive NTFS folder".into());
+        }
+    }
+    let id = file_id_from_handle(&handle).ok_or("Cannot establish local file identity")?;
+    pins.push(handle);
+    Ok(Some(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+    use std::thread;
+
+    fn fixture(check: impl FnOnce(&Admission, &Path)) {
+        let root = std::env::temp_dir().join(format!(
+            "sumafile-admission-{}-{}",
+            std::process::id(),
+            crate::progress::generate_transfer_operation_id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let admission = Admission::default();
+        check(&admission, &root);
+        assert!(admission.freeze().unwrap().is_drained().unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_reads_and_exclusive_writes_follow_hard_links() {
+        fixture(|gate, root| {
+            let file = root.join("source.bin");
+            let link = root.join("other.bin");
+            fs::write(&file, b"contents").unwrap();
+            fs::hard_link(&file, &link).unwrap();
+            let first = gate.try_reserve("a", &[&file], &[]).unwrap();
+            let second = gate.try_reserve("b", &[&link], &[]).unwrap();
+            assert!(gate
+                .try_reserve("a", &[], &[&root.join("sibling")])
+                .is_err());
+            assert!(gate.try_reserve("c", &[], &[&link]).is_err());
+            drop(second);
+            assert!(gate.try_reserve("c", &[], &[&link]).is_err());
+            drop(first);
+            assert!(gate.try_reserve("c", &[&file], &[&link]).is_err());
+            let _writer = gate.try_reserve("c", &[], &[&link]).unwrap();
+            assert!(gate.try_reserve("d", &[&file], &[]).is_err());
+        });
+    }
+
+    #[test]
+    fn publication_reserves_the_new_file_identity_through_commit() {
+        fixture(|gate, root| {
+            let stage = root.join("stage.tmp");
+            let alias = root.join("alias.bin");
+            let target = root.join("out.bin");
+            fs::write(&stage, b"staged").unwrap();
+            fs::hard_link(&stage, &alias).unwrap();
+            let id = sumafile_transfer::staging::file_identity(&stage).unwrap();
+            let writer = gate.try_reserve("w", &[], &[&target]).unwrap();
+            let reader = gate.try_reserve("r", &[&alias], &[]).unwrap();
+            assert!(gate.bind_publication("w", id).is_err());
+            drop(reader);
+            assert!(gate.bind_publication("r", id).is_err());
+            let freeze = gate.freeze().unwrap();
+            gate.bind_publication("w", id).unwrap();
+            fs::rename(&stage, &target).unwrap();
+            assert!(!freeze.is_drained().unwrap());
+            drop(freeze);
+            assert!(gate.try_reserve("r", &[&alias], &[]).is_err());
+            let _other = gate
+                .try_reserve("other", &[], &[&root.join("elsewhere")])
+                .unwrap();
+            drop(writer);
+            let _reader = gate.try_reserve("r", &[&alias], &[]).unwrap();
+        });
+    }
+
+    #[test]
+    fn only_overlapping_subtrees_conflict_even_when_a_leaf_appears() {
+        fixture(|gate, root| {
+            let dir = root.join("album");
+            fs::create_dir(&dir).unwrap();
+            let photo = dir.join("Étoile.jpg");
+            let other = dir.join("Étoile.jpg.bak");
+            let writer = gate.try_reserve("w", &[], &[&photo]).unwrap();
+            assert!(gate
+                .try_reserve("case", &[], &[&dir.join("étoile.JPG")])
+                .is_err());
+            let sibling = gate.try_reserve("sibling", &[], &[&other]).unwrap();
+            assert!(gate.try_reserve("parent", &[&dir], &[]).is_err());
+            assert!(gate.try_reserve("grandparent", &[], &[root]).is_err());
+            fs::write(&photo, b"just published").unwrap();
+            assert!(gate.try_reserve("reader", &[&photo], &[]).is_err());
+            drop((writer, sibling));
+            let _tree = gate.try_reserve("parent", &[], &[&dir]).unwrap();
+            assert!(gate.try_reserve("descendant", &[&photo], &[]).is_err());
+            let _other = gate
+                .try_reserve("other", &[], &[&root.join("album2")])
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn exactly_one_competing_writer_gets_the_name_and_freeze_waits_for_release() {
+        fixture(|gate, root| {
+            let target = root.join("result");
+            let barrier = Barrier::new(MAX_ACTIVE);
+            let held = thread::scope(|threads| {
+                let attempts: Vec<_> = (0..MAX_ACTIVE)
+                    .map(|n| {
+                        let (target, barrier) = (&target, &barrier);
+                        threads.spawn(move || {
+                            barrier.wait();
+                            gate.try_reserve(&n.to_string(), &[], &[target])
+                        })
+                    })
+                    .collect();
+                attempts
+                    .into_iter()
+                    .filter_map(|task| task.join().unwrap().ok())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(held.len(), 1);
+            let frozen = gate.freeze().unwrap();
+            assert!(gate.freeze().is_err());
+            assert!(!frozen.is_drained().unwrap());
+            assert!(gate
+                .try_reserve("fresh", &[], &[&root.join("another")])
+                .is_err());
+            drop(held);
+            assert!(frozen.is_drained().unwrap());
+            assert!(gate.try_reserve("fresh", &[], &[&target]).is_err());
+            drop(frozen);
+            let _next = gate.try_reserve("fresh", &[], &[&target]).unwrap();
+        });
+    }
+
+    #[test]
+    fn bad_paths_release_the_slot_and_capacity_is_bounded() {
+        fixture(|gate, root| {
+            let missing = root.join("missing");
+            assert!(gate.try_reserve("same", &[&missing], &[]).is_err());
+            for path in [
+                missing.join("child"),
+                root.join("a:stream"),
+                root.join("device."),
+                root.join("..").join("other"),
+                root.join("CON.txt"),
+                PathBuf::from(r"\\server\share\file"),
+                PathBuf::from(r"c:relative"),
+            ] {
+                assert!(gate.try_reserve("same", &[], &[&path]).is_err(), "{path:?}");
+            }
+            let mut slots = Vec::new();
+            for i in 0..MAX_ACTIVE {
+                slots.push(
+                    gate.try_reserve(&i.to_string(), &[], &[&root.join(format!("file{i}"))])
+                        .unwrap(),
+                );
+            }
+            assert!(gate.try_reserve("same", &[], &[&missing]).is_err());
+            slots.pop();
+            let _last = gate.try_reserve("same", &[], &[&missing]).unwrap();
+        });
+    }
+}

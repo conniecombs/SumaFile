@@ -394,6 +394,47 @@
       "result": "LocalCopySnapshot",
       "notes": "Read the isolated job state, receipt and acknowledgement together without submitting, recovering or acknowledging work."
     },
+    "get_local_copy_page": {
+      "params": { "epoch": "string", "afterSequence": "number", "throughSequence": "number", "limit": "number" },
+      "result": "LocalCopyPage",
+      "notes": "Shared-profile pilot only. Read immutable changes in the interval (afterSequence, throughSequence]. Start with an empty epoch and both sequences zero. A zero throughSequence captures the current highWater. Continue with the returned epoch, nextSequence as afterSequence and the same highWater as throughSequence. limit must be an integer from 1 to 64."
+    },
+    "wait_local_copy_change": {
+      "params": { "epoch": "string", "afterSequence": "number" },
+      "result": "number",
+      "notes": "Shared-profile pilot only. Long-poll for the current durable highWater after a profile cursor. An idle timeout returns the unchanged highWater. Reject empty or stale epochs and cursors outside the durable range. Replay changes with get_local_copy_page before advancing the cursor."
+    },
+    "get_local_copy_progress": {
+      "params": { "epoch": "string", "operationId": "string" },
+      "result": "LocalCopyProgress",
+      "notes": "Shared-profile pilot only. Read the latest advisory progress sample for one job. Intermediate samples may be lost. Use get_local_copy_snapshot or get_local_copy_receipt to determine the outcome."
+    },
+    "cancel_local_copy": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "expectedVersion": "number" },
+      "result": "boolean",
+      "cancellation": true,
+      "notes": "Shared-profile pilot only. A new cancellation requires an active job at version 1 before publication. True confirms a durable request. Repeat the same command ID and arguments to obtain the same confirmation. Stale or conflicting commands fail. Read the terminal receipt to learn the outcome."
+    },
+    "get_local_copy_conflict": {
+      "params": { "epoch": "string", "operationId": "string" },
+      "result": "LocalCopyConflict",
+      "notes": "Optional shared-profile preflight for a proposed copy whose destination already exists. Returns the exact source and destination revisions and an opaque version for the decision."
+    },
+    "resolve_local_copy_conflict": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "conflictId": "string", "version": "string", "decision": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Shared-profile pilot only. Submit skip with a fresh command GUID and the returned conflictId and version. Reject stale decisions and attempts to reuse a command ID for a different operation or version. An exact retry returns the recorded receipt. A successful skip preserves both files and records a failed receipt with reason destinationExists. Overwrite is unsupported."
+    },
+    "get_local_copy_admission": {
+      "params": null,
+      "result": "LocalCopyAdmission",
+      "notes": "Read admission and drain status for the shared-profile pilot."
+    },
+    "set_local_copy_admission": {
+      "params": { "epoch": "string", "commandId": "string", "expectedVersion": "number", "frozen": "boolean" },
+      "result": "LocalCopyAdmission",
+      "notes": "Shared-profile pilot only. Freeze or reopen admission against the current epoch and version. Use a GUID formatted as 32 lowercase hex digits for commandId. Repeating the same command returns the current state."
+    },
     "acknowledge_local_copy": {
       "params": { "operationId": "string", "receiptId": "string", "intentDigest": "string", "sequence": "number" },
       "result": "boolean",

@@ -1,0 +1,56 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "get_local_copy_progress",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76"
+    }
+  },
+  "active": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "active": true,
+      "sample": 9,
+      "bytesTransferred": 4294967297,
+      "totalBytes": 8589934592
+    }
+  },
+  "cancel": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "cancel_local_copy",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "commandId": "ee26d92ce27e4a80a82135c0e35a03eb",
+      "expectedVersion": 1
+    }
+  },
+  "accepted": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": true
+  },
+  "replayed": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": true
+  },
+  "inactive": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "active": false,
+      "sample": 0,
+      "bytesTransferred": 0,
+      "totalBytes": 0
+    }
+  }
+}

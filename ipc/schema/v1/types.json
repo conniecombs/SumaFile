@@ -351,12 +351,37 @@
       "source": "crates/simplefile-service/src/local_copy/mod.rs",
       "fields": ["operationId", "attemptId", "receiptId", "intentDigest", "sequence", "status", "reason", "source", "sourceRevision", "destination", "revision", "undoEligible"],
       "optional": ["revision"],
-      "notes": "Durable terminal outcome for one local copy. sequence is 2 for this single-attempt pilot. sourceRevision identifies the accepted source. status is completed, failed or needsReview. reason is published, destinationExists, ownershipUncertain, interrupted or inspectionFailed. Only completed with undoEligible true and a nonempty owned destination revision can be eligible for Undo."
+      "notes": "Durable terminal outcome for one local copy. sequence is 2 for this single-attempt pilot. sourceRevision identifies the accepted source. status is completed, failed or needsReview. reason is published, destinationExists, ownershipUncertain, interrupted, inspectionFailed or cancelledBeforeStart. cancelledBeforeStart has status failed. Only completed with undoEligible true and a nonempty owned destination revision can be eligible for Undo."
     },
     "LocalCopySnapshot": {
       "source": "crates/simplefile-service/src/local_copy/mod.rs",
       "fields": ["operationId", "epoch", "highWater", "state", "receiptCount", "receipt", "acknowledged"],
       "notes": "Single-job view in the isolated pilot. epoch is an opaque service lifetime identifier. highWater is 0 for proposed, 1 for accepted, 2 for a terminal outcome and 3 after projection acknowledgement. state is proposed, accepted, completed, needsReview or failed. receipt is always present and null until terminal. receiptCount is 0 or 1. Acknowledgement preserves the terminal state and LocalCopyReceipt."
+    },
+    "LocalCopyChange": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["sequence", "operationId", "state", "receipt"],
+      "notes": "sequence orders immutable changes across the profile. The nested receipt sequence is local to one job. state is accepted, completed, failed, needsReview or acknowledged. receipt is always present. It holds the LocalCopyReceipt for a terminal change and is null for accepted and acknowledged."
+    },
+    "LocalCopyPage": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["epoch", "highWater", "nextSequence", "hasMore", "entries"],
+      "notes": "Contiguous LocalCopyChange entries in profile sequence order. The service epoch and captured highWater stay fixed across pages. nextSequence is the last delivered sequence or the requested afterSequence on an empty page. hasMore means nextSequence is below highWater."
+    },
+    "LocalCopyProgress": {
+      "source": "crates/simplefile-service/src/local_copy/live.rs",
+      "fields": ["epoch", "operationId", "active", "sample", "bytesTransferred", "totalBytes"],
+      "notes": "Advisory counters available by polling an active shared-profile copy. When active is false, sample, bytesTransferred and totalBytes are zero. A sample never advances the durable replay cursor."
+    },
+    "LocalCopyConflict": {
+      "source": "crates/simplefile-service/src/local_copy/conflict.rs",
+      "fields": ["epoch", "operationId", "conflictId", "version", "sourceRevision", "destinationRevision"],
+      "notes": "conflictId is operationId followed by -destination. version is an opaque 64-character lowercase hexadecimal digest binding the operation and both file revisions. Pass it back unchanged."
+    },
+    "LocalCopyAdmission": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["epoch", "version", "frozen", "drained"],
+      "notes": "Shared-profile copy admission starts open at version 0. Each freeze or reopen transition increments version. drained requires frozen admission, zero live copy reservations and no unresolved destination claims, including acknowledged reviews."
     },
     "TransferResult": {
       "source": "crates/simplefile-service/src/progress.rs",

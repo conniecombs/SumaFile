@@ -106,6 +106,14 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `submit_local_copy` | Submit one create-only file copy | Isolated service pilot only, with a typed IPC client | IPC schema and receipt golden | — | `WAIVED` |
 | `get_local_copy_receipt` | Query a durable copy outcome | Isolated service pilot only, with a typed IPC client | IPC schema and receipt golden | — | `WAIVED` |
 | `get_local_copy_snapshot` | Read one job's progress and receipt | Isolated service pilot only, with a typed IPC client | Snapshot golden and pipe tests | — | `WAIVED` |
+| `get_local_copy_page` | Page through profile changes in order | Shared-profile copy pilot only | Page golden and pipe tests | — | `WAIVED` |
+| `wait_local_copy_change` | Wait for the profile's high-water mark to advance | Shared-profile copy pilot only | Idle and changed pipe replies | — | `WAIVED` |
+| `get_local_copy_progress` | Poll an active copy's byte counters | Shared-profile copy pilot only | Active and inactive pipe replies | — | `WAIVED` |
+| `cancel_local_copy` | Request cancellation before publication | Shared-profile copy pilot only | Cancellation and retry pipe tests | — | `WAIVED` |
+| `get_local_copy_conflict` | Inspect both revisions at an existing destination | Shared-profile copy pilot only | Conflict golden and pipe tests | — | `WAIVED` |
+| `resolve_local_copy_conflict` | Skip a reviewed conflict without changing either file | Shared-profile copy pilot only | Skip receipt and stale decision pipe tests | — | `WAIVED` |
+| `get_local_copy_admission` | Read admission and drain state | Shared-profile copy pilot only | Admission golden and pipe tests | — | `WAIVED` |
+| `set_local_copy_admission` | Freeze or reopen admission | Shared-profile copy pilot only | Admission golden and pipe tests | — | `WAIVED` |
 | `acknowledge_local_copy` | Acknowledge a saved copy outcome | Isolated service pilot only, after the history commit | IPC schema and receipt golden | — | `WAIVED` |
 | `copy_with_progress` | Copy + progress | Paste / drop / pane copy | `FileOperationServiceTests` | Copy large folder; cancel | `PASS` |
 | `move_with_progress` | Move + progress | Cut-paste / drop | `FileOperationServiceTests` | Move across folders | `PASS` |

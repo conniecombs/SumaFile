@@ -11,26 +11,83 @@ namespace SimpleFile.Core;
 /// </summary>
 internal static class LocalCopyPilot
 {
-    internal static Guid Reserve(string profile, string source, string destination)
+    private const string SharedMarker = "shared-v1";
+
+    internal static Guid Reserve(string profile, string source, string destination) =>
+        Reserve(profile, source, destination, shared: false);
+
+    internal static Guid ReserveShared(string profile, string source, string destination) =>
+        Reserve(profile, source, destination, shared: true);
+
+    internal static void CreateSharedProfile(string profile)
+    {
+        RequireProfile(profile);
+        using var owner = CreateOwner(profile, SharedMarker);
+        // Only the service initializing this new profile may consume the marker.
+        using var initial = new FileStream(Path.Combine(profile, "local-copy.new"), FileMode.CreateNew,
+            FileAccess.Write, FileShare.None);
+        initial.Flush(flushToDisk: true);
+    }
+
+    private static FileStream CreateOwner(string profile, string marker)
+    {
+        if (Directory.EnumerateFileSystemEntries(profile).Any())
+            throw new IOException("The copy pilot requires a fresh profile.");
+        var folder = Directory.CreateDirectory(Path.Combine(profile, "transfer-queue"));
+        SyncPaths.RequireDirectory(folder.FullName);
+        var owner = new FileStream(Path.Combine(profile, "local-copy.owner"), FileMode.CreateNew,
+            FileAccess.Write, FileShare.None);
+        try
+        {
+            if (Directory.EnumerateFileSystemEntries(folder.FullName).Any())
+                throw new IOException("Another transfer already owns this queue.");
+            owner.Write(Encoding.ASCII.GetBytes(marker));
+            owner.Flush(flushToDisk: true);
+            return owner;
+        }
+        catch
+        {
+            owner.Dispose();
+            throw;
+        }
+    }
+
+    internal static FileStream OpenSharedProfile(string profile)
+    {
+        RequireProfile(profile);
+        SyncPaths.RequireDirectory(Path.Combine(profile, "transfer-queue"));
+        var path = Path.Combine(profile, "local-copy.owner");
+        if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new InvalidDataException("The copy profile marker must be an ordinary file.");
+        var owner = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        try
+        {
+            Span<byte> marker = stackalloc byte[SharedMarker.Length];
+            if (owner.Length != marker.Length)
+                throw new InvalidDataException("Expected a shared local copy profile.");
+            owner.ReadExactly(marker);
+            if (!marker.SequenceEqual(Encoding.ASCII.GetBytes(SharedMarker)))
+                throw new InvalidDataException("Expected a shared local copy profile.");
+            return owner;
+        }
+        catch
+        {
+            owner.Dispose();
+            throw;
+        }
+    }
+
+    private static Guid Reserve(string profile, string source, string destination, bool shared)
     {
         RequireScope(profile, source, destination);
         SyncPaths.RequireDirectory(Path.GetDirectoryName(source)!);
         SyncPaths.RequireDirectory(Path.GetDirectoryName(destination)!);
         using var input = FileRevision.OpenOrdinaryFile(source);
-        if (Directory.EnumerateFileSystemEntries(profile).Any())
-            throw new IOException("The copy pilot requires a fresh profile.");
-
         var id = Guid.NewGuid();
         var operation = id.ToString("N");
         var prefix = new TransferQueueStore(profile).TicketPrefix(id);
-        var folder = Directory.CreateDirectory(Path.GetDirectoryName(prefix)!);
-        SyncPaths.RequireDirectory(folder.FullName);
-        // One disposable profile belongs to exactly one GUID, including after
-        // a crash. Never let a fresh ticket bypass an unresolved operation.
-        using var owner = new FileStream(Path.Combine(profile, "local-copy.owner"), FileMode.CreateNew,
-            FileAccess.Write, FileShare.None);
-        owner.Write(Encoding.ASCII.GetBytes(operation));
-        owner.Flush(flushToDisk: true);
+        // A single-ticket profile remains bound to its original GUID, even after a crash.
+        using var owner = shared ? OpenSharedProfile(profile) : CreateOwner(profile, operation);
         using var lease = TransferTicket.AcquireLease(prefix);
         var path = prefix + ".queue";
         using (File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
@@ -102,10 +159,15 @@ internal static class LocalCopyPilot
         // Close the projection transaction before sending the ACK. If the reply is
         // lost, another window can safely apply this same complete one-item receipt.
         Project(profile, id, receipt, ct);
+        await AcknowledgeAsync(client, receipt, ct).ConfigureAwait(false);
+        return receipt;
+    }
+
+    internal static async Task AcknowledgeAsync(NamedPipeJsonClient client, LocalCopyReceipt receipt, CancellationToken ct)
+    {
         if (!await client.AcknowledgeLocalCopyAsync(receipt.OperationId, receipt.ReceiptId,
                 receipt.IntentDigest, receipt.Sequence, ct).ConfigureAwait(false))
             throw new InvalidDataException("The service did not acknowledge the local copy receipt.");
-        return receipt;
     }
 
     private static string Checksum(params string[] fields) =>
@@ -153,26 +215,44 @@ internal static class LocalCopyPilot
         return (source, destination, accepted == 1);
     }
 
-    private static void ValidateReceipt(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
+    internal static void ValidateReceiptShape(Guid id, LocalCopyReceipt receipt)
     {
-        var proposal = ReadProposal(profile, id, ct);
         var operation = id.ToString("N");
-        var digest = Checksum("local-copy-v1:create-only:staged:flush", profile,
-            Checksum(operation, proposal.Source, proposal.Destination), receipt.SourceRevision);
-        if (!proposal.Accepted || receipt.OperationId != operation || receipt.AttemptId != operation + "-1"
-            || receipt.ReceiptId != operation + "-1-terminal" || receipt.Source != proposal.Source
-            || receipt.Destination != proposal.Destination || receipt.Sequence != 2
-            || string.IsNullOrWhiteSpace(receipt.SourceRevision) || receipt.IntentDigest != digest)
+        if (id == Guid.Empty || receipt.OperationId != operation || receipt.AttemptId != operation + "-1"
+            || receipt.ReceiptId != operation + "-1-terminal" || receipt.Sequence != 2
+            || string.IsNullOrWhiteSpace(receipt.Source) || string.IsNullOrWhiteSpace(receipt.Destination)
+            || string.IsNullOrWhiteSpace(receipt.SourceRevision) || receipt.IntentDigest is not { Length: 64 }
+            || !receipt.IntentDigest.All(char.IsAsciiHexDigitLower))
             throw new InvalidDataException("The receipt does not match the accepted local copy.");
         var valid = (receipt.Status, receipt.Reason, receipt.UndoEligible) switch
         {
             ("completed", "published", true) => !string.IsNullOrWhiteSpace(receipt.Revision),
-            ("failed", "destinationExists", false) => receipt.Revision is null,
+            ("failed", "destinationExists" or "cancelledBeforeStart", false) => receipt.Revision is null,
             ("needsReview", "interrupted" or "inspectionFailed" or "ownershipUncertain", false) => receipt.Revision is null,
             _ => false,
         };
         if (!valid)
             throw new InvalidDataException("Invalid local copy outcome or Undo revision.");
+    }
+
+    internal static void ValidateChange(string profile, LocalCopyChange change, CancellationToken ct)
+    {
+        var id = Guid.ParseExact(change.OperationId, "N");
+        if (change.Receipt is { } receipt)
+            ValidateReceipt(profile, id, receipt, ct);
+        else if (!ReadProposal(profile, id, ct).Accepted)
+            throw new InvalidDataException("A profile change refers to an unaccepted local copy.");
+    }
+
+    private static void ValidateReceipt(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
+    {
+        ValidateReceiptShape(id, receipt);
+        var proposal = ReadProposal(profile, id, ct);
+        var digest = Checksum("local-copy-v1:create-only:staged:flush", profile,
+            Checksum(receipt.OperationId, proposal.Source, proposal.Destination), receipt.SourceRevision);
+        if (!proposal.Accepted || receipt.Source != proposal.Source || receipt.Destination != proposal.Destination
+            || receipt.IntentDigest != digest)
+            throw new InvalidDataException("The receipt does not match the accepted local copy.");
     }
 
     internal static void Project(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
@@ -183,6 +263,11 @@ internal static class LocalCopyPilot
         using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct);
         db.Execute("PRAGMA synchronous=FULL;");
         using var transaction = db.Begin();
+        Project(db, receipt);
+        transaction.Commit();
+    }
+
+    internal static void EnsureHistory(LocalDatabase db) =>
         db.Execute("""
             CREATE TABLE IF NOT EXISTS copy_history(
                 receipt_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE, attempt_id TEXT NOT NULL,
@@ -190,6 +275,11 @@ internal static class LocalCopyPilot
                 destination TEXT NOT NULL, revision TEXT, source_revision TEXT NOT NULL,
                 sequence INTEGER NOT NULL, reason TEXT NOT NULL, undo_eligible INTEGER NOT NULL);
             """);
+
+    // The caller owns the transaction so replay can commit a complete page at once.
+    internal static void Project(LocalDatabase db, LocalCopyReceipt receipt)
+    {
+        EnsureHistory(db);
         using var insert = db.Prepare("INSERT INTO copy_history VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(receipt_id) DO NOTHING");
         insert.Bind(1, receipt.ReceiptId).Bind(2, receipt.OperationId).Bind(3, receipt.AttemptId).Bind(4, receipt.IntentDigest)
             .Bind(5, receipt.Status).Bind(6, receipt.Source).Bind(7, receipt.Destination).Bind(8, receipt.Revision)
@@ -209,7 +299,6 @@ internal static class LocalCopyPilot
                 || prior.Text(9) != receipt.Reason || prior.Int(10) != (receipt.UndoEligible ? 1 : 0))
                 throw new InvalidDataException("The receipt conflicts with a previously recorded copy.");
         }
-        transaction.Commit();
     }
 
     // Rehydrate only a projected, still-owned destination. The returned result

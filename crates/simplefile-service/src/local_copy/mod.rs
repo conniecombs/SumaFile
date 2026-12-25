@@ -1,14 +1,22 @@
-//! A scoped service session for one disposable, staged, create-only copy.
+//! A scoped service session for disposable, staged, create-only copies.
 //! Only the pilot build understands the launch options. An ordinary session
 //! cannot enter this mode through IPC.
+mod admission;
+mod catalog;
+mod conflict;
+mod live;
 mod store;
+pub(crate) use catalog::Waiter;
+pub(crate) use conflict::{inspect_conflict, resolve_conflict, ConflictRequest, ResolveConflict};
+pub(crate) use live::{cancel, progress, CancelRequest, ProgressRequest};
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use sumafile_transfer::{staging, volume};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -27,6 +35,59 @@ pub(crate) struct Submit {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Lookup {
     operation_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WaitRequest {
+    epoch: String,
+    after_sequence: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PageRequest {
+    epoch: String,
+    after_sequence: i64,
+    through_sequence: i64,
+    limit: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LocalCopyChange {
+    sequence: i64,
+    operation_id: String,
+    state: String,
+    receipt: Option<LocalCopyReceipt>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LocalCopyPage {
+    epoch: String,
+    high_water: i64,
+    next_sequence: i64,
+    has_more: bool,
+    entries: Vec<LocalCopyChange>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SetAdmission {
+    epoch: String,
+    command_id: String,
+    expected_version: i64,
+    frozen: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LocalCopyAdmission {
+    epoch: String,
+    version: i64,
+    frozen: bool,
+    drained: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,11 +132,12 @@ struct Fixture {
     // One process owns the fixture profile, even across different queue GUIDs.
     _owner: File,
     profile: PathBuf,
-    operation_id: String,
-    pass: String,
+    binding: String,
+    shared: Option<catalog::Shared>,
     epoch: String,
     stop: Option<String>,
-    executing: Mutex<Option<Execution>>,
+    stop_id: Option<String>,
+    executing: Mutex<HashMap<String, Arc<Mutex<Execution>>>>,
     // Keep the selected directory entries from being renamed during this session.
     _directories: Vec<File>,
 }
@@ -83,6 +145,8 @@ struct Fixture {
 // The transfer worker needs the existing claimed ticket at the publication
 // boundary. The lock is never held across the transfer or a transport wait.
 struct Execution {
+    operation_id: String,
+    worker: Arc<live::Worker>,
     job: store::Job,
     staged: Option<staging::FileIdentity>,
     published: Option<String>,
@@ -144,16 +208,19 @@ pub fn configure() -> Result<(), String> {
     // initialize or repair it on launch, including after an interrupted copy.
     let mut owner = OpenOptions::new()
         .read(true)
-        .share_mode(0)
+        .write(true)
+        .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(profile.join("local-copy.owner"))
         .map_err(|e| format!("Cannot claim local copy profile: {e}"))?;
     let meta = owner.metadata().map_err(|e| e.to_string())?;
+    let shared = operation_id == "shared-v1";
     let mut bound = [0; 32];
+    let bound = &mut bound[..if shared { 9 } else { 32 }];
     if !meta.is_file()
         || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || meta.len() != 32
-        || owner.read_exact(&mut bound).is_err()
+        || meta.len() != bound.len() as u64
+        || owner.read_exact(bound).is_err()
         || operation_id.as_bytes() != bound
     {
         return Err("Mismatched local copy profile".into());
@@ -164,12 +231,17 @@ pub fn configure() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let fixture = Fixture {
         _owner: owner,
+        shared: if shared {
+            Some(catalog::Shared::open(&profile)?)
+        } else {
+            None
+        },
         profile,
-        operation_id,
+        binding: operation_id,
         epoch: format!("{pass}_{}", started.as_nanos()),
-        pass,
         stop: std::env::var("SUMAFILE_COPY_PILOT_CUT").ok(),
-        executing: Mutex::new(None),
+        stop_id: std::env::var("SUMAFILE_COPY_PILOT_CUT_ID").ok(),
+        executing: Mutex::new(HashMap::new()),
         _directories: directories,
     };
     FIXTURE
@@ -179,15 +251,27 @@ pub fn configure() -> Result<(), String> {
 
 // The parent observes successful promotions over redirected stdout even if
 // this process exits before the queue can record a receipt.
-fn boundary(pass: &str, point: &str) {
-    let Some(fixture) = FIXTURE.get().filter(|f| f.pass == pass) else {
-        return;
-    };
-    let mut output = std::io::stdout().lock();
-    let _ = writeln!(output, "{} {point}", fixture.operation_id);
-    let _ = output.flush();
-    if fixture.stop.as_deref() == Some(point) {
+fn boundary(fixture: &Fixture, id: &str, point: &str) {
+    if std::env::var_os("SUMAFILE_COPY_TEST_TRACE").is_some() {
+        let mut output = std::io::stdout().lock();
+        let _ = writeln!(output, "{id} {point}");
+        let _ = output.flush();
+    }
+    if fixture.stop.as_deref() == Some(point)
+        && fixture.stop_id.as_deref().is_none_or(|want| want == id)
+    {
         std::process::exit(86);
+    }
+}
+
+impl Fixture {
+    fn execution(&self, pass: &str) -> Result<Arc<Mutex<Execution>>, String> {
+        self.executing
+            .lock()
+            .map_err(|_| "Copy registry failed")?
+            .get(pass)
+            .cloned()
+            .ok_or_else(|| "No claimed copy".into())
     }
 }
 
@@ -196,29 +280,54 @@ pub(crate) fn before_promotion(
     path: &Path,
     handle: Option<&File>,
 ) -> Result<(), String> {
-    let Some(fixture) = FIXTURE.get().filter(|f| f.pass == pass) else {
+    let Some(fixture) = FIXTURE.get() else {
         return Ok(());
     };
     let id = handle
         .and_then(staging::file_id_from_handle)
         .ok_or("Unknown staging file")?;
-    {
-        let mut claim = fixture.executing.lock().map_err(|_| "Copy worker failed")?;
-        let copy = claim.as_mut().ok_or("No claimed copy")?;
+    let operation_id = {
+        let claim = fixture.execution(pass)?;
+        let mut copy = claim.lock().map_err(|_| "Copy worker failed")?;
+        if let Some(shared) = &fixture.shared {
+            shared.admission.bind_publication(&copy.operation_id, id)?;
+        }
         copy.job
             .record_stage(path, &format!("{:x}.{:x}", id.0, id.1))?;
         copy.staged = Some(id);
-    }
-    boundary(pass, "before-promotion");
+        // Preserve staging evidence even if cancellation won the race.
+        copy.worker.seal()?;
+        copy.operation_id.clone()
+    };
+    boundary(fixture, &operation_id, "before-promotion");
     // Optimistic preflight cannot decide create-only safety. At this test
     // barrier a second process can claim the final name before the rename.
-    if fixture.stop.as_deref() == Some("hold-before-promotion") {
-        let marker = fixture.profile.join("promotion.ready");
+    hold_for_test(
+        fixture,
+        &operation_id,
+        "hold-before-promotion",
+        "promotion.ready",
+    )
+}
+
+fn hold_for_test(
+    fixture: &Fixture,
+    operation_id: &str,
+    point: &str,
+    name: &str,
+) -> Result<(), String> {
+    if fixture.stop.as_deref() == Some(point)
+        && fixture
+            .stop_id
+            .as_deref()
+            .is_none_or(|want| want == operation_id)
+    {
+        let marker = fixture.profile.join(name);
         drop(File::create_new(&marker).map_err(|e| e.to_string())?);
         let start = std::time::Instant::now();
         while marker.try_exists().map_err(|e| e.to_string())? {
             if start.elapsed() >= std::time::Duration::from_secs(15) {
-                return Err("Timed out at publication test barrier".into());
+                return Err("Timed out at copy test barrier".into());
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -227,12 +336,13 @@ pub(crate) fn before_promotion(
 }
 
 pub(crate) fn after_promotion(pass: &str, handle: Option<&File>) {
-    let Some(fixture) = FIXTURE.get().filter(|f| f.pass == pass) else {
+    let Some(fixture) = FIXTURE.get() else {
         return;
     };
-    boundary(pass, "after-promotion");
-    if let (Some(file), Ok(mut claim)) = (handle, fixture.executing.lock()) {
-        if let Some(copy) = claim.as_mut() {
+    if let Ok(claim) = fixture.execution(pass) {
+        if let Ok(mut copy) = claim.lock() {
+            boundary(fixture, &copy.operation_id, "after-promotion");
+            let Some(file) = handle else { return };
             if copy.staged.is_some() && copy.staged == staging::file_id_from_handle(file) {
                 copy.published = staging::published_revision(file);
             }
@@ -243,17 +353,63 @@ pub(crate) fn after_promotion(pass: &str, handle: Option<&File>) {
 fn session(operation_id: &str) -> Result<&'static Fixture, String> {
     FIXTURE
         .get()
-        .filter(|f| f.operation_id == operation_id)
+        .filter(|f| f.shared.is_some() || f.binding == operation_id)
         .ok_or_else(|| "Unexpected copy ticket".into())
 }
 
 fn claim(operation_id: &str) -> Result<(&'static Fixture, store::Job), String> {
     let fixture = session(operation_id)?;
-    Ok((fixture, store::Job::claim(&fixture.profile, operation_id)?))
+    let mut job = store::Job::claim(&fixture.profile, operation_id)?;
+    if let Some(shared) = &fixture.shared {
+        job.attach(shared)?;
+    }
+    Ok((fixture, job))
+}
+
+fn shared_session() -> Result<(&'static catalog::Shared, &'static str), String> {
+    let fixture = FIXTURE.get().ok_or("Missing copy profile")?;
+    Ok((
+        fixture
+            .shared
+            .as_ref()
+            .ok_or("A shared copy profile is required")?,
+        &fixture.epoch,
+    ))
+}
+
+pub(crate) fn page(request: PageRequest) -> Result<LocalCopyPage, String> {
+    let (shared, epoch) = shared_session()?;
+    shared.page(epoch, request)
+}
+
+pub(crate) fn subscribe(request: WaitRequest) -> Result<Waiter, String> {
+    let (shared, epoch) = shared_session()?;
+    if request.epoch != epoch {
+        return Err("Stale service epoch".into());
+    }
+    shared.subscribe(request.after_sequence)
+}
+
+pub(crate) fn admission_state() -> Result<LocalCopyAdmission, String> {
+    let (shared, epoch) = shared_session()?;
+    shared.control(epoch, None)
+}
+
+pub(crate) fn set_admission(request: SetAdmission) -> Result<LocalCopyAdmission, String> {
+    let (shared, epoch) = shared_session()?;
+    shared.control(epoch, Some(request))
 }
 
 pub(crate) fn snapshot(request: Lookup) -> Result<LocalCopySnapshot, String> {
     let fixture = session(&request.operation_id)?;
+    if let Some(shared) = &fixture.shared {
+        return store::Job::snapshot_shared(
+            &fixture.profile,
+            &request.operation_id,
+            &fixture.epoch,
+            shared,
+        );
+    }
     store::Job::snapshot(&fixture.profile, &request.operation_id, &fixture.epoch)
 }
 
@@ -264,13 +420,17 @@ pub(crate) fn lookup(request: Lookup) -> Result<LocalCopyReceipt, String> {
 }
 
 pub(crate) fn acknowledge(request: Acknowledge) -> Result<bool, String> {
-    let (fixture, job) = claim(&request.operation_id)?;
+    let fixture = session(&request.operation_id)?;
+    let mut job = store::Job::claim_for_ack(&fixture.profile, &request.operation_id)?;
+    if let Some(shared) = &fixture.shared {
+        job.attach(shared)?;
+    }
     job.acknowledge(&request)?;
-    boundary(&fixture.pass, "after-ack");
+    boundary(fixture, &request.operation_id, "after-ack");
     Ok(true)
 }
 
-fn open_source(root: &Path, request: &Submit) -> Result<File, String> {
+fn validate_scope(root: &Path, request: &Submit) -> Result<(), String> {
     let name = Path::new(&request.source)
         .file_name()
         .and_then(|part| part.to_str())
@@ -282,13 +442,17 @@ fn open_source(root: &Path, request: &Submit) -> Result<File, String> {
     {
         return Err("Expected a single file in the isolated input and output folders".into());
     }
+    Ok(())
+}
+
+fn open_input(path: &str) -> Result<File, String> {
     // A read-only sharing mode pins the accepted source against writes and
     // replacement until the worker has settled and committed its outcome.
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&request.source)
+        .open(path)
         .map_err(|e| format!("Cannot hold the copy source: {e}"))?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -307,11 +471,36 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
         return Ok(receipt);
     }
     let root = fixture.profile.parent().ok_or("Missing fixture root")?;
-    let source = open_source(root, &request)?;
+    validate_scope(root, &request)?;
+    let id = &request.operation_id;
+    let _reservation = fixture
+        .shared
+        .as_ref()
+        .map(|shared| {
+            shared.admission.try_reserve(
+                id,
+                &[Path::new(&request.source)],
+                &[Path::new(&request.destination)],
+            )
+        })
+        .transpose()?;
+    let source = open_input(&request.source)?;
     let stamp = staging::published_revision(&source).ok_or("Cannot identify the copy source")?;
-    boundary(&fixture.pass, "before-acceptance");
+    let worker = Arc::new(live::Worker::new(
+        source.metadata().map_err(|e| e.to_string())?.len(),
+    ));
+    boundary(fixture, id, "before-acceptance");
     job.accept(&stamp)?;
-    boundary(&fixture.pass, "after-acceptance");
+    let _live = fixture
+        .shared
+        .as_ref()
+        .map(|shared| shared.live.start(id, worker.clone()))
+        .transpose()?;
+    boundary(fixture, id, "after-acceptance");
+    hold_for_test(fixture, id, "hold-after-acceptance", "acceptance.ready")?;
+    if worker.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return job.finish("failed", "cancelledBeforeStart", None);
+    }
     match fs::symlink_metadata(&request.destination) {
         Ok(_) => return job.finish("failed", "destinationExists", None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -319,21 +508,32 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
     }
     let folder = root.join("output");
     let folder = folder.to_str().ok_or("Invalid output path")?.to_owned();
-    *fixture.executing.lock().map_err(|_| "Copy worker failed")? = Some(Execution {
+    let pass = crate::progress::generate_transfer_operation_id();
+    let execution = Arc::new(Mutex::new(Execution {
+        operation_id: id.clone(),
+        worker: worker.clone(),
         job,
         staged: None,
         published: None,
-    });
-    let result =
-        crate::progress::copy_staged_file(request.source.clone(), folder, fixture.pass.clone());
-    let Execution {
-        mut job, published, ..
-    } = fixture
+    }));
+    fixture
         .executing
         .lock()
-        .map_err(|_| "Copy worker failed")?
-        .take()
-        .ok_or("Lost copy claim")?;
+        .map_err(|_| "Copy registry failed")?
+        .insert(pass.clone(), execution.clone());
+    let result = crate::progress::copy_staged_file(
+        request.source.clone(),
+        folder,
+        pass.clone(),
+        worker.cancelled.clone(),
+        &|bytes| worker.report(bytes),
+    );
+    fixture
+        .executing
+        .lock()
+        .map_err(|_| "Copy registry failed")?
+        .remove(&pass);
+    let mut execution = execution.lock().map_err(|_| "Copy worker failed")?;
     // Only the existing worker's owned publication stamp can confer Undo.
     // Recovery never manufactures this stamp by reopening a target by name.
     let receipt = match result.as_deref() {
@@ -342,20 +542,49 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
                 && item.destination == request.destination
                 && !item.streams_omitted
                 && item.changes.is_none()
-                && item.revision == published
+                && item.revision == execution.published
                 && item.revision.as_ref().is_some_and(|r| !r.is_empty()) =>
         {
-            job.finish("completed", "published", item.revision.clone())?
+            execution
+                .job
+                .finish("completed", "published", item.revision.clone())?
         }
-        _ => job.finish("needsReview", "ownershipUncertain", None)?,
+        _ => execution
+            .job
+            .finish("needsReview", "ownershipUncertain", None)?,
     };
-    boundary(&fixture.pass, "after-receipt");
+    boundary(fixture, id, "after-receipt");
     Ok(receipt)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_copy_goldens_match_both_sides_of_the_wire() {
+        let pages: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../ipc/schema/v1/goldens/local-copy-page.json"
+        ))
+        .unwrap();
+        let controls: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../ipc/schema/v1/goldens/local-copy-admission.json"
+        ))
+        .unwrap();
+        for key in ["first", "last", "empty"] {
+            let expected = &pages[key]["result"];
+            let page: LocalCopyPage = serde_json::from_value(expected.clone()).unwrap();
+            assert_eq!(serde_json::to_value(page).unwrap(), *expected);
+        }
+        for key in ["open", "freezing", "drained"] {
+            let expected = &controls[key]["result"];
+            let state: LocalCopyAdmission = serde_json::from_value(expected.clone()).unwrap();
+            assert_eq!(serde_json::to_value(state).unwrap(), *expected);
+        }
+        let _: WaitRequest = serde_json::from_value(pages["wait"]["params"].clone()).unwrap();
+        let _: PageRequest = serde_json::from_value(pages["request"]["params"].clone()).unwrap();
+        let _: SetAdmission = serde_json::from_value(controls["set"]["params"].clone()).unwrap();
+    }
 
     #[test]
     fn snapshot_includes_the_complete_receipt_or_explicit_null() {
@@ -381,10 +610,17 @@ mod tests {
             "../../../../ipc/schema/v1/goldens/local-copy-receipt.json"
         ))
         .unwrap();
-        for status in ["completed", "needsReview", "failed"] {
+        for status in ["completed", "needsReview", "failed", "cancelledBeforeStart"] {
             let mut expected = examples[status]["result"].clone();
             let receipt: LocalCopyReceipt = serde_json::from_value(expected.clone()).unwrap();
-            assert_eq!(receipt.status, status);
+            assert_eq!(
+                receipt.status,
+                if status == "cancelledBeforeStart" {
+                    "failed"
+                } else {
+                    status
+                }
+            );
             if expected.get("revision").is_none() {
                 expected["revision"] = serde_json::Value::Null;
             }

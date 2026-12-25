@@ -39,6 +39,9 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let writer = spawn_writer(writer);
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    let copy_replies =
+        crate::local_copy::active().then(|| std::sync::Arc::new(tokio::sync::Semaphore::new(32)));
     let operations = std::sync::Arc::new(OperationRegistry::default());
     let searches = std::sync::Arc::new(OperationRegistry::default());
     let duplicate_scans = std::sync::Arc::new(OperationRegistry::default());
@@ -105,8 +108,43 @@ where
 
             match action {
                 Dispatch::Reply(response) => write_json(&writer, &response).await?,
+                #[cfg(all(windows, feature = "local-copy-pilot"))]
+                Dispatch::WaitLocalCopy { id, mut waiter } => {
+                    let sink = writer.clone();
+                    tokio::spawn(async move {
+                        // Keep the bounded permit through the actual write. A
+                        // disconnected listener releases its slot immediately.
+                        tokio::select! {
+                            _ = sink.sender.closed() => {}
+                            sequence = waiter.next() => {
+                                let reply = JsonRpcResponse::result(id, Value::from(sequence));
+                                let _ = write_json(&sink, &reply).await;
+                            }
+                        }
+                    });
+                }
                 Dispatch::Blocking { id, job } => {
-                    jobs::spawn_blocking_reply(writer.clone(), scheduler.clone(), id, job);
+                    // Bound queued requests *and* replies waiting on an unread
+                    // pipe. Already admitted workers never need these permits.
+                    #[cfg(all(windows, feature = "local-copy-pilot"))]
+                    let slot = match &copy_replies {
+                        Some(limit) => Some(
+                            limit
+                                .clone()
+                                .acquire_owned()
+                                .await
+                                .map_err(|e| e.to_string())?,
+                        ),
+                        None => None,
+                    };
+                    jobs::spawn_blocking_reply(
+                        writer.clone(),
+                        scheduler.clone(),
+                        id,
+                        job,
+                        #[cfg(all(windows, feature = "local-copy-pilot"))]
+                        slot,
+                    );
                 }
                 Dispatch::ListDirectory { id, path, options } => {
                     spawn_list_directory(

@@ -1,0 +1,49 @@
+{
+  "get": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "get_local_copy_admission",
+    "params": null
+  },
+  "set": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "set_local_copy_admission",
+    "params": {
+      "epoch": "fixture-session-a",
+      "commandId": "14c82a81e56b46bd9d182a4dafc926e5",
+      "expectedVersion": 0,
+      "frozen": true
+    }
+  },
+  "open": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "epoch": "fixture-session-a",
+      "version": 0,
+      "frozen": false,
+      "drained": false
+    }
+  },
+  "freezing": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "epoch": "fixture-session-a",
+      "version": 1,
+      "frozen": true,
+      "drained": false
+    }
+  },
+  "drained": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "epoch": "fixture-session-a",
+      "version": 1,
+      "frozen": true,
+      "drained": true
+    }
+  }
+}

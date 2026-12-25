@@ -716,6 +716,81 @@ public sealed record LocalCopySnapshot
     public required bool Acknowledged { get; init; }
 }
 
+/// <summary>One immutable change in profile order. Only terminal changes carry a receipt.</summary>
+public sealed record LocalCopyChange
+{
+    [JsonPropertyName("sequence")]
+    public required long Sequence { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("state")]
+    public required string State { get; init; }
+    [JsonPropertyName("receipt")]
+    public required LocalCopyReceipt? Receipt { get; init; }
+}
+
+/// <summary>A contiguous page of profile changes through a fixed high-water mark.</summary>
+public sealed record LocalCopyPage
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("highWater")]
+    public required long HighWater { get; init; }
+    [JsonPropertyName("nextSequence")]
+    public required long NextSequence { get; init; }
+    [JsonPropertyName("hasMore")]
+    public required bool HasMore { get; init; }
+    [JsonPropertyName("entries")]
+    public required LocalCopyChange[] Entries { get; init; }
+}
+
+/// <summary>Latest advisory sample for one copy. Read the durable receipt for its outcome.</summary>
+public sealed record LocalCopyProgress
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("active")]
+    public required bool Active { get; init; }
+    [JsonPropertyName("sample")]
+    public required long Sample { get; init; }
+    [JsonPropertyName("bytesTransferred")]
+    public required long BytesTransferred { get; init; }
+    [JsonPropertyName("totalBytes")]
+    public required long TotalBytes { get; init; }
+}
+
+/// <summary>Exact source and destination revisions reviewed for a create-only copy.</summary>
+public sealed record LocalCopyConflict
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("conflictId")]
+    public required string ConflictId { get; init; }
+    [JsonPropertyName("version")]
+    public required string Version { get; init; }
+    [JsonPropertyName("sourceRevision")]
+    public required string SourceRevision { get; init; }
+    [JsonPropertyName("destinationRevision")]
+    public required string DestinationRevision { get; init; }
+}
+
+/// <summary>Admission and drain state for the shared copy profile.</summary>
+public sealed record LocalCopyAdmission
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("version")]
+    public required long Version { get; init; }
+    [JsonPropertyName("frozen")]
+    public required bool Frozen { get; init; }
+    [JsonPropertyName("drained")]
+    public required bool Drained { get; init; }
+}
+
 public sealed class TransferResult
 {
     [JsonPropertyName("revision")]

@@ -80,6 +80,14 @@ public class NamedPipeJsonClientTests
         Assert.Contains(Protocol.SubmitLocalCopyMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyReceiptMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopySnapshotMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.GetLocalCopyPageMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.WaitLocalCopyChangeMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.GetLocalCopyProgressMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.CancelLocalCopyMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.GetLocalCopyConflictMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.ResolveLocalCopyConflictMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.GetLocalCopyAdmissionMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.SetLocalCopyAdmissionMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.AcknowledgeLocalCopyMethod, Protocol.PilotDomainMethods);
         Assert.All(Protocol.PilotDomainMethods, method => Assert.DoesNotContain(method, Protocol.DomainMethods));
     }
@@ -88,6 +96,206 @@ public class NamedPipeJsonClientTests
     {
         var path = Path.Combine(UiAuditSprint3Tests.FindRepoRoot(), "..", "ipc", "schema", "v1", "goldens", name);
         return JsonDocument.Parse(File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData("idle", 3L)]
+    [InlineData("changed", 5L)]
+    public async Task LocalCopyPagesContinueThroughTheCapturedHighWaterThenWait(string hint, long highWater)
+    {
+        using var fixture = ReadCopyGolden("local-copy-page.json");
+        using var receipts = ReadCopyGolden("local-copy-receipt.json");
+        var receipt = receipts.RootElement.GetProperty("completed").GetProperty("result").Deserialize<LocalCopyReceipt>()!;
+        var start = fixture.RootElement.GetProperty("request");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var (server, client) = await FakeIpcServer.ConnectAsync(token);
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        async Task<LocalCopyPage> ReadAsync(string key, LocalCopyPage? previous = null)
+        {
+            var pending = client.GetLocalCopyPageAsync(previous?.Epoch ?? "", previous?.NextSequence ?? 0,
+                previous?.HighWater ?? 0, 2, token);
+            var request = await server.ReadRequestAsync(token);
+            Assert.Equal(start.GetProperty("method").GetString(), request.Method);
+            var expected = previous is null ? start.GetProperty("params") : JsonSerializer.SerializeToElement(new
+            {
+                epoch = previous.Epoch, afterSequence = previous.NextSequence, throughSequence = previous.HighWater, limit = 2,
+            });
+            Assert.True(JsonElement.DeepEquals(expected, Assert.IsType<JsonElement>(request.Params)));
+            var response = fixture.RootElement.GetProperty(key);
+            Assert.Equal(response.GetProperty("id").GetInt32(), request.Id);
+            await server.SendResultAsync(request.Id, response.GetProperty("result"), token);
+            var page = await pending;
+            Assert.Equal(fixture.RootElement.GetProperty("first").GetProperty("result").GetProperty("epoch").GetString(),
+                page.Epoch);
+            Assert.Equal(3L, page.HighWater);
+            Assert.All(page.Entries, entry => Assert.Equal(receipt.OperationId, entry.OperationId));
+            return page;
+        }
+
+        var first = await ReadAsync("first");
+        Assert.True(first.HasMore);
+        Assert.Equal(2L, first.NextSequence);
+        Assert.Equal(new[] { (1L, "accepted"), (2L, "completed") }, first.Entries.Select(e => (e.Sequence, e.State)));
+        Assert.Null(first.Entries[0].Receipt);
+        Assert.Equal(receipt, first.Entries[1].Receipt);
+        var last = await ReadAsync("last", first);
+        Assert.False(last.HasMore);
+        Assert.Equal(3L, last.NextSequence);
+        var ack = Assert.Single(last.Entries);
+        Assert.Equal((3L, "acknowledged"), (ack.Sequence, ack.State));
+        Assert.Null(ack.Receipt);
+        var empty = await ReadAsync("empty", last);
+        Assert.False(empty.HasMore);
+        Assert.Equal(last.NextSequence, empty.NextSequence);
+        Assert.Empty(empty.Entries);
+
+        var waitCall = client.WaitLocalCopyChangeAsync(empty.Epoch, empty.NextSequence, token);
+        var wait = await server.ReadRequestAsync(token);
+        var expectedWait = fixture.RootElement.GetProperty("wait");
+        Assert.Equal(expectedWait.GetProperty("id").GetInt32(), wait.Id);
+        Assert.Equal(expectedWait.GetProperty("method").GetString(), wait.Method);
+        Assert.True(JsonElement.DeepEquals(expectedWait.GetProperty("params"), Assert.IsType<JsonElement>(wait.Params)));
+        await server.SendResultAsync(wait.Id, fixture.RootElement.GetProperty(hint).GetProperty("result"), token);
+        Assert.Equal(highWater, await waitCall);
+    }
+
+    [Fact]
+    public async Task LocalCopyProgressAndCancellationKeepTheJobAndCommandIdentity()
+    {
+        using var fixture = ReadCopyGolden("local-copy-progress.json");
+        var poll = fixture.RootElement.GetProperty("request");
+        var cancel = fixture.RootElement.GetProperty("cancel");
+        var epoch = poll.GetProperty("params").GetProperty("epoch").GetString()!;
+        var operation = poll.GetProperty("params").GetProperty("operationId").GetString()!;
+        var command = cancel.GetProperty("params").GetProperty("commandId").GetString()!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var (server, client) = await FakeIpcServer.ConnectAsync(token);
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        async Task<T> ReplyAsync<T>(Task<T> pending, JsonElement expected, string key)
+        {
+            var request = await server.ReadRequestAsync(token);
+            var reply = fixture.RootElement.GetProperty(key);
+            Assert.Equal(reply.GetProperty("id").GetInt32(), request.Id);
+            Assert.Equal(expected.GetProperty("method").GetString(), request.Method);
+            Assert.True(JsonElement.DeepEquals(expected.GetProperty("params"), Assert.IsType<JsonElement>(request.Params)));
+            await server.SendResultAsync(request.Id, reply.GetProperty("result"), token);
+            return await pending;
+        }
+
+        var active = await ReplyAsync(client.GetLocalCopyProgressAsync(epoch, operation, token), poll, "active");
+        Assert.Equal(epoch, active.Epoch);
+        Assert.Equal(operation, active.OperationId);
+        Assert.True(active.Active);
+        Assert.Equal(9L, active.Sample);
+        Assert.Equal(4_294_967_297L, active.BytesTransferred);
+        Assert.Equal(8_589_934_592L, active.TotalBytes);
+
+        foreach (var reply in new[] { "accepted", "replayed" })
+            Assert.True(await ReplyAsync(client.CancelLocalCopyAsync(epoch, operation, command, 1, token), cancel, reply));
+
+        var inactive = await ReplyAsync(client.GetLocalCopyProgressAsync(epoch, operation, token), poll, "inactive");
+        Assert.Equal(active with { Active = false, Sample = 0, BytesTransferred = 0, TotalBytes = 0 }, inactive);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalCopySkipUsesBothReviewedRevisionsAndSurfacesStaleDecisions(bool stale)
+    {
+        using var fixture = ReadCopyGolden("local-copy-conflict.json");
+        var request = fixture.RootElement.GetProperty("request");
+        var resolve = fixture.RootElement.GetProperty("resolve");
+        var epoch = request.GetProperty("params").GetProperty("epoch").GetString()!;
+        var operation = request.GetProperty("params").GetProperty("operationId").GetString()!;
+        var command = resolve.GetProperty("params").GetProperty("commandId").GetString()!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var (server, client) = await FakeIpcServer.ConnectAsync(token);
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        async Task<int> ReadAsync(JsonElement expected)
+        {
+            var message = await server.ReadRequestAsync(token);
+            Assert.Equal(expected.GetProperty("id").GetInt32(), message.Id);
+            Assert.Equal(expected.GetProperty("method").GetString(), message.Method);
+            Assert.True(JsonElement.DeepEquals(expected.GetProperty("params"), Assert.IsType<JsonElement>(message.Params)));
+            return message.Id;
+        }
+
+        var pending = client.GetLocalCopyConflictAsync(epoch, operation, token);
+        var conflict = fixture.RootElement.GetProperty("conflict").GetProperty("result");
+        await server.SendResultAsync(await ReadAsync(request), conflict, token);
+        var reviewed = await pending;
+        Assert.Equal("source-revision", reviewed.SourceRevision);
+        Assert.Equal("destination-revision", reviewed.DestinationRevision);
+        Assert.Equal(operation + "-destination", reviewed.ConflictId);
+
+        var skip = client.ResolveLocalCopyConflictAsync(reviewed.Epoch, reviewed.OperationId, command,
+            reviewed.ConflictId, reviewed.Version, "skip", token);
+        var id = await ReadAsync(resolve);
+        if (stale)
+        {
+            await server.SendErrorAsync(id, Protocol.ErrApplication, "Stale decision", cancellationToken: token);
+            var error = await Assert.ThrowsAsync<IpcException>(() => skip);
+            Assert.Equal(Protocol.ErrApplication, error.Code);
+            return;
+        }
+        using var receipts = ReadCopyGolden("local-copy-receipt.json");
+        await server.SendResultAsync(id, receipts.RootElement.GetProperty("failed").GetProperty("result"), token);
+        var receipt = await skip;
+        Assert.Equal(operation, receipt.OperationId);
+        Assert.Equal(reviewed.SourceRevision, receipt.SourceRevision);
+        Assert.Equal("failed", receipt.Status);
+        Assert.Equal("destinationExists", receipt.Reason);
+        Assert.False(receipt.UndoEligible);
+        Assert.Null(receipt.Revision);
+    }
+
+    [Fact]
+    public async Task LocalCopyAdmissionRetryUsesTheSameCommandAndReturnsCurrentDrainState()
+    {
+        using var fixture = ReadCopyGolden("local-copy-admission.json");
+        var get = fixture.RootElement.GetProperty("get");
+        var set = fixture.RootElement.GetProperty("set");
+        var command = set.GetProperty("params").GetProperty("commandId").GetString()!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var (server, client) = await FakeIpcServer.ConnectAsync(token);
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        var pending = client.GetLocalCopyAdmissionAsync(token);
+        var request = await server.ReadRequestAsync(token);
+        Assert.Equal(get.GetProperty("method").GetString(), request.Method);
+        Assert.Null(request.Params);
+        await server.SendResultAsync(request.Id, fixture.RootElement.GetProperty("open").GetProperty("result"), token);
+        var open = await pending;
+        Assert.Equal(0L, open.Version);
+        Assert.False(open.Frozen);
+        Assert.False(open.Drained);
+
+        async Task<LocalCopyAdmission> FreezeAsync(string key)
+        {
+            var call = client.SetLocalCopyAdmissionAsync(open.Epoch, command, open.Version, true, token);
+            var freeze = await server.ReadRequestAsync(token);
+            Assert.Equal(set.GetProperty("method").GetString(), freeze.Method);
+            Assert.True(JsonElement.DeepEquals(set.GetProperty("params"), Assert.IsType<JsonElement>(freeze.Params)));
+            var response = fixture.RootElement.GetProperty(key);
+            Assert.Equal(response.GetProperty("id").GetInt32(), freeze.Id);
+            await server.SendResultAsync(freeze.Id, response.GetProperty("result"), token);
+            return await call;
+        }
+
+        var freezing = await FreezeAsync("freezing");
+        Assert.Equal(open with { Version = 1, Frozen = true }, freezing);
+        Assert.Equal(freezing with { Drained = true }, await FreezeAsync("drained"));
     }
 
     [Theory]
@@ -132,18 +340,19 @@ public class NamedPipeJsonClientTests
     }
 
     [Theory]
-    [InlineData("completed", "published", "owned-revision")]
-    [InlineData("needsReview", "ownershipUncertain", null)]
-    [InlineData("failed", "destinationExists", null)]
+    [InlineData("completed", "completed", "published", "owned-revision")]
+    [InlineData("needsReview", "needsReview", "ownershipUncertain", null)]
+    [InlineData("failed", "failed", "destinationExists", null)]
+    [InlineData("cancelledBeforeStart", "failed", "cancelledBeforeStart", null)]
     public async Task LocalCopyReceiptUsesTheSameQueueIdThroughAcknowledgement(
-        string outcome, string reason, string? revision)
+        string example, string outcome, string reason, string? revision)
     {
         using var fixture = ReadCopyGolden("local-copy-receipt.json");
         var submit = fixture.RootElement.GetProperty("submit");
         var lookup = fixture.RootElement.GetProperty("lookup");
         var acknowledge = fixture.RootElement.GetProperty("acknowledge");
         var acknowledged = fixture.RootElement.GetProperty("acknowledged").GetProperty("result");
-        var result = fixture.RootElement.GetProperty(outcome).GetProperty("result");
+        var result = fixture.RootElement.GetProperty(example).GetProperty("result");
         var operation = result.GetProperty("operationId").GetString()!;
         var source = result.GetProperty("source").GetString()!;
         var target = result.GetProperty("destination").GetString()!;

@@ -85,5 +85,23 @@
       "destination": "D:\\fixture\\output\\photo.jpg",
       "undoEligible": false
     }
+  },
+  "cancelledBeforeStart": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "attemptId": "c1361d246222446899a03208b65ade76-1",
+      "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+      "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0",
+      "sequence": 2,
+      "status": "failed",
+      "reason": "cancelledBeforeStart",
+      "source": "D:\\fixture\\input\\photo.jpg",
+      "sourceRevision": "source-revision",
+      "destination": "D:\\fixture\\output\\photo.jpg",
+      "undoEligible": false,
+      "revision": null
+    }
   }
 }

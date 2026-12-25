@@ -46,6 +46,14 @@ public sealed class TransferQueueStore
 {
     private readonly string _folder;
 
+    private bool HasCopyOwner()
+    {
+        try { _ = File.GetAttributes(Path.Combine(Path.GetDirectoryName(_folder)!, "local-copy.owner")); }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        return true;
+    }
+
     public TransferQueueStore(string? directory = null) =>
         _folder = Path.Combine(directory ?? SumaFilePaths.DataDirectory, "transfer-queue");
 
@@ -61,8 +69,18 @@ public sealed class TransferQueueStore
         if (sources.Count == 0 || items is not null && items.Count != sources.Count)
             throw new InvalidDataException("A transfer needs its complete list of sources.");
         Directory.CreateDirectory(_folder);
+        if (HasCopyOwner())
+            throw new InvalidDataException("The transfer queue belongs to the isolated copy service.");
         var id = Guid.NewGuid();
         var ticket = Take(id);
+        try
+        {
+            // The isolated owner rechecks for existing leases after creating
+            // its marker. Check it with our lease visible, before creating any job.
+            if (HasCopyOwner())
+                throw new InvalidDataException("The transfer queue belongs to the isolated copy service.");
+        }
+        catch { ticket.Dispose(); throw; }
         try
         {
             ticket.Create(sources, destination, move, items, chosen, policy, syncReview);
@@ -83,6 +101,8 @@ public sealed class TransferQueueStore
 
     public TransferTicket Claim(Guid id, SavedTransfer? reviewed = null)
     {
+        if (HasCopyOwner())
+            throw new InvalidDataException("The transfer queue belongs to the isolated copy service.");
         var ticket = Take(id);
         try
         {
@@ -100,7 +120,7 @@ public sealed class TransferQueueStore
     {
         var list = new List<SavedTransfer>();
         var unreadable = 0;
-        if (!Directory.Exists(_folder)) return (list, 0);
+        if (!Directory.Exists(_folder) || HasCopyOwner()) return (list, 0);
         foreach (var file in Directory.EnumerateFiles(_folder, "*.queue"))
         {
             if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;

@@ -1,0 +1,496 @@
+//! Exercise the real attached databases. A ticket, its destination claim and
+//! the profile replay sequence must all advance in the same SQLite commit.
+
+use super::{checksum, Job};
+use crate::local_copy::{
+    catalog::Shared, Acknowledge, LocalCopyReceipt, PageRequest, SetAdmission,
+};
+use rusqlite::{params, Connection};
+use std::fs;
+use std::path::Path;
+
+const FIRST: &str = "1234567890abcdef1234567890abcdef";
+const SECOND: &str = "abcdef1234567890abcdef1234567890";
+
+fn fixture(check: impl FnOnce(&Path, Shared)) {
+    let root = std::env::temp_dir().join(format!(
+        "sumafile-shared-{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    let profile = root.join("profile");
+    fs::create_dir_all(profile.join("transfer-queue")).unwrap();
+    fs::write(profile.join("local-copy.owner"), "shared-v1").unwrap();
+    fs::write(profile.join("local-copy.new"), []).unwrap();
+    proposal(&profile, FIRST, "photo.jpg");
+    check(&profile, Shared::open(&profile).unwrap());
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn proposal(profile: &Path, id: &str, name: &str) {
+    let root = profile.parent().unwrap();
+    let source = root.join("input").join(name);
+    let destination = root.join("output").join(name);
+    let source = source.to_str().unwrap();
+    let destination = destination.to_str().unwrap();
+    let db = Connection::open(profile.join("transfer-queue").join(format!("{id}.queue"))).unwrap();
+    db.execute_batch(
+        "PRAGMA user_version=4;
+         CREATE TABLE proposal(id TEXT PRIMARY KEY, source TEXT NOT NULL, destination TEXT NOT NULL,
+             checksum TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO proposal VALUES (?1, ?2, ?3, ?4, 0)",
+        params![
+            id,
+            source,
+            destination,
+            checksum(&[id, source, destination])
+        ],
+    )
+    .unwrap();
+}
+
+fn attached(profile: &Path, shared: &Shared, id: &str) -> Job {
+    let mut job = Job::claim(profile, id).unwrap();
+    job.attach(shared).unwrap();
+    job
+}
+
+fn request(after_sequence: i64, through_sequence: i64, limit: i64) -> PageRequest {
+    PageRequest {
+        epoch: "session".into(),
+        after_sequence,
+        through_sequence,
+        limit,
+    }
+}
+
+fn ack(receipt: &LocalCopyReceipt) -> Acknowledge {
+    Acknowledge {
+        operation_id: receipt.operation_id.clone(),
+        receipt_id: receipt.receipt_id.clone(),
+        intent_digest: receipt.intent_digest.clone(),
+        sequence: receipt.sequence,
+    }
+}
+
+fn inject_failure<T: std::fmt::Debug>(
+    job: &mut Job,
+    event: &str,
+    change: impl FnOnce(&mut Job) -> Result<T, String>,
+) {
+    // ABORT only undoes the triggering statement. Rolling back the rest of
+    // the transaction, including writes to the other database, is up to Job.
+    job.db
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER fail_write AFTER {event}
+         BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;"
+        ))
+        .unwrap();
+    let error = change(job).unwrap_err();
+    assert!(error.contains("injected write failure"), "{error}");
+    assert!(job.db.is_autocommit());
+    job.db
+        .execute_batch("DROP TRIGGER temp.fail_write")
+        .unwrap();
+}
+
+fn assert_committed(profile: &Path, shared: &Shared, sequence: i64) {
+    // All three observations use separate connections from the writer.
+    let ticket = Job::snapshot_shared(profile, FIRST, "session", shared).unwrap();
+    assert_eq!(ticket.high_water, sequence);
+    assert_eq!(ticket.acknowledged, sequence == 3);
+    assert_eq!(ticket.receipt.is_some(), sequence >= 2);
+    let page = shared.page("session", request(0, 0, 8)).unwrap();
+    assert_eq!(page.high_water, sequence);
+    assert!(shared.subscribe(sequence).is_ok());
+    assert!(shared.subscribe(sequence + 1).is_err());
+    assert_eq!(page.next_sequence, sequence);
+    assert!(!page.has_more);
+    assert_eq!(page.entries.len(), sequence as usize);
+    for (index, entry) in page.entries.iter().enumerate() {
+        assert_eq!(entry.sequence, index as i64 + 1);
+        assert_eq!(entry.operation_id, FIRST);
+        assert_eq!(
+            entry.state,
+            ["accepted", "completed", "acknowledged"][index]
+        );
+        if index == 1 {
+            assert_eq!(entry.receipt, ticket.receipt);
+        } else {
+            assert!(entry.receipt.is_none());
+        }
+    }
+    let db = Connection::open(profile.join("transfer-queue").join("copy-index.db")).unwrap();
+    let counts: (i64, i64) = db
+        .query_one(
+            "SELECT jobs, (SELECT count(*) FROM pending) FROM profile",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (i64::from(sequence > 0), i64::from(sequence == 1)));
+}
+
+#[test]
+fn conflict_decision_and_both_events_commit_or_roll_back_together() {
+    fixture(|profile, shared| {
+        let mut job = attached(profile, &shared, FIRST);
+        inject_failure(&mut job, "INSERT ON catalog.skips", |job| {
+            job.skip("source-revision", SECOND, "reviewed-version")
+        });
+        assert_committed(profile, &shared, 0);
+        assert!(job
+            .replay_skip(SECOND, "reviewed-version")
+            .unwrap()
+            .is_none());
+        let receipt = job
+            .skip("source-revision", SECOND, "reviewed-version")
+            .unwrap();
+        assert_eq!(receipt.status, "failed");
+        assert!(!receipt.undo_eligible);
+        assert!(job.replay_skip(SECOND, "other-version").is_err());
+        assert_eq!(
+            job.replay_skip(SECOND, "reviewed-version").unwrap(),
+            Some(receipt)
+        );
+        let page = shared.page("session", request(0, 0, 8)).unwrap();
+        assert_eq!(page.high_water, 2);
+        assert_eq!(page.entries[0].state, "accepted");
+        assert_eq!(page.entries[1].state, "failed");
+        assert_eq!(
+            page.entries[1].receipt,
+            Job::snapshot_shared(profile, FIRST, "session", &shared)
+                .unwrap()
+                .receipt
+        );
+    });
+}
+
+#[test]
+fn failed_acceptance_finish_and_ack_roll_back_both_databases_without_gaps() {
+    fixture(|profile, shared| {
+        let mut job = attached(profile, &shared, FIRST);
+        inject_failure(&mut job, "UPDATE OF accepted ON main.proposal", |job| {
+            job.accept("source-revision")
+        });
+        assert_committed(profile, &shared, 0);
+        job.accept("source-revision").unwrap();
+        let publish = |job: &mut Job| job.finish("completed", "published", Some("owned".into()));
+        inject_failure(&mut job, "INSERT ON catalog.changes", publish);
+        assert_committed(profile, &shared, 1);
+        let receipt = publish(&mut job).unwrap();
+        let command = ack(&receipt);
+        inject_failure(&mut job, "INSERT ON catalog.changes", |job| {
+            job.acknowledge(&command)
+        });
+        assert_committed(profile, &shared, 2);
+        job.acknowledge(&command).unwrap();
+        drop(job);
+        drop(shared);
+
+        let reopened = Shared::open(profile).unwrap();
+        let mut retry = attached(profile, &reopened, FIRST);
+        assert_eq!(retry.recover().unwrap(), Some(receipt));
+        retry.acknowledge(&command).unwrap();
+        assert_committed(profile, &reopened, 3);
+    });
+}
+
+#[test]
+fn recovery_retains_an_unresolved_destination_and_respects_a_pinned_watermark() {
+    fixture(|profile, shared| {
+        attached(profile, &shared, FIRST)
+            .accept("source-revision")
+            .unwrap();
+        drop(shared);
+        let reopened = Shared::open(profile).unwrap();
+        let mut job = attached(profile, &reopened, FIRST);
+        let review = job.recover().unwrap().unwrap();
+        assert_eq!(review.status, "needsReview");
+        let first = reopened.page("session", request(0, 0, 1)).unwrap();
+        assert_eq!(first.high_water, 2);
+        assert!(first.has_more);
+        job.acknowledge(&ack(&review)).unwrap();
+        let last = reopened
+            .page("session", request(first.next_sequence, first.high_water, 1))
+            .unwrap();
+        assert!(!last.has_more);
+        assert_eq!(last.next_sequence, 2);
+        assert_eq!(last.entries[0].receipt, Some(review));
+        assert!(reopened.page("other-session", request(2, 0, 1)).is_err());
+
+        proposal(profile, SECOND, "PHOTO.JPG");
+        let mut other = attached(profile, &reopened, SECOND);
+        assert!(other.accept("second-revision").is_err());
+        assert_eq!(
+            Job::snapshot(profile, SECOND, "session")
+                .unwrap()
+                .high_water,
+            0
+        );
+        let tail = reopened.page("session", request(2, 0, 8)).unwrap();
+        assert_eq!(tail.high_water, 3);
+        assert_eq!(tail.entries.len(), 1);
+        assert_eq!(tail.entries[0].state, "acknowledged");
+    });
+}
+
+#[test]
+fn a_missing_or_damaged_index_cannot_reset_a_live_ticket() {
+    fixture(|profile, shared| {
+        attached(profile, &shared, FIRST)
+            .accept("source-revision")
+            .unwrap();
+        let path = profile.join("transfer-queue").join("copy-index.db");
+        let backup = profile.join("saved-index.db");
+        // The live owner pins its index. Simulate losing it while offline.
+        drop(shared);
+        fs::rename(&path, &backup).unwrap();
+        assert!(Shared::open(profile).is_err());
+        assert!(!path.exists());
+        fs::rename(backup, &path).unwrap();
+        let shared = Shared::open(profile).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute("UPDATE changes SET body=body || ' ' WHERE seq=1", [])
+            .unwrap();
+        assert!(shared.page("session", request(0, 0, 8)).is_err());
+        assert!(Job::snapshot_shared(profile, FIRST, "session", &shared).is_err());
+        db.execute("DELETE FROM changes WHERE seq=1", []).unwrap();
+        drop(db);
+        assert!(Shared::open(profile).is_err());
+        assert!(Job::claim(profile, FIRST).unwrap().attach(&shared).is_err());
+        assert_eq!(
+            Job::snapshot(profile, FIRST, "session").unwrap().state,
+            "accepted"
+        );
+    });
+}
+
+#[test]
+fn a_lost_ticket_cannot_be_replaced_by_a_fresh_proposal_with_the_same_id() {
+    fixture(|profile, shared| {
+        attached(profile, &shared, FIRST)
+            .accept("source-revision")
+            .unwrap();
+        let path = Job::ticket_path(profile, FIRST).unwrap();
+        fs::rename(&path, profile.join("saved.queue")).unwrap();
+        assert!(Job::claim(profile, FIRST).is_err());
+        assert!(!path.exists());
+        proposal(profile, FIRST, "photo.jpg");
+        assert!(Job::claim(profile, FIRST).unwrap().attach(&shared).is_err());
+        assert!(Job::snapshot_shared(profile, FIRST, "session", &shared).is_err());
+        let page = shared.page("session", request(0, 0, 8)).unwrap();
+        assert_eq!(page.high_water, 1);
+        assert_eq!(page.entries[0].state, "accepted");
+    });
+}
+
+#[test]
+fn shared_snapshots_refuse_rollback_and_a_different_valid_terminal_receipt() {
+    fixture(|profile, shared| {
+        let mut job = attached(profile, &shared, FIRST);
+        job.accept("source-revision").unwrap();
+        let receipt = job
+            .finish("completed", "published", Some("original".into()))
+            .unwrap();
+        job.acknowledge(&ack(&receipt)).unwrap();
+        assert_committed(profile, &shared, 3);
+
+        job.db
+            .execute("UPDATE copy_attempt SET acknowledged=0", [])
+            .unwrap();
+        assert_eq!(
+            Job::snapshot(profile, FIRST, "session").unwrap().high_water,
+            2
+        );
+        assert!(Job::snapshot_shared(profile, FIRST, "session", &shared).is_err());
+
+        // Even a consistent ticket checksum and a matching latest ACK cannot
+        // authorize a different Undo revision than the phase-two event.
+        let changed = checksum(&[&receipt.intent_digest, "completed", "published", "other"]);
+        job.db
+            .execute(
+                "UPDATE copy_attempt SET acknowledged=1, revision='other', checksum=?1",
+                [changed],
+            )
+            .unwrap();
+        assert!(
+            Job::snapshot(profile, FIRST, "session")
+                .unwrap()
+                .acknowledged
+        );
+        assert!(Job::snapshot_shared(profile, FIRST, "session", &shared).is_err());
+        drop(job);
+        assert!(Job::claim(profile, FIRST).unwrap().attach(&shared).is_err());
+    });
+}
+
+#[test]
+fn concurrent_acks_wait_for_the_receipt_writer_and_append_once() {
+    fixture(|profile, shared| {
+        let mut writer = attached(profile, &shared, FIRST);
+        writer.accept("source-revision").unwrap();
+        let receipt = writer
+            .finish("completed", "published", Some("owned".into()))
+            .unwrap();
+        let command = ack(&receipt);
+        std::thread::scope(|threads| {
+            let (ready, started) = std::sync::mpsc::channel();
+            let listeners: Vec<_> = (0..2)
+                .map(|_| {
+                    let (ready, shared, command) = (ready.clone(), &shared, &command);
+                    threads.spawn(move || {
+                        assert!(Job::claim(profile, FIRST).is_err());
+                        ready.send(()).unwrap();
+                        let mut job = Job::claim_for_ack(profile, FIRST).unwrap();
+                        job.attach(shared).unwrap();
+                        job.acknowledge(command).unwrap();
+                    })
+                })
+                .collect();
+            drop(ready);
+            for _ in &listeners {
+                started.recv().unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            assert!(listeners.iter().all(|task| !task.is_finished()));
+            drop(writer);
+        });
+        assert_committed(profile, &shared, 3);
+    });
+}
+
+#[test]
+fn missing_or_altered_pending_destinations_block_new_acceptance_and_restart() {
+    for (review, damage) in [
+        (false, "DELETE FROM pending"),
+        (true, "UPDATE pending SET destination='elsewhere'"),
+    ] {
+        fixture(|profile, shared| {
+            let mut job = attached(profile, &shared, FIRST);
+            job.accept("source-revision").unwrap();
+            if review {
+                let receipt = job.recover().unwrap().unwrap();
+                job.acknowledge(&ack(&receipt)).unwrap();
+            }
+            drop(job);
+            let db =
+                Connection::open(profile.join("transfer-queue").join("copy-index.db")).unwrap();
+            assert_eq!(db.execute(damage, []).unwrap(), 1);
+            drop(db);
+            proposal(profile, SECOND, "photo.jpg");
+            let mut rival = attached(profile, &shared, SECOND);
+            assert!(rival.accept("second-revision").is_err());
+            assert_eq!(
+                Job::snapshot(profile, SECOND, "session")
+                    .unwrap()
+                    .high_water,
+                0
+            );
+            drop(rival);
+            drop(shared);
+            assert!(Shared::open(profile).is_err());
+        });
+    }
+}
+
+#[test]
+fn unresolved_capacity_rejects_new_work_without_eviction_and_still_allows_settlement() {
+    fixture(|profile, shared| {
+        let mut first = attached(profile, &shared, FIRST);
+        first.accept("first-revision").unwrap();
+        for n in 1..64 {
+            let id = format!("{n:032x}");
+            proposal(profile, &id, &format!("reserved-{n}"));
+            attached(profile, &shared, &id).accept("revision").unwrap();
+        }
+        proposal(profile, SECOND, "waiting");
+        let mut waiting = attached(profile, &shared, SECOND);
+        assert!(waiting.accept("waiting-revision").is_err());
+        let page = shared.page("session", request(0, 0, 64)).unwrap();
+        assert_eq!(page.high_water, 64);
+        assert_eq!(page.entries[0].operation_id, FIRST);
+        let receipt = first.finish("failed", "destinationExists", None).unwrap();
+        first.acknowledge(&ack(&receipt)).unwrap();
+        waiting.accept("waiting-revision").unwrap();
+        let tail = shared.page("session", request(64, 0, 64)).unwrap();
+        assert_eq!(tail.high_water, 67);
+        assert_eq!(tail.entries[0].receipt.as_ref(), Some(&receipt));
+        assert_eq!(tail.entries[2].operation_id, SECOND);
+    });
+}
+
+#[test]
+fn shared_startup_blocks_live_leases_legacy_tickets_and_missing_accepted_jobs() {
+    fixture(|profile, shared| {
+        let ticket = Job::ticket_path(profile, FIRST).unwrap();
+        let mut job = attached(profile, &shared, FIRST);
+        job.accept("source-revision").unwrap();
+        drop(shared);
+        assert!(Shared::open(profile).is_err());
+        drop(job);
+        drop(Shared::open(profile).unwrap());
+
+        let legacy = ticket.with_file_name(format!("{SECOND}.queue"));
+        Connection::open(&legacy)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=3; CREATE TABLE old_job(state);")
+            .unwrap();
+        let original = fs::read(&legacy).unwrap();
+        assert!(Shared::open(profile).is_err());
+        assert_eq!(original, fs::read(&legacy).unwrap());
+        fs::remove_file(legacy).unwrap();
+        fs::remove_file(ticket).unwrap();
+        assert!(Shared::open(profile).is_err());
+    });
+}
+
+#[test]
+fn freeze_survives_restart_and_only_a_current_command_can_reopen_admission() {
+    fixture(|profile, shared| {
+        let command = |epoch: &str, id: &str, expected_version, frozen| {
+            Some(SetAdmission {
+                epoch: epoch.into(),
+                command_id: id.into(),
+                expected_version,
+                frozen,
+            })
+        };
+        let frozen = shared
+            .control("old", command("old", FIRST, 0, true))
+            .unwrap();
+        assert!(frozen.frozen && frozen.drained);
+        assert_eq!(
+            shared
+                .control("old", command("old", FIRST, 0, true))
+                .unwrap(),
+            frozen
+        );
+        drop(shared);
+        let reopened = Shared::open(profile).unwrap();
+        let current = reopened.control("new", None).unwrap();
+        assert!(current.frozen && current.drained);
+        assert_eq!(current.version, 1);
+        let mut job = attached(profile, &reopened, FIRST);
+        assert!(job.accept("source-revision").is_err());
+        assert!(reopened
+            .control("new", command("old", SECOND, 1, false))
+            .is_err());
+        assert!(reopened
+            .control("new", command("new", SECOND, 0, false))
+            .is_err());
+        assert!(reopened
+            .control("new", command("new", FIRST, 1, false))
+            .is_err());
+        assert_eq!(reopened.control("new", None).unwrap(), current);
+        let thaw = reopened
+            .control("new", command("new", SECOND, 1, false))
+            .unwrap();
+        assert!(!thaw.frozen);
+        assert_eq!(thaw.version, 2);
+        job.accept("source-revision").unwrap();
+        assert_committed(profile, &reopened, 1);
+    });
+}

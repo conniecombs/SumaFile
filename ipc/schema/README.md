@@ -20,7 +20,7 @@ The ordinary handshake reports `domainMethodCount`. A service launched in
 the isolated copy fixture reports the size of `pilotMethods` instead. Each
 session accepts its own domain commands plus the shared control methods.
 
-The [local copy golden](v1/goldens/local-copy-receipt.json) shows three
+The [local copy golden](v1/goldens/local-copy-receipt.json) shows
 alternative terminal outcomes for one queue ID. After a lost response,
 look up that ID with `get_local_copy_receipt`. Commit the receipt and
 any eligible Undo revision to history before `acknowledge_local_copy`.
@@ -32,12 +32,84 @@ outcome.
 epoch and high-water mark across proposal, acceptance, terminal receipt
 and acknowledgement. The receipt stays unchanged after acknowledgement.
 
-The fixture uses a fresh fixed NTFS profile for one create-only file. Its
-version 4 queue ticket shares the ordinary GUID and exclusive `.busy` lease.
+The fixture uses a fresh, isolated profile on fixed NTFS. Each create-only
+copy has a version 4 queue ticket with an ordinary GUID and exclusive `.busy` lease.
 The service binds the staged file identity to the accepted operation before
 publication. Only a verified rename through the original handle can supply an
 Undo revision. Recovery preserves an accepted copy with no durable outcome
 as `needsReview`, even when a file exists at the expected destination.
+
+### Shared pilot profiles
+
+The single-ticket fixture binds `local-copy.owner` to one queue GUID.
+For multiple tickets, the fixture writes the `shared-v1` marker to that
+file and launches the pilot with `SUMAFILE_COPY_PILOT_ID=shared-v1`.
+Only this shared profile supports replay and admission control. Create it
+with `LocalCopyPilot.CreateSharedProfile` in an empty fixture. Startup
+refuses a live foreign lease, an incompatible queue, missing accepted
+tickets and inconsistent history. It does not migrate an ordinary queue.
+
+For a proposed copy with an existing destination, the optional
+[conflict preflight](v1/goldens/local-copy-conflict.json) returns both
+file revisions through `get_local_copy_conflict`. To skip the copy,
+send `resolve_local_copy_conflict` with the same epoch and operation ID,
+a fresh command GUID, the returned conflict ID and version, and decision
+`skip`. This is the only supported decision. The service leaves both files
+unchanged and records a `failed` receipt with reason `destinationExists`.
+The service rejects a stale review or a command ID reused for another
+operation or version. An exact retry returns the recorded receipt.
+
+Start [replay](v1/goldens/local-copy-page.json) with `get_local_copy_page`,
+an empty `epoch`, zero for both sequences and a `limit` of 1 to 64.
+Continue while `hasMore` is true. Reuse the first page's `epoch`, set
+`throughSequence` to its `highWater`, and pass the last page's
+`nextSequence` as `afterSequence`. This keeps new changes, including
+acknowledgements, for the next scan. The epoch identifies one service
+lifetime. After a restart, begin a fresh scan and deduplicate receipts
+by ID. Profile change sequences and per-ticket receipt sequences are
+independent.
+
+After replay, call `wait_local_copy_change` with the current `epoch` and
+the last applied sequence as `afterSequence`. An idle timeout returns that
+sequence. A higher value signals that changes are available. Use
+`get_local_copy_page` to read and apply them before advancing the cursor.
+The service rejects an empty or stale epoch and a cursor beyond its
+durable high-water mark.
+
+The wait returns after at most three seconds of inactivity. The pilot
+allows eight outstanding waits and 32 outstanding disk-backed requests
+per connection. A stalled reader can delay subsequent replies. The worker
+keeps one progress sample and can still persist its receipt.
+
+Poll `get_local_copy_progress` for the latest byte counters. The
+[progress examples](v1/goldens/local-copy-progress.json) show how
+an inactive job returns zero counts. Samples can be skipped. Use the
+snapshot or receipt to determine the outcome.
+
+To request cancellation before publication, send `cancel_local_copy`
+with the active job's epoch and operation ID, a new command GUID and
+`expectedVersion` 1. A true reply confirms that the service recorded the
+request. Retry with the same command ID and arguments after a lost reply.
+The service rejects stale or conflicting requests. If cancellation stops
+the copy before it starts, the receipt records `failed` with reason
+`cancelledBeforeStart`.
+
+Call `get_local_copy_admission` before [freezing or reopening admission](v1/goldens/local-copy-admission.json).
+For `set_local_copy_admission`, pass the current `epoch`, the returned
+`version` as `expectedVersion`, a fresh command GUID and the desired
+`frozen` value. An identical retry returns the current state.
+A freeze blocks new copy admissions. Check `drained`
+separately to see whether all active copy reservations have finished and
+all durable destination claims have cleared. Acknowledging a `needsReview`
+receipt preserves the claim. This status covers only the isolated shared
+profile and cannot authorize application maintenance.
+
+Each profile retains up to 4,096 jobs and 4,096 freeze or reopen commands.
+At most 64 destinations may remain unresolved. New admissions stop at
+capacity. Existing jobs can still record their outcomes and acknowledge
+receipts. There is no automatic eviction or reuse of an accepted ID.
+Set `SUMAFILE_COPY_TEST_TRACE=1` only in the test harness that consumes
+the service's publication markers on standard output.
 
 ### Run the copy tests on Windows
 
@@ -49,7 +121,7 @@ Use the actual build output path if you set a custom Cargo target directory.
 cargo build --locked --offline -p simplefile-service --features local-copy-pilot
 cargo test --locked --offline -p simplefile-service --features local-copy-pilot --lib local_copy::
 $env:SUMAFILE_COPY_TEST_SERVICE = (Resolve-Path 'target\debug\simplefile-service.exe').Path
-dotnet test src-winui/SimpleFile.Tests --filter FullyQualifiedName~LocalCopyPilotTests
+dotnet test src-winui/SimpleFile.Tests --filter FullyQualifiedName~LocalCopy
 ```
 
 The .NET tests start a real service with disposable files and stop it at

@@ -1,0 +1,98 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "get_local_copy_page",
+    "params": {
+      "epoch": "",
+      "afterSequence": 0,
+      "throughSequence": 0,
+      "limit": 2
+    }
+  },
+  "first": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "epoch": "fixture-session-a",
+      "highWater": 3,
+      "nextSequence": 2,
+      "hasMore": true,
+      "entries": [
+        {
+          "sequence": 1,
+          "operationId": "c1361d246222446899a03208b65ade76",
+          "state": "accepted",
+          "receipt": null
+        },
+        {
+          "sequence": 2,
+          "operationId": "c1361d246222446899a03208b65ade76",
+          "state": "completed",
+          "receipt": {
+            "operationId": "c1361d246222446899a03208b65ade76",
+            "attemptId": "c1361d246222446899a03208b65ade76-1",
+            "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+            "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0",
+            "sequence": 2,
+            "status": "completed",
+            "reason": "published",
+            "source": "D:\\fixture\\input\\photo.jpg",
+            "sourceRevision": "source-revision",
+            "destination": "D:\\fixture\\output\\photo.jpg",
+            "revision": "owned-revision",
+            "undoEligible": true
+          }
+        }
+      ]
+    }
+  },
+  "last": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "epoch": "fixture-session-a",
+      "highWater": 3,
+      "nextSequence": 3,
+      "hasMore": false,
+      "entries": [
+        {
+          "sequence": 3,
+          "operationId": "c1361d246222446899a03208b65ade76",
+          "state": "acknowledged",
+          "receipt": null
+        }
+      ]
+    }
+  },
+  "empty": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "epoch": "fixture-session-a",
+      "highWater": 3,
+      "nextSequence": 3,
+      "hasMore": false,
+      "entries": []
+    }
+  },
+  "wait": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "wait_local_copy_change",
+    "params": {
+      "epoch": "fixture-session-a",
+      "afterSequence": 3
+    }
+  },
+  "idle": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": 3
+  },
+  "changed": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": 5
+  }
+}

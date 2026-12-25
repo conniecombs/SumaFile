@@ -227,6 +227,30 @@ public sealed partial class NamedPipeJsonClient
     public Task<LocalCopySnapshot> GetLocalCopySnapshotAsync(string operationId, CancellationToken ct = default)
         => InvokeAsync<LocalCopySnapshot>(Protocol.GetLocalCopySnapshotMethod, new { operationId }, ct);
 
+    public Task<LocalCopyPage> GetLocalCopyPageAsync(string epoch, long afterSequence, long throughSequence, int limit, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyPage>(Protocol.GetLocalCopyPageMethod, new { epoch, afterSequence, throughSequence, limit }, ct);
+
+    public Task<long> WaitLocalCopyChangeAsync(string epoch, long afterSequence, CancellationToken ct = default)
+        => InvokeAsync<long>(Protocol.WaitLocalCopyChangeMethod, new { epoch, afterSequence }, ct);
+
+    public Task<LocalCopyProgress> GetLocalCopyProgressAsync(string epoch, string operationId, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyProgress>(Protocol.GetLocalCopyProgressMethod, new { epoch, operationId }, ct);
+
+    public Task<bool> CancelLocalCopyAsync(string epoch, string operationId, string commandId, long expectedVersion, CancellationToken ct = default)
+        => InvokeAsync<bool>(Protocol.CancelLocalCopyMethod, new { epoch, operationId, commandId, expectedVersion }, ct);
+
+    public Task<LocalCopyConflict> GetLocalCopyConflictAsync(string epoch, string operationId, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyConflict>(Protocol.GetLocalCopyConflictMethod, new { epoch, operationId }, ct);
+
+    public Task<LocalCopyReceipt> ResolveLocalCopyConflictAsync(string epoch, string operationId, string commandId, string conflictId, string version, string decision, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyReceipt>(Protocol.ResolveLocalCopyConflictMethod, new { epoch, operationId, commandId, conflictId, version, decision }, ct);
+
+    public Task<LocalCopyAdmission> GetLocalCopyAdmissionAsync(CancellationToken ct = default)
+        => InvokeAsync<LocalCopyAdmission>(Protocol.GetLocalCopyAdmissionMethod, null, ct);
+
+    public Task<LocalCopyAdmission> SetLocalCopyAdmissionAsync(string epoch, string commandId, long expectedVersion, bool frozen, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyAdmission>(Protocol.SetLocalCopyAdmissionMethod, new { epoch, commandId, expectedVersion, frozen }, ct);
+
     public Task<bool> AcknowledgeLocalCopyAsync(string operationId, string receiptId, string intentDigest, long sequence, CancellationToken ct = default)
         => InvokeAsync<bool>(Protocol.AcknowledgeLocalCopyMethod, new { operationId, receiptId, intentDigest, sequence }, ct);
 

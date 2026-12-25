@@ -3,12 +3,14 @@
 //! No transaction spans the copy. An accepted attempt without a terminal
 //! record after the owner dies is ambiguous, even when the target is absent.
 
-use super::{Acknowledge, LocalCopyReceipt, LocalCopySnapshot};
-use rusqlite::{params, Connection, OpenFlags};
+use super::{catalog, Acknowledge, LocalCopyChange, LocalCopyReceipt, LocalCopySnapshot};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use simplefile_core::checksum::sha256_bytes;
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
@@ -25,18 +27,30 @@ fn reparse(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-fn lease(path: &Path) -> Result<File, String> {
+fn lease(path: &Path, timeout: Duration) -> Result<File, String> {
     // Leave the empty file in place. Ownership comes from the open handle,
     // never from whether the previous holder had time to remove the file.
-    let file = OpenOptions::new()
+    let mut options = OpenOptions::new();
+    options
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .share_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|e| format!("Cannot claim local copy: {e}"))?;
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let deadline = Instant::now() + timeout;
+    let file = loop {
+        match options.open(path) {
+            Ok(file) => break file,
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("Cannot claim local copy: {e}")),
+        }
+    };
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || reparse(&meta) || meta.len() != 0 {
         return Err("Invalid local copy lease".into());
@@ -102,18 +116,14 @@ pub(super) struct Job {
     db: Connection,
     proposal: Proposal,
     profile: String,
+    changes: Option<catalog::Watermark>,
     // Drop last, after the database connection and its file handles.
     _lease: File,
 }
 
 impl Job {
     fn ticket_path(profile: &Path, operation_id: &str) -> Result<PathBuf, String> {
-        if operation_id.len() != 32
-            || !operation_id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-            || !profile.is_absolute()
-        {
+        if !catalog::valid_id(operation_id) || !profile.is_absolute() {
             return Err("Invalid local copy identity".into());
         }
         let folder = profile.join("transfer-queue");
@@ -138,6 +148,24 @@ impl Job {
         operation_id: &str,
         epoch: &str,
     ) -> Result<LocalCopySnapshot, String> {
+        Self::read_snapshot(profile, operation_id, epoch, None)
+    }
+
+    pub(super) fn snapshot_shared(
+        profile: &Path,
+        operation_id: &str,
+        epoch: &str,
+        shared: &catalog::Shared,
+    ) -> Result<LocalCopySnapshot, String> {
+        Self::read_snapshot(profile, operation_id, epoch, Some(shared))
+    }
+
+    fn read_snapshot(
+        profile: &Path,
+        operation_id: &str,
+        epoch: &str,
+        shared: Option<&catalog::Shared>,
+    ) -> Result<LocalCopySnapshot, String> {
         let mut db = Connection::open_with_flags(
             Self::ticket_path(profile, operation_id)?,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -145,6 +173,9 @@ impl Job {
         .map_err(storage_error)?;
         db.execute_batch("PRAGMA trusted_schema=OFF;")
             .map_err(storage_error)?;
+        if let Some(shared) = shared {
+            shared.attach(&db)?;
+        }
         let tx = db.transaction().map_err(storage_error)?;
         let proposal = Proposal::read(&tx, operation_id)?;
         let mut snapshot = LocalCopySnapshot {
@@ -156,12 +187,13 @@ impl Job {
             receipt: None,
             acknowledged: false,
         };
-        if proposal.accepted == 1 {
-            let (attempt, acknowledged) = Self::read_attempt(
-                &tx,
-                profile.to_str().ok_or("Invalid profile path")?,
-                &proposal,
-            )?;
+        let attempt = Self::current_attempt(
+            &tx,
+            profile.to_str().ok_or("Invalid profile path")?,
+            &proposal,
+            shared.is_some(),
+        )?;
+        if let Some((attempt, acknowledged)) = attempt {
             snapshot.high_water = attempt.sequence + i64::from(acknowledged);
             snapshot.acknowledged = acknowledged;
             snapshot.state = attempt.status.clone();
@@ -175,8 +207,22 @@ impl Job {
     }
 
     pub(super) fn claim(profile: &Path, operation_id: &str) -> Result<Self, String> {
+        Self::claim_with_timeout(profile, operation_id, Duration::ZERO)
+    }
+
+    pub(super) fn claim_for_ack(profile: &Path, operation_id: &str) -> Result<Self, String> {
+        // A listener may project the committed receipt before its writer (or
+        // another listener) releases .busy. Only ACK tolerates brief contention.
+        Self::claim_with_timeout(profile, operation_id, Duration::from_secs(1))
+    }
+
+    fn claim_with_timeout(
+        profile: &Path,
+        operation_id: &str,
+        timeout: Duration,
+    ) -> Result<Self, String> {
         let path = Self::ticket_path(profile, operation_id)?;
-        let lease = lease(&path.with_extension("busy"))?;
+        let lease = lease(&path.with_extension("busy"), timeout)?;
         let db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -189,8 +235,74 @@ impl Job {
             db,
             proposal,
             profile: profile.to_str().ok_or("Invalid profile path")?.into(),
+            changes: None,
             _lease: lease,
         })
+    }
+
+    pub(super) fn attach(&mut self, shared: &catalog::Shared) -> Result<(), String> {
+        shared.attach(&self.db)?;
+        let tx = self.db.transaction().map_err(storage_error)?;
+        Self::current_attempt(&tx, &self.profile, &self.proposal, true)?;
+        tx.commit().map_err(storage_error)?;
+        self.changes = Some(shared.changes.clone());
+        Ok(())
+    }
+
+    // Both the writer and a read-only snapshot must agree with the same
+    // immutable history. An ACK is the latest event but contains no receipt,
+    // so comparing just its phase and digest would miss a changed outcome.
+    fn current_attempt(
+        db: &Connection,
+        profile: &str,
+        proposal: &Proposal,
+        indexed: bool,
+    ) -> Result<Option<(LocalCopyReceipt, bool)>, String> {
+        let attempt = (proposal.accepted == 1)
+            .then(|| Self::read_attempt(db, profile, proposal))
+            .transpose()?;
+        if !indexed {
+            return Ok(attempt);
+        }
+        let mut query = db
+            .prepare(
+                "SELECT seq,phase,digest,body,checksum FROM catalog.changes
+             WHERE operation=?1 ORDER BY seq LIMIT 4",
+            )
+            .map_err(storage_error)?;
+        let mut rows = query.query([&proposal.id]).map_err(storage_error)?;
+        let mismatch = "The copy ticket disagrees with the profile index";
+        if let Some((receipt, acknowledged)) = &attempt {
+            for phase in 1..=receipt.sequence + i64::from(*acknowledged) {
+                let row = rows.next().map_err(storage_error)?.ok_or(mismatch)?;
+                let sequence: i64 = row.get(0).map_err(storage_error)?;
+                let saved_phase: i64 = row.get(1).map_err(storage_error)?;
+                let digest: String = row.get(2).map_err(storage_error)?;
+                let body: String = row.get(3).map_err(storage_error)?;
+                let checksum: String = row.get(4).map_err(storage_error)?;
+                let change: LocalCopyChange = serde_json::from_str(&body).map_err(|_| mismatch)?;
+                let state = match phase {
+                    1 => "accepted",
+                    2 => receipt.status.as_str(),
+                    _ => "acknowledged",
+                };
+                if sequence <= 0
+                    || saved_phase != phase
+                    || digest != receipt.intent_digest
+                    || checksum != sha256_bytes(body.as_bytes())
+                    || change.sequence != sequence
+                    || change.operation_id != proposal.id
+                    || change.state != state
+                    || change.receipt.as_ref() != (phase == 2).then_some(receipt)
+                {
+                    return Err(mismatch.into());
+                }
+            }
+        }
+        if rows.next().map_err(storage_error)?.is_some() {
+            return Err(mismatch.into());
+        }
+        Ok(attempt)
     }
 
     pub(super) fn matches(&self, source: &str, destination: &str) -> Result<(), String> {
@@ -209,12 +321,74 @@ impl Job {
         ])
     }
 
+    pub(super) fn proposed(&self) -> Result<super::Submit, String> {
+        if self.proposal.accepted != 0 {
+            return Err("The copy was already accepted".into());
+        }
+        Ok(super::Submit {
+            operation_id: self.proposal.id.clone(),
+            source: self.proposal.source.clone(),
+            destination: self.proposal.destination.clone(),
+        })
+    }
+
+    pub(super) fn replay_skip(
+        &self,
+        command: &str,
+        version: &str,
+    ) -> Result<Option<LocalCopyReceipt>, String> {
+        let saved: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT operation,version FROM catalog.skips WHERE id=?1",
+                [command],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        let Some((id, prior)) = saved else {
+            return Ok(None);
+        };
+        if id != self.proposal.id || prior != version {
+            return Err("Conflicting skip command".into());
+        }
+        let receipt = self.attempt()?;
+        if receipt.reason != "destinationExists" {
+            return Err("Missing conflict outcome".into());
+        }
+        Ok(Some(receipt))
+    }
+
     pub(super) fn accept(&mut self, source_revision: &str) -> Result<(), String> {
+        self.accept_or_skip(source_revision, None).map(|_| ())
+    }
+
+    pub(super) fn skip(
+        &mut self,
+        source_revision: &str,
+        command: &str,
+        version: &str,
+    ) -> Result<LocalCopyReceipt, String> {
+        self.accept_or_skip(source_revision, Some((command, version)))?
+            .ok_or_else(|| "Missing skip receipt".into())
+    }
+
+    fn accept_or_skip(
+        &mut self,
+        source_revision: &str,
+        skip: Option<(&str, &str)>,
+    ) -> Result<Option<LocalCopyReceipt>, String> {
         if self.proposal.accepted != 0 || source_revision.is_empty() {
             return Err("Cannot accept this local copy".into());
         }
         let digest = Self::intent(&self.profile, &self.proposal, source_revision);
-        let tx = self.db.transaction().map_err(storage_error)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        if self.changes.is_some() {
+            catalog::accept(&tx, &self.proposal.id, &digest, &self.proposal.destination)?;
+        }
         // Deliberately no IF NOT EXISTS. A leftover attempt cannot be
         // silently re-admitted, even if the proposal flag was damaged.
         tx.execute_batch(
@@ -256,9 +430,34 @@ impl Job {
         if inserted != 1 {
             return Err("Could not persist local copy acceptance".into());
         }
-        tx.commit().map_err(storage_error)?;
+        // An explicit skip performs no file I/O. Record its decision, accepted
+        // intent and terminal outcome in one transaction with both events.
+        let outcome = if let Some((command, version)) = skip {
+            let inserted = tx
+                .execute(
+                    "INSERT INTO catalog.skips SELECT ?1,?2,?3 WHERE NOT EXISTS(
+                     SELECT 1 FROM catalog.used_commands WHERE id=?1)",
+                    params![command, self.proposal.id, version],
+                )
+                .map_err(storage_error)?;
+            if inserted != 1 {
+                return Err("Conflicting command ID".into());
+            }
+            let (receipt, _) = Self::read_attempt(&tx, &self.profile, &self.proposal)?;
+            Some(Self::settle(
+                &tx,
+                receipt,
+                "failed",
+                "destinationExists",
+                None,
+                true,
+            )?)
+        } else {
+            None
+        };
+        catalog::commit(tx, self.changes.as_ref())?;
         self.proposal.accepted = 1;
-        Ok(())
+        Ok(outcome)
     }
 
     // Retain the staging identity even if the worker later retires its own
@@ -357,7 +556,7 @@ impl Job {
 
     // One terminal item is a complete page for this pilot. Retain its key and
     // contents even after ACK. A second submission must still replay verbatim.
-    pub(super) fn acknowledge(&self, request: &Acknowledge) -> Result<(), String> {
+    pub(super) fn acknowledge(&mut self, request: &Acknowledge) -> Result<(), String> {
         let saved = self.attempt()?;
         if saved.sequence != 2
             || saved.operation_id != request.operation_id
@@ -367,11 +566,24 @@ impl Job {
         {
             return Err("Acknowledgement does not identify a terminal receipt".into());
         }
-        self.db.execute(
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let changed = tx.execute(
             "UPDATE copy_attempt SET acknowledged=1 WHERE sequence=2 AND intent_digest=?1 AND acknowledged=0",
             [&saved.intent_digest],
         ).map_err(storage_error)?;
-        Ok(())
+        if self.changes.is_some() && changed == 1 {
+            catalog::append(
+                &tx,
+                &saved.operation_id,
+                &saved.intent_digest,
+                "acknowledged",
+                None,
+            )?;
+        }
+        catalog::commit(tx, self.changes.as_ref())
     }
 
     pub(super) fn finish(
@@ -383,7 +595,31 @@ impl Job {
         if self.proposal.accepted != 1 || !valid_terminal(status, reason, revision.as_deref()) {
             return Err("Invalid local copy outcome".into());
         }
-        let mut receipt = self.attempt()?;
+        let receipt = self.attempt()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let receipt = Self::settle(
+            &tx,
+            receipt,
+            status,
+            reason,
+            revision,
+            self.changes.is_some(),
+        )?;
+        catalog::commit(tx, self.changes.as_ref())?;
+        Ok(receipt)
+    }
+
+    fn settle(
+        tx: &rusqlite::Transaction<'_>,
+        mut receipt: LocalCopyReceipt,
+        status: &str,
+        reason: &str,
+        revision: Option<String>,
+        indexed: bool,
+    ) -> Result<LocalCopyReceipt, String> {
         let digest = &receipt.intent_digest;
         let terminal_checksum = checksum(&[
             digest,
@@ -391,9 +627,7 @@ impl Job {
             reason,
             revision.as_deref().unwrap_or_default(),
         ]);
-        // The single autocommitted UPDATE is the terminal durability boundary.
-        let changed = self
-            .db
+        let changed = tx
             .execute(
                 "UPDATE copy_attempt SET status=?1, revision=?2, checksum=?3, reason=?6, sequence=2
                  WHERE intent_digest=?4 AND status='accepted' AND sequence=1 AND checksum=?5",
@@ -415,14 +649,20 @@ impl Job {
         receipt.reason = reason.into();
         receipt.undo_eligible = status == "completed";
         receipt.revision = revision;
+        if indexed {
+            catalog::append(tx, &receipt.operation_id, digest, status, Some(&receipt))?;
+        }
         Ok(receipt)
     }
 }
 
+#[cfg(test)]
+mod shared_tests;
+
 fn valid_terminal(status: &str, reason: &str, revision: Option<&str>) -> bool {
     match (status, reason) {
         ("completed", "published") => revision.is_some_and(|stamp| !stamp.trim().is_empty()),
-        ("failed", "destinationExists")
+        ("failed", "destinationExists" | "cancelledBeforeStart")
         | ("needsReview", "interrupted" | "ownershipUncertain" | "inspectionFailed") => {
             revision.is_none()
         }

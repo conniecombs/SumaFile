@@ -1,0 +1,36 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "get_local_copy_conflict",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76"
+    }
+  },
+  "conflict": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "conflictId": "c1361d246222446899a03208b65ade76-destination",
+      "version": "a9f92699847b1d257499f96fbac485a9fcdf4554f6bc834b35491dc40e41b85f",
+      "sourceRevision": "source-revision",
+      "destinationRevision": "destination-revision"
+    }
+  },
+  "resolve": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "resolve_local_copy_conflict",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "commandId": "00b05d34535948cda91e8093b18a1061",
+      "conflictId": "c1361d246222446899a03208b65ade76-destination",
+      "version": "a9f92699847b1d257499f96fbac485a9fcdf4554f6bc834b35491dc40e41b85f",
+      "decision": "skip"
+    }
+  }
+}

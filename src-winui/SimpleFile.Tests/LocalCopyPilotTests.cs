@@ -9,7 +9,7 @@ using Xunit;
 namespace SimpleFile.Tests;
 
 // Point SUMAFILE_COPY_TEST_SERVICE at a service built with --features local-copy-pilot.
-// A normal service refuses the two pilot RPCs.
+// A normal service refuses the pilot RPCs.
 public sealed class LocalCopyServiceTheoryAttribute : TheoryAttribute
 {
     internal static string? Service => Environment.GetEnvironmentVariable("SUMAFILE_COPY_TEST_SERVICE");
@@ -21,7 +21,7 @@ public sealed class LocalCopyServiceTheoryAttribute : TheoryAttribute
     }
 }
 
-public sealed class LocalCopyPilotTests
+public sealed partial class LocalCopyPilotTests
 {
     [LocalCopyServiceTheory]
     [InlineData(null, "completed", 1)]
@@ -257,6 +257,8 @@ public sealed class LocalCopyPilotTests
         };
         start.Environment["SUMAFILE_COPY_PILOT_ID"] = id.ToString("N");
         start.Environment["SUMAFILE_COPY_PILOT_CUT"] = cut;
+        start.Environment["SUMAFILE_COPY_TEST_TRACE"] = "1";
+        start.Environment.Remove("SUMAFILE_COPY_PILOT_CUT_ID");
         start.Environment["SIMPLEFILE_APP_DATA_DIR"] = profile;
         start.Environment["SIMPLEFILE_METADATA_DB"] = Path.Combine(profile, "metadata.db");
         start.Environment["TEMP"] = profile;
@@ -280,11 +282,16 @@ public sealed class LocalCopyPilotTests
     }
 
     private static async Task<int> WithServiceAsync(string profile, Guid id, string? cut,
-        Func<NamedPipeJsonClient, Task> exercise, CancellationToken token)
+        Func<NamedPipeJsonClient, Task> exercise, CancellationToken token, bool shared = false)
     {
         var pipe = $"SumaFile.CopyTest.{Guid.NewGuid():N}";
         var start = StartInfo(profile, id, cut, pipe);
-        var crash = cut is not (null or "hold-before-promotion");
+        if (shared)
+        {
+            start.Environment["SUMAFILE_COPY_PILOT_ID"] = "shared-v1";
+            start.Environment["SUMAFILE_COPY_PILOT_CUT_ID"] = id.ToString("N");
+        }
+        var crash = cut is not (null or "hold-before-promotion" or "hold-after-acceptance");
         using var job = JobObject.CreateKillOnCloseOnly();
         using var process = Process.Start(start)!;
         job.Assign(process);
@@ -311,6 +318,7 @@ public sealed class LocalCopyPilotTests
         Assert.True(process.ExitCode == (crash ? 86 : 0), await stderr);
         var events = (await stdout).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         if (crash) Assert.Contains($"{id:N} {cut}", events);
-        return events.Count(line => line == $"{id:N} after-promotion");
+        return events.Count(line => shared ? line.EndsWith(" after-promotion", StringComparison.Ordinal)
+            : line == $"{id:N} after-promotion");
     }
 }
