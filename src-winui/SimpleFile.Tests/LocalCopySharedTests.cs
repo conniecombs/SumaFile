@@ -13,10 +13,10 @@ public sealed partial class LocalCopyPilotTests
         public string Profile => Path.Combine(Root, "profile");
         public string Input(string name) => Path.Combine(Root, "input", name);
         public string Output(string name) => Path.Combine(Root, "output", name);
-        public ProfileFixture(bool shared = true, string? stage = null)
+        public ProfileFixture(bool shared = true, string? stage = null, bool managed = false)
         {
             Root = stage is null ? Directory.CreateTempSubdirectory("sumafile-shared-").FullName
-                : Path.Combine(stage, $"smoke-{Guid.NewGuid():N}");
+                : Path.Combine(stage, managed ? Guid.NewGuid().ToString("N") : $"smoke-{Guid.NewGuid():N}");
             Directory.CreateDirectory(Profile);
             Directory.CreateDirectory(Path.Combine(Root, "input"));
             Directory.CreateDirectory(Path.Combine(Root, "output"));

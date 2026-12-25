@@ -22,9 +22,9 @@ public sealed partial class LocalCopyPilotTests
         Assert.True(Observe(375));
     }
 
-    private static async Task<ProfileFixture> FrozenAdapterAsync(CancellationToken ct, string? stage = null)
+    private static async Task<ProfileFixture> FrozenAdapterAsync(CancellationToken ct, string? stage = null, bool managed = false)
     {
-        var f = new ProfileFixture(stage: stage);
+        var f = new ProfileFixture(stage: stage, managed: managed);
         await WithServiceAsync(f.Profile, Guid.NewGuid(), null, async client =>
         {
             var open = await client.GetLocalCopyAdmissionAsync(ct);

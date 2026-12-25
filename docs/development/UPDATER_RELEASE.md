@@ -127,8 +127,11 @@ A failed download or verification deletes the downloaded file. Any failure
 returns its error; Settings shows it and switches its button to **Open
 download page**.
 
-The setup ends the running SumaFile processes and installs the new version. It
-does not start SumaFile again.
+The setup ends matching processes in the selected installation. On silent
+success it relaunches SumaFile if setup stopped the running SumaFile app
+and the new executable exists. This launch does not confirm startup health.
+See the [managed bridge preflight](MANAGED_BRIDGE_PREFLIGHT.md) for the
+remaining ownership and shutdown checks.
 
 ### Install kinds
 

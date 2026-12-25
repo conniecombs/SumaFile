@@ -1,0 +1,35 @@
+using System.Text.Json;
+using SimpleFile.Core;
+
+// Offline test coordinator only. Input names a disposable installation in
+// this session's temporary folder. It cannot nominate an arbitrary executable.
+internal static class PilotUpdate
+{
+    private sealed record Request(string Root, PilotConsent Consent, PilotRelease Target, string? InterruptAfter);
+
+    internal static async Task<int> RunAsync()
+    {
+        if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
+        using var build = new PilotGeneration(AppContext.BaseDirectory);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var input = new byte[32769];
+        var count = await Console.OpenStandardInput().ReadAtLeastAsync(input, input.Length,
+            throwOnEndOfStream: false, deadline.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        if (count is 0 or >= 32769) return 2;
+        var request = JsonSerializer.Deserialize<Request>(input.AsSpan(0, count), PilotInstallation.Strict);
+        if (request is null || Path.GetFullPath(request.Root) != request.Root ||
+            Directory.GetParent(request.Root) is not { } fixture ||
+            !fixture.Name.StartsWith("sf-managed-", StringComparison.Ordinal) ||
+            !string.Equals(fixture.Parent?.FullName, Path.TrimEndingDirectorySeparator(Path.GetTempPath()),
+                StringComparison.OrdinalIgnoreCase)) return 2;
+        var installation = new PilotInstallation(request.Root);
+        var result = await installation.ActivateAsync(build, request.Target, request.Consent, deadline.Token,
+            cut: phase =>
+            {
+                // Simulate loss of this process, bypassing managed finally blocks.
+                if (request.InterruptAfter == phase.ToString()) Environment.Exit(73);
+            }, startupMode: request.InterruptAfter == nameof(PilotPhase.RollingBack) ? "fail" : "normal");
+        Console.WriteLine(result.Phase);
+        return result.Phase == PilotPhase.Stable ? 0 : 5;
+    }
+}

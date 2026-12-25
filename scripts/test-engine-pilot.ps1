@@ -6,10 +6,12 @@ param(
     [Parameter(Mandatory)][string] $WorkRoot,
     [string] $OfflinePackages = (Join-Path $HOME '.nuget\packages'),
     [switch] $Desktop,
-    [switch] $DesktopSmoke
+    [switch] $DesktopSmoke,
+    [switch] $MaintenanceOnly
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The copy engine pilot requires Windows.' }
+if ($MaintenanceOnly -and ($DesktopSmoke -or $Desktop)) { throw 'Run desktop and maintenance-only suites separately.' }
 $WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($WorkRoot))
 if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') {
@@ -50,6 +52,18 @@ foreach ($tool in 'SumaFile.PilotClient', 'SumaFile.PilotSupervisor') {
     dotnet build "tools\$tool\$tool.csproj" @common -o $stage
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
+# Distinct managed assemblies make a rollback exercise real byte selection.
+# Version overrides are confined to this disposable tool, never the app.
+foreach ($revision in 1,2) {
+    $folder = if ($revision -eq 1) { 'trial-baseline' } else { 'trial-source' }
+    dotnet build tools\SumaFile.PilotTrial\SumaFile.PilotTrial.csproj @common -c Release -p:DebugType=None "-p:Version=$revision.0.0" -o (Join-Path $stage $folder)
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
+if ((Get-FileHash -LiteralPath "$stage\trial-baseline\SumaFile.PilotTrial.dll").Hash -eq
+    (Get-FileHash -LiteralPath "$stage\trial-source\SumaFile.PilotTrial.dll").Hash) {
+    throw 'Trial assemblies must differ.'
+}
+[IO.File]::WriteAllBytes("$stage\trial-source\trial-data.bin", [Text.Encoding]::UTF8.GetBytes('optional trial component'))
 foreach ($exe in 'simplefile-service.exe', 'sumafile-engine.exe') {
     Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug\$exe") -Destination $stage
 }
@@ -61,7 +75,11 @@ if ($Desktop) {
 $env:SUMAFILE_ENGINE_TEST_ROOT = $stage
 $env:SUMAFILE_ENGINE_DESKTOP_SMOKE = if ($DesktopSmoke) { '1' } else { $null }
 $env:SUMAFILE_COPY_TEST_SERVICE = Join-Path $stage 'simplefile-service.exe'
-dotnet test tools\SumaFile.PilotTests\SumaFile.PilotTests.csproj @common --logger 'console;verbosity=normal'
+$filter = @()
+if ($MaintenanceOnly) {
+    $filter = @('--filter', 'FullyQualifiedName~ManagedTransaction|FullyQualifiedName~LocalCopyInventory|FullyQualifiedName~LocalCopyRoute|FullyQualifiedName~MaintenanceRequires|FullyQualifiedName~EnginePilotPause')
+}
+dotnet test tools\SumaFile.PilotTests\SumaFile.PilotTests.csproj @common @filter --logger 'console;verbosity=normal'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($Desktop) {
     Write-Host "Desktop pilot ready in $stage"

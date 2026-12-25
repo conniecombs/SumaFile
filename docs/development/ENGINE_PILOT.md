@@ -30,6 +30,10 @@ Expect refusal diagnostics from the negative tests. Check the test
 summaries and exit code. Each run leaves a separate staged build in the
 work directory. Failed fixtures remain available for inspection.
 
+Use `-MaintenanceOnly` for the focused [G6 and G7 checks](MANAGED_UPDATE_PILOT.md).
+The default run includes these checks. The separate desktop switches
+require the full suite.
+
 ### Try the desktop
 
 Add `-Desktop` to the command above to stage the x64 WinUI window. Use
@@ -141,7 +145,9 @@ authenticated shutdown, a clean exit on the original process handle, the
 matching retired registration, an exclusive supervisor lock and the same
 generation marker. The lock prevents a competing launch until disposal.
 Missing and previously retired registrations cannot grant a new lease.
-No installer, updater or other transfer route consumes this lease.
+The [managed trial](MANAGED_UPDATE_PILOT.md) collects this evidence for
+each enrolled profile before changing its own selection. The installed
+updater and other transfer routes remain independent.
 
 ## Qualification boundary
 

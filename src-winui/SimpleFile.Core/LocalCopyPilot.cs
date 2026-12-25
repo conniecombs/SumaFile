@@ -16,8 +16,12 @@ internal static class LocalCopyPilot
     internal static Guid Reserve(string profile, string source, string destination) =>
         Reserve(profile, source, destination, shared: false);
 
-    internal static Guid ReserveShared(string profile, string source, string destination) =>
-        Reserve(profile, source, destination, shared: true);
+    internal static Guid ReserveShared(string profile, string source, string destination)
+    {
+        RequireProfile(profile);
+        using var registration = PilotInstallation.Enter(profile);
+        return Reserve(profile, source, destination, shared: true);
+    }
 
     internal static void CreateSharedProfile(string profile)
     {

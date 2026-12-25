@@ -8,6 +8,8 @@ using SimpleFile.Ipc;
 // opens a user's desktop profile or terminates a process on a timeout.
 try
 {
+    if (args is ["--update-trial"])
+        return await PilotUpdate.RunAsync();
     if (args is ["--desktop" or "--desktop-smoke" or "--stop-desktop"])
         return await PilotDesktop.RunAsync(args[0]);
     if (!Console.IsInputRedirected || args.Length != 0) return 2;
@@ -21,12 +23,14 @@ try
     LocalCopyPilot.RequireProfile(launch.Profile);
     using var directory = FileRevision.HoldFolder(launch.Profile, FileRevision.Read(launch.Profile));
     if (launch.ProfileId != PilotEndpoint.Identity(launch.Profile)) return 2;
+    using var startup = PilotInstallation.Enter(launch.Profile, build.Digest);
     using var owner = FileRevision.AcquirePilotSupervisorLock(launch.Profile);
     using var supervisor = Process.GetCurrentProcess();
     var prior = PilotEndpoint.Read(launch.Profile, build.Digest);
     using var adopted = prior is { Retired: false } ? prior.OpenEngine(build.Root) : null;
     if (adopted is not null)
     {
+        startup?.Dispose();
         // Never spawn a replacement on a failed handshake or missed heartbeat.
         if (await Observe(adopted, prior!, launch.Profile, supervisor) == 0) return 0;
     }
@@ -35,6 +39,7 @@ try
         // The last supervisor disappeared before recording this process's exit.
         Retire(prior, launch.Profile, exitCode: null);
     }
+    startup?.Dispose();
     while (true)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -70,6 +75,7 @@ try
             start.Environment.Remove(variable);
         start.Environment["SIMPLEFILE_APP_DATA_DIR"] = launch.Profile;
         start.Environment["SIMPLEFILE_METADATA_DB"] = Path.Combine(launch.Profile, "metadata.db");
+        using var registration = PilotInstallation.Enter(launch.Profile, build.Digest);
         using var engine = Process.Start(start) ?? throw new IOException("Engine startup failed.");
         var record = new PilotEndpoint
         {
@@ -88,6 +94,7 @@ try
             }));
         }
         finally { engine.StandardInput.Close(); }
+        registration?.Dispose();
         if (await Observe(engine, record, launch.Profile, supervisor) == 0) return 0;
         prior = record;
     }

@@ -100,9 +100,14 @@ internal static partial class FileRevision
 
     // Ownership lasts only for this exclusive handle. A power loss may leave
     // an empty lock file behind. Reopen it without following links or deleting it.
-    internal static SafeFileHandle AcquirePilotSupervisorLock(string profile, bool desktop = false)
+    internal static SafeFileHandle AcquirePilotSupervisorLock(string profile, bool desktop = false) =>
+        AcquirePilotTransitionLock(profile, desktop ? "desktop-supervisor.lock" : "engine-supervisor.lock");
+
+    internal static SafeFileHandle AcquirePilotTransitionLock(string profile, string name)
     {
-        var path = NativePath.Win32Path(Path.Combine(profile, desktop ? "desktop-supervisor.lock" : "engine-supervisor.lock"))
+        if (name is not ("desktop-supervisor.lock" or "engine-supervisor.lock" or "selection.lock" or "launch.lock" or "drain.lock"))
+            throw new InvalidDataException("Unknown pilot lock.");
+        var path = NativePath.Win32Path(Path.Combine(profile, name))
             ?? throw new InvalidDataException("Invalid supervisor lock path.");
         const uint readWrite = 0xc0000000, openAlways = 4, openReparsePoint = 0x00200000;
         var handle = CreateFileW(path, readWrite, 0, IntPtr.Zero, openAlways, openReparsePoint, IntPtr.Zero);
@@ -225,9 +230,14 @@ internal sealed class PilotEndpoint
     }
 }
 
-internal sealed record PilotSession(NamedPipeJsonClient Client, int EngineId, string Epoch) : IAsyncDisposable
+internal sealed record PilotSession(NamedPipeJsonClient Client, int EngineId, string Epoch,
+    IDisposable? Registration = null) : IAsyncDisposable
 {
-    public ValueTask DisposeAsync() => Client.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try { await Client.DisposeAsync().ConfigureAwait(false); }
+        finally { Registration?.Dispose(); }
+    }
 }
 
 internal sealed record PilotLaunch(string Profile, string Generation, string ProfileId, string? Hold);
@@ -322,8 +332,13 @@ internal static class PilotRuntime
                 {
                     try
                     {
-                        var client = await record.AttachAsync(engine, timeout.Token).ConfigureAwait(false);
-                        return new(client, record.Pid, record.Epoch);
+                        var registration = PilotInstallation.Enter(profile, build.Digest);
+                        try
+                        {
+                            var client = await record.AttachAsync(engine, timeout.Token).ConfigureAwait(false);
+                            return new(client, record.Pid, record.Epoch, registration);
+                        }
+                        catch { registration?.Dispose(); throw; }
                     }
                     catch (TimeoutException) { }
                 }

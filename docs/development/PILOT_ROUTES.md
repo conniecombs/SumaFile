@@ -1,0 +1,80 @@
+# Maintenance boundary for the local copy pilot
+
+Only registered, disposable [engine pilot](ENGINE_PILOT.md) profiles qualify for
+this maintenance exercise. One accepted copy belongs to its original engine
+and profile until settlement. Reconnecting a client, changing versions or
+losing a reply cannot transfer that job to the ordinary service.
+
+[PilotRoutes.cs](../../src-winui/SimpleFile.Core/PilotRoutes.cs) records each
+entry point's strongest effect and groups routes by owner, claim, aliases,
+recovery and required evidence of shutdown. The review covers **112 ordinary
+methods, 14 pilot methods and three transport methods**. The 77 other labels
+identify alternate frames, direct calls, background work and lifecycle paths.
+These labels are local review keys. Some reserve exclusions for unqualified
+modes such as scheduled work and cloud placeholders.
+
+`CoversEngineScope` checks exact, case-sensitive sets against the generated
+[protocol](../../ipc/schema/v1/commands.json) before the coordinator proceeds.
+An addition, omission, duplicate, rename or reassignment between ordinary
+and pilot methods fails the check. A matching list alone cannot establish
+peer identity, ownership or shutdown. In particular, a service adapter may
+recognize pilot calls without owning the engine lease.
+
+## Drain decisions
+
+`AllowsDuringDrain` gives the upper bound for an attached status client.
+The caller still has to authenticate the endpoint and bind the epoch,
+operation, command and version where applicable. This helper does not
+intercept dispatch or grant authority to write a profile.
+
+| Route | During drain |
+|---|---|
+| `get_local_copy_admission`, `get_local_copy_snapshot`, `get_local_copy_page`, `wait_local_copy_change`, `get_local_copy_progress`, `get_local_copy_pause` | Observe. Reconcile hints and progress against the durable catalog. |
+| `set_local_copy_pause`, `cancel_local_copy`, `acknowledge_local_copy` | Existing captured operation only. A command reply cannot stand in for terminal evidence. ACK follows committed projection. |
+| `get_local_copy_receipt` | Captured operation only. Recovery may settle an abandoned attempt. |
+| `get_local_copy_conflict`, `resolve_local_copy_conflict`, `submit_local_copy` | Defer. The prompt concerns a proposal. Even skip creates an acceptance, and submission can introduce fresh work. |
+| `set_local_copy_admission`, `ipc.shutdown` | Reserved for lifecycle coordination. Verify actual engine exit separately. |
+| All other names | Deny. This includes ordinary controls, direct writes and unknown methods. |
+
+The [coordinator](../../src-winui/SimpleFile.Core/PilotInstallation.Drain.cs)
+binds each registered participant to its profile, build, process identities
+and epoch. It checks frozen admission and a contiguous catalog through a fixed
+watermark. An active or paused copy, an unresolved review or a missing
+terminal blocks readiness. Retained durable receipts allow drain without
+waiting for UI acknowledgement.
+[PilotMaintenance](../../src-winui/SimpleFile.Core/PilotMaintenance.cs)
+checks clean process exit, retirement of the same owner, the launch lock
+and generation binding. A stale peer, timeout or missing evidence defers
+the change. The [trial](../../src-winui/SimpleFile.Core/PilotHealthTrial.cs)
+uses an isolated shadow and verified candidate. It cannot resume ordinary
+work, launch plugins or authorize running an installer.
+
+## Routes outside the engine lease
+
+These are the boundaries a broader deployment would need to enforce. An
+unidentified participant, uncertain alias, missing claim or missing proof of
+settlement keeps that deployment blocked. The inventory does not enumerate
+running processes or discover new callbacks automatically.
+
+| Entry points and source | Owner, affected scope and required evidence |
+|---|---|
+| [Pilot desktop](../../src-winui/SimpleFile.Core/LocalCopyPilot.cs) and [supervisor](../../src-winui/SimpleFile.Core/PilotRuntime.cs) | The desktop proposes tickets, checkpoints the workspace and projects receipts. Close these stores and fence launches, including legacy adapters. Verify the profile and generation before adoption. |
+| [Ordinary dispatch](../../crates/simplefile-service/src/dispatch/handlers.rs) and [window session](../../src-winui/SimpleFile.Core/BackendSession.cs) | Stop watchers, listings and outstanding reads. Native create, rename, link, trash, restore and cleanup affect names, attributes and subtrees. Revalidate item outcomes, release handles and verify window and service exit. |
+| [Transfers](../../src-winui/SimpleFile.App/MainWindow.Transfer.cs), [queue](../../src-winui/SimpleFile.Core/TransferQueueStore.cs) and [binary requests](../../crates/simplefile-service/src/session/transfer_request.rs) | Paste, drop, copy-to, direct commands and SFT1 copy/move can all reach workers. Include move sources, mapped SMB and UNC aliases, generated names, stages, destination journals and retained retries. Settle queue and journal evidence before releasing claims. |
+| [History](../../src-winui/SimpleFile.Core/UndoStack.cs), [metadata edits](../../src-winui/SimpleFile.Core/FileRevision.Metadata.cs) and [workflows](../../src-winui/SimpleFile.Core/Workflows/WorkflowRun.cs) | Undo, Redo, repeat, rollback and workflow actions can initiate writes from the desktop. Require fresh revision checks, stop triggers and verify external tools separately. |
+| [Sync](../../src-winui/SimpleFile.Core/Sync/SyncTransport.cs) and [comparison](../../src-winui/SimpleFile.App/MainWindow.TransferComparison.cs) | A scan confers no right to promote, delete, copy or resume. Revalidate both roots and stage identities, persist outcomes and close both transports. |
+| [Archive transfers](../../src-winui/SimpleFile.App/MainWindow.ArchiveTransfers.cs) and [engine registration](../../src-winui/SimpleFile.PluginHost/PluginManager.ArchiveEngines.cs) | Reconcile the physical container, virtual members, extracted descendants and temporary files. Unregister engines and prove backend and helper exit. |
+| [Provider sessions](../../src-winui/SimpleFile.PluginSdk/IPluginFilePanes.cs) and [operations](../../src-winui/SimpleFile.App/ProviderPaneView.Operations.cs) | The host tab owns an opened session. The plugin manages authentication and provider operations. Bind protocol, account, server, case rules and local endpoints. Confirm remote settlement, especially uncertain rename/delete, before retry. Cancellation or tab closure alone is insufficient. |
+| [Managed contributions](../../src-winui/SimpleFile.PluginHost/Contributions/ProviderDirectory.cs), [backend processes](../../src-winui/SimpleFile.PluginHost/Backend/IPluginProcessLauncher.cs) and [packages](../../src-winui/SimpleFile.PluginHost/PluginManager.Packages.cs) | Fence action, row, label, settings and host callbacks plus install or upgrade. Verify package identity and roots, drain managed work and confirm backend job and descendant exits. Defer opaque effects. |
+| [Fact jobs](../../crates/simplefile-service/src/session/fact_jobs.rs), [settings](../../crates/simplefile-core/src/settings_store.rs) and [desktop stores](../../src-winui/SimpleFile.Core/SettingsArchive.Atomic.cs) | Even `get_entry_facts` may populate a persistent cache. Resolve profile overrides and database aliases, finish transactions, preserve sidecars and close background writers. |
+| [Media](../../crates/sumafile-media-client/src/process.rs) and [shell](../../crates/simplefile-service/src/shell.rs) | Include lazy decoders, video helpers and temporary materializations. Shell and elevated programs can outlive the UI. Prove handle release and writer exit or defer. |
+| [Updater](../../crates/simplefile-core/src/updater.rs), [NSIS](../../packaging/winui/sumafile-winui.nsi) and [MSI](../../packaging/winui/Product.wxs) | Production staging, repair, cleanup, selection and uninstall retain separate ownership. They need their own verified installation, participant and rollback evidence. This exercise leaves their behavior unchanged. |
+
+## Reviewing changes
+
+Keep route literals independent of generated lists. For a new entry point,
+trace aliases through the final writer and any children. Record who owns it,
+what it can affect, how it recovers and how a coordinator can prove it stopped.
+Update [LocalCopyRouteTests](../../src-winui/SimpleFile.Tests/LocalCopyRouteTests.cs)
+alongside the inventory. Direct and background entry points require explicit
+review even when the protocol stays unchanged.

@@ -14,12 +14,14 @@ internal sealed class PilotMaintenance : IDisposable
         (_launcher, _folder) = (launcher, folder);
 
     internal static async Task<PilotMaintenance?> TryAcquireAsync(
-        PilotGeneration build, string profile, CancellationToken ct)
+        PilotGeneration build, string profile, CancellationToken ct, PilotEvidence? expected = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         ct = deadline.Token;
         ct.ThrowIfCancellationRequested();
+        if (!PilotRoutes.CoversEngineScope(Protocol.PilotDomainMethods)) return null;
+        using var participant = expected is null ? PilotInstallation.Enter(profile, build.Digest) : null;
         var directory = FileRevision.HoldFolder(profile, FileRevision.Read(profile))
             ?? throw new IOException("Cannot pin the pilot profile.");
         SafeFileHandle? lease = null;
@@ -27,6 +29,9 @@ internal sealed class PilotMaintenance : IDisposable
         {
             var record = PilotEndpoint.Read(profile, build.Digest);
             if (record is not { Retired: false, Epoch.Length: > 0 }) return null;
+            if (expected is not null && (expected.ProfileId != record.ProfileId || expected.Epoch != record.Epoch ||
+                expected.Pid != record.Pid || expected.Created != record.Created ||
+                expected.Supervisor != record.Supervisor || expected.SupervisorCreated != record.SupervisorCreated)) return null;
             using var engine = record.OpenEngine(build.Root);
             if (engine is null) return null;
 
@@ -35,6 +40,7 @@ internal sealed class PilotMaintenance : IDisposable
             {
                 var initial = await client.GetLocalCopyAdmissionAsync(ct).ConfigureAwait(false);
                 if (initial.Epoch != record.Epoch) return null;
+                if (expected is not null && (!initial.Frozen || initial.Version != expected.AdmissionVersion)) return null;
                 var frozen = initial.Frozen ? initial :
                     await TransitionAsync(client, initial, true, ct).ConfigureAwait(false);
                 if (!frozen.Drained)
