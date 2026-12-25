@@ -1259,8 +1259,8 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
     /// <item>A dialog on the detached window's XamlRoot, then Disable: the window closes, the gate is free and no panel
     /// is shown. Then Enable.</item>
     /// <item>The panel opens docked again, and Close hides it: <c>IsVisible</c> is false.</item>
-    /// <item>The panel's primary toolbar button toggles it, and reads "Show/Hide Hello panel" after every toolbar rebuild
-    /// and chrome refresh, even when the overflow set is unchanged.</item>
+    /// <item>The pinned Plugins entry toggles the panel and reads "Show/Hide Hello panel" after each rebuild.
+    /// The ordinary command shows the panel. An entry from the previous plugin instance cannot toggle it.</item>
     /// </list>
     /// Between steps 1 and 2, a second show and a second body load for the same presentation create no second body.
     /// </summary>
@@ -1301,28 +1301,29 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
 
         SmokeAssert(NothingShown(), "A plugin panel is shown before the panel check: " + Describe());
 
-        // Hello's primary toolbar button for toggle-panel, drawn as the panel's toggle by every toolbar build.
-        Button? ToggleButton() => _commands.PrimaryToolbarActionElements.TryGetValue(toggleCommand, out var element) ? element as Button : null;
-        bool ToggleSelected() => ToggleButton() is { } button && ReferenceEquals(button.Background, _layout.Brush("SfBgSelectedBrush"));
-        string DescribeToggle() => ToggleButton() is { } button
-            ? $"toggle button '{AutomationProperties.GetName(button)}', tooltip '{ToolTipService.GetToolTip(button)}', selected {ToggleSelected()}"
-            : "no toggle button";
-        void AssertToggle(bool shown, string when) => SmokeAssert(ToggleButton() is { } button
-                && AutomationProperties.GetName(button) == (shown ? "Hide Hello panel" : "Show Hello panel")
-                && ToolTipService.GetToolTip(button) as string == AutomationProperties.GetName(button)
-                && ToggleSelected() == shown,
+        MenuFlyoutItem? ToggleEntry() => _commands.ClassicMenuEntry(toggleCommand, pinned: true);
+        string DescribeToggle() => ToggleEntry() is { Tag: ClassicMenuInvocation invocation } entry
+            ? $"plugin pin '{AutomationProperties.GetName(entry)}', checked {invocation.Item.IsChecked}"
+            : "no plugin pin";
+        void AssertToggle(bool shown, string when) => SmokeAssert(ToggleEntry() is ToggleMenuFlyoutItem
+                { IsEnabled: true, Visibility: Visibility.Visible, Tag: ClassicMenuInvocation invocation } entry
+                && invocation.Item is { Id: toggleCommand, IsPinned: true, Action: ClassicMenuAction.TogglePanel }
+                && entry.IsChecked == shown && invocation.Item.IsChecked == shown && invocation.PluginEpoch.HasValue
+                && AutomationProperties.GetName(entry) == (shown ? "Hide Hello panel" : "Show Hello panel")
+                && entry.Text == AutomationProperties.GetName(entry)
+                && (entry.Text == invocation.Item.Label || ToolTipService.GetToolTip(entry) as string == entry.Text)
+                && !_commands.PrimaryToolbarActionElements.ContainsKey(toggleCommand),
             $"{when}: {DescribeToggle()}, expected {(shown ? "Hide" : "Show")} Hello panel");
-        void RebuildToolbar()
+        void RebuildCommands()
         {
-            // A full rebuild: every button is new, while the overflow set stays what it was.
             _commands.InvalidateToolbar();
             _commands.ApplyCommandSurfaceLayout();
         }
 
-        SmokeAssert(ToggleButton() is not null, $"Hello's primary toolbar button {toggleCommand} is missing");
+        var originalPin = ToggleEntry() ?? throw new InvalidOperationException("Missing Hello panel pin");
         AssertToggle(false, "Before any panel is shown");
-        RebuildToolbar();
-        AssertToggle(false, "After a toolbar rebuild with no panel shown");
+        RebuildCommands();
+        AssertToggle(false, "After a command rebuild with no panel shown");
 
         // 1. The toggle command from RunAppCommandAsync shows the right panel, and only the host handles it.
         await _commands.RunAppCommandAsync(toggleCommand);
@@ -1335,16 +1336,22 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         SmokeAssert(!File.Exists(commandsLog) || !File.ReadAllLines(commandsLog).Contains(toggleCommand),
             "Hello's command handler received the panel command");
         AssertToggle(true, "With hello-panel shown");
-        RebuildToolbar();
-        AssertToggle(true, "After a toolbar rebuild with hello-panel shown");
+        RebuildCommands();
+        AssertToggle(true, "After a command rebuild with hello-panel shown");
         _commands.ApplyCommandSurfaceLayout();
-        AssertToggle(true, "After a toolbar chrome refresh with hello-panel shown");
+        AssertToggle(true, "After a command refresh with hello-panel shown");
 
         // Once per presentation: showing the shown panel again and a second load for this presentation (as a show
         // during a running load would start) neither call Hello's CreatePanel nor replace the body.
         int DockedBodies() => File.Exists(panelLog) ? File.ReadAllLines(panelLog).Count(line => line == panelId + ":False") : 0;
         var bodiesBefore = DockedBodies();
         var bodyBefore = RightBody();
+        var ordinary = _commands.ClassicMenuEntry(toggleCommand) ?? throw new InvalidOperationException("Missing Hello command");
+        SmokeAssert(ordinary is { IsEnabled: true, Tag: ClassicMenuInvocation
+                { Item.Id: toggleCommand, Item.IsPinned: false, Item.Action: ClassicMenuAction.Dispatch } },
+            "The ordinary Hello panel command must show the panel.");
+        await _commands.InvokeClassicEntryAsync(ordinary);
+        SmokeAssert(panels.IsVisible(panelId), "The ordinary Plugins command hid the panel.");
         await _pluginUi.ShowPluginPanelAsync(SmokeHelloId, panelId);
         var shownChrome = _pluginUi.PluginPanelChromes[PluginPanelLayout.Key(_pluginUi.ShownPluginPanel!)];
         await _pluginUi.LoadPluginPanelBodyAsync(shownChrome, shownChrome.Presentation, detached: false);
@@ -1452,10 +1459,12 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
             () => "Hello's panels after the re-enable: " + string.Join(", ", _pluginUi.PluginPanels.Select(PluginPanelLayout.Key)));
         var record = manager.Plugins.FirstOrDefault(item => item.Id == SmokeHelloId);
         SmokeAssert(record?.State == PluginState.Enabled, $"Hello is {record?.State} after re-enable: {record?.Error}");
-        // The re-enable rebuilt the toolbar with a new button for Hello's toggle; it reads as the toggle at once.
-        await WaitAsync(() => ToggleButton() is { } rebuilt && AutomationProperties.GetName(rebuilt) == "Show Hello panel",
-            () => "Hello's toggle button after the re-enable: " + DescribeToggle());
+        await WaitAsync(() => ToggleEntry() is { } rebuilt && AutomationProperties.GetName(rebuilt) == "Show Hello panel",
+            () => "Hello's pin after the re-enable: " + DescribeToggle());
         AssertToggle(false, "After the re-enable");
+        await _commands.InvokeClassicEntryAsync(originalPin);
+        SmokeAssert(NothingShown(), "A pin captured before plugin replacement opened the new panel.");
+        _layout.MessageBar.IsOpen = false;
 
         // 7. Shown again it opens docked, not in a window; Close hides it.
         await _commands.RunAppCommandAsync(toggleCommand);
@@ -1483,16 +1492,16 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
         SmokeAssert(!panels.IsVisible(panelId), "IsVisible is true after Close");
         AssertToggle(false, "After Close");
 
-        // 8. The toolbar button's click toggles the panel (it shows, then hides), and the button follows.
-        _commands.OnGeneratedToolbarCommandClick(ToggleButton()!, new RoutedEventArgs());
+        // 8. Resolve a fresh native pin after each change to the panel.
+        await _commands.InvokeClassicEntryAsync(ToggleEntry()!);
         await WaitAsync(() => IdOf(_pluginUi.PluginPanelRightRegion.Child) == rightId && IsHelloBody(RightBody()) && panels.IsVisible(panelId),
-            () => "hello-panel from its toolbar button: " + Describe());
-        AssertToggle(true, "After the toolbar button showed hello-panel");
-        _commands.OnGeneratedToolbarCommandClick(ToggleButton()!, new RoutedEventArgs());
-        await WaitAsync(NothingShown, () => "after the toolbar button hid hello-panel: " + Describe());
-        AssertToggle(false, "After the toolbar button hid hello-panel");
+            () => "hello-panel from its Plugins pin: " + Describe());
+        AssertToggle(true, "After the pin showed hello-panel");
+        await _commands.InvokeClassicEntryAsync(ToggleEntry()!);
+        await WaitAsync(NothingShown, () => "after the pin hid hello-panel: " + Describe());
+        AssertToggle(false, "After the pin hid hello-panel");
         SmokeAssert(!File.Exists(commandsLog) || !File.ReadAllLines(commandsLog).Contains(toggleCommand),
-            "Hello's command handler received the panel command from the toolbar");
+            "Hello's command handler received the panel command from Plugins");
         return panelId + "," + bottomId;
     }
 

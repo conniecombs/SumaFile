@@ -181,7 +181,7 @@ public class ClassicMenuCatalogTests
         Assert.Equal(ClassicMenuAction.Dispatch, unpinned.Action);
         Assert.False(unpinned.Enabled);
         Assert.Equal("Show inspector", unpinned.Label);
-        Assert.Equal("Alt+I", unpinned.Shortcut);
+        Assert.Null(unpinned.Shortcut); // A manifest hint alone cannot activate Alt+I.
         var matching = Items(Current(1, false), "Plugins").Single(item => item.Action == ClassicMenuAction.TogglePanel);
         Assert.False(matching.IsChecked);
         Assert.Null(matching.Shortcut);

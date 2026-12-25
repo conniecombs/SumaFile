@@ -21,10 +21,25 @@ in the command palette for instructions and a button that opens each tool.
 
 ## Get started
 
-Press **F6** to open a second pane. Open a test folder in each pane,
+Use the **magic box** to enter a path, search, filter the active folder or
+run a command. Press **Ctrl+L** to edit the path or **Ctrl+F** to search.
+The **Second pane** and **View** buttons sit beside the box. In a narrow
+window, open the **View** menu to find both controls.
+
+Choose **Second pane** or press **F6**. Open a test folder in each pane,
 select a file and press **Ctrl+Alt+C** to copy it across. Check the
 destination and open **Transfers** to review the result. Use **Ctrl+Alt+H**
 to return to Home and reopen recent folders or saved workspaces.
+
+Find your former toolbar commands in the classic menus. For example,
+open **Transfer** to copy to the other pane or **View** to manage
+profiles. Open **Plugins → Pinned** for pinned plugin actions. A pinned panel
+action shows or hides its panel.
+
+**Settings → Toolbar** keeps your saved command order, separators and
+plugin pins when you save settings or export and import them. **Icons only**
+and **Icons and labels** change how **Second pane** and **View** appear.
+Labels hide automatically when space is tight.
 
 ![Home with recent folders, workspaces, saved pairs and shortcuts](assets/screenshots/home.png)
 

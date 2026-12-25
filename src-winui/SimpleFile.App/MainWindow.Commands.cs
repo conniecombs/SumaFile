@@ -803,11 +803,14 @@ public sealed partial class MainWindow
     private ContextMenuRequest BuildContextMenuRequest(
         IReadOnlyList<FileRow> selected,
         IReadOnlyCollection<string>? overflowedToolbarIds = null,
-        bool forWhenOnly = false)
+        bool forWhenOnly = false, bool classicMenu = false)
     {
         var selectedFile = selected.Count == 1 && !selected[0].IsDir ? selected[0] : null;
         var otherPanePath = _workspace?.OtherPanePath();
         var decorations = _workspace?.Active.Decorations ?? PaneDecorations.Empty;
+        // Classic Paste as targets the open folder. Only the context menu
+        // can redirect link creation to the directory under the pointer.
+        IReadOnlyList<FileRow> pasteTarget = classicMenu ? [] : selected;
         return new ContextMenuRequest
         {
             SelectionCount = selected.Count,
@@ -829,8 +832,10 @@ public sealed partial class MainWindow
             HasFolderSelection = selected.Any(row => row.IsDir),
             FolderSelectionCount = selected.Count(row => row.IsDir),
             AllSelectedAreFiles = selected.Count > 0 && selected.All(row => !row.IsDir),
-            // Only several folders are refused inside an archive, and the check looks at the disk: asked then only.
-            SelectionInsideArchive = selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(selected[0].Path),
+            SelectionInsideArchive = classicMenu
+                ? ActiveProvider is null && _workspace is { } current &&
+                    ArchivePaths.IsArchiveMenuPath(current.Active.Path, current.Active.PathIsNetwork)
+                : selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(selected[0].Path),
             // Search results can hold items of different folders.
             SelectionInSeveralFolders = selected
                 .Select(row => PathRules.GetParentPath(row.Path) ?? "")
@@ -840,7 +845,7 @@ public sealed partial class MainWindow
             SelectedIsArchive = selected.Count == 1 && !selected[0].IsDir && ArchivePaths.IsArchiveFile(selected[0].Path),
             ArchiveExtractFolderName = selected.Count == 1 ? ArchivePaths.ExtractFolderName(selected[0].Name) : null,
             SelectedExtension = selectedFile?.Extension,
-            OpenWithApplications = selectedFile is null || forWhenOnly ? [] : OpenWithApplicationsForPath(selectedFile.Path),
+            OpenWithApplications = selectedFile is null || forWhenOnly || classicMenu ? [] : OpenWithApplicationsForPath(selectedFile.Path),
             OverflowedToolbarIds = overflowedToolbarIds ?? [],
             ToolbarActionOrder = CurrentPrimaryToolbarActionOrder(),
             ToolbarDisplayMode = (_workspace?.Settings.CommandSurface ?? CommandSurfaceLayout.CreateDefault()).ToolbarDisplayMode,
@@ -848,9 +853,9 @@ public sealed partial class MainWindow
             SelectedLinkKind = selected.Count == 1 ? selected[0].LinkKind : null,
             SelectedLinkState = selected.Count == 1 ? selected[0].LinkState : null,
             ClipboardIsCopy = _workspace?.Clipboard is not { HasItems: true } own || own.Operation == ClipboardOperation.Copy,
-            PasteAsHardLinkReason = PasteAsReason("hard", selected, forWhenOnly),
-            PasteAsSymbolicLinkReason = PasteAsReason("symbolic", selected, forWhenOnly),
-            PasteAsJunctionReason = PasteAsReason("junction", selected, forWhenOnly),
+            PasteAsHardLinkReason = PasteAsReason("hard", pasteTarget, forWhenOnly),
+            PasteAsSymbolicLinkReason = PasteAsReason("symbolic", pasteTarget, forWhenOnly),
+            PasteAsJunctionReason = PasteAsReason("junction", pasteTarget, forWhenOnly),
             PluginMenus = _pluginMenus,
             FolderFlags = decorations.FolderFlags,
             SelectionDecorationPlugins = decorations.PluginsFor(selected.Select(row => row.Path)),

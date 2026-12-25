@@ -109,6 +109,8 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `get_local_copy_page` | Page through profile changes in order | Shared-profile copy pilot only | Page golden and pipe tests | — | `WAIVED` |
 | `wait_local_copy_change` | Wait for the profile's high-water mark to advance | Shared-profile copy pilot only | Idle and changed pipe replies | — | `WAIVED` |
 | `get_local_copy_progress` | Poll an active copy's byte counters | Shared-profile copy pilot only | Active and inactive pipe replies | — | `WAIVED` |
+| `get_local_copy_pause` | Observe a pending or effective pause | Shared-profile copy pilot only | Pause golden and worker tests | — | `WAIVED` |
+| `set_local_copy_pause` | Pause or resume an accepted copy | Reconnectable engine pilot only | Retry, cancellation and restart tests | — | `WAIVED` |
 | `cancel_local_copy` | Request cancellation before publication | Shared-profile copy pilot only | Cancellation and retry pipe tests | — | `WAIVED` |
 | `get_local_copy_conflict` | Inspect both revisions at an existing destination | Shared-profile copy pilot only | Conflict golden and pipe tests | — | `WAIVED` |
 | `resolve_local_copy_conflict` | Skip a reviewed conflict without changing either file | Shared-profile copy pilot only | Skip receipt and stale decision pipe tests | — | `WAIVED` |

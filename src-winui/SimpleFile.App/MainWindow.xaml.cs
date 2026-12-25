@@ -191,6 +191,7 @@ public sealed partial class MainWindow : Window
         // As in OnClosed: the service, told nothing, keeps the large files it was copying when the setup ends it.
         _settingsHost.UpdateInstallStarted = () => _workspace?.FileOps?.StopTransfersOnClose();
 
+        InstallClassicMenu();
         RootGrid.ActualThemeChanged += OnRootActualThemeChanged;
         Title = StartedWithoutPlugins ? "SumaFile (started without plugins)" : "SumaFile";
         TitleReleaseText.Text = ReleaseText.DisplayVersion(Protocol.HostVersion);
@@ -354,8 +355,9 @@ public sealed partial class MainWindow : Window
             // Cleanup detached the workspace. Its commands must stay out of the tab order
             // and the automation tree, even when the Home dashboard was visible.
             var view = new StartupFailureView(failure, Close);
-            Grid.SetRow(view, 1);
-            ExplorerShell.Visibility = HomeSurface.Visibility = CommandPaletteOverlay.Visibility = Visibility.Collapsed;
+            Grid.SetRow(view, 2);
+            ClassicMenuHost.Visibility = ExplorerShell.Visibility = HomeSurface.Visibility =
+                CommandPaletteOverlay.Visibility = Visibility.Collapsed;
             RootGrid.Children.Add(view);
         }
     }
@@ -897,23 +899,12 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var reserved = MeasuredWidth(PrimaryNavHost)
-            + MeasuredWidth(PrimaryMoreButton)
-            + OmnibarHost.MinWidth
-            + (PrimaryToolbar.Padding.Left + PrimaryToolbar.Padding.Right)
-            + (4 * ToolbarOverflowPlanner.ColumnSpacing);
-
-        var layout = _workspace?.Settings.CommandSurface ?? CommandSurfaceLayout.CreateDefault();
-        layout.Normalize();
-        var widths = ToolbarOverflowPlanner.PrimaryItemWidthsFor(toolbarWidth, layout);
-
-        var overflowed = ToolbarOverflowPlanner.OverflowIds(
-            toolbarWidth,
-            reserved,
-            widths,
-            ToolbarOverflowPlanner.PrimaryHideOrderFor(layout));
-
-        ApplyOverflowSet(_primaryToolbarOverflow, overflowed, ApplyPrimaryOverflowVisibility);
+        var available = toolbarWidth - MeasuredWidth(PrimaryNavHost)
+            - PrimaryToolbar.Padding.Left - PrimaryToolbar.Padding.Right - 3 * ToolbarOverflowPlanner.ColumnSpacing;
+        var compact = ClassicNavigation.ForWidth(available, _workspace?.Settings.CommandSurface.ToolbarDisplayMode);
+        OmnibarHost.MinWidth = Math.Clamp(available, 0, 280);
+        RefreshPrimaryToolbarActionChrome(compact.Labels);
+        ApplyOverflowSet(_primaryToolbarOverflow, compact.Hidden, ApplyPrimaryOverflowVisibility);
     }
 
     private void ApplyOverflowSet(
@@ -1386,6 +1377,8 @@ public sealed partial class MainWindow : Window
 
     private async void OnClosed(object sender, WindowEventArgs args)
     {
+        ClassicMenuHost.Child = null;
+        _classicMenu = null;
         _uiActions.Close();
         _breadcrumbs.Close();
         SaveWindowPlacement();

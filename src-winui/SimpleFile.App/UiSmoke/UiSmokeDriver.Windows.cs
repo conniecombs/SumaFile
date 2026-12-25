@@ -163,7 +163,7 @@ internal sealed partial class UiSmokeDriver
         await workspace.ApplyLayoutAsync(linked);
         SmokeAssert(workspace.PairedLocations, "Workspace restore lost the link.");
         SmokeAssert(_navigation.OmnibarInput.Text == "Unfinished draft", "Workspace updates erased an address edit.");
-        _commands.PrimaryMoreButton.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+        _commands.PrimaryToolbarPanel.SidebarToggleButton.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
         await SmokeWaitAsync(() => !_navigation.OmnibarFocused && _navigation.OmnibarInput.Text == l, "reset unfinished address after blur");
         workspace.SwapFilePanes();
         SmokeAssert(workspace.PairedLocations && workspace.Primary.Path == r, "Swapping panes did not swap the roots.");

@@ -242,7 +242,11 @@ public sealed partial class LocalCopyPilotTests
         Directory.Delete(root, recursive: true);
     }
 
-    private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+    private static string Hash(string path)
+    {
+        using var input = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(input));
+    }
 
     private static ProcessStartInfo StartInfo(string profile, Guid id, string? cut, string pipe)
     {
@@ -259,6 +263,7 @@ public sealed partial class LocalCopyPilotTests
         start.Environment["SUMAFILE_COPY_PILOT_CUT"] = cut;
         start.Environment["SUMAFILE_COPY_TEST_TRACE"] = "1";
         start.Environment.Remove("SUMAFILE_COPY_PILOT_CUT_ID");
+        start.Environment.Remove("SUMAFILE_COPY_MIGRATE_FROM");
         start.Environment["SIMPLEFILE_APP_DATA_DIR"] = profile;
         start.Environment["SIMPLEFILE_METADATA_DB"] = Path.Combine(profile, "metadata.db");
         start.Environment["TEMP"] = profile;

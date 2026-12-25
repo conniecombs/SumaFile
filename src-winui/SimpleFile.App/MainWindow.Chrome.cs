@@ -34,7 +34,8 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(link, $"{WithShortcutSuffix(command, "link-panes")}\n{action}");
         var label = dualPaneEnabled ? "Close right pane" : "Open second pane";
         AutomationProperties.SetName(DualPaneButton, label);
-        ToolTipService.SetToolTip(DualPaneButton, $"{label} (F6)");
+        ToolTipService.SetToolTip(DualPaneButton, WithShortcutSuffix(label, "dual-pane"));
+        DualPaneButton.Background = Brush(dualPaneEnabled ? "SfBgSelectedBrush" : "SfTransparentBrush");
     }
 
     private async Task TogglePaneLinkAsync()

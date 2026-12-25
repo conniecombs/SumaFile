@@ -26,10 +26,10 @@ For technical limits and recovery rules, see the [transfer reference](TRANSFER_T
    destination, for example `E:\Backup`.
 3. Select `Holiday` in the left pane. Check that the right pane still shows
    `E:\Backup`.
-4. Choose "Copy to right pane" or press `Ctrl+Alt+C`. You can also right-click
+4. Choose **Transfer → Copy to right pane** or press `Ctrl+Alt+C`. You can also right-click
    the selection and choose **Send to**. The command shows the destination.
 
-![Two panes with the source selected on the left and the copy and move commands above them](assets/screenshots/transfer-guide/main-window.png)
+![Two panes with the source on the left and the destination on the right](assets/screenshots/transfer-guide/main-window.png)
 
 Look for `E:\Backup\Holiday`. The original stays in `Pictures`. If you have
 only one pane, use **Copy** (`Ctrl+C`), open the destination and choose
@@ -220,12 +220,12 @@ resumable data. Removing an unconfirmed report preserves recovery files.
 | --- | --- | --- |
 | **Copy**, **Cut**, **Paste** | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Context menu or command palette |
 | **Paste as** | — | Context menu or palette. Creates a **Hard link**, **Symbolic link** or **Junction**. |
-| **Copy to other pane**, **Move to other pane** | `Ctrl+Alt+C`, `Ctrl+Alt+M` | Toolbar, **Send to** or command palette |
+| **Copy to other pane**, **Move to other pane** | `Ctrl+Alt+C`, `Ctrl+Alt+M` | **Transfer**, **Send to** or command palette |
 | **Compare with other pane…** | — | **Send to** or command palette |
 | **Show transfers** | — | Command palette or status button |
 | **Undo**, **Redo** | `Ctrl+Z`, `Ctrl+Y` | Command palette |
 
-The pane commands need a selection and a second pane. The toolbar names
+The pane commands need a selection and a second pane. The **Transfer** menu names
 the target side. Check it before sending anything.
 
 **Undo** can recycle confirmed additions, move files back and remove newly

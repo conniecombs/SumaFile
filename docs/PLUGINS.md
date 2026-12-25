@@ -287,11 +287,11 @@ evaluating a `when` never asks a provider.
 | `command` | yes | Names a command the plugin declares in `commands`. As for context-menu items, the reader checks only its grammar, and an undeclared command fails when it runs. A command appears at most once in `toolbar` (`The toolbar command '<c>' is declared more than once in contributions.toolbar.`). |
 | `label` | yes | The button's text and tooltip. |
 | `glyph` | no | An icon character from SumaFile's icon font (Segoe Fluent Icons), at most 8 characters. Default empty. |
-| `placement` | no | `primary` (on the toolbar) or `overflow` (in the overflow menu, the default). |
-| `when` | no | Hides the button while it is false, evaluated for the active pane's selection. A button that toggles a panel stays visible while its panel is shown, so the user can always hide it. |
+| `placement` | no | `primary` offers a pin in **Plugins → Pinned**. The default, `overflow`, leaves the command unpinned. |
+| `when` | no | Hides the pin while it is false, evaluated for the active pane's selection. A panel pin stays visible while its panel is shown, so the user can always hide it. |
 
-Users arrange plugin buttons like SumaFile's own in Settings > Toolbar, where a button is listed under its command's
-`group`. A saved toolbar keeps a plugin button while the plugin is absent.
+Users arrange plugin pins in **Settings → Toolbar**, where each action is listed under its command's
+`group`. The saved toolbar arrangement keeps a pin in place while its plugin is absent.
 
 ### `sidebar`
 
@@ -333,7 +333,7 @@ public object CreateSidebarSection(PluginSidebarSectionRequest request) =>
 | `provider` | yes | Passed to the provider in the request. |
 | `placement` | no | `bottom` (the default) or `right` of the file list. |
 | `detachable` | no | Whether the host offers to move the panel into its own window. Default `false`. |
-| `command` | no | A command the plugin declares in `commands`; an undeclared one makes the manifest invalid, as for `sidebar`. A command belongs to at most one panel. The host handles the command itself: run from the palette or a menu it shows the panel, its toolbar button toggles the panel, and `ExecuteAsync` never receives it. |
+| `command` | no | A command the plugin declares in `commands`. An undeclared command makes the manifest invalid, as for `sidebar`. A command belongs to at most one panel. The host handles it directly. Its ordinary menu or palette entry shows the panel. Its **Plugins → Pinned** entry toggles the panel. `ExecuteAsync` never receives it. |
 
 Panels need a `ui` assembly. The host draws the chrome (title, dock-or-window toggle, close button, resize grip) and
 shows one plugin panel at a time. The entry type implements `IPanelProvider`; `CreatePanel(PluginPanelRequest(PanelId,

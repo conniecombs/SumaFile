@@ -24,6 +24,7 @@
         </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="32" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -60,7 +61,9 @@
             </Grid>
         </Grid>
 
-        <Grid x:Name="ExplorerShell" Grid.Row="1" Background="{ThemeResource SfBgSecondaryBrush}">
+        <Border x:Name="ClassicMenuHost" Grid.Row="1" Background="{ThemeResource SfBgSecondaryBrush}"
+                BorderBrush="{ThemeResource SfBorderBrush}" BorderThickness="0,0,0,1" />
+        <Grid x:Name="ExplorerShell" Grid.Row="2" Background="{ThemeResource SfBgSecondaryBrush}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="SidebarColumn" Width="232" MinWidth="180" MaxWidth="520" />
                 <ColumnDefinition x:Name="SidebarDividerColumn" Width="8" />
@@ -462,7 +465,7 @@
             </Grid>
         </Grid>
 
-        <Grid x:Name="CommandPaletteOverlay" Grid.RowSpan="2" Canvas.ZIndex="2"
+        <Grid x:Name="CommandPaletteOverlay" Grid.RowSpan="3" Canvas.ZIndex="2"
             Background="#99000000" Visibility="Collapsed" PointerPressed="OnCommandPaletteOverlayPressed">
             <Border x:Name="CommandPalettePanel" TabFocusNavigation="Cycle" MaxWidth="600" MaxHeight="454"
                 Margin="16,56,16,16" Padding="12" HorizontalAlignment="Stretch" VerticalAlignment="Top"
@@ -518,7 +521,7 @@
                 </Grid>
             </Border>
         </Grid>
-        <ContentControl x:Name="HomeSurface" Grid.Row="1" Visibility="Collapsed"
+        <ContentControl x:Name="HomeSurface" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed"
             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
     </Grid>
 </Window>

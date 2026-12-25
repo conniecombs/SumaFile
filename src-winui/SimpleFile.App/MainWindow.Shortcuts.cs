@@ -18,6 +18,7 @@ public sealed partial class MainWindow
             index => _workspace?.SwitchToTabAtAsync(index) ?? Task.CompletedTask);
         var assignments = KeyboardShortcutMap.EffectiveShortcuts(_workspace?.Settings.ShortcutOverrides);
         _accelerators.Apply(assignments, _workflows, _activeWorkflowShortcuts);
+        RefreshClassicKeys(assignments);
         ApplyShortcutHints();
     }
 

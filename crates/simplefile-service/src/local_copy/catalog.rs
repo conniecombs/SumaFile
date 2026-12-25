@@ -22,8 +22,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 const MAX_JOBS: i64 = 4096;
 const MAX_PENDING: i64 = 64;
 const MAX_COMMANDS: i64 = 4096;
+// An even limit always leaves room to resume the last allowed pause.
+const MAX_PAUSE_TRANSITIONS: i64 = 64;
 
-fn error(e: rusqlite::Error) -> String {
+pub(super) fn error(e: rusqlite::Error) -> String {
     format!("Copy index: {e}")
 }
 
@@ -44,6 +46,8 @@ pub(super) struct Shared {
     pub(super) live: super::live::Registry,
     // Only serializes control calls. Workers never acquire this lock.
     freeze: Mutex<Option<Freeze>>,
+    #[cfg(feature = "engine-pilot")]
+    closing: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -109,11 +113,115 @@ fn connection(path: &Path) -> Result<Connection, String> {
     Ok(db)
 }
 
+// Only called within a transaction, either for a new shared profile or
+// while importing the single ticket into its attached, empty index.
+pub(super) fn initialize_schema(db: &Connection, schema: &str) -> Result<(), String> {
+    db.execute_batch(&format!("
+        CREATE TABLE {schema}.profile(id INTEGER PRIMARY KEY CHECK(id=1),
+            high_water INTEGER NOT NULL, jobs INTEGER NOT NULL,
+            version INTEGER NOT NULL, frozen INTEGER NOT NULL CHECK(frozen IN (0,1)));
+        INSERT INTO {schema}.profile VALUES(1,0,0,0,0);
+        CREATE TABLE {schema}.changes(seq INTEGER PRIMARY KEY, operation TEXT NOT NULL, phase INTEGER NOT NULL,
+            digest TEXT NOT NULL, body TEXT NOT NULL, checksum TEXT NOT NULL,
+            UNIQUE(operation,phase));
+        CREATE TABLE {schema}.pending(operation TEXT PRIMARY KEY, destination TEXT NOT NULL, checksum TEXT NOT NULL);
+        CREATE TABLE {schema}.commands(id TEXT PRIMARY KEY, expected INTEGER NOT NULL, frozen INTEGER NOT NULL);
+        CREATE TABLE {schema}.cancellations(id TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, expected INTEGER NOT NULL);
+        CREATE TABLE {schema}.skips(id TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, version TEXT NOT NULL);
+        CREATE VIEW {schema}.used_commands AS
+            SELECT id FROM commands UNION ALL SELECT id FROM cancellations UNION ALL SELECT id FROM skips;
+        PRAGMA {schema}.user_version=1;")).map_err(error)
+}
+
+// Add this ledger to a validated v1 index without changing the queue, replay
+// stream or freeze version. Never recreate a missing ledger on a newer profile.
+fn enable_pause_commands(db: &mut Connection) -> Result<(), String> {
+    let upgraded: bool = db
+        .query_one(
+            "SELECT instr(lower(sql),'pauses') > 0 FROM sqlite_schema
+             WHERE type='view' AND name='used_commands'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    if !upgraded {
+        let tx = db.transaction().map_err(error)?;
+        tx.execute_batch(&format!(
+            "CREATE TABLE pauses(id TEXT PRIMARY KEY, operation TEXT NOT NULL,
+               expected INTEGER NOT NULL CHECK(expected >= 0 AND expected < {MAX_PAUSE_TRANSITIONS}),
+               paused INTEGER NOT NULL CHECK(paused = 1 - expected % 2),
+               UNIQUE(operation,expected));
+             DROP VIEW used_commands;
+             CREATE VIEW used_commands AS SELECT id FROM commands UNION ALL
+               SELECT id FROM cancellations UNION ALL SELECT id FROM skips UNION ALL SELECT id FROM pauses;"
+        ))
+        .map_err(error)?;
+        tx.commit().map_err(error)?;
+    }
+    let valid: bool = db
+        .query_one(
+            "SELECT NOT EXISTS(SELECT operation FROM pauses GROUP BY operation
+               HAVING count(*) != max(expected)+1 OR min(expected) != 0)
+             AND NOT EXISTS(SELECT id FROM used_commands GROUP BY id HAVING count(*) != 1)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    if !valid {
+        return Err("Damaged copy control history".into());
+    }
+    Ok(())
+}
+
+pub(super) fn attach(db: &Connection, path: &Path) -> Result<(), String> {
+    ordinary(path)?;
+    db.execute(
+        "ATTACH DATABASE ?1 AS catalog",
+        [path.to_str().ok_or("Invalid copy index path")?],
+    )
+    .map_err(error)?;
+    db.execute_batch("PRAGMA catalog.synchronous=FULL;")
+        .map_err(error)?;
+    for query in ["PRAGMA main.journal_mode", "PRAGMA catalog.journal_mode"] {
+        let mode: String = db.query_one(query, [], |r| r.get(0)).map_err(error)?;
+        if mode != "delete" {
+            return Err("Copy tickets require SQLite rollback journals".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_index(db: &Connection, schema: &str) -> Result<(bool, i64), String> {
+    let (valid, frozen, high_water): (bool, bool, i64) = db
+        .query_one(
+            &format!(
+                "SELECT high_water=(SELECT count(*) FROM {schema}.changes)
+                AND high_water=coalesce((SELECT max(seq) FROM {schema}.changes),0)
+                AND jobs=(SELECT count(*) FROM {schema}.changes WHERE phase=1)
+                AND version=(SELECT count(*) FROM {schema}.commands)
+                AND frozen=coalesce((SELECT frozen FROM {schema}.commands WHERE expected=version-1),0),
+                frozen,high_water FROM {schema}.profile WHERE id=1"
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(error)?;
+    if !valid || !(0..=MAX_JOBS * 3).contains(&high_water) {
+        return Err("Damaged copy index".into());
+    }
+    check_pending(db, schema, None)?;
+    Ok((frozen, high_water))
+}
+
 impl Shared {
     pub(super) fn open(profile: &Path) -> Result<Self, String> {
         let path = profile.join("transfer-queue").join("copy-index.db");
         let fresh = profile.join("local-copy.new");
         let initialize = fresh.try_exists().map_err(|e| e.to_string())?;
+        let journals = Self::check_leases(profile)?;
+        if initialize && !journals.is_empty() {
+            return Err("Unexpected copy journal in a new profile".into());
+        }
         if initialize {
             ordinary(&fresh)?;
             if !path.try_exists().map_err(|e| e.to_string())? {
@@ -128,47 +236,22 @@ impl Shared {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&path)
             .map_err(|e| e.to_string())?;
+        super::migration::ordinary(&index)?;
+        for operation in journals {
+            super::store::Job::recover_journal(profile, &operation)?;
+        }
         let mut db = connection(&path)?;
         let version: i64 = db
             .query_one("PRAGMA user_version", [], |row| row.get(0))
             .map_err(error)?;
         if initialize && version == 0 {
             let tx = db.transaction().map_err(error)?;
-            tx.execute_batch("
-                CREATE TABLE profile(id INTEGER PRIMARY KEY CHECK(id=1),
-                    high_water INTEGER NOT NULL, jobs INTEGER NOT NULL,
-                    version INTEGER NOT NULL, frozen INTEGER NOT NULL CHECK(frozen IN (0,1)));
-                INSERT INTO profile VALUES(1,0,0,0,0);
-                CREATE TABLE changes(seq INTEGER PRIMARY KEY, operation TEXT NOT NULL, phase INTEGER NOT NULL,
-                    digest TEXT NOT NULL, body TEXT NOT NULL, checksum TEXT NOT NULL,
-                    UNIQUE(operation,phase));
-                CREATE TABLE pending(operation TEXT PRIMARY KEY, destination TEXT NOT NULL, checksum TEXT NOT NULL);
-                CREATE TABLE commands(id TEXT PRIMARY KEY, expected INTEGER NOT NULL, frozen INTEGER NOT NULL);
-                CREATE TABLE cancellations(id TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, expected INTEGER NOT NULL);
-                CREATE TABLE skips(id TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, version TEXT NOT NULL);
-                CREATE VIEW used_commands AS
-                    SELECT id FROM commands UNION ALL SELECT id FROM cancellations UNION ALL SELECT id FROM skips;
-                PRAGMA user_version=1;").map_err(error)?;
+            initialize_schema(&tx, "main")?;
             tx.commit().map_err(error)?;
         } else if version != 1 {
             return Err("Unsupported copy index version".into());
         }
-        let (valid, frozen, high_water): (bool, bool, i64) = db
-            .query_one(
-                "SELECT high_water=(SELECT count(*) FROM changes)
-                AND high_water=coalesce((SELECT max(seq) FROM changes),0)
-                AND jobs=(SELECT count(*) FROM changes WHERE phase=1)
-                AND version=(SELECT count(*) FROM commands)
-                AND frozen=coalesce((SELECT frozen FROM commands WHERE expected=version-1),0),
-                frozen,high_water FROM profile WHERE id=1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(error)?;
-        if !valid || !(0..=MAX_JOBS * 3).contains(&high_water) {
-            return Err("Damaged copy index".into());
-        }
-        check_pending(&db, None)?;
+        let (frozen, high_water) = validate_index(&db, "main")?;
         let admission = Admission::default();
         let freeze = frozen.then(|| admission.freeze()).transpose()?;
         let shared = Self {
@@ -179,6 +262,8 @@ impl Shared {
             admission,
             live: super::live::Registry::default(),
             freeze: Mutex::new(freeze),
+            #[cfg(feature = "engine-pilot")]
+            closing: std::sync::atomic::AtomicBool::new(false),
         };
         // Before admitting any writes, account for the entire isolated queue.
         // A missing accepted ticket, a foreign schema or a live lease blocks
@@ -187,10 +272,39 @@ impl Shared {
             .query_one("SELECT jobs FROM profile WHERE id=1", [], |r| r.get(0))
             .map_err(error)?;
         shared.validate_queue(profile, jobs)?;
+        enable_pause_commands(&mut db)?;
         if initialize {
             fs::remove_file(fresh).map_err(|e| e.to_string())?;
         }
         Ok(shared)
+    }
+
+    // Check every lease before opening either side of an interrupted SQLite
+    // transaction for recovery. A live writer must retain its own rollback.
+    fn check_leases(profile: &Path) -> Result<Vec<String>, String> {
+        let mut journals = Vec::new();
+        for entry in fs::read_dir(profile.join("transfer-queue")).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if ext.eq_ignore_ascii_case("busy") {
+                super::store::Job::existing_lease(&path)?;
+            } else if ext.eq_ignore_ascii_case("queue-journal") {
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or("Invalid copy journal")?;
+                journals.push(id.to_owned());
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("copy-index.db-journal"))
+            {
+                super::migration::pin(&path)?;
+            }
+        }
+        Ok(journals)
     }
 
     fn validate_queue(&self, profile: &Path, expected: i64) -> Result<(), String> {
@@ -200,20 +314,6 @@ impl Shared {
             let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if ext.eq_ignore_ascii_case("busy") {
-                // The Rust holder leaves a zero-byte marker behind. Only an
-                // incompatible live handle indicates another owner.
-                ordinary(&path)?;
-                let marker = OpenOptions::new()
-                    .read(true)
-                    .share_mode(0)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(&path)
-                    .map_err(|e| format!("Cannot verify copy queue lease: {e}"))?;
-                if marker.metadata().map_err(|e| e.to_string())?.len() != 0 {
-                    return Err("Invalid copy queue lease".into());
-                }
-            }
             if ext.eq_ignore_ascii_case("queue") {
                 let id = path
                     .file_stem()
@@ -229,6 +329,82 @@ impl Shared {
             return Err("Missing accepted copy queue ticket".into());
         }
         Ok(())
+    }
+
+    pub(super) fn pause_version(&self, operation: &str) -> Result<i64, String> {
+        Self::read_pause_version(&connection(&self.path)?, operation)
+    }
+
+    fn read_pause_version(db: &Connection, operation: &str) -> Result<i64, String> {
+        db.query_one(
+            "SELECT count(*) FROM pauses WHERE operation=?1",
+            [operation],
+            |r| r.get(0),
+        )
+        .map_err(error)
+    }
+
+    // The worker gate serializes this commit with publication and cancellation.
+    // An exact retry returns the latest version even if the worker has since exited.
+    pub(super) fn pause(
+        &self,
+        request: &super::SetPause,
+        active_version: Option<i64>,
+    ) -> Result<i64, String> {
+        let mut db = connection(&self.path)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let version = Self::read_pause_version(&tx, &request.operation_id)?;
+        // Replaying a lost reply must never wake a paused worker by applying
+        // an older version from a damaged or rolled-back index.
+        if active_version.is_some_and(|live| live != version) {
+            return Err("Copy pause history no longer matches the worker".into());
+        }
+        let prior: Option<bool> = tx
+            .query_row(
+                "SELECT operation=?2 AND expected=?3 AND paused=?4 FROM pauses WHERE id=?1",
+                params![
+                    request.command_id,
+                    request.operation_id,
+                    request.expected_version,
+                    request.paused
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        if let Some(matches) = prior {
+            return matches
+                .then_some(version)
+                .ok_or_else(|| "Conflicting pause command".into());
+        }
+        if active_version != Some(version)
+            || request.expected_version != version
+            || request.paused != (version % 2 == 0)
+            || version >= MAX_PAUSE_TRANSITIONS
+        {
+            return Err("Inactive copy or stale, redundant or over-limit pause transition".into());
+        }
+        let inserted = tx
+            .execute(
+                "INSERT INTO pauses SELECT ?1,?2,?3,?4
+             WHERE (SELECT max(phase) FROM changes WHERE operation=?2)=1
+             AND NOT EXISTS(SELECT 1 FROM used_commands WHERE id=?1)
+             AND NOT EXISTS(SELECT 1 FROM cancellations WHERE operation=?2)",
+                params![
+                    request.command_id,
+                    request.operation_id,
+                    version,
+                    request.paused
+                ],
+            )
+            .map_err(error)?;
+        if inserted != 1 {
+            return Err("Copy is no longer pausable or command is already in use".into());
+        }
+        tx.commit().map_err(error)?;
+        Ok(version + 1)
     }
 
     pub(super) fn cancel(&self, request: &super::CancelRequest, open: bool) -> Result<(), String> {
@@ -289,21 +465,41 @@ impl Shared {
     }
 
     pub(super) fn attach(&self, db: &Connection) -> Result<(), String> {
-        ordinary(&self.path)?;
-        db.execute(
-            "ATTACH DATABASE ?1 AS catalog",
-            [self.path.to_str().ok_or("Invalid copy index path")?],
-        )
-        .map_err(error)?;
-        db.execute_batch("PRAGMA catalog.synchronous=FULL;")
+        attach(db, &self.path)
+    }
+
+    #[cfg(feature = "engine-pilot")]
+    pub(super) fn seal_exit(&self) -> Result<(), String> {
+        // Serialize the final observation with thaw. An ordinary client
+        // disconnect never calls this and cannot end other sessions.
+        let frozen = self.freeze.lock().map_err(|_| "Copy control unavailable")?;
+        let db = connection(&self.path)?;
+        let clear: bool = db
+            .query_one(
+                "SELECT frozen AND NOT EXISTS(SELECT 1 FROM pending) FROM profile WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
             .map_err(error)?;
-        for query in ["PRAGMA main.journal_mode", "PRAGMA catalog.journal_mode"] {
-            let mode: String = db.query_one(query, [], |r| r.get(0)).map_err(error)?;
-            if mode != "delete" {
-                return Err("Copy tickets require SQLite rollback journals".into());
-            }
+        if !clear
+            || !frozen
+                .as_ref()
+                .ok_or("Freeze admission before shutdown")?
+                .is_drained()?
+        {
+            return Err("Engine must be frozen and drained before shutdown".into());
         }
+        self.closing
+            .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
+    }
+
+    #[cfg(feature = "engine-pilot")]
+    pub(super) fn unresolved(&self) -> Result<Vec<String>, String> {
+        let db = connection(&self.path)?;
+        let mut query = db.prepare("SELECT operation FROM pending").map_err(error)?;
+        let ids = query.query_map([], |r| r.get(0)).map_err(error)?;
+        ids.collect::<Result<Vec<_>, _>>().map_err(error)
     }
 
     pub(super) fn control(
@@ -315,6 +511,10 @@ impl Shared {
             .freeze
             .lock()
             .map_err(|_| "Copy admission unavailable")?;
+        #[cfg(feature = "engine-pilot")]
+        if self.closing.load(std::sync::atomic::Ordering::Acquire) && request.is_some() {
+            return Err("Engine shutdown has begun".into());
+        }
         let mut db = connection(&self.path)?;
         let tx = db
             .transaction_with_behavior(if request.is_some() {
@@ -479,7 +679,7 @@ pub(super) fn accept(
     if frozen || jobs >= MAX_JOBS {
         return Err("Copy admission frozen or retention limit reached".into());
     }
-    check_pending(db, Some(destination))?;
+    check_pending(db, "catalog", Some(destination))?;
     db.execute(
         "INSERT INTO catalog.pending VALUES(?1,?2,?3)",
         params![id, destination, pending_checksum(id, destination)],
@@ -496,12 +696,7 @@ fn pending_checksum(id: &str, destination: &str) -> String {
 
 // A lost or misdirected pending row must not turn an abandoned acceptance
 // or an acknowledged review into permission to reuse that destination.
-fn check_pending(db: &Connection, destination: Option<&str>) -> Result<(), String> {
-    let schema = if destination.is_some() {
-        "catalog"
-    } else {
-        "main"
-    };
+fn check_pending(db: &Connection, schema: &str, destination: Option<&str>) -> Result<(), String> {
     let consistent: bool = db
         .query_one(
             &format!(

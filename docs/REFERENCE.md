@@ -450,7 +450,7 @@ choose **Clear search** or press `Escape` in the search box.
 | Transfers | [Transfer defaults](TRANSFER_GUIDE.md), including speed, verification, retries and advanced options |
 | Storage & cache | Indexed locations, memory use, thumbnail cache, background downloads and video thumbnails |
 | Shortcuts | Find, edit, reset, import or export keyboard shortcuts |
-| Toolbar | Button labels, commands, separators and order |
+| Toolbar | Icons or icons and labels for Second pane and View, saved command order, separators and plugin pins |
 | Context menus | Add, remove or reorder commands and submenus |
 | Tools | Archive formats supported by the app and its plugins |
 | Plugins | [Installed plugins](#plugins), marketplace, installation from a file, rescanning, approvals and plugin settings |
@@ -461,8 +461,8 @@ choose **Clear search** or press `Escape` in the search box.
 
 Startup can open Home, the last used workspace, or a custom path. Last-used
 state persists panes, active pane, tabs, view mode, icon size, sort, and filter
-context. Named profiles are separate snapshots available from the Profiles
-button on the toolbar. Applying a profile preserves the folders-on-top
+context. Find named profiles under **View** in the classic menu bar.
+Applying a profile preserves the folders-on-top
 setting and Git plugin settings.
 
 The default profile stores settings, labels, layouts and remembered column values here.

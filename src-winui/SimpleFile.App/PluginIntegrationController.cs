@@ -450,7 +450,7 @@ internal sealed class PluginIntegrationController(
             if (_closing) return;
             var plugins = Manager ?? throw new InvalidOperationException("Plugins are not available.");
             // A panel's command (palette, menus, RunAppCommandAsync) shows its panel; the plugin's ICommandHandler never
-            // receives it. Its toolbar button toggles the panel instead (OnGeneratedToolbarCommandClick).
+            // receives it. Its pinned Plugins menu entry toggles the panel.
             if (panelHost.PanelForCommand(hostCommandId) is { } panel)
             {
                 await panelHost.ShowPluginPanelAsync(panel.PluginId, panel.PanelId);

@@ -93,7 +93,9 @@ internal static class ClassicMenuCatalog
                 "bookmark-selected-folder" => selection && scope.SelectionCount == 1 && scope.SelectedIsDirectory,
                 _ => true,
             };
-            return new(command.Id, label, command.Shortcut, available && canRun(command.Id, ClassicMenuAction.Dispatch));
+            // A plugin manifest hint does not install a keyboard accelerator.
+            var shortcut = CommandSurfaceLayout.IsPluginItemId(command.Id) ? null : command.Shortcut;
+            return new(command.Id, label, shortcut, available && canRun(command.Id, ClassicMenuAction.Dispatch));
         }
 
         // These two existing handlers have no palette command. Keep the right pane and selected
@@ -171,14 +173,14 @@ internal static class ClassicMenuCatalog
         foreach (var item in pins.Layout.PrimaryToolbar.Where(item => item.IsCommand).DistinctBy(item => item.Id))
         {
             if (!actions.TryGetValue(item.Id, out var action) || !CommandSurfaceLayout.IsPluginItemId(item.Id)
-                || !commands.TryGetValue(item.Id, out var command)) continue;
+                || !commands.ContainsKey(item.Id)) continue;
 
             var toggle = pins.Panels.Any(panel => panel.CommandId == item.Id);
             var shown = toggle && pins.IsPanelShown(item.Id);
             if (!shown && !PluginMenuWhen.Evaluate(action.When, action.PluginId!, scope)) continue;
             // A visible panel keeps its Hide action when the selection stops matching its toolbar rule.
             var route = toggle ? ClassicMenuAction.TogglePanel : ClassicMenuAction.Dispatch;
-            result.Add(new(item.Id, action.Label, toggle ? null : command.Shortcut, canRun(item.Id, route), route, shown,
+            result.Add(new(item.Id, action.Label, null, canRun(item.Id, route), route, shown,
                 IsPinned: true));
         }
         return result;

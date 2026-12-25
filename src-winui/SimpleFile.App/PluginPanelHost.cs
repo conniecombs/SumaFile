@@ -30,12 +30,12 @@ internal sealed class PluginPanelHost(
     private PluginBodyLoadQueue _pluginBodyLoads => context.BodyLoads;
 
     internal bool HasDockedPanel => DockedPluginPanel is not null;
+    internal IReadOnlyList<PluginPanel> Panels => _pluginPanels;
     internal PluginPanel? PanelForCommand(string commandId) => PluginPanelLayout.ForCommand(_pluginPanels, commandId);
 
 #if DEBUG
     internal IReadOnlyDictionary<string, PluginPanelChrome> Chromes => _pluginPanelChromes;
     internal PluginPanelWindow? DetachedWindow => _pluginPanelWindow;
-    internal IReadOnlyList<PluginPanel> Panels => _pluginPanels;
     internal PluginPanel? Shown => _shownPluginPanel;
     internal Task ProbeBodyLoadAsync(PluginPanelChrome chrome, int presentation, bool detached, PluginPanelWindow? window) =>
         LoadPluginPanelBodyAsync(chrome, presentation, detached, window);

@@ -89,6 +89,7 @@ and [release runbook](../../.github/RELEASE.md).
 - [Plugin development](../PLUGINS.md) covers the SDK, example project and package layout.
 - [Plugin repository plan](PLUGIN_REPOSITORY_PLAN.md) describes the two repositories, source pins, backups and release checks.
 - [Transfer engine](TRANSFER_ENGINE.md) details copy strategies, retries and recovery. [Route calibration](TRANSFER_CALIBRATION.md) explains how to inspect routing decisions.
+- [Isolated local copy engine](ENGINE_PILOT.md) covers the offline Windows harness, handoff, process failures and receipt recovery.
 
 ## Validate a change
 

@@ -373,6 +373,11 @@
       "fields": ["epoch", "operationId", "active", "sample", "bytesTransferred", "totalBytes"],
       "notes": "Advisory counters available by polling an active shared-profile copy. When active is false, sample, bytesTransferred and totalBytes are zero. A sample never advances the durable replay cursor."
     },
+    "LocalCopyPause": {
+      "source": "crates/simplefile-service/src/local_copy/live.rs",
+      "fields": ["epoch", "operationId", "version", "active", "requested", "paused"],
+      "notes": "The pause version starts at zero and increments for each durable control transition, independently of the job sequence. Active identifies a controllable engine worker. Version 64 exhausts pause and resume, but cancellation remains independent. Requested reflects a pending or held pause. Paused means the worker reached a safe point. All flags are false when no controllable worker exists."
+    },
     "LocalCopyConflict": {
       "source": "crates/simplefile-service/src/local_copy/conflict.rs",
       "fields": ["epoch", "operationId", "conflictId", "version", "sourceRevision", "destinationRevision"],

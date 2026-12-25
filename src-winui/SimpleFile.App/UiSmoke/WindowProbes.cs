@@ -173,21 +173,17 @@ public sealed partial class MainWindow
         public bool CommandPaletteOpen => owner._commandPaletteOpen;
         public Border CommandPalettePanel => owner.CommandPalettePanel;
         public IReadOnlyList<AppCommand> PaletteCommands => owner.Palette.Commands;
-        public Button PrimaryMoreButton => owner.PrimaryMoreButton;
+        public MenuFlyoutItem? ClassicMenuEntry(string id, bool pinned = false) => owner.ClassicMenuEntry(id, pinned);
+        public Task InvokeClassicEntryAsync(MenuFlyoutItem item) => owner.InvokeClassicEntryAsync(item);
         public IReadOnlyDictionary<string, FrameworkElement> PrimaryToolbarActionElements =>
             owner._primaryToolbarActionElements;
-        public IReadOnlySet<string> PrimaryToolbarOverflow => owner._primaryToolbarOverflow;
         public PrimaryToolbarView PrimaryToolbarPanel => owner.PrimaryToolbarPanel;
         public void ApplyCommandSurfaceLayout() => owner.ApplyCommandSurfaceLayout();
         public ContextMenuRequest BuildContextMenuRequest(IReadOnlyList<FileRow> selected,
             IReadOnlyCollection<string>? overflowedToolbarIds = null, bool forWhenOnly = false) =>
             owner.BuildContextMenuRequest(selected, overflowedToolbarIds, forWhenOnly);
         public void CloseCommandPalette() => owner.CloseCommandPalette();
-        public void OnGeneratedToolbarCommandClick(object sender, RoutedEventArgs e) =>
-            owner.OnGeneratedToolbarCommandClick(sender, e);
         public void OpenCommandPalette(string initialQuery = "") => owner.OpenCommandPalette(initialQuery);
-        public bool PluginToolbarWhenAllows(string actionId, ref ContextMenuRequest? request) =>
-            owner.PluginToolbarWhenAllows(actionId, ref request);
         public void RefreshCommandPalette(string query) => owner.RefreshCommandPalette(query);
         public Task RunAppCommandAsync(string id) => owner.RunAppCommandAsync(id);
         public Task RunKeyboardShortcutAsync(string commandId) => owner.RunKeyboardShortcutAsync(commandId);

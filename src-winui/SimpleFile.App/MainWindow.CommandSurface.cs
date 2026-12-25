@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Shapes;
 using SimpleFile.Core;
 
 namespace SimpleFile.App;
@@ -15,13 +14,11 @@ public sealed partial class MainWindow
     private void ApplyCommandSurfaceLayout()
     {
         var layout = _workspace?.Settings.CommandSurface ?? CommandSurfaceLayout.CreateDefault();
-        layout.Normalize();
-        var signature = layout.Signature();
+        var signature = layout.ToolbarDisplayMode;
         var showLabels = layout.ToolbarDisplayMode == ToolbarActionCatalog.IconAndLabelDisplayMode;
         if (string.Equals(_appliedPrimaryToolbarSignature, signature, StringComparison.Ordinal)
             && _primaryToolbarActionElements.Count > 0)
         {
-            RefreshPrimaryToolbarActionChrome(showLabels);
             ApplyPrimaryToolbarOverflow();
             return;
         }
@@ -30,28 +27,21 @@ public sealed partial class MainWindow
         _primaryToolbarActionElements.Clear();
         PrimaryActionsHost.Children.Clear();
 
-        // The toolbar as drawn: a saved item of an absent plugin stays in the layout and comes back with its plugin.
-        foreach (var item in layout.VisibleItems())
+        // File actions live in the classic menus. Keep plugin pins and hidden
+        // preferences intact for the Plugins menu and a v2 round trip.
+        foreach (var id in ClassicNavigation.Controls)
         {
-            if (item.IsSeparator)
-            {
-                PrimaryActionsHost.Children.Add(CreateToolbarSeparator());
-                continue;
-            }
-
-            if (ToolbarActionCatalog.Find(item.Id) is not { } action)
+            if (ToolbarActionCatalog.Find(id) is not { } action)
             {
                 continue;
             }
 
-            var element = ToolbarElementFor(action, showLabels);
-            if (element is not null)
-            {
-                AddPrimaryToolbarElement(action.Id, element);
-            }
+            var button = id == ToolbarOverflowPlanner.DualPane ? DualPaneButton : PrimaryViewButton;
+            ConfigureToolbarButton(button, action, showLabels);
+            AddPrimaryToolbarElement(id, button);
         }
 
-        SetOverflowVisible(ClosePrimaryPaneButton, false);
+        ApplyPrimaryOverflowVisibility(_primaryToolbarOverflow);
         ApplyPrimaryToolbarOverflow();
     }
 
@@ -96,48 +86,12 @@ public sealed partial class MainWindow
         PrimaryActionsHost.Children.Add(element);
     }
 
-    private FrameworkElement? ToolbarElementFor(ToolbarAction action, bool showLabels)
-    {
-        if (action.UsesBuiltInControl)
-        {
-            var button = action.Id switch
-            {
-                ToolbarOverflowPlanner.New => PrimaryNewButton,
-                ToolbarOverflowPlanner.DualPane => DualPaneButton,
-                ToolbarOverflowPlanner.Profiles => WorkspaceProfileButton,
-                ToolbarOverflowPlanner.ViewOptions => PrimaryViewButton,
-                ToolbarOverflowPlanner.Settings => PrimarySettingsButton,
-                _ => null,
-            };
-
-            if (button is null)
-            {
-                return null;
-            }
-
-            ConfigureToolbarButton(button, action, showLabels);
-            return button;
-        }
-
-        if (action.CommandId is null)
-        {
-            return null;
-        }
-
-        var generated = new Button
-        {
-            Style = ChromeStyle("SfToolbarButtonStyle"),
-            Tag = action.CommandId,
-        };
-        ConfigureToolbarButton(generated, action, showLabels);
-        generated.Click += OnGeneratedToolbarCommandClick;
-        return generated;
-    }
-
     private void ConfigureToolbarButton(Button button, ToolbarAction action, bool showLabels)
     {
-        var displayLabel = ToolbarDisplayLabel(action);
-        var tooltipLabel = ToolbarTooltipLabel(action, displayLabel);
+        var displayLabel = action.Label;
+        var tooltipLabel = action.Id == ToolbarOverflowPlanner.DualPane
+            ? (_workspace?.DualPaneEnabled == true ? "Close right pane" : "Open second pane")
+            : displayLabel;
         // Keep the icon and label when only the command state changes.
         var unchanged = showLabels
             ? button.Content is StackPanel { Children.Count: 2 } panel
@@ -155,30 +109,9 @@ public sealed partial class MainWindow
         button.HorizontalContentAlignment = HorizontalAlignment.Center;
         button.VerticalContentAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(button, tooltipLabel);
-        ToolTipService.SetToolTip(button, ToolbarTooltip(action, tooltipLabel));
-
-        // Cross-pane copy/move need a second pane with a folder open. WinUI shows no tooltip on a
-        // disabled Button, so the button stays enabled but dimmed: hovering explains why, and a
-        // click repeats the explanation in the status bar instead of running the command.
-        if (CrossPaneUnavailableText(action.CommandId ?? action.Id) is { } unavailable)
-        {
-            button.Opacity = 0.45;
-            ToolTipService.SetToolTip(button, unavailable);
-        }
-        else if (CrossPaneVerb(action) is not null)
-        {
-            button.Opacity = 1;
-        }
-
-        // Last, because the label above reset the name and tooltip: a plugin panel's button is its toggle on every
-        // build and chrome refresh, whether or not the overflow set changed.
-        _panelHost.ApplyPluginPanelToggleChrome(button, action.CommandId ?? action.Id);
+        ToolTipService.SetToolTip(button, WithShortcutSuffix(tooltipLabel, action.Id));
     }
 
-    /// <summary>
-    /// Why a cross-pane copy/move button cannot run now ("Open the second pane (F6) to copy
-    /// there"), or null when it can (or the command is not cross-pane).
-    /// </summary>
     private string? CrossPaneUnavailableText(string commandId)
     {
         var verb = commandId switch
@@ -197,7 +130,7 @@ public sealed partial class MainWindow
         var otherPaneHasPath = !string.IsNullOrEmpty(_workspace?.OtherPanePath());
         return dualPaneEnabled && otherPaneHasPath
             ? null
-            : $"Open the second pane (F6) to {verb.ToLowerInvariant()} there";
+            : $"{WithShortcutSuffix("Open the second pane", "dual-pane")} to {verb.ToLowerInvariant()} there";
     }
 
     private static object CreateToolbarButtonContent(ToolbarAction action, bool showLabels, string displayLabel)
@@ -244,165 +177,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private Border CreateToolbarSeparator()
-    {
-        return new Border
-        {
-            Width = 1,
-            Height = 18,
-            Margin = new Thickness(5, 0, 5, 0),
-            Background = Brush("SfBorderBrush"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Tag = CommandSurfaceItem.SeparatorKind,
-        };
-    }
-
-    private string ToolbarTooltip(ToolbarAction action, string label)
-    {
-        var shortcut = ShortcutLabelFor(action.Id) ?? action.Shortcut;
-        return string.IsNullOrWhiteSpace(shortcut)
-            ? label
-            : $"{label} ({shortcut})";
-    }
-
-    private string ToolbarDisplayLabel(ToolbarAction action)
-    {
-        var verb = CrossPaneVerb(action);
-        if (verb == "Copy" && _workspace?.DualPaneEnabled == false && ActiveProvider != null) return "Upload to server";
-        if (verb is null || _workspace?.DualPaneEnabled != true)
-        {
-            return action.Label;
-        }
-
-        return CrossPaneTransferFormatter.CommandLabel(verb, _workspace.OtherPane().Id);
-    }
-
-    private string ToolbarTooltipLabel(ToolbarAction action, string fallback)
-    {
-        var verb = CrossPaneVerb(action);
-        if (verb == "Copy" && _workspace?.DualPaneEnabled == false && ActiveProvider is { } pane)
-            return $"Upload local selection to {pane.Session.Name}";
-        var destination = _workspace?.OtherPanePath();
-        if (verb is null || destination is null || _workspace is null)
-        {
-            return fallback;
-        }
-
-        return CrossPaneTransferFormatter.CommandLabel(verb, _workspace.OtherPane().Id, destination);
-    }
-
-    private static string? CrossPaneVerb(ToolbarAction action)
-    {
-        var commandId = action.CommandId ?? action.Id;
-        return commandId switch
-        {
-            "copy-to-pane" => "Copy",
-            "move-to-pane" => "Move",
-            _ => null,
-        };
-    }
-
-    private async void OnGeneratedToolbarCommandClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string commandId })
-        {
-            if (CrossPaneUnavailableText(commandId) is { } unavailable)
-            {
-                SetStatusText(unavailable);
-                return;
-            }
-
-            // A plugin panel's button toggles the panel; its command from the palette or a menu only shows it.
-            if (_panelHost.PanelForCommand(commandId) is not null)
-            {
-                await RunUiActionAsync("Toolbar", () => _panelHost.TogglePluginPanelAsync(commandId));
-                return;
-            }
-
-            await RunUiActionAsync("Toolbar", () => RunAppCommandAsync(commandId));
-        }
-    }
-
     private void ApplyPrimaryToolbarCommandVisibility(IReadOnlySet<string> overflowed)
     {
-        // Built at most once per pass, and only when a plugin action has a `when`.
-        ContextMenuRequest? whenRequest = null;
-        foreach (var pair in _primaryToolbarActionElements)
-        {
-            SetOverflowVisible(
-                pair.Value,
-                !overflowed.Contains(pair.Key) && PluginToolbarWhenAllows(pair.Key, ref whenRequest));
-        }
-
-        RefreshToolbarSeparatorVisibility();
-        _panelHost.RefreshPluginPanelToggleButtons();
+        foreach (var (id, button) in _primaryToolbarActionElements)
+            SetOverflowVisible(button, !overflowed.Contains(id));
     }
 
-    /// <summary>
-    /// False when <paramref name="actionId"/> is a plugin action whose <c>when</c> is false for the active pane, from the
-    /// same request menus use (so from the pane's current decorations; no provider is asked). A panel toggle stays
-    /// visible while its panel is shown, so the user can always hide it.
-    /// </summary>
-    private bool PluginToolbarWhenAllows(string actionId, ref ContextMenuRequest? request)
-    {
-        if (ToolbarActionCatalog.Find(actionId) is not { PluginId: { } pluginId } action
-            || string.IsNullOrWhiteSpace(action.When))
-        {
-            return true;
-        }
-
-        if (_panelHost.IsPluginPanelShownForCommand(action.CommandId ?? action.Id))
-        {
-            return true;
-        }
-
-        if (_workspace is null)
-        {
-            return false;
-        }
-
-        request ??= BuildContextMenuRequest(SelectedRowsForPane(_workspace.ActivePane), forWhenOnly: true);
-        return PluginMenuWhen.Evaluate(action.When, pluginId, request);
-    }
-
-    private void RefreshToolbarSeparatorVisibility()
-    {
-        var hasVisibleBefore = false;
-        Border? pendingSeparator = null;
-        foreach (var child in PrimaryActionsHost.Children.OfType<FrameworkElement>())
-        {
-            if (string.Equals(child.Tag?.ToString(), CommandSurfaceItem.SeparatorKind, StringComparison.Ordinal))
-            {
-                SetOverflowVisible(child, false);
-                pendingSeparator = child as Border;
-                continue;
-            }
-
-            if (child.Visibility != Visibility.Visible)
-            {
-                continue;
-            }
-
-            if (pendingSeparator is not null && hasVisibleBefore)
-            {
-                SetOverflowVisible(pendingSeparator, true);
-            }
-
-            pendingSeparator = null;
-            hasVisibleBefore = true;
-        }
-
-        if (pendingSeparator is not null)
-        {
-            SetOverflowVisible(pendingSeparator, false);
-        }
-    }
-
-    private bool HasVisiblePrimaryToolbarAction()
-    {
-        return PrimaryActionsHost.Children
-            .OfType<FrameworkElement>()
-            .Any(child => child.Visibility == Visibility.Visible
-                && !string.Equals(child.Tag?.ToString(), CommandSurfaceItem.SeparatorKind, StringComparison.Ordinal));
-    }
+    private bool HasVisiblePrimaryToolbarAction() =>
+        _primaryToolbarActionElements.Values.Any(button => button.Visibility == Visibility.Visible);
 }

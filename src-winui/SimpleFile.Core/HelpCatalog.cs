@@ -95,7 +95,7 @@ internal sealed class HelpCatalog
             "Combine several operations with conditions. Try a small selection of disposable files first.",
             "Start a workflow that uses the selection. Add a Copy step to Sorted\\{ext} with the condition size > 0 && !isFolder.",
             "Preview the proposed paths and arguments. Check the order of steps and any conflicts.",
-            "Review executable names and arguments in imported workflows before running them. Save common tasks to the toolbar."),
+            "Review executable names and arguments in imported workflows before running them. Find saved workflows under Tools."),
         new("Send a file in parts", "file-parts", "split join verify SHA-256 manifest checksum combine numbered",
             "Divide a file for transport, then verify it before joining the parts.",
             "Select a file, choose a part size and split into a new folder. Keep the numbered files and .sfparts.json together.",
@@ -131,7 +131,7 @@ internal sealed class HelpCatalog
         new("Customize SumaFile", "settings", "settings preferences keyboard shortcuts import export diagnostic report logs",
             "Use Settings to change the workspace or prepare a local report.",
             "Open Shortcuts to change key assignments. Resolve conflicts and save. Help shows the saved bindings.",
-            "Use Toolbar to choose your commands. Use Profiles in the main window to save a particular layout.",
+            "Use Toolbar to choose button labels for Second pane and View. Open View → Profiles to save a workspace layout.",
             "Open Backup & reset to import settings. Use Details to compare each change. Undo last import lets you keep later edits.",
             "For a problem, open Diagnostics and choose Save diagnostic report. Logs are optional. Review the text before saving."),
     ];

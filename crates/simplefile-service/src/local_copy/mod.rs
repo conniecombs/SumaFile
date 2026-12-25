@@ -4,11 +4,16 @@
 mod admission;
 mod catalog;
 mod conflict;
+#[cfg(feature = "engine-pilot")]
+pub(crate) mod handoff;
 mod live;
+mod migration;
 mod store;
 pub(crate) use catalog::Waiter;
 pub(crate) use conflict::{inspect_conflict, resolve_conflict, ConflictRequest, ResolveConflict};
-pub(crate) use live::{cancel, progress, CancelRequest, ProgressRequest};
+pub(crate) use live::{
+    cancel, pause_state, progress, set_pause, CancelRequest, ProgressRequest, SetPause,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -172,9 +177,7 @@ fn directory(path: &Path) -> Result<File, String> {
     Ok(handle)
 }
 
-pub fn configure() -> Result<(), String> {
-    let operation_id = std::env::var_os("SUMAFILE_COPY_PILOT_ID").ok_or("Missing copy ID")?;
-    let operation_id = operation_id.into_string().map_err(|_| "Invalid copy ID")?;
+fn open_profile() -> Result<(PathBuf, Vec<File>, File), String> {
     let profile = PathBuf::from(
         std::env::var_os("SIMPLEFILE_APP_DATA_DIR").ok_or("Missing isolated profile")?,
     );
@@ -206,13 +209,22 @@ pub fn configure() -> Result<(), String> {
     }
     // The client created this binding before it wrote the proposal. Never
     // initialize or repair it on launch, including after an interrupted copy.
-    let mut owner = OpenOptions::new()
+    let owner = OpenOptions::new()
         .read(true)
         .write(true)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(profile.join("local-copy.owner"))
         .map_err(|e| format!("Cannot claim local copy profile: {e}"))?;
+    migration::ordinary(&owner)?;
+    Ok((profile, directories, owner))
+}
+
+pub fn configure() -> Result<(), String> {
+    let operation_id = std::env::var_os("SUMAFILE_COPY_PILOT_ID").ok_or("Missing copy ID")?;
+    let operation_id = operation_id.into_string().map_err(|_| "Invalid copy ID")?;
+    let (profile, directories, mut owner) = open_profile()?;
+    migration::prepare(&profile, &mut owner, &operation_id)?;
     let meta = owner.metadata().map_err(|e| e.to_string())?;
     let shared = operation_id == "shared-v1";
     let mut bound = [0; 32];
@@ -225,22 +237,41 @@ pub fn configure() -> Result<(), String> {
     {
         return Err("Mismatched local copy profile".into());
     }
+    let shared = shared
+        .then(|| catalog::Shared::open(&profile))
+        .transpose()?;
+    register(
+        profile,
+        directories,
+        owner,
+        shared,
+        operation_id,
+        std::env::var("SUMAFILE_COPY_PILOT_CUT").ok(),
+        std::env::var("SUMAFILE_COPY_PILOT_CUT_ID").ok(),
+    )
+}
+
+fn register(
+    profile: PathBuf,
+    directories: Vec<File>,
+    owner: File,
+    shared: Option<catalog::Shared>,
+    binding: String,
+    stop: Option<String>,
+    stop_id: Option<String>,
+) -> Result<(), String> {
     let pass = crate::progress::generate_transfer_operation_id();
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
     let fixture = Fixture {
         _owner: owner,
-        shared: if shared {
-            Some(catalog::Shared::open(&profile)?)
-        } else {
-            None
-        },
+        shared,
         profile,
-        binding: operation_id,
+        binding,
         epoch: format!("{pass}_{}", started.as_nanos()),
-        stop: std::env::var("SUMAFILE_COPY_PILOT_CUT").ok(),
-        stop_id: std::env::var("SUMAFILE_COPY_PILOT_CUT_ID").ok(),
+        stop,
+        stop_id,
         executing: Mutex::new(HashMap::new()),
         _directories: directories,
     };
@@ -286,7 +317,7 @@ pub(crate) fn before_promotion(
     let id = handle
         .and_then(staging::file_id_from_handle)
         .ok_or("Unknown staging file")?;
-    let operation_id = {
+    let (operation_id, worker) = {
         let claim = fixture.execution(pass)?;
         let mut copy = claim.lock().map_err(|_| "Copy worker failed")?;
         if let Some(shared) = &fixture.shared {
@@ -295,10 +326,12 @@ pub(crate) fn before_promotion(
         copy.job
             .record_stage(path, &format!("{:x}.{:x}", id.0, id.1))?;
         copy.staged = Some(id);
-        // Preserve staging evidence even if cancellation won the race.
-        copy.worker.seal()?;
-        copy.operation_id.clone()
+        (copy.operation_id.clone(), copy.worker.clone())
     };
+    // Preserve staging evidence and release the execution lock before parking.
+    if !worker.checkpoint(true)? {
+        return Err("Copy cancelled before publication".into());
+    }
     boundary(fixture, &operation_id, "before-promotion");
     // Optimistic preflight cannot decide create-only safety. At this test
     // barrier a second process can claim the final name before the rename.
@@ -498,7 +531,7 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
         .transpose()?;
     boundary(fixture, id, "after-acceptance");
     hold_for_test(fixture, id, "hold-after-acceptance", "acceptance.ready")?;
-    if worker.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+    if !worker.checkpoint(false)? {
         return job.finish("failed", "cancelledBeforeStart", None);
     }
     match fs::symlink_metadata(&request.destination) {

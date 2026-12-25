@@ -1,0 +1,334 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+using SimpleFile.Ipc;
+
+namespace SimpleFile.Core;
+
+// The local harness supplies an explicit, staged build. These files are pinned
+// from measurement through launch/adoption. No installed app selects a build here.
+internal sealed class PilotGeneration : IDisposable
+{
+    internal const string Launcher = "SumaFile.PilotSupervisor.exe";
+    internal const string Engine = "sumafile-engine.exe";
+    private readonly List<FileStream> _pins = [];
+    internal string Root { get; }
+    internal string Digest { get; }
+
+    internal PilotGeneration(string root)
+    {
+        // Both launchers inherit the caller's token. Check it again inside
+        // the supervisor before opening a profile or starting an engine.
+        using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        const int tokenElevation = 20;
+        if (!GetTokenInformation(identity.AccessToken, tokenElevation, out var elevated, sizeof(uint),
+                out var size) || size != sizeof(uint) || elevated != 0)
+            throw new UnauthorizedAccessException("The pilot requires an unelevated Windows token.");
+        Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (!string.Equals(Root, Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT"),
+            StringComparison.OrdinalIgnoreCase) || Root.StartsWith(@"\\", StringComparison.Ordinal)
+            || new System.IO.DriveInfo(Path.GetPathRoot(Root)!).DriveType != DriveType.Fixed)
+            throw new InvalidOperationException("Select an explicit local pilot build.");
+        SyncPaths.VerifyRoot(Root);
+        try
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash.AppendData(Encoding.UTF8.GetBytes(Root.ToUpperInvariant() + "\0"));
+            var files = new List<string> { Launcher, "SumaFile.PilotSupervisor.dll", "SumaFile.PilotSupervisor.deps.json",
+                "SumaFile.PilotSupervisor.runtimeconfig.json", "SumaFile.PilotClient.exe", "SumaFile.PilotClient.dll",
+                "SumaFile.PilotClient.deps.json", "SumaFile.PilotClient.runtimeconfig.json",
+                "SimpleFile.Core.dll", "SimpleFile.Ipc.dll",
+                Engine, "simplefile-service.exe" };
+            if (Directory.Exists(Path.Combine(Root, "desktop")))
+            {
+                SyncPaths.VerifyRoot(Path.Combine(Root, "desktop"));
+                foreach (var name in new[] { "SumaFile.exe", "SumaFile.dll", "SimpleFile.Core.dll", "SimpleFile.Ipc.dll",
+                    "SumaFile.deps.json", "SumaFile.runtimeconfig.json" })
+                    files.Add(Path.Combine("desktop", name));
+            }
+            foreach (var name in files)
+            {
+                var file = FileRevision.OpenOrdinaryFile(Path.Combine(Root, name));
+                _pins.Add(file);
+                hash.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
+                hash.AppendData(SHA256.HashData(file));
+            }
+            Digest = Convert.ToHexStringLower(hash.GetHashAndReset());
+        }
+        catch { Dispose(); throw; }
+    }
+
+    public void Dispose()
+    {
+        foreach (var pin in _pins) pin.Dispose();
+    }
+
+    [DllImport("advapi32.dll", ExactSpelling = true)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int kind, out uint value,
+        uint length, out uint size);
+}
+
+internal static partial class FileRevision
+{
+    // Publish the same handle we wrote, even during a concurrent reattachment.
+    // On failure, discard only that handle and preserve the last good record.
+    internal static void PublishPilotRecord(string path, byte[] data)
+    {
+        var pending = path + "." + Guid.NewGuid().ToString("N");
+        using var file = CreateReport(pending);
+        try
+        {
+            file.Write(data);
+            file.Flush(flushToDisk: true);
+            for (var attempt = 0; ; attempt++)
+            {
+                try { RenameHeld(file.SafeFileHandle, pending, path, overwrite: true); return; }
+                catch (IOException e) when (attempt < 25 &&
+                    e.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 5 or 32 })
+                {
+                    Thread.Sleep(20);
+                }
+            }
+        }
+        catch { DiscardReport(file.SafeFileHandle, pending); throw; }
+    }
+
+    // Ownership lasts only for this exclusive handle. A power loss may leave
+    // an empty lock file behind. Reopen it without following links or deleting it.
+    internal static SafeFileHandle AcquirePilotSupervisorLock(string profile, bool desktop = false)
+    {
+        var path = NativePath.Win32Path(Path.Combine(profile, desktop ? "desktop-supervisor.lock" : "engine-supervisor.lock"))
+            ?? throw new InvalidDataException("Invalid supervisor lock path.");
+        const uint readWrite = 0xc0000000, openAlways = 4, openReparsePoint = 0x00200000;
+        var handle = CreateFileW(path, readWrite, 0, IntPtr.Zero, openAlways, openReparsePoint, IntPtr.Zero);
+        if (!handle.IsInvalid && GetFileInformationByHandle(handle, out var info)
+            && info.Links == 1 && info.LengthHigh == 0 && info.LengthLow == 0
+            && ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0)
+            return handle;
+        handle.Dispose();
+        throw new IOException("The supervisor lock is busy or invalid.");
+    }
+}
+
+// DPAPI limits discovery to this Windows user. Entropy binds a record to the
+// actual profile directory and build. The credential never appears in argv.
+internal sealed class PilotEndpoint
+{
+    internal const string RecordName = "engine-session.bin";
+    internal const int CrashLimit = 3;
+    internal const int CrashWindowSeconds = 300;
+    public required string Generation { get; init; }
+    public required string ProfileId { get; init; }
+    public required string Pipe { get; init; }
+    public required string Token { get; init; }
+    public required int Session { get; init; }
+    public required int Pid { get; init; }
+    public required long Created { get; init; }
+    public int Supervisor { get; set; }
+    public long SupervisorCreated { get; set; }
+    public string Epoch { get; set; } = "";
+    public long[] Failures { get; set; } = [];
+    public bool Retired { get; set; }
+    public int? LastExitCode { get; set; }
+
+    internal long[] RecentFailures(long now) => Failures.Where(t => t > now - CrashWindowSeconds).ToArray();
+
+    internal static string Identity(string profile)
+    {
+        LocalCopyPilot.RequireProfile(profile);
+        var stamp = FileRevision.Read(profile).Split('.');
+        if (stamp.Length != 6) throw new IOException("Missing pilot profile identity.");
+        return $"{stamp[0]}.{stamp[1]}";
+    }
+
+    private static byte[] Entropy(string profile, string generation) =>
+        Encoding.UTF8.GetBytes($"SumaFile.engine.v1\0{generation}\0{profile}\0{Identity(profile)}");
+
+    internal void Save(string profile)
+    {
+        var data = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(this),
+            Entropy(profile, Generation), DataProtectionScope.CurrentUser);
+        FileRevision.PublishPilotRecord(Path.Combine(profile, RecordName), data);
+    }
+
+    internal static PilotEndpoint? Read(string profile, string generation)
+    {
+        var path = Path.Combine(profile, RecordName);
+        try { _ = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return null; }
+        byte[] data;
+        using (var file = FileRevision.OpenForViewing(path))
+        {
+            if (file.Length is <= 0 or > 16384) throw new InvalidDataException("Invalid engine registration.");
+            data = new byte[(int)file.Length];
+            file.ReadExactly(data);
+        }
+        var registration = JsonSerializer.Deserialize<PilotEndpoint>(
+            ProtectedData.Unprotect(data, Entropy(profile, generation), DataProtectionScope.CurrentUser));
+        using var current = Process.GetCurrentProcess();
+        if (registration is not { Token.Length: 64, Pipe.Length: 32, Epoch.Length: <= 128, Failures.Length: <= CrashLimit }
+            || registration.Failures.Any(t => t <= 0)
+            || registration.Generation != generation || registration.ProfileId != Identity(profile)
+            || registration.Session < 0 || (!registration.Retired && registration.Session != current.SessionId)
+            || registration.Pid <= 0 || registration.Created <= 0
+            || !Guid.TryParseExact(registration.Pipe, "N", out _)
+            || !registration.Token.All(char.IsAsciiHexDigit))
+            throw new InvalidDataException("Incompatible engine registration.");
+        return registration;
+    }
+
+    // An inaccessible or mismatched process is never evidence that the
+    // profile is idle. Keep the process handle until peer verification ends.
+    internal Process? OpenEngine(string root)
+    {
+        Process process;
+        try { process = Process.GetProcessById(Pid); }
+        catch (ArgumentException) { return null; }
+        try
+        {
+            _ = process.SafeHandle;
+            if (process.HasExited) { process.Dispose(); return null; }
+            if (process.StartTime.ToFileTimeUtc() != Created || process.SessionId != Session ||
+                !string.Equals(process.MainModule?.FileName, Path.Combine(root, PilotGeneration.Engine),
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The engine identity has changed.");
+            return process;
+        }
+        catch { process.Dispose(); throw; }
+    }
+
+    internal async Task<NamedPipeJsonClient> AttachAsync(Process engine, CancellationToken ct)
+    {
+        var client = await NamedPipeJsonClient.ConnectAsync("SumaFile.Engine." + Pipe, TimeSpan.FromMilliseconds(500),
+            PipeOptions.CurrentUserOnly, pipe =>
+            {
+                BackendSession.RequireServer(BackendSession.ServerProcessId(pipe), engine.Id);
+                if (engine.HasExited) throw new IOException("The original engine exited.");
+            }, ct).ConfigureAwait(false);
+        try
+        {
+            var hello = await client.HandshakeAsync(Token, ct).ConfigureAwait(false);
+            if (hello.MethodCount != Protocol.PilotDomainMethodCount || hello.TransferRequestFrames)
+                throw new InvalidDataException("The endpoint is not the selected pilot engine.");
+            var admission = await client.GetLocalCopyAdmissionAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(admission.Epoch) || (Epoch.Length != 0 && admission.Epoch != Epoch))
+                throw new InvalidDataException("The engine epoch has changed.");
+            Epoch = admission.Epoch;
+            return client;
+        }
+        catch { await client.DisposeAsync().ConfigureAwait(false); throw; }
+    }
+}
+
+internal sealed record PilotSession(NamedPipeJsonClient Client, int EngineId, string Epoch) : IAsyncDisposable
+{
+    public ValueTask DisposeAsync() => Client.DisposeAsync();
+}
+
+internal sealed record PilotLaunch(string Profile, string Generation, string ProfileId, string? Hold);
+
+// Use monotonic observations, not process age or wall time since startup.
+// A failed probe or a long sleep breaks the run of confirmed readiness.
+internal sealed class PilotReadiness
+{
+    internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(15);
+    private TimeSpan? _first;
+    private TimeSpan _last;
+
+    internal bool Observe(TimeSpan elapsed, bool ready)
+    {
+        if (!ready || elapsed < _last || elapsed - _last > 2 * Interval) _first = null;
+        _last = elapsed;
+        if (!ready) return false;
+        _first ??= elapsed;
+        return elapsed - _first.Value >= TimeSpan.FromMinutes(2);
+    }
+}
+
+internal sealed class PilotRestartLimitException(int? exitCode)
+    : IOException("The copy engine stopped after repeated failures. Browsing is still available.")
+{
+    internal int? LastExitCode { get; } = exitCode;
+}
+
+internal static class PilotRuntime
+{
+    internal static async Task<Process> StartAsync(string root, string profile, CancellationToken ct,
+        JobObject? job = null, string? hold = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var build = new PilotGeneration(root);
+        var launch = new PilotLaunch(profile, build.Digest, PilotEndpoint.Identity(profile), hold);
+        var start = new ProcessStartInfo(Path.Combine(build.Root, PilotGeneration.Launcher))
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            WorkingDirectory = build.Root,
+        };
+        var process = Process.Start(start) ?? throw new IOException("Cannot launch pilot supervisor.");
+        try
+        {
+            // A test may enclose the whole graph in a cleanup job. The client
+            // itself never owns a kill-on-close job for a continuing engine.
+            job?.Assign(process);
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(launch).AsMemory(), ct).ConfigureAwait(false);
+            process.StandardInput.Close();
+            return process;
+        }
+        catch { process.StandardInput.Close(); process.Dispose(); throw; }
+    }
+
+    internal static async Task WaitForSupervisorAsync(string root, string profile, Process supervisor, CancellationToken ct)
+    {
+        using var build = new PilotGeneration(root);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        var created = supervisor.StartTime.ToFileTimeUtc();
+        while (true)
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            if (supervisor.HasExited) throw new IOException($"Supervisor exited with code {supervisor.ExitCode}.");
+            var record = PilotEndpoint.Read(profile, build.Digest);
+            if (record is { Retired: false, Epoch.Length: > 0 } && record.Supervisor == supervisor.Id &&
+                record.SupervisorCreated == created)
+            {
+                using var engine = record.OpenEngine(build.Root);
+                if (engine is not null) return;
+            }
+            await Task.Delay(40, timeout.Token).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task<PilotSession> ConnectAsync(string root, string profile, CancellationToken ct)
+    {
+        using var build = new PilotGeneration(root);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        while (true)
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            var record = PilotEndpoint.Read(profile, build.Digest);
+            if (record is { Retired: true } &&
+                record.RecentFailures(DateTimeOffset.UtcNow.ToUnixTimeSeconds()).Length >= PilotEndpoint.CrashLimit)
+                throw new PilotRestartLimitException(record.LastExitCode);
+            if (record is { Retired: false, Epoch.Length: > 0 })
+            {
+                using var engine = record.OpenEngine(build.Root);
+                if (engine is not null)
+                {
+                    try
+                    {
+                        var client = await record.AttachAsync(engine, timeout.Token).ConfigureAwait(false);
+                        return new(client, record.Pid, record.Epoch);
+                    }
+                    catch (TimeoutException) { }
+                }
+            }
+            await Task.Delay(40, timeout.Token).ConfigureAwait(false);
+        }
+    }
+}

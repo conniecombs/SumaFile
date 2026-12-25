@@ -1,5 +1,6 @@
 [package]
 name = "simplefile-service"
+default-run = "simplefile-service"
 version = "0.8.6"
 description = "SumaFile named-pipe JSON-RPC IPC service"
 authors = ["SumaFile Team"]
@@ -15,9 +16,15 @@ path = "src/lib.rs"
 name = "simplefile-service"
 path = "src/main.rs"
 
+[[bin]]
+name = "sumafile-engine"
+path = "src/engine_main.rs"
+required-features = ["engine-pilot"]
+
 [features]
 # Only the isolated receipt fixture opts into the service's fault-injection mode.
 local-copy-pilot = ["dep:rusqlite"]
+engine-pilot = ["local-copy-pilot"]
 
 [dependencies]
 base64 = "0.23"

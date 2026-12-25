@@ -370,6 +370,173 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    // These are path footprints only. The pilot RPCs still accept single-file
+    // copies. Check that neither participant would fail in isolation, then
+    // keep both results alive until both competing probes have returned.
+    type Footprint<'a> = (&'a str, &'a [&'a Path], &'a [&'a Path]);
+
+    fn race(gate: &Admission, left: Footprint<'_>, right: Footprint<'_>, expected: usize) {
+        let contenders = [left, right];
+        for (id, reads, writes) in contenders {
+            drop(gate.try_reserve(id, reads, writes).unwrap());
+        }
+        let ready = Barrier::new(2);
+        let held = thread::scope(|threads| {
+            let tasks = contenders.map(|(id, reads, writes)| {
+                let participant = gate.clone();
+                let ready = &ready;
+                threads.spawn(move || {
+                    ready.wait();
+                    participant.try_reserve(id, reads, writes)
+                })
+            });
+            tasks.map(|task| task.join().unwrap())
+        });
+        assert_eq!(
+            held.iter().filter(|result| result.is_ok()).count(),
+            expected,
+            "{} against {}",
+            left.0,
+            right.0,
+        );
+    }
+
+    #[test]
+    fn independent_windows_compete_by_identity_and_subtree_not_operation_kind() {
+        fixture(|gate, root| {
+            let album = root.join("album");
+            fs::create_dir(&album).unwrap();
+            let photo = album.join("photo.bin");
+            let alias = root.join("linked.bin");
+            fs::write(&photo, b"original").unwrap();
+            fs::hard_link(&photo, &alias).unwrap();
+            let output = root.join("output.bin");
+            let other = root.join("another.bin");
+            race(
+                gate,
+                ("window-a-copy", &[&photo], &[&output]),
+                ("window-b-copy", &[&alias], &[&other]),
+                2,
+            );
+            race(
+                gate,
+                ("copy", &[&photo], &[&output]),
+                ("rename", &[], &[&alias, &other]),
+                1,
+            );
+            race(
+                gate,
+                ("move", &[], &[&photo, &output]),
+                ("delete-tree", &[], &[&album]),
+                1,
+            );
+            fs::write(&other, b"replacement").unwrap();
+            race(
+                gate,
+                ("undo", &[], &[&photo]),
+                ("replace", &[&other], &[&album.join("PHOTO.BIN")]),
+                1,
+            );
+        });
+    }
+
+    #[test]
+    fn sync_archive_and_plugin_footprints_exclude_overlapping_writers() {
+        fixture(|gate, root| {
+            let tree = root.join("sync");
+            let nested = tree.join("nested");
+            fs::create_dir_all(&nested).unwrap();
+            let entry = nested.join("file");
+            let archive = root.join("bundle.zip");
+            fs::write(&archive, b"archive input").unwrap();
+            race(
+                gate,
+                ("sync-scan", &[&tree], &[]),
+                ("archive-extract", &[&archive], &[&entry]),
+                1,
+            );
+            race(
+                gate,
+                ("sync-write", &[], &[&tree]),
+                ("plugin-scan", &[&nested], &[]),
+                1,
+            );
+            race(
+                gate,
+                ("plugin-write", &[], &[&entry]),
+                ("archive-replace", &[], &[&root.join("SYNC").join("nested")]),
+                1,
+            );
+            race(
+                gate,
+                ("plugin-write", &[], &[&entry]),
+                ("sync-write", &[], &[&nested.join("sibling")]),
+                2,
+            );
+        });
+    }
+
+    #[test]
+    fn freeze_and_a_new_probe_have_a_consistent_drain_result() {
+        fixture(|gate, root| {
+            let target = root.join("target");
+            for _ in 0..8 {
+                let start = Barrier::new(2);
+                let (frozen, probe) = thread::scope(|threads| {
+                    let task = threads.spawn(|| {
+                        start.wait();
+                        gate.try_reserve("submit", &[], &[&target])
+                    });
+                    start.wait();
+                    let frozen = gate.freeze().unwrap();
+                    (frozen, task.join().unwrap())
+                });
+                assert_eq!(frozen.is_drained().unwrap(), probe.is_err());
+                assert!(gate
+                    .try_reserve("late", &[], &[&root.join("late")])
+                    .is_err());
+                drop(probe);
+                assert!(frozen.is_drained().unwrap());
+                drop(frozen);
+                drop(gate.try_reserve("submit", &[], &[&target]).unwrap());
+            }
+        });
+    }
+
+    #[test]
+    fn unclassified_paths_and_reparse_aliases_refuse_the_entire_reservation() {
+        fixture(|gate, root| {
+            let data = root.join("data");
+            let junction = root.join("junction");
+            let input = data.join("file");
+            fs::create_dir(&data).unwrap();
+            fs::write(&input, b"original").unwrap();
+            simplefile_core::links::make_junction(&junction, &data).unwrap();
+            assert!(gate.try_reserve("unknown", &[], &[]).is_err());
+            assert!(gate.try_reserve("unknown", &[&junction], &[]).is_err());
+            for path in [
+                junction.clone(),
+                junction.join("nested"),
+                root.join("CONOUT$.txt"),
+                root.join("COM¹.log"),
+                root.join("LPT²"),
+                root.join("file:stream"),
+                root.join("trailing "),
+                PathBuf::from(r"\\?\C:\other"),
+                PathBuf::from(r"\\.\C:\other"),
+                PathBuf::from(r"provider://remote/object"),
+            ] {
+                assert!(
+                    gate.try_reserve("batch", &[&input], &[&path]).is_err(),
+                    "{path:?}"
+                );
+                drop(gate.try_reserve("batch", &[], &[&input]).unwrap());
+            }
+            fs::remove_dir(&junction).unwrap();
+            assert_eq!(fs::read(input).unwrap(), b"original");
+        });
+    }
+
     #[test]
     fn shared_reads_and_exclusive_writes_follow_hard_links() {
         fixture(|gate, root| {

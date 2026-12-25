@@ -77,8 +77,6 @@ public sealed partial class MainWindow
         ConnectionTabs.Children.Clear();
         ProviderSurface.Visibility = ProviderGrip.Visibility = active == null ? Visibility.Collapsed : Visibility.Visible;
         LayoutProvider();
-        if (_workspace != null && _pluginIntegration.HasActiveSession)
-            RefreshPrimaryToolbarActionChrome(_workspace.Settings.CommandSurface.ToolbarDisplayMode == ToolbarActionCatalog.IconAndLabelDisplayMode);
         if (active == null) return;
         active.UpdateLocalTarget();
         foreach (var pane in _providerTabs)

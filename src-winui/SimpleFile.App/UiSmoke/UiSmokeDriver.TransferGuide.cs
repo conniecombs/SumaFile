@@ -205,8 +205,7 @@ internal sealed partial class UiSmokeDriver
         if (!workspace.DualPaneEnabled) await workspace.ToggleDualPaneAsync();
         workspace.SetFilterQuery(PaneId.Secondary, "");
         await workspace.NavigatePaneAsync(PaneId.Secondary, backup);
-        // The tutorial copies from the left pane to the right one: the left pane is the active one, so that the
-        // toolbar reads "Copy to right pane". The receipt of an earlier scenario's copy is not part of the picture.
+        // The tutorial copies from the left pane to the right one.
         workspace.ActivatePane(PaneId.Primary);
         _layout.MessageBar.IsOpen = false;
         _layout.ApplyDualPaneLayout();
@@ -216,10 +215,15 @@ internal sealed partial class UiSmokeDriver
                 && _panes.PrimaryFiles.Count == inPhotos && _panes.SecondaryFiles.Count == inBackup
                 && SmokeSameFolder(workspace.Primary.Path, photos) && SmokeSameFolder(workspace.Secondary.Path, backup),
             "a folder in each pane for the guide's picture of the main window");
+        _selection.SelectRow(PaneId.Primary, Path.Combine(photos, "2026 Oslo"), replaceSelection: true);
         await SmokeWaitAsync(
             () => workspace.ActivePane == PaneId.Primary && !_layout.MessageBar.IsOpen
-                && SmokeDescendants<TextBlock>(_layout.RootGrid).Any(text => text.Text == "Copy to right pane"),
-            "the left pane active and the toolbar reading \"Copy to right pane\"");
+                && _commands.ClassicMenuEntry("copy-to-pane") is
+                {
+                    IsEnabled: true, Visibility: Visibility.Visible, Text: "Copy to right pane",
+                    Tag: ClassicMenuInvocation { Item.Id: "copy-to-pane", Item.Label: "Copy to right pane", Item.Enabled: true },
+                },
+            "the Transfer menu offering Copy to right pane for the selected folder");
         await Task.Delay(400);
         await SmokeGuideShotAsync("main-window", _layout.RootGrid);
         if (!wasDualPane)

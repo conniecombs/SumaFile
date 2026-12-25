@@ -527,7 +527,7 @@ public sealed partial class MainWindow
         UpdateSelectionStatus();
     }
 
-    private static bool IsKeyDown(VirtualKey key) =>
+    internal static bool IsKeyDown(VirtualKey key) =>
         InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
 
     private async Task OpenSelectedFile(PaneId pane)

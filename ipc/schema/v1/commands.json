@@ -409,6 +409,16 @@
       "result": "LocalCopyProgress",
       "notes": "Shared-profile pilot only. Read the latest advisory progress sample for one job. Intermediate samples may be lost. Use get_local_copy_snapshot or get_local_copy_receipt to determine the outcome."
     },
+    "get_local_copy_pause": {
+      "params": { "epoch": "string", "operationId": "string" },
+      "result": "LocalCopyPause",
+      "notes": "Shared-profile pilot only. Query the current worker and its independent pause version. Only paused=true confirms the worker is parked. The single-connection adapter always reports inactive controls."
+    },
+    "set_local_copy_pause": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "expectedVersion": "number", "paused": "boolean" },
+      "result": "LocalCopyPause",
+      "notes": "Reconnectable engine pilot only. Request pause or resume using the current pause version and a new command GUID. Up to 32 pairs per active copy. Exact retries return current state without repeating the transition. Never starts or recovers a copy."
+    },
     "cancel_local_copy": {
       "params": { "epoch": "string", "operationId": "string", "commandId": "string", "expectedVersion": "number" },
       "result": "boolean",

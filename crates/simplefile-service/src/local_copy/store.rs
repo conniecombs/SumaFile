@@ -27,14 +27,14 @@ fn reparse(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-fn lease(path: &Path, timeout: Duration) -> Result<File, String> {
+fn lease(path: &Path, timeout: Duration, create: bool) -> Result<File, String> {
     // Leave the empty file in place. Ownership comes from the open handle,
     // never from whether the previous holder had time to remove the file.
     let mut options = OpenOptions::new();
     options
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .truncate(false)
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
@@ -68,14 +68,8 @@ struct Proposal {
 
 impl Proposal {
     fn read(db: &Connection, operation_id: &str) -> Result<Self, String> {
-        let version: i64 = db
-            .query_one("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(storage_error)?;
-        if version != 4 {
-            return Err("Expected a version 4 local copy proposal".into());
-        }
-        // Version four has exactly one proposal. The presence of the attempt
-        // and the acceptance flag must agree, even after interrupted writes.
+        let proposal = Self::identity(db, operation_id)?;
+        // The acceptance flag and attempt table must agree after recovery.
         let has_attempt: i64 = db
             .query_one(
                 "SELECT count(*) FROM sqlite_schema
@@ -84,6 +78,19 @@ impl Proposal {
                 |row| row.get(0),
             )
             .map_err(storage_error)?;
+        if proposal.accepted != has_attempt {
+            return Err("Damaged or mismatched local copy proposal".into());
+        }
+        Ok(proposal)
+    }
+
+    fn identity(db: &Connection, operation_id: &str) -> Result<Self, String> {
+        let version: i64 = db
+            .query_one("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(storage_error)?;
+        if version != 4 {
+            return Err("Expected a version 4 local copy proposal".into());
+        }
         let proposal = db
             .query_one(
                 "SELECT id, source, destination, checksum, accepted FROM proposal",
@@ -102,13 +109,24 @@ impl Proposal {
         if proposal.id != operation_id
             || proposal.source.contains('\0')
             || proposal.destination.contains('\0')
-            || proposal.accepted != has_attempt
+            || !matches!(proposal.accepted, 0 | 1)
             || proposal.checksum
                 != checksum(&[operation_id, &proposal.source, &proposal.destination])
         {
             return Err("Damaged or mismatched local copy proposal".into());
         }
         Ok(proposal)
+    }
+
+    fn check_scope(&self, profile: &Path) -> Result<(), String> {
+        super::validate_scope(
+            profile.parent().ok_or("Missing fixture root")?,
+            &super::Submit {
+                operation_id: self.id.clone(),
+                source: self.source.clone(),
+                destination: self.destination.clone(),
+            },
+        )
     }
 }
 
@@ -119,6 +137,22 @@ pub(super) struct Job {
     changes: Option<catalog::Watermark>,
     // Drop last, after the database connection and its file handles.
     _lease: File,
+}
+
+pub(super) struct MigrationInput {
+    // Stable for the life of the proposal, including further work in G2.
+    binding: String,
+    attempt: Option<(LocalCopyReceipt, bool)>,
+}
+
+impl MigrationInput {
+    // Until publication, the ticket must also retain the original acceptance,
+    // outcome and ACK. A valid but older copy of this same ticket cannot pass.
+    pub(super) fn fingerprint(&self) -> Result<String, String> {
+        let state =
+            serde_json::to_vec(&(&self.binding, &self.attempt)).map_err(|e| e.to_string())?;
+        Ok(sha256_bytes(&state))
+    }
 }
 
 impl Job {
@@ -138,6 +172,66 @@ impl Job {
             return Err("Invalid local copy queue file".into());
         }
         Ok(path)
+    }
+
+    pub(super) fn existing_lease(path: &Path) -> Result<File, String> {
+        let marker = lease(path, Duration::ZERO, false)?;
+        super::migration::ordinary(&marker)?;
+        Ok(marker)
+    }
+
+    // Startup only. A crash can leave dirty ticket pages on disk. A normal
+    // read-only snapshot cannot roll them back. First identify the original
+    // v4 proposal without letting SQLite touch a foreign ticket or journal.
+    pub(super) fn recover_journal(profile: &Path, id: &str) -> Result<(), String> {
+        let path = Self::ticket_path(profile, id)?;
+        let _lease = Self::existing_lease(&path.with_extension("busy"))?;
+        let _ticket = super::migration::pin(&path)?;
+        // SQLite itself must be able to retire its own journal.
+        super::migration::pin(&path.with_extension("queue-journal"))?;
+        let name = path
+            .to_str()
+            .ok_or("Invalid copy ticket path")?
+            .replace('\\', "/")
+            .replace('%', "%25")
+            .replace('#', "%23")
+            .replace('?', "%3F");
+        let probe = Connection::open_with_flags(
+            format!("file:/{name}?immutable=1"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(storage_error)?;
+        probe
+            .execute_batch("PRAGMA trusted_schema=OFF;")
+            .map_err(storage_error)?;
+        let known: bool = probe.query_one(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE
+             type NOT IN ('table','index') OR tbl_name NOT IN ('proposal','copy_attempt','copy_stage'))",
+            [], |row| row.get(0)
+        ).map_err(storage_error)?;
+        if !known {
+            return Err("Refusing to recover an unknown queue ticket".into());
+        }
+        // Never interpret the pre-rollback attempt or infer a copy outcome
+        // here. Only the proposal identity is invariant across every write.
+        let proposal = Proposal::identity(&probe, id)?;
+        proposal.check_scope(profile)?;
+        drop(probe);
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(storage_error)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
+            .map_err(storage_error)?;
+        if Proposal::read(&db, id)?.checksum != proposal.checksum {
+            return Err("Copy proposal changed during journal recovery".into());
+        }
+        // The normal startup snapshot checks the recovered ticket and the
+        // attached catalog together before allowing any admission or replay.
+        Ok(())
     }
 
     // A single SQLite read transaction captures the complete one-ticket page
@@ -222,7 +316,7 @@ impl Job {
         timeout: Duration,
     ) -> Result<Self, String> {
         let path = Self::ticket_path(profile, operation_id)?;
-        let lease = lease(&path.with_extension("busy"), timeout)?;
+        let lease = lease(&path.with_extension("busy"), timeout, true)?;
         let db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -247,6 +341,95 @@ impl Job {
         tx.commit().map_err(storage_error)?;
         self.changes = Some(shared.changes.clone());
         Ok(())
+    }
+
+    // The client removes its proposal lease on close. Check an unclaimed
+    // file read-only before creating a new lease beside a legacy ticket.
+    pub(super) fn for_migration(
+        profile: &Path,
+        id: &str,
+    ) -> Result<(Self, MigrationInput), String> {
+        let path = Self::ticket_path(profile, id)?;
+        if !path
+            .with_extension("busy")
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            Self::snapshot(profile, id, "migration")?;
+        }
+        let job = Self::claim(profile, id)?;
+        let mode: String = job
+            .db
+            .query_one("PRAGMA journal_mode", [], |r| r.get(0))
+            .map_err(storage_error)?;
+        let check: String = job
+            .db
+            .query_one("PRAGMA quick_check", [], |r| r.get(0))
+            .map_err(storage_error)?;
+        if mode != "delete" || check != "ok" {
+            return Err("Expected a healthy rollback-journal copy ticket".into());
+        }
+        let attempt = Self::current_attempt(&job.db, &job.profile, &job.proposal, false)?;
+        let isolated: bool = job
+            .db
+            .query_one(
+                "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='table')=1+2*?1
+                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='proposal')
+                AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='copy_stage')=?1
+                AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view'))",
+                [job.proposal.accepted],
+                |r| r.get(0),
+            )
+            .map_err(storage_error)?;
+        if !isolated {
+            return Err("Expected an isolated version 4 ticket schema".into());
+        }
+        job.proposal.check_scope(profile)?;
+        let binding = checksum(&[
+            "local-copy-migration-v1",
+            &job.profile,
+            &job.proposal.checksum,
+        ]);
+        Ok((job, MigrationInput { binding, attempt }))
+    }
+
+    pub(super) fn index_for_migration(
+        &mut self,
+        path: &Path,
+        input: &MigrationInput,
+        initialize: bool,
+        checkpoint: &impl Fn(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        catalog::attach(&self.db, path)?;
+        // BEGIN IMMEDIATE itself allocates the first page of an empty file.
+        let pages: i64 = self
+            .db
+            .query_one("PRAGMA catalog.page_count", [], |r| r.get(0))
+            .map_err(storage_error)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let proposal = Proposal::read(&tx, &self.proposal.id)?;
+        if proposal.checksum != self.proposal.checksum
+            || proposal.accepted != self.proposal.accepted
+        {
+            return Err("Copy proposal changed during migration".into());
+        }
+        let attempt = Self::current_attempt(&tx, &self.profile, &proposal, false)?;
+        if attempt != input.attempt {
+            return Err("Copy outcome changed during migration".into());
+        }
+        super::migration::index(
+            &tx,
+            &proposal.id,
+            &input.binding,
+            initialize && pages == 0,
+            attempt.as_ref(),
+        )?;
+        Self::current_attempt(&tx, &self.profile, &proposal, true)?;
+        checkpoint("migration-before-commit")?;
+        tx.commit().map_err(storage_error)
     }
 
     // Both the writer and a read-only snapshot must agree with the same

@@ -23,6 +23,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(SumaFilePilotDesktop)' == 'true'">
+    <DefineConstants>$(DefineConstants);SUMAFILE_PILOT_DESKTOP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SumaFilePilotDesktop)' != 'true'">
+    <Compile Remove="PilotWindow.cs;PilotActivation.cs" />
+  </ItemGroup>
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
     <Content Include="..\..\base_icon.png"
@@ -43,14 +49,18 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SimpleFile.Core\SimpleFile.Core.csproj" />
+    <ProjectReference Include="..\SimpleFile.PluginHost\SimpleFile.PluginHost.csproj" />
+    <ProjectReference Include="..\SimpleFile.PluginSdk\SimpleFile.PluginSdk.csproj" />
+  </ItemGroup>
+
+  <!-- The standalone test desktop runs without marketplace packages. -->
+  <ItemGroup Condition="'$(SumaFilePilotDesktop)' != 'true'">
     <Content Include="..\..\target\plugin-stage\$(Configuration)\marketplace\SumaFile.TextInspector.sfplugin"
              Link="marketplace\SumaFile.TextInspector.sfplugin" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
     <Content Include="..\..\target\plugin-stage\$(Configuration)\marketplace\SumaFile.FileMix.sfplugin"
              Link="marketplace\SumaFile.FileMix.sfplugin" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
     <Content Include="..\..\target\plugin-stage\$(Configuration)\marketplace\SumaFile.IntelligentAutoTagger.sfplugin"
              Link="marketplace\SumaFile.IntelligentAutoTagger.sfplugin" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
-    <ProjectReference Include="..\SimpleFile.PluginHost\SimpleFile.PluginHost.csproj" />
-    <ProjectReference Include="..\SimpleFile.PluginSdk\SimpleFile.PluginSdk.csproj" />
   </ItemGroup>
 
   <!-- WASDK self-contained deletes the merged resources.pri after runtime MSIX extract.

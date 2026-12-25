@@ -16,5 +16,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="SumaFile" />
     <InternalsVisibleTo Include="SimpleFile.Tests" />
+    <InternalsVisibleTo Include="SumaFile.PilotSupervisor" />
+    <InternalsVisibleTo Include="SumaFile.PilotClient" />
   </ItemGroup>
 </Project>

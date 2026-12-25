@@ -62,11 +62,13 @@ internal static class LocalCopyPilot
         var owner = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         try
         {
-            Span<byte> marker = stackalloc byte[SharedMarker.Length];
-            if (owner.Length != marker.Length)
+            if (owner.Length is not (9 or 74))
                 throw new InvalidDataException("Expected a shared local copy profile.");
+            Span<byte> marker = stackalloc byte[(int)owner.Length];
             owner.ReadExactly(marker);
-            if (!marker.SequenceEqual(Encoding.ASCII.GetBytes(SharedMarker)))
+            if (!marker.SequenceEqual(Encoding.ASCII.GetBytes(SharedMarker)) &&
+                !(marker.Length == 74 && marker.StartsWith("engine-v1:"u8)
+                  && marker[10..].IndexOfAnyExcept("0123456789abcdef"u8) < 0))
                 throw new InvalidDataException("Expected a shared local copy profile.");
             return owner;
         }
@@ -173,7 +175,7 @@ internal static class LocalCopyPilot
     private static string Checksum(params string[] fields) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', fields))));
 
-    private static void RequireProfile(string profile)
+    internal static void RequireProfile(string profile)
     {
         if (FileCollection.OrdinaryPath(profile) != profile || profile.StartsWith(@"\\", StringComparison.Ordinal)
             || Path.GetFileName(profile) != "profile")

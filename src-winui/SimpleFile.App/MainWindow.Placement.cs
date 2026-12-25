@@ -30,6 +30,9 @@ public sealed partial class MainWindow
     /// </summary>
     private void RestoreWindowPlacement()
     {
+#if SUMAFILE_PILOT_DESKTOP
+        if (Environment.GetCommandLineArgs() is [_, "--classic-menu-smoke"]) return;
+#endif
         // The smoke harness is in Debug builds only.
 #if DEBUG
         if (UiSmokeRoot() is not null)

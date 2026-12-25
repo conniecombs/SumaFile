@@ -68,6 +68,22 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                     Err(response) => Dispatch::Reply(response),
                 }
             }
+            METHOD_GET_LOCAL_COPY_PAUSE => {
+                match parse_params::<crate::local_copy::ProgressRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::pause_state(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_SET_LOCAL_COPY_PAUSE => {
+                match parse_params::<crate::local_copy::SetPause>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                        crate::local_copy::set_pause(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
             METHOD_CANCEL_LOCAL_COPY => {
                 match parse_params::<crate::local_copy::CancelRequest>(request) {
                     Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {

@@ -24,6 +24,25 @@ public partial class App : Application
     {
         try
         {
+#if SUMAFILE_PILOT_DESKTOP
+            if (Environment.GetCommandLineArgs() is [_, "--classic-menu-smoke"])
+            {
+                var window = new MainWindow();
+                _window = window;
+                window.RunClassicMenuSmoke();
+                return;
+            }
+#endif
+            if (Environment.GetCommandLineArgs().Contains("--copy-pilot"))
+            {
+#if SUMAFILE_PILOT_DESKTOP
+                _window = PilotActivation.Open();
+                _window.Activate();
+#else
+                Exit();
+#endif
+                return;
+            }
             if (ShellMenuHost.TryRun())
             {
                 Exit();

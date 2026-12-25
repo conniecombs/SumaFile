@@ -87,7 +87,11 @@ public static class ArchivePaths
     }
 
     /// <summary>True when <paramref name="path"/> points to or inside a browsable archive file rather than a real directory.</summary>
-    public static bool IsInsideArchivePath(string? path)
+    public static bool IsInsideArchivePath(string? path) => IsArchiveMenuPath(path, false);
+
+    // Never issue a synchronous directory probe against remote storage to
+    // open a menu. Ambiguous network archive names are treated conservatively.
+    internal static bool IsArchiveMenuPath(string? path, bool network)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -97,7 +101,7 @@ public static class ArchivePaths
         var hasArchiveSegment = path
             .Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries)
             .Any(IsBrowsableArchive);
-        return hasArchiveSegment && !Directory.Exists(path);
+        return hasArchiveSegment && (network || !Directory.Exists(path));
     }
 
     /// <summary>Only the parent can make a selection an archive member. A ZIP itself can be recycled.</summary>

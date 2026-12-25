@@ -49,6 +49,15 @@ with `LocalCopyPilot.CreateSharedProfile` in an empty fixture. Startup
 refuses a live foreign lease, an incompatible queue, missing accepted
 tickets and inconsistent history. It does not migrate an ordinary queue.
 
+To upgrade a single-ticket v4 fixture, also set `SUMAFILE_COPY_MIGRATE_FROM`
+to its original 32-character lowercase operation GUID. After migration,
+omit that variable for normal shared starts. A frozen and drained profile
+can pass to the [standalone engine pilot](../../docs/development/ENGINE_PILOT.md)
+after the adapter exits. It uses the same pilot methods, durable history
+and replay cursors. Use the new engine epoch after handoff. Disconnecting
+an engine client leaves admitted copies running. An authenticated
+`ipc.shutdown` requires frozen and drained admission.
+
 For a proposed copy with an existing destination, the optional
 [conflict preflight](v1/goldens/local-copy-conflict.json) returns both
 file revisions through `get_local_copy_conflict`. To skip the copy,
@@ -85,6 +94,24 @@ Poll `get_local_copy_progress` for the latest byte counters. The
 [progress examples](v1/goldens/local-copy-progress.json) show how
 an inactive job returns zero counts. Samples can be skipped. Use the
 snapshot or receipt to determine the outcome.
+
+Only the reconnectable pilot engine can park a worker. The single-connection
+adapter reports inactive controls and rejects pause and resume requests.
+Use `get_local_copy_pause` to read the worker's pause version. Send
+`set_local_copy_pause` with that `expectedVersion`, the current epoch,
+the operation ID, a fresh command GUID and `paused` set to true or false.
+Each accepted transition increments the pause version, starting at zero.
+An exact retry returns the current state. Each copy allows up to 32 pairs.
+At version 64, cancellation remains available until the worker seals publication.
+
+The [pause examples](v1/goldens/local-copy-pause.json) distinguish a
+durable request from an effective pause. `requested` is true while a
+pause is pending or held. Wait for `paused` before treating the worker as
+stopped. It checks before copying and again before publication. Work in
+progress can finish staging and verification before reaching that point.
+Cancellation wakes a paused worker. A restart retains command history and
+reconciles the accepted job without resuming it. A pause never advances
+the receipt stream or grants permission to publish.
 
 To request cancellation before publication, send `cancel_local_copy`
 with the active job's epoch and operation ID, a new command GUID and

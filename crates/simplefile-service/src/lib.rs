@@ -3,6 +3,8 @@
 mod binary;
 mod directory_readers;
 pub mod dispatch;
+#[cfg(all(windows, feature = "engine-pilot"))]
+pub mod engine;
 pub mod interrupted_transfers;
 pub mod listing_views;
 #[cfg(all(windows, feature = "local-copy-pilot"))]
@@ -16,6 +18,8 @@ pub mod progress;
 pub mod recycler;
 mod scheduler;
 pub mod search;
+#[cfg(windows)]
+pub mod secure_pipe;
 pub mod session;
 pub mod session_cache;
 pub mod shell;

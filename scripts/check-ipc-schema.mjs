@@ -289,6 +289,7 @@ const requiredGoldens = [
   'local-copy-page.json',
   'local-copy-admission.json',
   'local-copy-progress.json',
+  'local-copy-pause.json',
   'local-copy-conflict.json',
   'list_directory.chunk.event.json',
   'update-chunk.event.json',
@@ -341,12 +342,14 @@ const snapshot = readJson('goldens/local-copy-snapshot.json');
 const pages = readJson('goldens/local-copy-page.json');
 const admission = readJson('goldens/local-copy-admission.json');
 const counters = readJson('goldens/local-copy-progress.json');
+const pauses = readJson('goldens/local-copy-pause.json');
 const preflight = readJson('goldens/local-copy-conflict.json');
 const operation = copy?.submit?.params?.operationId;
 const ack = copy?.acknowledge?.params;
 const jobRequests = [
   copy?.submit, copy?.lookup, copy?.acknowledge, snapshot?.request,
   counters?.request, counters?.cancel, preflight?.request, preflight?.resolve,
+  pauses?.pause, pauses?.get, pauses?.resume,
 ];
 for (const request of [...jobRequests, pages?.request, pages?.wait, admission?.get, admission?.set]) {
   if (!pilotMethods.has(request?.method)) {
@@ -428,6 +431,25 @@ for (const key of ['active', 'inactive']) {
     || (active ? sample.sample <= 0
       : sample.sample !== 0 || sample.bytesTransferred !== 0 || sample.totalBytes !== 0)) {
     fail(`local-copy-progress golden has an inconsistent ${key} sample`);
+  }
+}
+
+for (const [key, version, paused] of [['pause', 0, true], ['resume', 1, false]]) {
+  const change = pauses?.[key]?.params;
+  if (change?.epoch !== poll?.epoch || change?.expectedVersion !== version || change?.paused !== paused
+    || !/^[a-f0-9]{32}$/.test(change?.commandId)
+    || pauses.pause.params.commandId === pauses.resume.params.commandId) {
+    fail('local-copy-pause golden must use distinct versioned commands');
+  }
+}
+for (const [key, version, active, requested, paused] of [
+  ['requested', 1, true, true, false], ['parked', 1, true, true, true],
+  ['resumed', 2, true, false, false], ['inactive', 2, false, false, false],
+]) {
+  if (pauses?.get?.params?.epoch !== poll?.epoch || !isDeepStrictEqual(pauses?.[key]?.result, {
+    epoch: poll?.epoch, operationId: operation, version, active, requested, paused,
+  })) {
+    fail('local-copy-pause golden must distinguish pending, parked, resumed and inactive workers');
   }
 }
 

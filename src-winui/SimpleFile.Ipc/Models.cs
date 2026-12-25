@@ -761,6 +761,23 @@ public sealed record LocalCopyProgress
     public required long TotalBytes { get; init; }
 }
 
+/// <summary>A requested pause becomes effective only once the worker reports Paused.</summary>
+public sealed record LocalCopyPause
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("version")]
+    public required long Version { get; init; }
+    [JsonPropertyName("active")]
+    public required bool Active { get; init; }
+    [JsonPropertyName("requested")]
+    public required bool Requested { get; init; }
+    [JsonPropertyName("paused")]
+    public required bool Paused { get; init; }
+}
+
 /// <summary>Exact source and destination revisions reviewed for a create-only copy.</summary>
 public sealed record LocalCopyConflict
 {

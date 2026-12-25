@@ -83,6 +83,8 @@ public class NamedPipeJsonClientTests
         Assert.Contains(Protocol.GetLocalCopyPageMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.WaitLocalCopyChangeMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyProgressMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.GetLocalCopyPauseMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.SetLocalCopyPauseMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.CancelLocalCopyMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyConflictMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.ResolveLocalCopyConflictMethod, Protocol.PilotDomainMethods);
@@ -201,6 +203,44 @@ public class NamedPipeJsonClientTests
 
         var inactive = await ReplyAsync(client.GetLocalCopyProgressAsync(epoch, operation, token), poll, "inactive");
         Assert.Equal(active with { Active = false, Sample = 0, BytesTransferred = 0, TotalBytes = 0 }, inactive);
+    }
+
+    [Fact]
+    public async Task LocalCopyPauseDistinguishesARequestFromAWorkerAtRest()
+    {
+        using var fixture = ReadCopyGolden("local-copy-pause.json");
+        var examples = fixture.RootElement;
+        var poll = examples.GetProperty("get").GetProperty("params");
+        var epoch = poll.GetProperty("epoch").GetString()!;
+        var operation = poll.GetProperty("operationId").GetString()!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        var (server, client) = await FakeIpcServer.ConnectAsync(ct);
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        async Task<LocalCopyPause> ExchangeAsync(string command, string result)
+        {
+            var example = examples.GetProperty(command);
+            var args = example.GetProperty("params");
+            var call = command == "get" ? client.GetLocalCopyPauseAsync(epoch, operation, ct) :
+                client.SetLocalCopyPauseAsync(epoch, operation, args.GetProperty("commandId").GetString()!,
+                    args.GetProperty("expectedVersion").GetInt64(), args.GetProperty("paused").GetBoolean(), ct);
+            var request = await server.ReadRequestAsync(ct);
+            Assert.Equal(example.GetProperty("method").GetString(), request.Method);
+            Assert.True(JsonElement.DeepEquals(args, Assert.IsType<JsonElement>(request.Params)));
+            var reply = examples.GetProperty(result);
+            Assert.Equal(reply.GetProperty("id").GetInt32(), request.Id);
+            await server.SendResultAsync(request.Id, reply.GetProperty("result"), ct);
+            return await call;
+        }
+
+        var requested = await ExchangeAsync("pause", "requested");
+        Assert.True(requested.Active && requested.Requested && !requested.Paused);
+        Assert.Equal(requested with { Paused = true }, await ExchangeAsync("get", "parked"));
+        var resumed = await ExchangeAsync("resume", "resumed");
+        Assert.Equal(requested with { Requested = false, Version = 2 }, resumed);
+        Assert.Equal(resumed with { Active = false }, await ExchangeAsync("get", "inactive"));
     }
 
     [Theory]

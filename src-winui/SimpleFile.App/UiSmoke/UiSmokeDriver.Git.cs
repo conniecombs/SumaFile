@@ -81,11 +81,11 @@ internal sealed partial class UiSmokeDriver
     /// root, and no decoration request before ready.</item>
     /// <item>The legacy migration turns Git off; commands still run and say so; the Settings switch turns it on.</item>
     /// <item>Decorations in <c>repo</c>, none in <c>not-a-repo</c>.</item>
-    /// <item>The workbench panel from its toolbar toggle, which stays visible outside a repository while shown.</item>
+    /// <item>The workbench panel from its Plugins pin, which stays visible outside a repository while shown.</item>
     /// <item>Stage, unstage, diff, discard, fetch, pull, commit and push, each checked with the git command line.</item>
     /// <item>Detach, dock, resize, then Disable with the commit dialog open on the detached window; a save while
-    /// disabled keeps the toolbar item, and Enable brings it back in place.</item>
-    /// <item>A toolbar toggle the user removed stays removed across a backend restart and a disable and enable.</item>
+    /// disabled keeps the saved pin, and Enable brings it back in place.</item>
+    /// <item>A pin the user removed stays removed across a backend restart and a disable and enable.</item>
     /// </list>
     /// "none": nothing of Git anywhere, and nothing that can start git.
     /// </summary>
@@ -201,7 +201,7 @@ internal sealed partial class UiSmokeDriver
         await workspace.InvalidateDecorationsAsync().WaitAsync(SmokeGitUiWait);
         await SmokeGitNavigateAsync(fixture.Repo, "tracked.txt");
         await SmokeGitStaysAsync(
-            () => SmokeGitUndecorated() && !SmokeGitHasFlag() && SmokeGitMenuHidden() && SmokeGitToolbarHidden(),
+            () => SmokeGitUndecorated() && !SmokeGitHasFlag() && SmokeGitMenuHidden() && SmokeGitPinHidden(),
             () => "With Git off, repo shows Git: " + SmokeGitDescribe());
 
         // The commands stay on the palette and say that Git is off; the message also proves Notify reaches the bar.
@@ -214,8 +214,8 @@ internal sealed partial class UiSmokeDriver
         var navigationToken = workspace.Primary.NavigationToken;
         await SmokeGitSettingsSwitchAsync(fileOps);
         await SmokeGitWaitAsync(
-            () => SmokeGitDecorated("tracked.txt", "modified") && SmokeGitHasFlag() && SmokeGitToolbarShown(),
-            () => "repo's decorations and the Git toolbar toggle after the Settings switch: " + SmokeGitDescribe());
+            () => SmokeGitDecorated("tracked.txt", "modified") && SmokeGitHasFlag() && SmokeGitPinShown(),
+            () => "repo's decorations and the Git pin after the Settings switch: " + SmokeGitDescribe());
         SmokeAssert(workspace.Primary.NavigationToken == navigationToken,
             $"The primary pane navigated during the Settings switch: token {workspace.Primary.NavigationToken}, expected {navigationToken}");
         SmokeAssert(PathRules.PathsEqual(workspace.Primary.Path, fixture.Repo), $"The primary pane shows {workspace.Primary.Path}, expected {fixture.Repo}");
@@ -293,7 +293,7 @@ internal sealed partial class UiSmokeDriver
 
         await SmokeGitNavigateAsync(fixture.NotARepo, "plain.txt");
         await SmokeGitStaysAsync(
-            () => SmokeGitUndecorated() && !SmokeGitHasFlag() && SmokeGitMenuHidden() && SmokeGitToolbarHidden(),
+            () => SmokeGitUndecorated() && !SmokeGitHasFlag() && SmokeGitMenuHidden() && SmokeGitPinHidden(),
             () => "not-a-repo shows Git: " + SmokeGitDescribe());
     }
 
@@ -301,13 +301,12 @@ internal sealed partial class UiSmokeDriver
     private async Task<(string Branch, int Changes)> SmokeGitPanelAsync(SmokeGitFixture fixture)
     {
         await SmokeGitNavigateAsync(fixture.Repo, "tracked.txt");
-        await SmokeGitWaitAsync(() => SmokeGitToolbarShown() && SmokeGitDecorated("tracked.txt", "modified"),
-            () => "the Git toolbar toggle in repo: " + SmokeGitDescribe());
+        await SmokeGitWaitAsync(() => SmokeGitPinShown() && SmokeGitDecorated("tracked.txt", "modified"),
+            () => "the Git pin in repo: " + SmokeGitDescribe());
         SmokeAssert(_pluginUi.ShownPluginPanel is null && _pluginUi.PluginPanelWindow is null, "A plugin panel is shown before the Git panel check");
         SmokeGitAssertToggle(false, "Before the Git panel is shown");
 
-        // The generated toolbar button toggles the panel; it shows docked in the bottom region.
-        _commands.OnGeneratedToolbarCommandClick(SmokeGitToggleButton()!, new RoutedEventArgs());
+        await _commands.InvokeClassicEntryAsync(SmokeGitPin()!);
         await SmokeGitWaitAsync(
             () => _pluginUi.PluginPanelBottomRegion.Visibility == Visibility.Visible
                 && SmokeGitIdOf(_pluginUi.PluginPanelBottomHost.Child) == SmokeGitChromeId
@@ -327,11 +326,16 @@ internal sealed partial class UiSmokeDriver
             () => SmokeGitChanges() is { } list && list.Items.Count == porcelain.Length,
             () => $"{SmokeGitChangesId} to hold {porcelain.Length} rows, holds {SmokeGitChanges()?.Items.Count}");
 
-        // Outside a repository the decorations and the flag go, but the toggle of the shown panel stays, toggled on.
+        // Outside a repository the current Hide entry remains available. The
+        // invocation captured for the old folder must no longer control the panel.
+        var previousFolder = SmokeGitPin() ?? throw new InvalidOperationException("Missing Git pin");
         await SmokeGitNavigateAsync(fixture.NotARepo, "plain.txt");
         await SmokeGitWaitAsync(
-            () => SmokeGitUndecorated() && !SmokeGitHasFlag() && SmokeGitToolbarShown() && SmokeGitToggleIs(true),
+            () => SmokeGitUndecorated() && !SmokeGitHasFlag() && SmokeGitPinShown() && SmokeGitToggleIs(true),
             () => "not-a-repo with the Git panel shown: " + SmokeGitDescribe() + "; " + SmokeGitDescribeToggle());
+        await _commands.InvokeClassicEntryAsync(previousFolder);
+        SmokeGitAssertToggle(true, "After invoking the previous folder's stale pin");
+        SmokeGitClearMessageBar();
         await SmokeGitNavigateAsync(fixture.Repo, "tracked.txt");
         await SmokeGitWaitAsync(() => SmokeGitDecorated("tracked.txt", "modified") && SmokeGitHasFlag(),
             () => "repo decorated again: " + SmokeGitDescribe());
@@ -459,7 +463,7 @@ internal sealed partial class UiSmokeDriver
 
     /// <summary>
     /// Step 6 (critique 4): detach and dock, resize, then Disable while the commit dialog is open on the detached
-    /// window; a save while Git is disabled keeps its toolbar item, and Enable draws it again in place. Returns the
+    /// window. Saving while Git is disabled keeps its pin. Enabling Git restores it in Plugins. Returns the
     /// bottom height after the resize.
     /// </summary>
     private async Task<double> SmokeGitDetachAndDisableAsync(
@@ -511,29 +515,29 @@ internal sealed partial class UiSmokeDriver
         await SmokeGitWaitAsync(
             () => detached.IsClosed && _pluginUi.PluginPanelWindow is null && !DialogHost.IsDialogOpen
                 && SmokeGitUndecorated() && !SmokeGitHasFlag() && SmokeGitMenuGroup() is null
-                && !_commands.PrimaryToolbarActionElements.ContainsKey(SmokeGitPanelCommand)
+                && SmokeGitPinHidden() && _commands.ClassicMenuEntry(SmokeGitPanelCommand) is null
                 && SmokeProcessIdsUnder(SmokeGitBackendName, installRoot).Length == 0,
             () => $"10 s after the disable: window closed {detached.IsClosed}, dialog gate held {DialogHost.IsDialogOpen}, "
-                + $"menu group {SmokeGitMenuGroup() is not null}, toolbar button {_commands.PrimaryToolbarActionElements.ContainsKey(SmokeGitPanelCommand)}, "
+                + $"menu group {SmokeGitMenuGroup() is not null}, pin {SmokeGitPin() is not null}, "
                 + $"backends {SmokeProcessIdsUnder(SmokeGitBackendName, installRoot).Length}, {SmokeGitDescribe()}");
         await commit.WaitAsync(SmokeGitUiWait);
 
-        // A save while Git is disabled keeps its item, in place; the toolbar does not draw it.
+        // The saved order keeps the missing plugin's position.
         await workspace.SaveUiSettingsAsync().WaitAsync(SmokeGitUiWait);
         var saved = CommandSurfaceLayout.FromJson(await fileOps.GetSettingAsync(CommandSurfaceLayout.SettingsKey).WaitAsync(SmokeGitUiWait));
         SmokeAssert(SmokeGitToolbarPosition(saved) >= 0, $"The layout saved while Git is disabled lost {SmokeGitPanelCommand}");
         SmokeAssert(SmokeGitToolbarPosition(layout) == position,
             $"{SmokeGitPanelCommand} moved from {position} to {SmokeGitToolbarPosition(layout)} while Git was disabled");
-        SmokeAssert(!_commands.PrimaryToolbarActionElements.ContainsKey(SmokeGitPanelCommand), "The toolbar draws the Git toggle while Git is disabled");
+        SmokeAssert(SmokeGitPinHidden(), "The Git pin is shown while Git is disabled");
 
-        // Enable brings the decorations, the menu group and the toolbar toggle back, at its old position.
+        // Enable restores the decorations, the context menu group and the Plugins pin.
         await manager.EnableAsync(SmokeGitId, CancellationToken.None).WaitAsync(SmokeGitUiWait);
         await SmokeGitWaitAsync(
             () => manager.Plugins.FirstOrDefault(item => item.Id == SmokeGitId) is { State: PluginState.Enabled }
                 && SmokeGitDecorated("tracked.txt", "modified") && SmokeGitHasFlag()
-                && SmokeGitMenuGroup() is { Hidden: false } && SmokeGitToolbarShown(),
+                && SmokeGitMenuGroup() is { Hidden: false } && SmokeGitPinShown(),
             () => $"Git after the re-enable: {manager.Plugins.FirstOrDefault(item => item.Id == SmokeGitId)?.State}, "
-                + $"menu group {SmokeGitMenuGroup() is { Hidden: false }}, toolbar shown {SmokeGitToolbarShown()}, {SmokeGitDescribe()}");
+                + $"menu group {SmokeGitMenuGroup() is { Hidden: false }}, pin shown {SmokeGitPinShown()}, {SmokeGitDescribe()}");
         SmokeAssert(SmokeGitToolbarPosition(layout) == position,
             $"After the re-enable {SmokeGitPanelCommand} is at {SmokeGitToolbarPosition(layout)}, expected {position}");
         SmokeAssert(PathRules.PathsEqual(workspace.Primary.Path, fixture.Repo), $"The primary pane left repo: {workspace.Primary.Path}");
@@ -560,7 +564,7 @@ internal sealed partial class UiSmokeDriver
     }
 
     /// <summary>
-    /// Step 7 (critique 4): a toolbar toggle the user removed stays removed across a backend restart, which raises
+    /// Step 7 (critique 4): a pin the user removed stays removed across a backend restart, which raises
     /// Changed, and across a disable, a save and an enable.
     /// </summary>
     private async Task SmokeGitRemovedToggleAsync(PluginManager manager, ExplorerWorkspace workspace, FileOperationService fileOps)
@@ -570,7 +574,7 @@ internal sealed partial class UiSmokeDriver
         SmokeAssert(removed == 1, $"Removed {removed} Git toolbar items, expected 1");
         _commands.ApplyCommandSurfaceLayout();
         await workspace.SaveUiSettingsAsync().WaitAsync(SmokeGitUiWait);
-        SmokeAssert(!_commands.PrimaryToolbarActionElements.ContainsKey(SmokeGitPanelCommand), "The toolbar still draws the removed Git toggle");
+        SmokeGitAssertToggleRemoved(layout, "Immediately after removing the pin");
 
         var changed = 0;
         void OnChanged(object? sender, EventArgs args) => Interlocked.Increment(ref changed);
@@ -611,7 +615,10 @@ internal sealed partial class UiSmokeDriver
         SmokeAssert(SmokeGitToolbarPosition(layout) < 0, $"{when}: the toolbar layout holds the removed {SmokeGitPanelCommand} again");
         SmokeAssert(layout.OfferedPrimaryItems.Contains(SmokeGitPanelCommand, StringComparer.Ordinal),
             $"{when}: OfferedPrimaryItems lost {SmokeGitPanelCommand}");
-        SmokeAssert(!_commands.PrimaryToolbarActionElements.ContainsKey(SmokeGitPanelCommand), $"{when}: the toolbar draws the removed Git toggle");
+        SmokeAssert(SmokeGitPinHidden(), $"{when}: Plugins shows the removed Git pin");
+        SmokeAssert(_commands.ClassicMenuEntry(SmokeGitPanelCommand) is { IsEnabled: true,
+                Tag: ClassicMenuInvocation { Item.IsPinned: false, Item.Action: ClassicMenuAction.Dispatch } },
+            $"{when}: removing the pin lost the ordinary Git command");
     }
 
     /// <summary>
@@ -626,6 +633,8 @@ internal sealed partial class UiSmokeDriver
         SmokeAssert(commands.Length == 0, "Git commands without plugins: " + string.Join(", ", commands));
         var actions = ToolbarActionCatalog.All.Where(action => IsGit(action.Id) || IsGit(action.CommandId)).Select(action => action.Id).ToArray();
         SmokeAssert(actions.Length == 0, "Git toolbar actions without plugins: " + string.Join(", ", actions));
+        SmokeAssert(SmokeGitPinHidden() && _commands.ClassicMenuEntry(SmokeGitPanelCommand) is null,
+            "Plugins contains the Git workbench without the plugin");
 
         // A panel's chrome and its parts are PluginPanel.<pluginId>.<panelId>[.part]; the host's own resize grips
         // (PluginPanel.RightGrip and PluginPanel.BottomGrip, in MainWindow.xaml) are always there.
@@ -883,38 +892,20 @@ internal sealed partial class UiSmokeDriver
 
     private bool SmokeGitMenuHidden() => SmokeGitMenuGroup() is null or { Hidden: true };
 
-    private Button? SmokeGitToggleButton() =>
-        _commands.PrimaryToolbarActionElements.TryGetValue(SmokeGitPanelCommand, out var element) ? element as Button : null;
+    private MenuFlyoutItem? SmokeGitPin() => _commands.ClassicMenuEntry(SmokeGitPanelCommand, pinned: true);
 
-    /// <summary>The toggle is drawn and its <c>when</c> allows it: visible, or in the overflow when the toolbar is narrow.</summary>
-    private bool SmokeGitToolbarShown()
-    {
-        if (SmokeGitToggleButton() is not { } button)
-        {
-            return false;
-        }
+    private bool SmokeGitPinShown() =>
+        SmokeGitPin() is { IsEnabled: true, Visibility: Visibility.Visible, Tag: ClassicMenuInvocation
+            { Item.Id: SmokeGitPanelCommand, Item.IsPinned: true, Item.Action: ClassicMenuAction.TogglePanel, PluginEpoch: not null } }
+        && !_commands.PrimaryToolbarActionElements.ContainsKey(SmokeGitPanelCommand);
 
-        ContextMenuRequest? request = null;
-        return _commands.PluginToolbarWhenAllows(SmokeGitPanelCommand, ref request)
-            && (button.Visibility == Visibility.Visible || _commands.PrimaryToolbarOverflow.Contains(SmokeGitPanelCommand));
-    }
-
-    /// <summary>The toggle is not drawn, or is hidden because its <c>when</c> is false.</summary>
-    private bool SmokeGitToolbarHidden()
-    {
-        if (SmokeGitToggleButton() is not { } button)
-        {
-            return true;
-        }
-
-        ContextMenuRequest? request = null;
-        return button.Visibility != Visibility.Visible && !_commands.PluginToolbarWhenAllows(SmokeGitPanelCommand, ref request);
-    }
+    private bool SmokeGitPinHidden() =>
+        SmokeGitPin() is null && !_commands.PrimaryToolbarActionElements.ContainsKey(SmokeGitPanelCommand);
 
     private bool SmokeGitToggleIs(bool shown) =>
-        SmokeGitToggleButton() is { } button
-        && AutomationProperties.GetName(button) == (shown ? "Hide " : "Show ") + SmokeGitPanelTitle
-        && ReferenceEquals(button.Background, _layout.Brush("SfBgSelectedBrush")) == shown;
+        SmokeGitPin() is ToggleMenuFlyoutItem { IsEnabled: true, Tag: ClassicMenuInvocation invocation } pin
+        && AutomationProperties.GetName(pin) == (shown ? "Hide " : "Show ") + SmokeGitPanelTitle
+        && pin.Text == AutomationProperties.GetName(pin) && pin.IsChecked == shown && invocation.Item.IsChecked == shown;
 
     private void SmokeGitAssertToggle(bool shown, string when) =>
         SmokeAssert(SmokeGitToggleIs(shown), $"{when}: {SmokeGitDescribeToggle()}, expected {(shown ? "Hide" : "Show")} {SmokeGitPanelTitle}");
@@ -1107,11 +1098,11 @@ internal sealed partial class UiSmokeDriver
         string.Join(", ", _panes.PrimaryFiles.Select(row => $"{row.Name}='{row.DecorationText}'"))
         + $"; flags [{string.Join(", ", _session.Workspace?.Primary.Decorations.FolderFlags ?? new HashSet<string>())}]"
         + $"; menu group {(SmokeGitMenuGroup() is { } group ? (group.Hidden ? "hidden" : "shown") : "absent")}"
-        + $"; toolbar {(SmokeGitToggleButton() is { } button ? button.Visibility.ToString() : "absent")}";
+        + $"; pin {(SmokeGitPin() is { } pin ? pin.Visibility.ToString() : "absent")}";
 
-    private string SmokeGitDescribeToggle() => SmokeGitToggleButton() is { } button
-        ? $"toggle '{AutomationProperties.GetName(button)}', selected {ReferenceEquals(button.Background, _layout.Brush("SfBgSelectedBrush"))}, {button.Visibility}"
-        : "no toggle button";
+    private string SmokeGitDescribeToggle() => SmokeGitPin() is { Tag: ClassicMenuInvocation invocation } pin
+        ? $"pin '{AutomationProperties.GetName(pin)}', checked {invocation.Item.IsChecked}, {pin.Visibility}"
+        : "no Git pin";
 
     private string SmokeGitDescribePanel() =>
         $"shown {(_pluginUi.ShownPluginPanel is { } shown ? PluginPanelLayout.Key(shown) : "none")}, window {(_pluginUi.PluginPanelWindow is null ? "none" : "open")}, "

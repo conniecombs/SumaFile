@@ -3,11 +3,13 @@
 
 use super::{checksum, Job};
 use crate::local_copy::{
-    catalog::Shared, Acknowledge, LocalCopyReceipt, PageRequest, SetAdmission,
+    catalog::Shared, migration, Acknowledge, LocalCopyReceipt, PageRequest, SetAdmission,
 };
 use rusqlite::{params, Connection};
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 const FIRST: &str = "1234567890abcdef1234567890abcdef";
 const SECOND: &str = "abcdef1234567890abcdef1234567890";
@@ -24,6 +26,39 @@ fn fixture(check: impl FnOnce(&Path, Shared)) {
     proposal(&profile, FIRST, "photo.jpg");
     check(&profile, Shared::open(&profile).unwrap());
     fs::remove_dir_all(root).unwrap();
+}
+
+fn single_ticket(check: impl FnOnce(&Path, &Path, &Path)) {
+    let root = std::env::temp_dir().join(format!(
+        "sumafile-migration-{}",
+        crate::progress::generate_transfer_operation_id()
+    ));
+    let profile = root.join("profile");
+    let folder = profile.join("transfer-queue");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(profile.join("local-copy.owner"), FIRST).unwrap();
+    proposal(&profile, FIRST, "photo.jpg");
+    check(
+        &profile,
+        &folder.join(format!("{FIRST}.queue")),
+        &folder.join("copy-index.db"),
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn migrate(profile: &Path, cut: &str) -> Result<(), String> {
+    let mut owner = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(profile.join("local-copy.owner"))
+        .unwrap();
+    migration::migrate(profile, &mut owner, FIRST, |point| {
+        if point == cut {
+            return Err("injected migration failure".into());
+        }
+        Ok(())
+    })
 }
 
 fn proposal(profile: &Path, id: &str, name: &str) {
@@ -492,5 +527,321 @@ fn freeze_survives_restart_and_only_a_current_command_can_reopen_admission() {
         assert_eq!(thaw.version, 2);
         job.accept("source-revision").unwrap();
         assert_committed(profile, &reopened, 1);
+    });
+}
+
+#[test]
+fn migration_restarts_at_each_cut_and_preserves_ack_review_and_stage() {
+    for cut in [
+        "migration-fenced",
+        "migration-before-commit",
+        "migration-indexed",
+        "migration-before-truncate",
+        "migration-bound",
+    ] {
+        single_ticket(|profile, ticket, index| {
+            let mut job = Job::claim(profile, FIRST).unwrap();
+            job.accept("original").unwrap();
+            job.record_stage(Path::new("stage"), "v.f").unwrap();
+            let receipt = job.finish("needsReview", "interrupted", None).unwrap();
+            job.acknowledge(&ack(&receipt)).unwrap();
+            drop(job);
+            let original = fs::read(ticket).unwrap();
+            let owner = profile.join("local-copy.owner");
+            assert_eq!(
+                migrate(profile, cut).unwrap_err(),
+                "injected migration failure"
+            );
+            let marker = fs::read(&owner).unwrap();
+            assert_ne!(marker, FIRST.as_bytes());
+            assert_eq!(marker == b"shared-v1", cut == "migration-bound");
+            if cut == "migration-fenced" {
+                assert!(!index.exists());
+            } else if cut == "migration-before-commit" {
+                // Even the schema creation is part of the rolled back transaction.
+                assert_eq!(fs::metadata(index).unwrap().len(), 0);
+            }
+            migrate(profile, "").unwrap();
+            migrate(profile, "").unwrap();
+            assert_eq!(fs::read(&owner).unwrap(), b"shared-v1");
+            assert_eq!(original, fs::read(ticket).unwrap());
+            let shared = Shared::open(profile).unwrap();
+            let page = shared.page("session", request(0, 0, 64)).unwrap();
+            assert_eq!(page.high_water, 3);
+            assert_eq!(page.entries[0].state, "accepted");
+            assert_eq!(page.entries[1].receipt.as_ref(), Some(&receipt));
+            assert_eq!(page.entries[2].state, "acknowledged");
+            proposal(profile, SECOND, "PHOTO.jpg");
+            assert!(attached(profile, &shared, SECOND)
+                .accept("replacement")
+                .is_err());
+        });
+    }
+}
+
+#[test]
+fn migration_neither_accepts_a_proposal_nor_settles_an_abandoned_copy() {
+    for accepted in [false, true] {
+        single_ticket(|profile, ticket, _| {
+            if accepted {
+                Job::claim(profile, FIRST)
+                    .unwrap()
+                    .accept("original")
+                    .unwrap();
+            }
+            let source = fs::read(ticket).unwrap();
+            migrate(profile, "").unwrap();
+            assert_eq!(fs::read(ticket).unwrap(), source);
+            let shared = Shared::open(profile).unwrap();
+            let snapshot = Job::snapshot_shared(profile, FIRST, "session", &shared).unwrap();
+            assert_eq!(snapshot.high_water, i64::from(accepted));
+            assert!(snapshot.receipt.is_none());
+            let mut job = attached(profile, &shared, FIRST);
+            if accepted {
+                assert!(job.accept("replacement").is_err());
+                assert_eq!(job.recover().unwrap().unwrap().status, "needsReview");
+            } else {
+                job.accept("new").unwrap();
+                job.finish("completed", "published", Some("target".into()))
+                    .unwrap();
+            }
+            drop(job);
+            drop(shared);
+            migrate(profile, "").unwrap();
+            let reopened = Shared::open(profile).unwrap();
+            let page = reopened.page("session", request(0, 0, 64)).unwrap();
+            assert_eq!(page.high_water, 2);
+            assert_eq!(
+                page.entries[1].state,
+                if accepted { "needsReview" } else { "completed" }
+            );
+        });
+    }
+}
+
+#[test]
+fn migration_never_rebuilds_a_committed_missing_or_truncated_index() {
+    for cut in ["migration-indexed", "migration-bound"] {
+        for truncate in [false, true] {
+            single_ticket(|profile, ticket, index| {
+                Job::claim(profile, FIRST)
+                    .unwrap()
+                    .accept("original")
+                    .unwrap();
+                let original = fs::read(ticket).unwrap();
+                assert_eq!(
+                    migrate(profile, cut).unwrap_err(),
+                    "injected migration failure"
+                );
+                let owner = profile.join("local-copy.owner");
+                let marker = fs::read(&owner).unwrap();
+                if truncate {
+                    fs::write(index, []).unwrap();
+                } else {
+                    fs::remove_file(index).unwrap();
+                }
+                assert!(migrate(profile, "").is_err());
+                assert_eq!(fs::read(&owner).unwrap(), marker);
+                assert_eq!(fs::read(ticket).unwrap(), original);
+                assert_eq!(index.exists(), truncate);
+                if truncate {
+                    assert_eq!(fs::metadata(index).unwrap().len(), 0);
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn migration_refuses_live_leases_foreign_tickets_and_legacy_schemas_before_fencing() {
+    single_ticket(|profile, ticket, index| {
+        let owner = profile.join("local-copy.owner");
+        let live = Job::claim(profile, FIRST).unwrap();
+        assert!(migrate(profile, "").is_err());
+        drop(live);
+        proposal(profile, SECOND, "other.jpg");
+        assert!(migrate(profile, "").is_err());
+        fs::remove_file(Job::ticket_path(profile, SECOND).unwrap()).unwrap();
+        fs::remove_file(ticket.with_extension("busy")).unwrap();
+        for version in 1..=3 {
+            Connection::open(ticket)
+                .unwrap()
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+            let original = fs::read(ticket).unwrap();
+            assert!(migrate(profile, "").is_err());
+            assert_eq!(fs::read(ticket).unwrap(), original);
+            assert!(!ticket.with_extension("busy").exists());
+        }
+        assert_eq!(fs::read(owner).unwrap(), FIRST.as_bytes());
+        assert!(!index.exists());
+    });
+}
+
+#[test]
+fn migration_refuses_a_rolled_back_ticket_and_a_truncated_or_downgraded_owner() {
+    single_ticket(|profile, ticket, index| {
+        let owner = profile.join("local-copy.owner");
+        let proposed = fs::read(ticket).unwrap();
+        Job::claim(profile, FIRST)
+            .unwrap()
+            .accept("accepted")
+            .unwrap();
+        let accepted = fs::read(ticket).unwrap();
+        assert_eq!(
+            migrate(profile, "migration-fenced").unwrap_err(),
+            "injected migration failure"
+        );
+        let fence = fs::read(&owner).unwrap();
+        fs::write(ticket, proposed).unwrap();
+        assert!(migrate(profile, "").is_err());
+        assert!(!index.exists());
+        assert_eq!(fs::read(&owner).unwrap(), fence);
+
+        fs::write(ticket, &accepted).unwrap();
+        fs::write(&owner, &fence[..fence.len() - 1]).unwrap();
+        assert!(migrate(profile, "").is_err());
+        assert!(!index.exists());
+        fs::write(&owner, fence).unwrap();
+        migrate(profile, "").unwrap();
+        let committed = fs::read(index).unwrap();
+        fs::write(&owner, FIRST).unwrap();
+        assert!(migrate(profile, "").is_err());
+        assert_eq!(fs::read(index).unwrap(), committed);
+        assert_eq!(fs::read(ticket).unwrap(), accepted);
+    });
+}
+
+#[test]
+fn migration_rejects_hard_linked_metadata_and_a_disguised_foreign_schema() {
+    single_ticket(|profile, ticket, index| {
+        let owner = profile.join("local-copy.owner");
+        let alias = profile.join("other");
+        for path in [owner.as_path(), ticket] {
+            fs::hard_link(path, &alias).unwrap();
+            assert!(migrate(profile, "").is_err());
+            assert_eq!(fs::read(&alias).unwrap(), fs::read(path).unwrap());
+            fs::remove_file(&alias).unwrap();
+        }
+        Connection::open(ticket)
+            .unwrap()
+            .execute_batch("CREATE TABLE legacy(state)")
+            .unwrap();
+        let original = fs::read(ticket).unwrap();
+        assert!(migrate(profile, "").is_err());
+        assert_eq!(fs::read(ticket).unwrap(), original);
+        assert_eq!(fs::read(owner).unwrap(), FIRST.as_bytes());
+        assert!(!index.exists());
+    });
+}
+
+const CRASH_PROFILE: &str = "SUMAFILE_TEST_HOT_COPY_JOURNAL";
+
+#[test]
+fn crash_during_attached_write_child() {
+    let Some(profile) = std::env::var_os(CRASH_PROFILE) else {
+        return;
+    };
+    let profile = Path::new(&profile);
+    let shared = Shared::open(profile).unwrap();
+    let mut job = attached(profile, &shared, FIRST);
+    let receipt = job.attempt().unwrap();
+    let tx = job.db.transaction().unwrap();
+    Job::settle(
+        &tx,
+        receipt,
+        "completed",
+        "published",
+        Some("uncommitted-target".into()),
+        true,
+    )
+    .unwrap();
+    // Force real dirty pages into both database files, then bypass Drop.
+    // Merely exiting after the UPDATE can leave all changes in SQLite's cache.
+    tx.cache_flush().unwrap();
+    std::process::exit(86);
+}
+
+#[test]
+fn startup_recovers_both_hot_journals_before_reconciling_the_accepted_ticket() {
+    fixture(|profile, shared| {
+        attached(profile, &shared, FIRST)
+            .accept("original")
+            .unwrap();
+        drop(shared);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "local_copy::store::shared_tests::crash_during_attached_write_child",
+            ])
+            .env(CRASH_PROFILE, profile)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(86), "{child:?}");
+        let ticket = Job::ticket_path(profile, FIRST).unwrap();
+        let journal = ticket.with_extension("queue-journal");
+        let index_journal = ticket.with_file_name("copy-index.db-journal");
+        let marker = ticket.with_extension("busy");
+        let before = || {
+            [
+                fs::read(&ticket).unwrap(),
+                fs::read(&journal).unwrap(),
+                fs::read(&index_journal).unwrap(),
+            ]
+        };
+        let interrupted = before();
+        assert!(Job::snapshot(profile, FIRST, "session").is_err());
+
+        let live = Job::existing_lease(&marker).unwrap();
+        assert!(Shared::open(profile).is_err());
+        assert_eq!(before(), interrupted);
+        drop(live);
+        fs::remove_file(&marker).unwrap();
+        assert!(Shared::open(profile).is_err());
+        assert!(!marker.exists());
+        assert_eq!(before(), interrupted);
+        fs::write(&marker, []).unwrap();
+
+        let reopened = Shared::open(profile).unwrap();
+        assert!(!journal.exists() && !index_journal.exists());
+        assert_committed(profile, &reopened, 1);
+        let recovered = attached(profile, &reopened, FIRST)
+            .recover()
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.status, "needsReview");
+        assert_eq!(recovered.source_revision, "original");
+        drop(reopened);
+        let shared = Shared::open(profile).unwrap();
+        let page = shared.page("session", request(0, 0, 8)).unwrap();
+        assert_eq!(page.high_water, 2);
+        assert_eq!(page.entries[1].receipt.as_ref(), Some(&recovered));
+    });
+}
+
+#[test]
+fn startup_does_not_touch_legacy_or_foreign_tickets_with_apparent_journals() {
+    fixture(|profile, shared| {
+        drop(shared);
+        let ticket = Job::ticket_path(profile, FIRST).unwrap();
+        let journal = ticket.with_extension("queue-journal");
+        let marker = ticket.with_extension("busy");
+        fs::write(&marker, []).unwrap();
+        for version in 1..=4 {
+            let db = Connection::open(&ticket).unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            if version == 4 {
+                db.execute_batch("CREATE TABLE foreign_job(id TEXT)")
+                    .unwrap();
+            }
+            drop(db);
+            let prior = fs::read(&ticket).unwrap();
+            let evidence = vec![7; 1024];
+            fs::write(&journal, &evidence).unwrap();
+            assert!(Shared::open(profile).is_err());
+            assert_eq!(fs::read(&ticket).unwrap(), prior);
+            assert_eq!(fs::read(&journal).unwrap(), evidence);
+            fs::remove_file(&journal).unwrap();
+        }
     });
 }

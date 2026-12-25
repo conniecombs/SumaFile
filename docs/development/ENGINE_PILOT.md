@@ -1,0 +1,157 @@
+# Isolated local copy engine
+
+Use this Windows test harness to exercise one create-only file copy on a
+fixed NTFS drive. The source and destination must have the same name in
+the fixture's `input` and `output` folders. Each test creates its own
+sibling `profile` directory. Never point these tools at a desktop profile.
+
+The standalone Rust executable requires the `engine-pilot` Cargo feature.
+The ordinary app and installers do not launch it. The supervisor and
+submitter in `tools` run against a staged build. The supervisor can also
+open an isolated WinUI desktop compiled with `SumaFilePilotDesktop=true`.
+It never hosts production folders, plugins or the normal startup flow.
+
+## Run offline
+
+From an unelevated PowerShell session at the repository root, use a
+dedicated work directory on fixed NTFS. The pinned Rust and .NET SDKs
+and all dependencies must already be cached locally.
+
+```powershell
+pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:TEMP 'SumaFile-Pilot')
+```
+
+The script uses the current Cargo cache and the local NuGet package
+directory under the user's home. Supply `-OfflinePackages` for a different
+NuGet cache. It builds the service, engine, supervisor and submitter,
+runs the Rust local copy tests, then runs the repository's local copy
+xUnit tests through a small project independent of the plugin artifacts.
+Expect refusal diagnostics from the negative tests. Check the test
+summaries and exit code. Each run leaves a separate staged build in the
+work directory. Failed fixtures remain available for inspection.
+
+### Try the desktop
+
+Add `-Desktop` to the command above to stage the x64 WinUI window. Use
+`-DesktopSmoke` to also run the offscreen window tests. One test terminates
+its own window process while a copy is paused, resumes through a separate
+connection and opens a replacement window. A second test opens the native
+classic menus in the main window without starting a backend. Run these
+tests in an interactive Windows session.
+
+For manual use, substitute the directory printed after a successful build.
+
+```powershell
+$env:SUMAFILE_ENGINE_TEST_ROOT = 'R:\path\to\stage-...'
+Set-Location -LiteralPath $env:SUMAFILE_ENGINE_TEST_ROOT
+.\SumaFile.PilotSupervisor.exe --desktop
+```
+
+1. Place disposable ordinary files in `workspace\input` beside the supervisor.
+   Select **Refresh**, select a file and choose **Copy to output**. Each new
+   destination must be absent. The window lists at most 256 entries per folder.
+2. Choose **Close and continue** during a copy. Run the same command in the
+   same stage and check Recent copies, output bytes and Undo eligibility.
+   Reopening a window never resubmits a copy. An idle engine stops on close.
+3. Try Pause, Resume and Cancel on a sufficiently long copy. The worker
+   confirms a pause only at a safe checkpoint. A request during I/O may
+   display **Pausing…** until the next checkpoint. The 64-transition budget
+   applies to pause and resume. Cancel uses an independent command.
+4. With the window closed, `--stop-desktop` asks a running engine to stop
+   if it is idle. A refusal leaves the engine alone. Reopen the original
+   stage to review outstanding work. Keep the binaries and profile together.
+
+The UI supervisor records process identity and exit status separately from
+the engine. A normal close or logout suppresses automatic relaunch. After
+two failures within five minutes the UI uses read-only safe mode. A third
+stops automatic retries. When engine discovery fails, the offline view lists
+the two folders without opening a session, replaying history or writing a
+checkpoint. Reopen the pilot to retry discovery.
+
+### Check the classic menus
+
+The normal explorer now uses File, Edit, View, Transfer, Organize, Tools,
+Plugins and Help above the address field. At compact widths the headings
+move under Menu. View retains the pane and view controls. Plugin pins live
+under Plugins, including checked panel toggles. Saved toolbar rows remain
+available for a settings round trip.
+
+In the regular app, test the keyboard with custom bindings, both panes,
+an archive, an active provider and a pinned panel. Change selection while
+a menu is open and verify that a stale command cannot act on the new
+selection. Check text scaling, high contrast and screen reader output.
+The offscreen probe covers menu construction, light and dark themes,
+compact layout and command availability. It does not load external plugins.
+
+## Ownership and recovery
+
+1. **Upgrade a single-ticket fixture.** The service adapter accepts
+   `SUMAFILE_COPY_MIGRATE_FROM` only with the original lowercase 32-digit
+   operation GUID and `SUMAFILE_COPY_PILOT_ID=shared-v1`. It holds the
+   owner and ticket lease, checks the proposal and builds the index
+   before switching the marker. Repeating the migration preserves the
+   original attempt, staging evidence, receipt, acknowledgement and
+   Undo eligibility. Ordinary queue versions 1–3, foreign tickets, active
+   leases and damaged records block the transition.
+2. **Hand off an idle shared profile.** Freeze new admissions through
+   [the existing pilot API](../../ipc/schema/README.md#shared-pilot-profiles).
+   Require both frozen and drained. Close the adapter and wait for its
+   process to release the profile. A supervisor then starts the engine
+   with a one-use launch pipe. The engine verifies its launcher and
+   profile, takes the same exclusive owner handle, checks the durable
+   state and binds the profile to the measured build. This transition
+   is one-way for this disposable fixture. A different generation or
+   the old adapter cannot silently take it back.
+3. **Reconnect.** The supervisor uses a single exclusive file handle
+   per profile. Discovery uses a bounded DPAPI-protected record tied
+   to the Windows user, profile and build. Clients check the engine
+   process, start time, path, session and pipe server PID before the
+   authenticated handshake. The local pipe rejects remote connections.
+   Each connection has five seconds to complete login. Clients obtain a
+   fresh epoch and replay the durable stream before relying on progress.
+4. **Handle a failure.** Closing a client leaves accepted work running.
+   Explicit cancellation requires a current epoch and an eligible worker.
+   An independent browser can restart while the original engine continues.
+   A replacement supervisor can adopt a healthy engine. A dead engine
+   requires reconciliation under the original ticket lease before serving
+   clients. An accepted job without a terminal receipt becomes
+   `needsReview`. Its destination remains reserved and it grants no Undo.
+   An acknowledged receipt alone cannot clear that reservation.
+5. **Stop safely.** Authenticated shutdown requires frozen, drained
+   admission. After crashes the supervisor backs off for one and two
+   seconds and stops after three failures within five minutes. Exit code
+   4 means the restart budget is exhausted. Reopening the supervisor does
+   not reset it. After a crash, the supervisor verifies readiness every
+   15 seconds and clears previous failures after two minutes of sustained
+   health. The independent browser can still list directories.
+   A timeout or failed handshake never authorizes killing a live owner.
+
+The workspace checkpoint stores only the fixture panes, active tabs, view,
+pin state and operation IDs. It ignores credentials, free-form titles,
+navigation history and commands. A corrupt snapshot falls back to the last
+validated backup or an empty layout. Restoring an ID never submits a copy.
+
+## Pilot maintenance boundary
+
+`PilotMaintenance.TryAcquireAsync` checks a live engine, freezes new
+admission and asks the engine whether the captured work has drained.
+If work remains, it undoes only a freeze it owns using the same epoch and
+version. A previous freeze remains in effect. A positive result requires
+authenticated shutdown, a clean exit on the original process handle, the
+matching retired registration, an exclusive supervisor lock and the same
+generation marker. The lock prevents a competing launch until disposal.
+Missing and previously retired registrations cannot grant a new lease.
+No installer, updater or other transfer route consumes this lease.
+
+## Qualification boundary
+
+The test harness encloses its process tree in a cleanup job. The submitter
+does not own the engine's lifetime. Tests check durable outcomes and file
+contents after real process loss, including combined failures. They also
+exercise rollback of interrupted writes to the ticket and index.
+
+The build digest detects mixed staged files and roots. It supplies no
+publisher trust or signed update path. The fixture does not qualify ordinary
+desktop transfers, arbitrary directories, overwrites, moves, provider or
+network storage, Windows logoff, production safe mode or app updates.
+Leave the feature off for regular builds.

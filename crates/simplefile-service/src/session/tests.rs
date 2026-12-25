@@ -16,6 +16,25 @@ use std::task::{Context, Poll};
 use tokio::io::{duplex, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
+#[tokio::test]
+async fn stalled_login_reply_releases_the_writer_at_the_original_deadline() {
+    let (mut reader, stream) = duplex(1);
+    let writer = spawn_writer(stream);
+    let response = JsonRpcResponse::error(None, simplefile_ipc::ERR_PARSE, "bad login".to_string());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(25);
+    let result = write_response(&writer, &response, Some(deadline)).await;
+    writer.close();
+    assert_eq!(result.unwrap_err(), "Engine handshake expired");
+    let mut buffered = Vec::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut buffered),
+    )
+    .await
+    .expect("writer kept a timed-out connection open")
+    .unwrap();
+}
+
 #[derive(Clone, Default)]
 struct RecordingWriter {
     writes: Arc<Mutex<Vec<Vec<u8>>>>,
