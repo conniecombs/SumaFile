@@ -5,7 +5,11 @@ namespace SimpleFile.Core;
 internal sealed class LocalCopyScope : IDisposable
 {
     private readonly Stack<IDisposable> _pins = new();
+    private readonly HashSet<string> _held = new(StringComparer.Ordinal);
+    private readonly string _root;
     private const int MaxDepth = 32;
+
+    private LocalCopyScope(string profile) => _root = Path.GetDirectoryName(profile)!;
 
     internal static bool IsFolder(string root, string path)
     {
@@ -17,6 +21,23 @@ internal sealed class LocalCopyScope : IDisposable
 
     private static bool ValidPart(string name) => name.Length <= 255 && SyncPaths.ValidPart(name)
         && !name.Any(char.IsControl) && !SyncPaths.Leftover(name);
+
+    // A pending engine claim follows its leaf even if a parent was renamed
+    // (admission::pending_overlap). Wait for that row before starting a
+    // sibling with the same leaf or an overlapping folder. The service still
+    // arbitrates all live and unresolved claims, including other windows.
+    internal static bool MayShareClaim(string left, string right)
+    {
+        static bool ContainsLeaf(ReadOnlySpan<char> path, ReadOnlySpan<char> leaf)
+        {
+            foreach (var part in path.Split('\\'))
+                if (path[part].Equals(leaf, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        return ContainsLeaf(left, Path.GetFileName(right.AsSpan())) ||
+            ContainsLeaf(right, Path.GetFileName(left.AsSpan()));
+    }
 
     internal static bool Accepts(string input, string output, string source, string folder)
     {
@@ -41,22 +62,28 @@ internal sealed class LocalCopyScope : IDisposable
 
     internal static LocalCopyScope Hold(string profile, params string[] folders)
     {
-        var scope = new LocalCopyScope();
+        var scope = new LocalCopyScope(profile);
         try
         {
-            var held = new HashSet<string>(StringComparer.Ordinal);
-            var root = Path.GetDirectoryName(profile)!;
-            foreach (var path in folders)
-            {
-                if (!IsFolder(Path.Combine(root, "input"), path) && !IsFolder(Path.Combine(root, "output"), path))
-                    throw new InvalidDataException("The folder is outside the copy workspace.");
-                foreach (var folder in PilotInventory.Ancestors(path))
-                    if (held.Add(folder)) scope._pins.Push(folder.Length > root.Length
-                        ? FileRevision.HoldCopyFolder(folder) : PilotInventory.PinFolder(folder));
-            }
+            foreach (var path in folders) scope.Pin(path);
             return scope;
         }
         catch { scope.Dispose(); throw; }
+    }
+
+    // Pin each directory once, including siblings discovered later in a
+    // bounded walk. Keep every parent stable until preflight completes.
+    internal void Pin(string path)
+    {
+        if (!IsFolder(Path.Combine(_root, "input"), path) && !IsFolder(Path.Combine(_root, "output"), path))
+            throw new InvalidDataException("The folder is outside the copy workspace.");
+        foreach (var folder in PilotInventory.Ancestors(path))
+        {
+            if (_held.Contains(folder)) continue;
+            _pins.Push(folder.Length > _root.Length
+                ? FileRevision.HoldCopyFolder(folder) : PilotInventory.PinFolder(folder));
+            _held.Add(folder);
+        }
     }
 
     // Match the NTFS handle identity and creation time in the service.
@@ -77,6 +104,10 @@ internal sealed class LocalCopyScope : IDisposable
 
 internal static partial class FileRevision
 {
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+    private static extern bool ReadCopyCaseFlags(Microsoft.Win32.SafeHandles.SafeFileHandle handle, uint kind,
+        out uint flags, uint size);
+
     internal static IDisposable HoldCopyFolder(string path)
     {
         // An attributes-only open does not reliably participate in Windows
@@ -87,10 +118,12 @@ internal static partial class FileRevision
             IntPtr.Zero, openExisting, directorySelf, IntPtr.Zero);
         try
         {
+            const uint fileCaseSensitiveInfo = 23;
             if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info)
                 || ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory
+                || !ReadCopyCaseFlags(handle, fileCaseSensitiveInfo, out var flags, sizeof(uint)) || flags != 0
                 || !native.Equals(SyncPaths.ResolvedPath(handle), StringComparison.OrdinalIgnoreCase))
-                throw new IOException("The selected folder is unavailable, linked or aliased.");
+                throw new IOException($"Folder unavailable, linked, aliased or case-sensitive. Check {path}.");
             return handle;
         }
         catch { handle.Dispose(); throw; }

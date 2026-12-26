@@ -1,7 +1,10 @@
 #if SUMAFILE_PILOT_DESKTOP
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
 
@@ -31,6 +34,7 @@ public sealed partial class MainWindow
         var report = Path.Combine(Path.GetDirectoryName(layout.Primary.Path)!, "explorer-result.json");
         string? failure = null;
         string? operationId = null;
+        string[] operationIds = [];
         var denials = 0;
         try
         {
@@ -76,27 +80,80 @@ public sealed partial class MainWindow
             var input = Path.Combine(engine.Input, "source");
             var output = Path.Combine(engine.Output, "target");
             var source = Path.Combine(input, "explorer-smoke.bin");
+            var selection = Environment.GetEnvironmentVariable("SUMAFILE_EXPLORER_SELECTION_TEST");
+            var folderCopy = selection is "folder" or "folder-skip";
+            var expected = selection is "one" or "skip-all" ? 1 : 2;
+            var conflict = selection is "skip" or "skip-all" or "folder-skip"
+                ? Path.Combine(folderCopy ? Path.Combine(output, "source") : output, Path.GetFileName(source))
+                : null;
             SelectRow(PaneId.Primary, input);
-            await RunKeyboardShortcutAsync("file.open");
-            if (workspace.Primary.Path != input) throw new IOException("Could not enter the input subfolder.");
-            SelectRow(PaneId.Primary, source);
-            await RunAppCommandAsync("copy");
-            if (workspace.Clipboard.IsSystemSynced || workspace.Clipboard.SourcePaths.Single() != source)
-                throw new IOException("Copy did not keep the selected source private to Explorer.");
+            if (folderCopy)
+            {
+                await RunAppCommandAsync("copy");
+                await RunAppCommandAsync("copy-to-pane");
+                if (workspace.Clipboard.HasItems || _transfer!.Operations.Count != 0)
+                    throw new IOException("An ordinary file command accepted a folder.");
+            }
+            else
+            {
+                await RunKeyboardShortcutAsync("file.open");
+                if (workspace.Primary.Path != input) throw new IOException("Could not enter the input subfolder.");
+                SelectRow(PaneId.Primary, source);
+                if (expected > 1) SelectAllActiveFileList();
+                await RunAppCommandAsync("copy");
+                if (workspace.Clipboard.IsSystemSynced || workspace.Clipboard.SourcePaths.Length != expected ||
+                    !workspace.Clipboard.SourcePaths.Contains(source))
+                    throw new IOException("Copy did not keep the selected source private to Explorer.");
+            }
             workspace.ActivatePane(PaneId.Secondary);
             SelectRow(PaneId.Secondary, output);
             await OpenSelectedFile(PaneId.Secondary);
             if (workspace.Secondary.Path != output) throw new IOException("Could not enter the output subfolder.");
+            if (folderCopy)
+            {
+                await RunAppCommandAsync(EngineFolderCommand);
+                if (_transfer!.Operations.Count != 0) throw new IOException("Treated an output folder as a source.");
+                workspace.ActivatePane(PaneId.Primary);
+                SelectRow(PaneId.Primary, input);
+            }
             workspace.Secondary.RefreshError = "simulated stale listing";
-            await RunKeyboardShortcutAsync("file.paste");
+            if (folderCopy) await RunAppCommandAsync(EngineFolderCommand);
+            else await RunKeyboardShortcutAsync("file.paste");
             if (_transfer!.Operations.Count != 0) throw new IOException("Accepted a copy into an unverified folder.");
             workspace.Secondary.RefreshError = null;
-            await RunKeyboardShortcutAsync("file.paste");
-            var row = _transfer!.Operations.Single();
-            if (!row.EngineCopy || row.Status != TransferOperationStatus.Completed ||
-                !Guid.TryParseExact(row.OperationId, "N", out _))
-                throw new IOException($"Explorer copy returned {row.Status}. {row.ErrorMessage}");
-            operationId = row.OperationId;
+            if (folderCopy || conflict is not null)
+            {
+                await ExerciseEngineReviewAsync(folderCopy, conflict, confirm: false);
+                if (_transfer.Operations.Count != 0) throw new IOException("Cancelling the review submitted a copy.");
+                if (selection == "skip")
+                {
+                    await ExerciseEngineReviewAsync(false, conflict, confirm: true, invalidate: true);
+                    if (_transfer.Operations.Count != 0) throw new IOException("A stale review submitted a copy.");
+                }
+                await ExerciseEngineReviewAsync(folderCopy, conflict, confirm: true);
+                if (conflict is not null && (StatusText.Text.Contains("Undo") ||
+                    !StatusText.Text.Contains(expected == 1 ? "Skipped one existing file" : "1 copied, 1 skipped")))
+                    throw new IOException($"Incorrect skip summary. {StatusText.Text}");
+                workspace.ActivatePane(PaneId.Secondary);
+            }
+            else if (selection == "pane")
+            {
+                workspace.ActivatePane(PaneId.Primary);
+                SelectAllActiveFileList();
+                await RunAppCommandAsync("copy-to-pane");
+                workspace.ActivatePane(PaneId.Secondary);
+            }
+            else await RunKeyboardShortcutAsync("file.paste");
+            if (_transfer.Operations.Count != expected) throw new IOException($"Expected {expected} copies. {StatusText.Text}");
+            foreach (var row in _transfer.Operations)
+            {
+                var skipped = conflict is not null && row.Sources.Single() == source;
+                if (!row.EngineCopy || row.Status != (skipped ? TransferOperationStatus.Skipped : TransferOperationStatus.Completed) ||
+                    !Guid.TryParseExact(row.OperationId, "N", out _))
+                    throw new IOException($"Explorer copy returned {row.Status}. {row.ErrorMessage}");
+            }
+            operationIds = _transfer.Operations.Select(row => row.OperationId!).ToArray();
+            operationId = _transfer.Operations.Single(row => row.Sources.Single() == source).OperationId;
             await RunAppCommandAsync("go-up");
             if (workspace.Secondary.Path != engine.Output) throw new IOException("Could not return to output.");
 
@@ -127,9 +184,61 @@ public sealed partial class MainWindow
             try { await CleanupSessionAsync(saveWorkspace: false, unwatchDirectory: false); }
             catch (Exception error) { failure ??= error.ToString(); }
             using var file = File.Open(report, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            JsonSerializer.Serialize(file, new { operationId, failure, denials });
+            JsonSerializer.Serialize(file, new { operationId, operationIds, failure, denials });
             file.Flush(true);
             Close();
+        }
+    }
+
+    private async Task ExerciseEngineReviewAsync(bool folderCopy, string? conflict, bool confirm, bool invalidate = false)
+    {
+        if (folderCopy && (ClassicMenuHost.Child is not ScrollViewer { Content: StackPanel toolbar } ||
+            !toolbar.Children.OfType<Button>().Any(button => Equals(button.Content, "Copy folder contents"))))
+            throw new IOException("The folder command is missing from the restricted toolbar.");
+        var request = folderCopy ? RunAppCommandAsync(EngineFolderCommand) : RunKeyboardShortcutAsync("file.paste");
+        if (folderCopy) await AnswerEngineDialogAsync(request, conflict is not null || confirm, null, false);
+        if (conflict is not null) await AnswerEngineDialogAsync(request, confirm, conflict, invalidate);
+        await request.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    private async Task AnswerEngineDialogAsync(Task request, bool confirm, string? conflict, bool invalidate)
+    {
+        var buttonName = confirm ? "PrimaryButton" : "CloseButton";
+        var timeout = Environment.TickCount64 + 10000;
+        while (Environment.TickCount64 < timeout && !request.IsCompleted)
+        {
+            var dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(Content.XamlRoot)
+                .Select(popup => popup.Child).OfType<ContentDialog>().FirstOrDefault(item =>
+                    item.IsLoaded && (conflict is null ? item.Content is string : item.Content is StackPanel));
+            if (dialog is not null && FindButton(dialog) is { IsEnabled: true } button)
+            {
+                if (dialog.DefaultButton != ContentDialogButton.Close) throw new IOException("Review must default to Cancel.");
+                if (conflict is not null)
+                {
+                    if (dialog.Content is not StackPanel panel ||
+                        panel.Children.OfType<ScrollViewer>().Single().Content is not TextBlock paths || paths.Text != conflict)
+                        throw new IOException("The review did not identify the exact occupied path.");
+                    if (invalidate) _workspace!.Secondary.BumpContentVersion();
+                }
+                else if (dialog.Content is not string text || !text.Contains("hidden files") ||
+                    !text.Contains(@"input\source") || !text.Contains(@"output\target\source"))
+                    throw new IOException("The review omitted the selected folders or the hidden file warning.");
+                var peer = new ButtonAutomationPeer(button);
+                ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+                return;
+            }
+            await Task.Delay(25);
+        }
+        if (request.IsCompleted) await request;
+        throw new IOException($"The copy review did not open. {StatusText.Text}");
+
+        Button? FindButton(DependencyObject root)
+        {
+            if (root is Button child && child.Name == buttonName &&
+                VisualTreeHelper.GetParent(child) is Grid { Name: "CommandSpace" }) return child;
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+                if (FindButton(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
+            return null;
         }
     }
 

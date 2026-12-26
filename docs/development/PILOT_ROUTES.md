@@ -5,7 +5,40 @@ copy over the existing engine connection. Its separate browser service
 enforces a restricted handshake and an explicit method list on both ends.
 The window binds only browsing and engine copy commands. An open window
 or outstanding observer holds a participant lease that blocks maintenance.
-Independent ordinary processes still require separate ownership checks.
+Ordinary processes in this build participate in the Windows gate below.
+
+## Independent windows and services
+
+The ordinary desktop, shell entry points and ordinary service may address
+arbitrary paths through commands, plugins, Sync, workflows or recovery.
+They can run together. The engine, service adapter, browser, control window,
+Explorer, supervisor and pilot client can also run together. Windows blocks
+mixing those groups for the same account, even across sessions, installations
+and profile overrides. A blocked launch must exit before opening settings,
+starting helpers or creating work. Close the other group and wait for its
+remaining tasks before retrying.
+
+[WriterModeGate.cs](../../src-winui/SimpleFile.Core/WriterModeGate.cs)
+and [writer_mode.rs](../../crates/simplefile-service/src/writer_mode.rs)
+use one account-specific kernel object name. Ordinary processes create
+or join an event, engine participants a semaphore. Windows resolves creation
+and type compatibility atomically. Every participant holds its own handle
+until exit. No heartbeat, process scan or stale file can release another
+participant. The engine still checks each profile, operation, destination
+claim, source and parent. The gate alone grants no file access.
+
+The workflow launcher and plugin host pass a non-inheritable handle to
+each direct child. The ordinary Rust service does the same for Open With,
+terminal and installer launches. This keeps the mode alive after a parent
+exits following handoff. Windows can finish releasing handles shortly
+after reporting exit. During that interval the opposite launch still fails.
+
+This protocol covers cooperating builds. It cannot certify older versions,
+other accounts, shell associations, a program handing work to an existing
+process, elevated relaunches, detached descendants or parent loss between
+child creation and handle transfer. A failed handoff requires checking the
+child before switching. Keep the disposable trees isolated. The gate does
+not make overlapping ordinary writes safe or prove external settlement.
 
 Only registered, disposable [engine pilot](ENGINE_PILOT.md) profiles qualify for
 this maintenance exercise. One accepted copy belongs to its original engine

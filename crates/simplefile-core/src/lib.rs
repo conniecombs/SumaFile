@@ -50,6 +50,7 @@ pub mod thumbnail_cache;
 pub use sumafile_transfer::transfer_route;
 pub mod updater;
 pub mod utils;
+pub mod writer_child;
 
 #[cfg(test)]
 pub(crate) mod test_support {

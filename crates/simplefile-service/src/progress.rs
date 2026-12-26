@@ -388,6 +388,20 @@ pub(crate) fn transfer_items_with_tuning_blocking(
 }
 
 #[cfg(all(windows, feature = "local-copy-pilot"))]
+fn engine_copy_policy() -> tuning::Policy {
+    // Both limits include the initial attempt. Never reopen an existing
+    // partial by name or schedule another pass for an accepted ticket.
+    tuning::Policy {
+        flush_on_close: true,
+        verify_contents: Some(true),
+        server_side_copy: false,
+        low_level_retries: 1,
+        high_level_retries: 1,
+        ..Default::default()
+    }
+}
+
+#[cfg(all(windows, feature = "local-copy-pilot"))]
 pub(crate) fn copy_staged_file(
     source: String,
     folder: String,
@@ -406,13 +420,7 @@ pub(crate) fn copy_staged_file(
         cancel,
         &|update| report(update.transferred),
         &|_| {},
-        &|| tuning::Policy {
-            flush_on_close: true,
-            verify_contents: Some(true),
-            server_side_copy: false,
-            high_level_retries: 0,
-            ..Default::default()
-        },
+        &engine_copy_policy,
     )
 }
 

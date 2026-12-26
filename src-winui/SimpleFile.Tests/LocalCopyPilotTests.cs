@@ -21,6 +21,12 @@ public sealed class LocalCopyServiceTheoryAttribute : TheoryAttribute
     }
 }
 
+// These real processes use the same per-user Windows gate as ordinary
+// workflow and plugin tests, including when they use different profiles.
+[CollectionDefinition("Writer mode", DisableParallelization = true)]
+public sealed class WriterModeCollection;
+
+[Collection("Writer mode")]
 public sealed partial class LocalCopyPilotTests
 {
     [LocalCopyServiceTheory]

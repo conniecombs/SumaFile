@@ -1,9 +1,11 @@
 # Isolated local copy engine
 
-Use this Windows test harness to exercise one create-only file copy on a
+Use this Windows test harness to exercise create-only file copies on a
 fixed NTFS drive. The source and destination must have the same name in
 the fixture's `input` and `output` trees. Explorer can use existing
-subfolders. The original copy picker lists root files. Each test creates its own
+subfolders and queue up to 32 individual files. It can also
+[copy folder contents](ENGINE_EXPLORER.md#copy-folder-contents) into an
+existing matching tree. The original copy picker lists root files. Each test creates its own
 sibling `profile` directory. Never point these tools at a desktop profile.
 
 The standalone Rust executable requires the `engine-pilot` Cargo feature.
@@ -19,6 +21,9 @@ WinUI transfer command to this same engine from a second, isolated window.
 From an unelevated PowerShell session at the repository root, use a
 dedicated work directory on fixed NTFS. The pinned Rust and .NET SDKs
 and all dependencies must already be cached locally.
+Close ordinary SumaFile windows and finish their tasks first. The tests
+exercise the same [Windows process exclusion](PILOT_ROUTES.md#independent-windows-and-services)
+as the desktop. Run the pilot and ordinary desktop tests separately.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:TEMP 'SumaFile-Pilot')
@@ -101,6 +106,21 @@ action, reuse of that destination and a successful maintenance drain.
 Preserve the input, output, retained file and entire profile. Record hashes
 and inspect the surviving files separately. The pilot has no automatic
 repair or purge command. It never guesses whether to repeat a rename.
+
+### Reviewed skips from Explorer
+
+An explicit skip initially uses a version 6 queue ticket. Its checksum
+binds the original version 4 or 5 proposal, command ID, conflict version
+and layout. Neither an ordinary submit nor a different conflict answer
+can accept it, even if the destination becomes available after a restart.
+The engine checks both file revisions before settling the choice.
+It restores the original ticket layout and checksum in the same transaction
+that records the terminal skip. History and replay use the existing
+`destinationExists` receipt without an Undo entry.
+
+If the client disappears before acceptance, preserve the profile and check
+the original ID. An unconfirmed ticket cannot enter a maintenance snapshot.
+Do not change the ticket version or delete the queue to force a drain.
 
 ### Copy limits
 

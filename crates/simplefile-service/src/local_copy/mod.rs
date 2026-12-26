@@ -158,6 +158,8 @@ struct Fixture {
 // boundary. The lock is never held across the transfer or a transport wait.
 struct Execution {
     operation_id: String,
+    source: File,
+    source_revision: String,
     worker: Arc<live::Worker>,
     job: store::Job,
     staged: Option<staging::FileIdentity>,
@@ -313,6 +315,19 @@ impl Fixture {
     }
 }
 
+// Only look up a job when the fault-injection harness selected this cut.
+// A normal sparse transfer must not lock the registry for each block.
+pub(crate) fn sparse_boundary(pass: &str, point: &str) {
+    let Some(fixture) = FIXTURE.get().filter(|f| f.stop.as_deref() == Some(point)) else {
+        return;
+    };
+    if let Ok(claim) = fixture.execution(pass) {
+        if let Ok(copy) = claim.lock() {
+            boundary(fixture, &copy.operation_id, point);
+        }
+    }
+}
+
 pub(crate) fn before_promotion(
     pass: &str,
     path: &Path,
@@ -321,9 +336,9 @@ pub(crate) fn before_promotion(
     let Some(fixture) = FIXTURE.get() else {
         return Ok(());
     };
-    let id = handle
-        .and_then(staging::file_id_from_handle)
-        .ok_or("Unknown staging file")?;
+    let handle = handle.ok_or("Missing staging handle")?;
+    let id = staging::file_id_from_handle(handle).ok_or("Unknown staging file")?;
+    let revision = staging::published_revision(handle).ok_or("Unknown staging revision")?;
     let (operation_id, worker) = {
         let claim = fixture.execution(pass)?;
         let mut copy = claim.lock().map_err(|_| "Copy worker failed")?;
@@ -352,7 +367,13 @@ pub(crate) fn before_promotion(
     // selected identities again after any pause, immediately before rename.
     let claim = fixture.execution(pass)?;
     let copy = claim.lock().map_err(|_| "Copy worker failed")?;
-    copy.job.revalidate_selection()
+    copy.job.revalidate_selection()?;
+    if staging::published_revision(handle).as_ref() != Some(&revision)
+        || staging::published_revision(&copy.source).as_ref() != Some(&copy.source_revision)
+    {
+        return Err("The copy source or verified staging file changed".into());
+    }
+    scope::check_fidelity(&copy.source, handle)
 }
 
 fn hold_for_test(
@@ -546,6 +567,8 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
     let pass = crate::progress::generate_transfer_operation_id();
     let execution = Arc::new(Mutex::new(Execution {
         operation_id: id.clone(),
+        source,
+        source_revision: stamp,
         worker: worker.clone(),
         job,
         staged: None,

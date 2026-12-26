@@ -11,14 +11,17 @@ public sealed partial class MainWindow
     // In this window there is one writer. Do not bind the ordinary toolbar,
     // workflow scheduler, shell menus, drop handlers, preview or plugin host
     // and then try to keep every individual callback disabled.
-    private const string EngineCommandUnavailable = "This window only browses folders and copies a single file from input to output.";
+    private const string EngineCommandUnavailable = "This window only browses folders and copies files from input to output.";
+    private const string EngineFolderCommand = "copy-folder-contents";
     private readonly Dictionary<PaneId, IDisposable> _engineFolders = new();
     private readonly Dictionary<PaneId, TextBlock> _engineAddresses = new();
     private bool _engineNavigating;
     private bool _engineBrowserClosed;
+    private bool _confirmingEngineClose;
 
     private void AttachEngineControls()
     {
+        AppWindow.Closing += ConfirmEngineQueueClose;
         // Its resize callback would rebuild navigable ancestors and drop targets
         // even without the ordinary workspace refresh.
         _breadcrumbs.Close();
@@ -32,11 +35,18 @@ public sealed partial class MainWindow
         foreach (var (id, label) in new[]
         {
             ("go-up", "Up"), ("refresh", "Refresh"), ("copy", "Copy"), ("paste", "Paste"),
-            ("copy-to-pane", "Copy to other pane"), ("transfers", "Transfers")
+            ("copy-to-pane", "Copy to other pane"), (EngineFolderCommand, "Copy folder contents"), ("transfers", "Transfers")
         })
         {
             var button = new Button { Content = label, Style = ChromeStyle("SfGhostButtonStyle") };
-            ToolTipService.SetToolTip(button, WithShortcutSuffix(label, id));
+            if (id == EngineFolderCommand)
+            {
+                var help = "Copy files, including hidden files, into an existing folder of the same name in the right pane. " +
+                    "All matching subfolders must already exist.";
+                ToolTipService.SetToolTip(button, help);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, help);
+            }
+            else ToolTipService.SetToolTip(button, WithShortcutSuffix(label, id));
             button.Click += (_, _) => _ = RunUiActionAsync(label, () => RunAppCommandAsync(id));
             actions.Children.Add(button);
         }
@@ -71,6 +81,34 @@ public sealed partial class MainWindow
         SecondaryPane.FileDoubleTapped += OnSecondaryFileDoubleTapped;
     }
 
+    private void ConfirmEngineQueueClose(Microsoft.UI.Windowing.AppWindow sender,
+        Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
+    {
+        if (_confirmingEngineClose) { args.Cancel = true; return; }
+        if (_transfer is not { QueuedCount: > 0 }) return;
+        args.Cancel = true;
+        _ = RunUiActionAsync("Close Explorer", async () =>
+        {
+            _confirmingEngineClose = true;
+            try
+            {
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = Content.XamlRoot,
+                    Title = "Close with copies waiting?",
+                    Content = "Copies still waiting in Explorer when you close will be dropped. The engine continues copies it has accepted.",
+                    PrimaryButtonText = "Close Explorer",
+                    CloseButtonText = "Keep open",
+                    DefaultButton = ContentDialogButton.Close,
+                };
+                if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary) return;
+                sender.Closing -= ConfirmEngineQueueClose;
+                Close();
+            }
+            finally { _confirmingEngineClose = false; }
+        });
+    }
+
     private async Task StartEngineBrowserAsync(ExplorerEngineRoute engine)
     {
         var backend = _backend = CreateBrowserSession();
@@ -103,7 +141,7 @@ public sealed partial class MainWindow
         workspace.Changed += OnWorkspaceChanged;
         SyncFromWorkspace();
         SetStatusText(transfers.Operations.Count == 0
-            ? "Select one file in input. Copy and Paste work only inside this window."
+            ? $"Select up to {ExplorerEngineRoute.SelectionLimit} files in input. Copy and Paste work only inside this window."
             : "Reconnected to the copy engine. Open Transfers to follow earlier copies.");
     }
 
@@ -178,6 +216,24 @@ public sealed partial class MainWindow
         return false;
     }
 
+    private bool CanCopyEngineSelection(ExplorerWorkspace workspace, IReadOnlyList<FileRow> rows, bool folderContents = false)
+    {
+        if (!EngineFoldersReady(workspace)) return false;
+        // SelectedRows can omit placeholders from a virtual listing. Never
+        // copy just the loaded subset of the user's selection.
+        var list = PrimaryDetailsFileList.Visibility == Visibility.Visible ? PrimaryDetailsFileList.MarqueeList : PrimaryFileList;
+        var countAllowed = folderContents ? rows.Count == 1 : rows.Count is > 0 and <= ExplorerEngineRoute.SelectionLimit;
+        if (workspace.ActivePane == PaneId.Primary && !_rangeLoads.ContainsKey(PaneId.Primary)
+            && countAllowed && list.SelectedItems.Count == rows.Count
+            && rows.All(row => row.IsDir == folderContents && !row.IsSymlink && !row.IsPending &&
+                Path.GetDirectoryName(row.Path) == workspace.Primary.Path))
+            return true;
+        SetStatusText(folderContents
+            ? "Select one folder in input. The right pane must contain a folder with the same name and matching subfolders."
+            : $"Select up to {ExplorerEngineRoute.SelectionLimit} input files. For one folder, use Copy folder contents.");
+        return false;
+    }
+
     // Do not delegate unknown, contributed or future commands to AppCommands.
     private async Task RunEngineCommandAsync(string id)
     {
@@ -204,8 +260,12 @@ public sealed partial class MainWindow
                 break;
             case "copy": await CopyToClipboard(); break;
             case "paste": await PasteFromClipboard(); break;
-            case "copy-to-pane" when pane == PaneId.Primary && ActiveSelectedRows is [{ IsDir: false }]:
-                await CopyOrMoveToOtherPaneAsync(move: false);
+            case "copy-to-pane":
+                if (CanCopyEngineSelection(workspace, ActiveSelectedRows))
+                    await CopyOrMoveToOtherPaneAsync(move: false);
+                break;
+            case EngineFolderCommand:
+                await CopyEngineFolderAsync(engine, workspace);
                 break;
             case "transfers": ShowTransferProgressWindow(); break;
             default: SetStatusText(EngineCommandUnavailable); break;
@@ -215,6 +275,12 @@ public sealed partial class MainWindow
     private Task HandleEngineKeyAsync(KeyRoutedEventArgs e)
     {
         if (_workspace is null || DialogHost.IsDialogOpen || IsKeyDown(VirtualKey.Shift)) return Task.CompletedTask;
+        if (e.Key == VirtualKey.A && IsKeyDown(VirtualKey.Control) && !IsKeyDown(VirtualKey.Menu) && IsFileListFocused())
+        {
+            e.Handled = true;
+            SelectAllActiveFileList();
+            return Task.CompletedTask;
+        }
         var shortcut = (IsKeyDown(VirtualKey.Control), IsKeyDown(VirtualKey.Menu), e.Key) switch
         {
             (true, true, VirtualKey.C) => "pane.copyToOther",

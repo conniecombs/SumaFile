@@ -1234,7 +1234,7 @@ fn copy_file_attempt_versioned(
 
     let mut stage = match first_open {
         Ok(file) => {
-            if native.is_none() {
+            if native.is_none() && !engine_sparse(&source.initial) {
                 attempt.preallocate(&file);
             }
             AttemptStage {
@@ -1991,6 +1991,41 @@ impl CopyAttempt<'_> {
         }
         #[cfg(not(all(test, windows)))]
         let _ = native;
+        #[cfg(all(windows, feature = "local-copy-pilot"))]
+        if engine_sparse(&source.initial) {
+            // Keep the sequential reader, including its checksum, cancellation,
+            // checkpoint and progress accounting over the full logical file.
+            // Only skip writes beyond EOF. A retained suffix is not a hole.
+            let size = dst_file
+                .metadata()
+                .map_err(|e| Failure::io("Inspect sparse staging file", dst, e))?
+                .len();
+            if size != resume_from || stage.ranges.is_some() || !self.verify_checksum {
+                return Err(Failure::new("Cannot verify sparse staging offset", false));
+            }
+            count(Op::Set, dst);
+            crash_point(Op::Set, dst);
+            if !set_sparse(dst_file, true) {
+                return Err(Failure::new("Cannot mark the copy as sparse", false));
+            }
+            return copy_file_stream_with_hash(
+                src_file,
+                &mut SparseWriter {
+                    file: dst_file,
+                    destination: dst,
+                    pass: ctx.operation_id,
+                },
+                src,
+                dst,
+                ctx,
+                completed_bytes,
+                resume_from,
+                file_len,
+                buffer_size,
+                (resume_from == 0).then_some(stream_hasher),
+                checkpoints,
+            );
+        }
         // "Bypass the Windows cache for large files": a large file that is
         // copied from its first byte. A drive that refuses is copied to the
         // ordinary way, below.
@@ -2292,6 +2327,67 @@ mod attempt_tests {
     use super::test_faults;
     use sumafile_transfer::ops::{Counter, Op};
 
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[test]
+    fn isolated_copy_does_not_reopen_or_reschedule_a_failed_writer() {
+        let job = Copying::new("isolated_retry");
+        let name = "isolated-single-attempt.bin";
+        let source = job.source(name, 4097);
+        // A second attempt (at either level) would succeed.
+        test_faults::at_offset(name, 0, 1, test_faults::At::write_fails_for_now());
+        let failed = super::super::copy_staged_file(
+            source.to_string_lossy().into_owned(),
+            job.out().to_string_lossy().into_owned(),
+            super::super::generate_transfer_operation_id(),
+            Default::default(),
+            &|_| {},
+        )
+        .expect_err("single-use engine writer was retried");
+        assert_eq!(failed.outcome.failed.len(), 1);
+        assert!(failed.outcome.failed[0].error.contains("Injected failure"));
+        assert!(!job.there(name).exists());
+        assert_same(source, &bytes_of(4097));
+    }
+
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[test]
+    fn isolated_copy_never_publishes_by_name_after_a_handle_refusal() {
+        use crate::transfer_journal::StagingLease;
+        use std::fs::{self, File};
+        use std::io::Write;
+
+        for fault in ["missing", "unguarded", "wrong-file", "no-delete-access"] {
+            let job = Copying::new("isolated_publication");
+            let source = job.source("original", 127);
+            let target = job.there("original");
+            let stage = job.there(".original.001.sumafile-partial");
+            let mut lease =
+                StagingLease::begin(source.to_str().unwrap(), &target, &stage, false).unwrap();
+            let mut file = lease.take_staged_file().unwrap();
+            file.write_all(b"verified").unwrap();
+            let handle = match fault {
+                "missing" => None,
+                "unguarded" => Some(file),
+                "wrong-file" => Some(File::open(&source).unwrap()),
+                _ => {
+                    // This is the correct file. Its name could be moved,
+                    // but the handle does not authorize renaming it.
+                    drop(file);
+                    Some(File::open(&stage).unwrap())
+                }
+            };
+            let result =
+                super::publish_engine_copy(&mut lease, handle, &target, fault != "unguarded");
+            let Err(error) = result else {
+                panic!("published after {fault}");
+            };
+            assert!(error.is_uncertain_destination());
+            assert!(!target.exists());
+            assert_eq!(fs::read(stage).unwrap(), b"verified");
+            assert_same(source, &bytes_of(127));
+        }
+    }
+
     #[test]
     fn a_resumed_cloud_copy_reconciles_a_lost_reply_using_the_whole_source() {
         let job = Copying::new("resume_cloud");
@@ -2437,6 +2533,15 @@ pub(super) fn keep_encrypted(
     .map_err(|error| Failure::io("Inspect destination encryption", dst, error))?;
     if attributes.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0 {
         return Ok(first_open);
+    }
+    #[cfg(feature = "local-copy-pilot")]
+    if crate::local_copy::active() {
+        // EncryptFileW requires closing the guarded handle and operates by
+        // name. Only an already encrypted stage can receive these bytes.
+        return Err(Failure::new(
+            "An encrypted source requires an encrypted output folder",
+            false,
+        ));
     }
     let refused = match first_open {
         Ok(file) if attributes.len() == 0 => match encrypt_staged(file, dst) {
@@ -3805,6 +3910,55 @@ fn discard_stripes(dst_file: &fs::File, dst: &Path, failure: Failure) -> Failure
     }
 }
 
+fn engine_sparse(_source: &fs::Metadata) -> bool {
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
+        crate::local_copy::active() && _source.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0
+    }
+    #[cfg(not(all(windows, feature = "local-copy-pilot")))]
+    false
+}
+
+// NTFS releases sparse regions at 64 KiB granularity. The last run can
+// be shorter. Grow EOF even for an all-zero tail, before any checkpoint
+// may claim those bytes. Never skip reading or hashing the source.
+#[cfg(all(windows, feature = "local-copy-pilot"))]
+struct SparseWriter<'a> {
+    file: &'a mut fs::File,
+    destination: &'a Path,
+    pass: &'a str,
+}
+
+#[cfg(all(windows, feature = "local-copy-pilot"))]
+impl Write for SparseWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        const BLOCK: usize = 64 * 1024;
+        let zeros: usize = bytes
+            .chunks(BLOCK)
+            .take_while(|part| part.iter().all(|&b| b == 0))
+            .map(<[u8]>::len)
+            .sum();
+        if zeros == 0 {
+            crash_point(Op::Write, self.destination);
+            let written = self.file.write(&bytes[..bytes.len().min(BLOCK)])?;
+            crate::local_copy::sparse_boundary(self.pass, "sparse-data-written");
+            return Ok(written);
+        }
+        let end = self.file.seek(SeekFrom::Current(zeros as i64))?;
+        count(Op::Set, self.destination);
+        crash_point(Op::Set, self.destination);
+        self.file.set_len(end)?;
+        crate::local_copy::sparse_boundary(self.pass, "sparse-range-extended");
+        Ok(zeros)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// Mark or unmark the file sparse. Best effort: a filesystem without sparse
 /// support simply pays the zero-fill cost. Returns whether the flag was set.
 #[cfg(windows)]
@@ -4334,13 +4488,18 @@ fn copy_file_once(
     let deny_writers = {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
-        moving
-            && !replace_existing
-            && !ctx.policy.direct_io
-            && !ctx.policy.multistream_candidate(ctx.network, file_len)
-            && opened_source
-                .as_ref()
-                .is_some_and(|(_, meta)| meta.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED == 0)
+        #[cfg(feature = "local-copy-pilot")]
+        let isolated_copy = crate::local_copy::active();
+        #[cfg(not(feature = "local-copy-pilot"))]
+        let isolated_copy = false;
+        isolated_copy
+            || (moving
+                && !replace_existing
+                && !ctx.policy.direct_io
+                && !ctx.policy.multistream_candidate(ctx.network, file_len)
+                && opened_source.as_ref().is_some_and(|(_, meta)| {
+                    meta.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED == 0
+                }))
     };
     #[cfg(not(windows))]
     let deny_writers = false;
@@ -4468,6 +4627,10 @@ fn plan_copy_destination(
         return Err(Failure::conflict(conflict_for_existing_destination(dst)));
     }
     let fresh_copy = !replace_existing && !exists && ctx.progress.operation_type == "copy";
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    if crate::local_copy::active() && (!fresh_copy || use_inplace || mounted || cloud_destination) {
+        return Err(Failure::new("Expected a new, staged local copy", false));
+    }
     Ok(Some(CopyDestination {
         path,
         mounted,
@@ -4510,6 +4673,27 @@ struct CopyStage {
 enum PromotionReceipt {
     Owned(Option<fs::File>),
     Reconciled,
+}
+
+// The general service can retry by name when a filesystem refuses a handle
+// rename. An isolated NTFS operation needs continuous ownership of the very
+// handle that passed verification, including while publication was paused.
+#[cfg(all(windows, feature = "local-copy-pilot"))]
+fn publish_engine_copy(
+    owner: &mut crate::transfer_journal::StagingLease,
+    handle: Option<fs::File>,
+    destination: &Path,
+    guarded: bool,
+) -> Result<PromotionReceipt, Failure> {
+    let Some(file) = handle.filter(|file| {
+        guarded
+            && crate::transfer_staging::file_id_from_handle(file) == Some(owner.staged_identity())
+    }) else {
+        return Err(owner.uncertain_destination("The verified staging handle is unavailable"));
+    };
+    crate::transfer_staging::rename_handle_exclusive(&file, destination)
+        .map_err(|error| owner.uncertain_destination(error))?;
+    Ok(PromotionReceipt::Owned(Some(file)))
 }
 
 /// Only a checkpoint retry consumes the takeover indication. A restage resets
@@ -4956,6 +5140,19 @@ impl FileCopy<'_> {
             fresh_copy,
             fresh_cloud_copy,
         } = promotion;
+        #[cfg(all(windows, feature = "local-copy-pilot"))]
+        if crate::local_copy::active() {
+            if let Some(error) = refused {
+                return Err(error);
+            }
+            ctx.progress.check_cancelled()?;
+            return publish_engine_copy(
+                lease.as_mut().ok_or("Missing engine staging lease")?,
+                written_file.take(),
+                dst,
+                stage.guarded_writer && fresh_copy && !fresh_cloud_copy,
+            );
+        }
         let promoted = measured!(
             Publish,
             match refused {

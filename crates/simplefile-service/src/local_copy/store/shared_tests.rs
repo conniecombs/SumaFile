@@ -12,6 +12,7 @@ use std::path::Path;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 mod retention_tests;
+mod skip_tests;
 
 const FIRST: &str = "1234567890abcdef1234567890abcdef";
 const SECOND: &str = "abcdef1234567890abcdef1234567890";
@@ -134,6 +135,10 @@ fn inject_failure<T: std::fmt::Debug>(
 }
 
 fn assert_committed(profile: &Path, shared: &Shared, sequence: i64) {
+    assert_committed_outcome(profile, shared, sequence, "completed");
+}
+
+fn assert_committed_outcome(profile: &Path, shared: &Shared, sequence: i64, outcome: &str) {
     // All three observations use separate connections from the writer.
     let ticket = Job::snapshot_shared(profile, FIRST, "session", shared).unwrap();
     assert_eq!(ticket.high_water, sequence);
@@ -149,10 +154,7 @@ fn assert_committed(profile: &Path, shared: &Shared, sequence: i64) {
     for (index, entry) in page.entries.iter().enumerate() {
         assert_eq!(entry.sequence, index as i64 + 1);
         assert_eq!(entry.operation_id, FIRST);
-        assert_eq!(
-            entry.state,
-            ["accepted", "completed", "acknowledged"][index]
-        );
+        assert_eq!(entry.state, ["accepted", outcome, "acknowledged"][index]);
         if index == 1 {
             assert_eq!(entry.receipt, ticket.receipt);
         } else {

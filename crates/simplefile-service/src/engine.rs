@@ -112,6 +112,7 @@ fn same_session(server: &NamedPipeServer) -> bool {
 }
 
 pub async fn run() -> Result<(), String> {
+    crate::writer_mode::protect_process(true)?;
     let startup = launch()?;
     let path = pipe_path(&format!("SumaFile.Engine.{}", startup.pipe));
     let mut server = listener(&path, true)?;

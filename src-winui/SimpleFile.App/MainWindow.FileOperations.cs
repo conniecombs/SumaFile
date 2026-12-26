@@ -123,20 +123,18 @@ public sealed partial class MainWindow
     private async Task CopyToClipboard()
     {
         var rows = ActiveSelectedRows;
-        if (_workspace is not { } workspace || rows.Count == 0) return;
+        if (_workspace is not { } workspace) return;
         if (_engineRoute is not null)
         {
             // Do not expose an engine source as a Windows shell data object.
             workspace.Clipboard.Clear();
-            if (!EngineFoldersReady(workspace)) return;
-            if (workspace.ActivePane == PaneId.Primary && rows is [{ IsDir: false } source])
-            {
-                workspace.Clipboard.SetCopy([source.Path], systemSynced: false, folders: [false]);
-                SetStatusText($"Copied {source.Name} in this window. Choose a folder in output and paste.");
-            }
-            else SetStatusText(EngineCommandUnavailable);
+            if (!CanCopyEngineSelection(workspace, rows)) return;
+            workspace.Clipboard.SetCopy(rows.Select(row => row.Path).ToArray(), systemSynced: false, folders: new bool[rows.Count]);
+            var label = rows.Count == 1 ? rows[0].Name : $"{rows.Count} files";
+            SetStatusText($"Copied {label} in this window. Choose a folder in output and paste.");
             return;
         }
+        if (rows.Count == 0) return;
         var folders = rows.Select(row => row.IsDir).ToArray();
         workspace.Clipboard.SetCopy(rows.Select(row => row.Path).ToArray(), folders: folders);
         var stamp = workspace.Clipboard.Stamp;
@@ -193,8 +191,8 @@ public sealed partial class MainWindow
         if (_engineRoute is not null)
         {
             if (destinationOverride is null && _workspace.ActivePane == PaneId.Secondary &&
-                _workspace.Clipboard is { Operation: ClipboardOperation.Copy, SourcePaths: [var source] })
-                await TransferWithConflictAsync([source], _workspace.Secondary.Path, move: false);
+                _workspace.Clipboard is { Operation: ClipboardOperation.Copy, IsSystemSynced: false, SourcePaths: { Length: > 0 } paths })
+                await TransferWithConflictAsync(paths, _workspace.Secondary.Path, move: false);
             else SetStatusText(EngineCommandUnavailable);
             return;
         }

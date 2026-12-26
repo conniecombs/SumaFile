@@ -96,6 +96,9 @@ public sealed partial class LocalCopyPilotTests
             await supervisor.WaitForExitAsync(ct);
         }
         Assert.Equal(killSubmitter, child.HasExited);
+        // Even after all three clients disappear, the live engine itself
+        // must exclude a new uncoordinated ordinary host.
+        if (engineAlone) Assert.Throws<IOException>(() => WriterModeGate.EnterOrdinary());
 
         // In the three-process loss case, hold back even the new supervisor
         // until the original engine has staged, published and committed 32 MiB.
@@ -237,10 +240,17 @@ public sealed partial class LocalCopyPilotTests
 
         public SurvivalBrowser(string root, ProfileFixture f, JobObject job, CancellationToken ct)
         {
-            var profile = Directory.CreateDirectory(Path.Combine(f.Root, "browser")).FullName;
-            var start = StartInfo(profile, Guid.NewGuid(), null, _pipe);
+            var session = Guid.NewGuid();
+            var profile = Directory.CreateDirectory(Path.Combine(f.Root, $"explorer-{session:N}")).FullName;
+            var start = StartInfo(profile, session, null, _pipe);
             start.FileName = Path.Combine(root, "simplefile-service.exe");
             start.WorkingDirectory = root;
+            start.ArgumentList.Add("--explorer-browser");
+            start.Environment["SUMAFILE_ENGINE_EXPLORER_SESSION"] = session.ToString("N");
+            var database = Path.Combine(profile, "metadata.db");
+            using (var db = File.Open(database, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite))
+                start.Environment["SUMAFILE_ENGINE_EXPLORER_BINDING"] =
+                    LocalCopyScope.Identity(database) + ":" + FileRevision.ReadIdentity(db);
             start.Environment.Remove("SUMAFILE_COPY_PILOT_ID");
             start.Environment.Remove("SUMAFILE_COPY_TEST_TRACE");
             _service = StartSurvivalChild(start, job);
@@ -257,7 +267,8 @@ public sealed partial class LocalCopyPilotTests
             _client = await NamedPipeJsonClient.ConnectAsync(_pipe, TimeSpan.FromSeconds(10),
                 PipeOptions.CurrentUserOnly, stream => BackendSession.RequireServer(
                     BackendSession.ServerProcessId(stream), Id), ct);
-            Assert.Equal(Protocol.DomainMethodCount, (await _client.HandshakeAsync(secret, ct)).MethodCount);
+            await using var browser = new BackendSession { EngineExplorer = true };
+            browser.RequireCompatibleService(await _client.HandshakeAsync(secret, ct));
             var input = await _client.ListDirectoryAsync(inputPath, cancellationToken: ct);
             Assert.Equal(name, Assert.Single(input.Entries).Name);
             var output = await _client.ListDirectoryAsync(outputPath, cancellationToken: ct);

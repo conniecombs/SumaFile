@@ -8,6 +8,12 @@ using SimpleFile.Ipc;
 // opens a user's desktop profile or terminates a process on a timeout.
 try
 {
+    try { WriterModeGate.ProtectProcess(engine: true); }
+    catch (IOException)
+    {
+        Console.Error.WriteLine("Cannot join SumaFile writer mode. Close ordinary SumaFile windows and running tasks.");
+        return 3;
+    }
     if (args is ["--update-trial"])
         return await PilotUpdate.RunAsync();
     if (args is ["--bridge-trial", var legacyRoot])

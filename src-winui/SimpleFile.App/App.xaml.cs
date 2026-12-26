@@ -5,9 +5,25 @@ namespace SimpleFile.App;
 public partial class App : Application
 {
     private Window? _window;
+    private string? _writerError;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true,
+        CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr owner, string text, string caption, uint type);
 
     public App()
     {
+        // Select the mode before logging, shell verbs, plugins, recovery
+        // or the ordinary service can touch the user's settings or files.
+        var arguments = Environment.GetCommandLineArgs();
+        var engine = arguments.Contains("--engine-explorer") || arguments.Contains("--copy-pilot") ||
+            Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_EXPLORER_SESSION") is not null;
+        try { SimpleFile.Core.WriterModeGate.ProtectProcess(engine); }
+        catch (Exception error)
+        {
+            _writerError = error.Message;
+            return;
+        }
         UnhandledException += OnUnhandledException;
         try
         {
@@ -22,6 +38,17 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (_writerError is not null)
+        {
+            System.Diagnostics.Debug.WriteLine(_writerError);
+            Environment.ExitCode = 3;
+#if SUMAFILE_PILOT_DESKTOP
+            if (Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_DESKTOP_SMOKE") != "1")
+#endif
+                _ = MessageBoxW(IntPtr.Zero, _writerError, "SumaFile", 0x30);
+            Exit();
+            return;
+        }
         // A selected engine session must never silently open an ordinary
         // writer, including through a child window inheriting this profile.
         var arguments = Environment.GetCommandLineArgs();

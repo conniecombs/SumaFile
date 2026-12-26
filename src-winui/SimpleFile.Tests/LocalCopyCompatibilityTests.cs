@@ -99,7 +99,9 @@ public sealed partial class LocalCopyPilotTests
             await rival.WaitForExitAsync(ct);
             Assert.Equal(1, rival.ExitCode);
             Assert.Contains("Cannot claim local copy profile", await rival.StandardError.ReadToEndAsync(ct));
-            await AssertLaunchRefusedAsync(f.Profile, "reserved for an isolated local copy", ct, legacy: true);
+            // With an owner running, process-wide exclusion precedes even
+            // the on-disk marker check covered by the offline launch tests.
+            await AssertLaunchRefusedAsync(f.Profile, "Cannot join SumaFile writer mode", ct, legacy: true);
 
             Assert.Equal(0, (await client.GetLocalCopyPageAsync("", 0, 0, 1, ct)).HighWater);
             Assert.False(File.Exists(f.Output(name)));

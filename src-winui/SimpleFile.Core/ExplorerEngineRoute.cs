@@ -56,22 +56,13 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
         return LocalCopyScope.Hold(_profile, path);
     }
 
-    internal TransferOperationViewModel Enqueue(TransferManagerViewModel manager, string[] sources,
-        string destination, bool move, bool fresh, TransferTarget? chosen)
-    {
-        // Check exact lexical form before any probing, including drive resolution.
-        if (!fresh || move || sources.Length != 1 || chosen is not null && chosen.Path != destination ||
-            !LocalCopyScope.Accepts(Input, Output, sources[0], destination))
-            throw new InvalidOperationException("Choose one file under input and an existing folder under output.");
-        var source = sources[0];
-        return manager.EnqueueEngineCopy(source, destination, (row, ct) => RunAsync(row, source, destination, chosen, ct));
-    }
-
-    private async Task<TransferOperationStatus> RunAsync(TransferOperationViewModel row, string source, string folder,
+    private async Task<TransferOperationStatus> RunAsync(TransferOperationViewModel row, Selection selected,
         TransferTarget? chosen, CancellationToken ct)
     {
+        var source = selected.Source;
+        var folder = selected.Folder;
         var name = Path.GetFileName(source);
-        var destination = Path.Combine(folder, name);
+        var destination = selected.Target;
         Guid operation = default;
         var progress = new Progress<LocalCopyProgress>(sample =>
         {
@@ -94,16 +85,9 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
                 using var parents = LocalCopyScope.Hold(_profile, Path.GetDirectoryName(source)!, folder);
                 if (chosen is not null) await chosen.RequireCurrentAsync(ct);
                 using var input = FileRevision.OpenOrdinaryFile(source);
-                var revision = FileRevision.Read(source);
-                if (revision.Length == 0 || !NativePath.VerbatimForm(source).Equals(
-                    SyncPaths.ResolvedPath(input.SafeFileHandle), StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("Cannot verify the selected file.");
-                try
-                {
-                    _ = File.GetAttributes(destination);
-                    throw new IOException("The output name is occupied. No file was replaced.");
-                }
-                catch (FileNotFoundException) { }
+                using var output = selected.ExistingRevision is null ? null : FileRevision.OpenOrdinaryFile(destination);
+                if (Inspect(input, source, folder) != selected)
+                    throw new IOException("The selected file or folder changed. Select it again.");
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(TimeSpan.FromSeconds(8));
                 var admission = await session.Client.GetLocalCopyAdmissionAsync(timeout.Token);
@@ -111,14 +95,29 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
                     throw new IOException("The engine is not accepting new copies. Check the copy window.");
                 RequireOwner();
                 ct.ThrowIfCancellationRequested();
-                operation = LocalCopyPilot.ReserveShared(_profile, source, destination);
-                ct.ThrowIfCancellationRequested();
-                var result = await SubmitOnceAsync(session, operation, progress, ct);
-                if (result.Source != source || result.SourceRevision != revision || result.Destination != destination)
+                var skip = selected.ExistingRevision is { } reviewed
+                    ? new LocalCopyPilot.SkipChoice(Guid.NewGuid().ToString("N"), selected.Revision, reviewed)
+                    : null;
+                operation = LocalCopyPilot.ReserveShared(_profile, source, destination, skip);
+                LocalCopyReceipt result;
+                if (skip is not null)
+                {
+                    // Finish the already confirmed decision on detach. Never retry it as a copy.
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    result = await LocalCopyPilot.SkipReviewedAsync(session.Client, _profile, operation, _epoch,
+                        skip, deadline.Token);
+                }
+                else
+                {
+                    ct.ThrowIfCancellationRequested();
+                    result = await SubmitOnceAsync(session, operation, progress, ct);
+                }
+                if (result.Source != source || result.SourceRevision != selected.Revision || result.Destination != destination)
                     throw new InvalidDataException("The engine returned a different copy.");
                 return result;
             }, ct);
             row.SetOperationId(receipt.OperationId);
+            if (selected.ExistingRevision is not null) return TransferOperationStatus.Skipped;
             return Outcome(row, receipt);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested && operation == Guid.Empty)

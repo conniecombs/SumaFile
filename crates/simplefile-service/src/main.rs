@@ -12,6 +12,12 @@ async fn main() {
 async fn run() -> Result<(), String> {
     let startup = Instant::now();
     let args = Args::parse(std::env::args().skip(1))?;
+    // Both restricted roles still have to pass their independent profile
+    // checks below. Neither marker permits ordinary dispatch in engine mode.
+    #[cfg(windows)]
+    simplefile_service::writer_mode::protect_process(
+        args.explorer_browser || std::env::var_os("SUMAFILE_COPY_PILOT_ID").is_some(),
+    )?;
     let _browser_pins = check_browser_profile(args.explorer_browser)?;
     let pilot = configure_profile()?;
     simplefile_service::logging::install();

@@ -24,6 +24,8 @@ pub mod session;
 pub mod session_cache;
 pub mod shell;
 pub mod watcher;
+#[cfg(windows)]
+pub mod writer_mode;
 
 // The local-file transfer primitives live in the leaf crate `sumafile-transfer`
 // so plugin backends can share them; these aliases keep `crate::transfer_*` paths.

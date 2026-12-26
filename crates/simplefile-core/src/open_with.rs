@@ -196,19 +196,19 @@ pub fn open_file_with(path: String, application: String) -> Result<(), String> {
     let application_path = resolve_allowed_application(&application)?;
     // Archive materializations need the temp work root kept until the launched app exits.
     let (launch_path, cleanup_root) = target_path.into_open_with_handoff();
-    let child = Command::new(&application_path)
-        .arg(&launch_path)
-        .spawn()
-        .map_err(|e| format!("failed to launch {}: {}", application_path.display(), e))?;
+    let launch = crate::writer_child::spawn(
+        Command::new(&application_path).arg(&launch_path),
+        &application_path.to_string_lossy(),
+    )?;
 
     if let Some(root) = cleanup_root {
         // Best-effort orphan sweep for prior Open With temps left behind when the
         // service exited before a wait thread finished (or delete was locked).
         sweep_archive_open_temps_in_background();
-        schedule_materialized_temp_cleanup(child, root, HANDOFF_WINDOW);
+        schedule_materialized_temp_cleanup(launch.child, root, HANDOFF_WINDOW);
     }
 
-    Ok(())
+    launch.registration
 }
 
 /// The path to hand to a program that opens it on its own time: the shell's

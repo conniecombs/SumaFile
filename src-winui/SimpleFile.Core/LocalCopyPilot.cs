@@ -16,11 +16,17 @@ internal static class LocalCopyPilot
     internal static Guid Reserve(string profile, string source, string destination) =>
         Reserve(profile, source, destination, shared: false);
 
-    internal static Guid ReserveShared(string profile, string source, string destination)
+    internal sealed record SkipChoice(string CommandId, string SourceRevision, string DestinationRevision)
+    {
+        internal string Version(string operation) =>
+            Checksum("create-only-conflict-v1", operation, SourceRevision, DestinationRevision);
+    }
+
+    internal static Guid ReserveShared(string profile, string source, string destination, SkipChoice? skip = null)
     {
         RequireProfile(profile);
         using var registration = PilotInstallation.Enter(profile);
-        return Reserve(profile, source, destination, shared: true);
+        return Reserve(profile, source, destination, shared: true, skip);
     }
 
     internal static void CreateSharedProfile(string profile)
@@ -83,7 +89,7 @@ internal static class LocalCopyPilot
         }
     }
 
-    private static Guid Reserve(string profile, string source, string destination, bool shared)
+    private static Guid Reserve(string profile, string source, string destination, bool shared, SkipChoice? skip = null)
     {
         RequireProfile(profile);
         var nested = LocalCopyScope.Nested(profile, source, destination);
@@ -101,12 +107,17 @@ internal static class LocalCopyPilot
         using var owner = shared ? OpenSharedProfile(profile) : CreateOwner(profile, operation);
         using var lease = TransferTicket.AcquireLease(prefix);
         var path = prefix + ".queue";
-        CreateProposal(path, operation, source, destination, nested);
+        CreateProposal(path, operation, source, destination, nested, skip);
         return id;
     }
 
-    internal static void CreateProposal(string path, string operation, string source, string destination, bool nested = false)
+    internal static void CreateProposal(string path, string operation, string source, string destination,
+        bool nested = false, SkipChoice? skip = null)
     {
+        var version = skip?.Version(operation);
+        string Seal(string digest) => skip is null ? digest :
+            Checksum("skip-only-v1", digest, skip.CommandId, version!, nested ? "5" : "4");
+
         using var pin = File.Open(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite);
         using var db = new LocalDatabase(path);
         db.Execute("PRAGMA synchronous=FULL;");
@@ -135,16 +146,44 @@ internal static class LocalCopyPilot
                 VALUES(?,?,?,?,?,?,?)
                 """);
             insert.Bind(1, operation).Bind(2, source).Bind(3, destination)
-                .Bind(4, Checksum(operation, source, destination, from, to, revision))
+                .Bind(4, Seal(Checksum(operation, source, destination, from, to, revision)))
                 .Bind(5, from).Bind(6, to).Bind(7, revision).Run();
         }
         else
         {
             using var insert = db.Prepare("INSERT INTO proposal(id,source,destination,checksum) VALUES(?,?,?,?)");
             insert.Bind(1, operation).Bind(2, source).Bind(3, destination)
-                .Bind(4, Checksum(operation, source, destination)).Run();
+                .Bind(4, Seal(Checksum(operation, source, destination))).Run();
+        }
+        if (skip is not null)
+        {
+            // A crash before resolution must never leave an ordinary copy proposal.
+            // Only the engine can consume this choice, atomically with its receipt.
+            db.Execute("""
+                PRAGMA user_version=6;
+                CREATE TABLE skip_choice(command TEXT PRIMARY KEY, version TEXT NOT NULL, layout INTEGER NOT NULL);
+                """);
+            using var choice = db.Prepare("INSERT INTO skip_choice(command,version,layout) VALUES(?,?,?)");
+            choice.Bind(1, skip.CommandId).Bind(2, version!).Bind(3, nested ? 5 : 4).Run();
         }
         transaction.Commit();
+    }
+
+    internal static async Task<LocalCopyReceipt> SkipReviewedAsync(NamedPipeJsonClient client, string profile,
+        Guid id, string epoch, SkipChoice skip, CancellationToken ct)
+    {
+        var operation = id.ToString("N");
+        var conflict = await client.GetLocalCopyConflictAsync(epoch, operation, ct).ConfigureAwait(false);
+        if (conflict.Epoch != epoch || conflict.OperationId != operation ||
+            conflict.ConflictId != operation + "-destination" || conflict.Version != skip.Version(operation) ||
+            conflict.SourceRevision != skip.SourceRevision || conflict.DestinationRevision != skip.DestinationRevision)
+            throw new InvalidDataException("The copy conflict changed. Review both files again.");
+        var receipt = await client.ResolveLocalCopyConflictAsync(epoch, operation, skip.CommandId,
+            conflict.ConflictId, conflict.Version, "skip", ct).ConfigureAwait(false);
+        if (receipt is not { Status: "failed", Reason: "destinationExists", UndoEligible: false, Revision: null }
+            || receipt.SourceRevision != skip.SourceRevision)
+            throw new InvalidDataException("The engine did not confirm the reviewed skip.");
+        return await ProjectAndAcknowledgeAsync(client, profile, id, receipt, ct).ConfigureAwait(false);
     }
 
     internal static async Task<LocalCopyReceipt> SubmitAsync(NamedPipeJsonClient client, string profile, Guid id,

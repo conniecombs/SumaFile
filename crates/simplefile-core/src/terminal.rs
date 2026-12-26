@@ -76,10 +76,7 @@ fn validate_terminal_directory(path: &str) -> Result<std::path::PathBuf, String>
 }
 
 fn spawn_terminal(command: &mut Command) -> Result<(), String> {
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Failed to open terminal: {error}"))
+    crate::writer_child::spawn(command, "terminal")?.registration
 }
 
 fn powershell_encoded_command(path: &Path) -> String {

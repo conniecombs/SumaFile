@@ -10,6 +10,11 @@ Build a fresh [engine desktop stage](ENGINE_PILOT.md#try-the-desktop) with
 `-Desktop` or `-DesktopSmoke`. Use the printed stage directory below. Run in
 an unelevated PowerShell session.
 
+Close ordinary SumaFile windows and wait for their tasks to finish first.
+This build separates ordinary writers and engine participants across Windows
+sessions for the same account. Keep older builds and external programs away
+from the disposable stage.
+
 ```powershell
 $env:SUMAFILE_ENGINE_TEST_ROOT = 'R:\path\to\stage-...'
 Set-Location -LiteralPath $env:SUMAFILE_ENGINE_TEST_ROOT
@@ -44,8 +49,8 @@ replacement engine or reopens admission.
    source and output hashes. Undo and Redo there. No second Undo is added
    to the Explorer stack.
 3. Attempt the same copy again while output exists. Its bytes must stay
-   intact. Move, multi-file, outside-folder and retry requests through this
-   command are refused. No alternate writer takes over.
+   intact. Move, outside-folder and retry requests through this command are
+   refused. No alternate writer takes over.
 4. For a long copy, close the Explorer window after acceptance. Recheck
    the original operation in the copy window. Reopen Explorer while the
    operation is still active. Open **Transfers** to follow its original
@@ -53,16 +58,77 @@ replacement engine or reopens admission.
    inspect the existing entry before starting anything else. Closing the
    observer never sends a cancel or shutdown request to the engine.
 
+## Copy a selection
+
+Put several new files in the same input folder. Refresh the left pane and
+select the files. Use either copy command above. Each selected file gets
+its own transfer row, operation ID, receipt and Undo entry after acceptance
+and successful publication. The window accepts up to 32 outstanding files.
+The copy window continues to offer single-file controls.
+
+Try including a file whose output name already exists. Check the listed
+paths. **Cancel** is the default and leaves the whole selection unqueued.
+Repeat and choose **Skip and copy others**, or **Skip existing** if every
+name was occupied. Verify the existing bytes stay unchanged and only new
+copies offer Undo. The same choice applies to folder contents.
+
+During review the window holds no selected file handle or engine reservation.
+For a stale-choice test, edit one of the listed files before confirming.
+Explorer must refuse the selection. A changed folder, new conflict or
+missing file during the second scan also requires a fresh review.
+Without a review handler, an occupied target blocks the selection.
+
+Once queued, each request
+rechecks its source and folders when it starts. A later error or cancellation
+affects that file independently. Earlier successful copies stay in place.
+Closing Explorer drops any requests still waiting locally. Only accepted
+operations survive the window. Check the original copy window when a
+submission was interrupted.
+
+## Copy folder contents
+
+This command copies files into an existing folder tree. It includes hidden
+and system files, leaves the source in place and never replaces a file.
+Use a new sample under the same workspace.
+
+```powershell
+New-Item -ItemType Directory -Path .\workspace\input\books\chapter, .\workspace\output\books\chapter
+Set-Content -LiteralPath .\workspace\input\books\page.txt -Value 'Introduction'
+Set-Content -LiteralPath .\workspace\input\books\chapter\page.txt -Value 'Chapter'
+```
+
+Return the two panes to the input and output roots and refresh them.
+Select **books** on the left. Choose **Copy folder contents**, review
+the paths and click **Copy files**. Check both output files, then undo
+one copy in the original control window. The other file and both output
+folders must remain in place.
+
+The initial scan requires every corresponding output folder to exist.
+It rejects missing folders, empty source branches, inaccessible or linked
+entries, non-file conflicts and selections above 32 files or 64 folders
+including the selected root. Both paths must fit the 32-level depth limit.
+Matching filenames in different branches are allowed. The queue waits for
+conflicting rows, including ones restored after restart. New files added to
+the input after scanning are outside this selection. Each file is rechecked
+when it starts. This command does not create folders or copy directory
+permissions, timestamps or other directory metadata.
+
 ## Boundaries
 
 The branch in `MainWindow.TransferWithConflictAsync` runs before the regular
-ticket is created. The engine owns the sole proposal, acceptance and result.
+ticket is created. Explorer writes the proposal. The engine owns acceptance
+and the result.
 The client verifies the selected generation, engine identity, profile,
 admission and source, submits once, then projects and acknowledges the
 receipt. A missing reply leaves the row unconfirmed with its operation ID.
 
+Explorer reports **Skipped** only for a confirmed choice bound to both
+file revisions. The original copy window records the existing
+`destinationExists` outcome with no Undo. A later collision on a new copy
+is still a failure. Never retry a missing skip reply as a copy.
+
 The two roots can contain existing plain subfolders up to 32 levels deep.
-Each action copies one ordinary file with its original name to an absent
+Each ticket copies one ordinary file with its original name to an absent
 target. The service rejects junctions, alternate streams, case-sensitive
 folders and unverified identities. Nested tickets store the source revision
 and both parent identities. The engine checks these again at admission and
@@ -70,6 +136,20 @@ before publishing. Undo and Redo also check the original parents. A pending
 review can block the same leaf name in another folder after a rename.
 The control window lists only the two roots and shows the relative paths
 of nested copies in history.
+
+Before publishing, the service verifies creation and write times, logical
+length, and the read-only, hidden, system, not-content-indexed and sparse
+flags on the staging file. The sparse path reads and verifies the logical
+contents, leaving whole zero blocks unwritten and extending the file to
+its full length. It does not promise identical physical allocation or
+compression. The service rechecks the original source revision and refuses
+publication when the metadata differs.
+
+The isolated worker makes one attempt with the verified staging handle.
+It cannot reopen a failed writer with weaker sharing rules or retry
+publication by path. An encrypted source requires an already encrypted
+staging file. Check the original receipt before retrying any uncertain
+result, even if a competing destination has since disappeared.
 
 The staged executable needs an explicit launch mode. The restricted window
 does not start the ordinary queue, workflow scheduler, plugins, preview,
@@ -86,9 +166,9 @@ observes outstanding acceptances on one connection. This read-only path
 never accepts, settles or acknowledges a job. A new engine epoch requires a
 new window. The original copy window handles recovery and receipt projection.
 
-Keep ordinary app instances, other programs and external tools away from
-the disposable stage. Independent writers do not share this admission
-protocol. Directory trees, cross-volume and network copies, other filesystems,
+See the [writer coordination rules](PILOT_ROUTES.md#independent-windows-and-services)
+for the scope of process exclusion. Creating directory trees, cross-volume
+and network copies, other filesystems,
 installed launcher integration and general profile migration remain outside
 the qualified route.
 

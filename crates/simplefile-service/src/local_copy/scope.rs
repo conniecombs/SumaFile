@@ -1,5 +1,5 @@
 use super::{admission, directory, staging, Submit};
-use std::fs;
+use std::fs::{self, File};
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
@@ -79,6 +79,39 @@ pub(super) fn verify_spelling(path: &Path) -> Result<(), String> {
         .ok_or("Unknown copy path")?;
     if !admission::same_name(normal, path.to_str().ok_or("Invalid copy path")?)? {
         return Err("A copy path is an alias".into());
+    }
+    Ok(())
+}
+
+// The ordinary copier can warn when a destination refuses metadata. The
+// isolated NTFS route requires a positive match before publishing. Check
+// through both held handles, without opening either name again. A new file
+// inherits its destination ACL and archive bit. Reads can change access time.
+pub(super) fn check_fidelity(source: &File, staged: &File) -> Result<(), String> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
+        FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
+        FILE_ATTRIBUTE_SYSTEM,
+    };
+    let input = source.metadata().map_err(|e| e.to_string())?;
+    let output = staged.metadata().map_err(|e| e.to_string())?;
+    let carried = FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_READONLY
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+        | FILE_ATTRIBUTE_SPARSE_FILE;
+    let from = input.file_attributes();
+    let to = output.file_attributes();
+    if input.len() != output.len()
+        || input.creation_time() != output.creation_time()
+        || input.last_write_time() != output.last_write_time()
+        || (from ^ to) & carried != 0
+        || (from | to) & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || from & !to & FILE_ATTRIBUTE_ENCRYPTED != 0
+        || simplefile_core::file_ops::has_alternate_streams(source).map_err(|e| e.to_string())?
+        || simplefile_core::file_ops::has_alternate_streams(staged).map_err(|e| e.to_string())?
+    {
+        return Err("The staged copy did not preserve the selected file metadata".into());
     }
     Ok(())
 }

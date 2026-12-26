@@ -58,19 +58,71 @@ fn lease(path: &Path, timeout: Duration, create: bool) -> Result<File, String> {
     Ok(file)
 }
 
+#[derive(PartialEq)]
 struct Proposal {
     id: String,
     source: String,
     destination: String,
+    // Always the underlying v4/v5 checksum, including while a v6 choice
+    // protects the on-disk proposal. Receipt identities never change.
     checksum: String,
     accepted: i64,
     selection: Option<Selection>,
+    skip_only: Option<SkipChoice>,
 }
 
+#[derive(PartialEq)]
 struct Selection {
     from: String,
     to: String,
     revision: String,
+}
+
+#[derive(PartialEq)]
+struct SkipChoice {
+    command: String,
+    version: String,
+    layout: i64,
+}
+
+impl SkipChoice {
+    fn read(db: &Connection) -> Result<Self, String> {
+        // query_one rejects both a missing choice and multiple choices.
+        let choice = db
+            .query_one(
+                "SELECT command,version,layout FROM main.skip_choice",
+                [],
+                |row| {
+                    Ok(Self {
+                        command: row.get(0)?,
+                        version: row.get(1)?,
+                        layout: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(storage_error)?;
+        if !catalog::valid_id(&choice.command)
+            || choice.version.len() != 64
+            || !choice
+                .version
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || !matches!(choice.layout, 4 | 5)
+        {
+            return Err("Invalid skip-only choice".into());
+        }
+        Ok(choice)
+    }
+
+    fn wrap(&self, digest: &str) -> String {
+        checksum(&[
+            "skip-only-v1",
+            digest,
+            &self.command,
+            &self.version,
+            &self.layout.to_string(),
+        ])
+    }
 }
 
 impl Proposal {
@@ -95,21 +147,42 @@ impl Proposal {
         let version: i64 = db
             .query_one("PRAGMA user_version", [], |row| row.get(0))
             .map_err(storage_error)?;
-        let fields = match version {
+        let guarded: bool = db
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='skip_choice')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if guarded != (version == 6) {
+            return Err("Mismatched skip-only proposal".into());
+        }
+        let choice = guarded.then(|| SkipChoice::read(db)).transpose()?;
+        let layout = choice.as_ref().map_or(version, |choice| choice.layout);
+        Self::read_layout(db, operation_id, layout, choice)
+    }
+
+    fn read_layout(
+        db: &Connection,
+        operation_id: &str,
+        layout: i64,
+        choice: Option<SkipChoice>,
+    ) -> Result<Self, String> {
+        let fields = match layout {
             4 => "SELECT id,source,destination,checksum,accepted FROM proposal",
             5 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision FROM proposal",
-            _ => return Err("Expected a version 4 or 5 local copy proposal".into()),
+            _ => return Err("Unsupported local copy proposal layout".into()),
         };
-        let mut query = db.prepare(fields).map_err(storage_error)?;
-        let mut proposals = query
-            .query_map([], |row| {
+        let mut proposal = db
+            .query_one(fields, [], |row| {
                 Ok(Self {
                     id: row.get(0)?,
                     source: row.get(1)?,
                     destination: row.get(2)?,
                     checksum: row.get(3)?,
                     accepted: row.get(4)?,
-                    selection: if version == 5 {
+                    skip_only: choice,
+                    selection: if layout == 5 {
                         Some(Selection {
                             from: row.get(5)?,
                             to: row.get(6)?,
@@ -121,10 +194,6 @@ impl Proposal {
                 })
             })
             .map_err(storage_error)?;
-        let proposal = proposals
-            .next()
-            .ok_or("Missing proposal")?
-            .map_err(storage_error)?;
         let mut fields = vec![operation_id, &proposal.source, &proposal.destination];
         if let Some(selected) = &proposal.selection {
             fields.extend([
@@ -133,17 +202,93 @@ impl Proposal {
                 selected.revision.as_str(),
             ]);
         }
+        let digest = checksum(&fields);
         if proposal.id != operation_id
-            || proposals.next().is_some()
             || fields
                 .iter()
                 .any(|field| field.is_empty() || field.contains('\0'))
             || !matches!(proposal.accepted, 0 | 1)
-            || proposal.checksum != checksum(&fields)
+            || match &proposal.skip_only {
+                Some(choice) => proposal.accepted != 0 || proposal.checksum != choice.wrap(&digest),
+                None => proposal.checksum != digest,
+            }
         {
             return Err("Damaged or mismatched local copy proposal".into());
         }
+        proposal.checksum = digest;
         Ok(proposal)
+    }
+
+    fn require_choice(&self, skip: Option<(&str, &str)>) -> Result<(), String> {
+        if let Some(choice) = &self.skip_only {
+            if skip != Some((choice.command.as_str(), choice.version.as_str())) {
+                return Err("Only the reviewed skip is permitted for this proposal".into());
+            }
+        }
+        Ok(())
+    }
+
+    // SQLite may have spilled the accepted row but not page 1 (the schema)
+    // when the writer died. Only the immutable journal probe can see that
+    // mixed state. It has no authority to accept, submit or return a receipt.
+    fn journal_identity(db: &Connection, id: &str) -> Result<(Self, bool), String> {
+        let version: i64 = db
+            .query_one("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(storage_error)?;
+        if version == 6 {
+            let accepted: i64 = db
+                .query_one("SELECT accepted FROM proposal", [], |row| row.get(0))
+                .map_err(storage_error)?;
+            if accepted == 1 {
+                let columns: i64 = db
+                    .query_one(
+                        "SELECT count(*) FROM pragma_table_info('proposal')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(storage_error)?;
+                let layout = match columns {
+                    5 => 4,
+                    8 => 5,
+                    _ => return Err("Invalid skip-only journal layout".into()),
+                };
+                return Ok((Self::read_layout(db, id, layout, None)?, true));
+            }
+        }
+        Ok((Self::identity(db, id)?, version == 6))
+    }
+
+    // Convert a reviewed skip to the ordinary receipt layout only inside
+    // the same transaction that records its command and terminal result.
+    // Failure at any later step restores the guard with the proposal.
+    fn mark_accepted(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+        let stored = match &self.skip_only {
+            Some(choice) => choice.wrap(&self.checksum),
+            None => self.checksum.clone(),
+        };
+        let changed = tx
+            .execute(
+                "UPDATE proposal SET accepted=1, checksum=?4
+                 WHERE accepted=0 AND id=?1 AND source=?2 AND destination=?3 AND checksum=?5",
+                params![
+                    self.id,
+                    self.source,
+                    self.destination,
+                    self.checksum,
+                    stored
+                ],
+            )
+            .map_err(storage_error)?;
+        if changed != 1 {
+            return Err("Local copy proposal changed before acceptance".into());
+        }
+        if let Some(choice) = &self.skip_only {
+            tx.execute_batch("DROP TABLE main.skip_choice;")
+                .map_err(storage_error)?;
+            tx.pragma_update(None, "user_version", choice.layout)
+                .map_err(storage_error)?;
+        }
+        Ok(())
     }
 
     fn check_scope(&self, profile: &Path) -> Result<(), String> {
@@ -214,7 +359,7 @@ impl Job {
 
     // Startup only. A crash can leave dirty ticket pages on disk. A normal
     // read-only snapshot cannot roll them back. First identify the original
-    // v4 proposal without letting SQLite touch a foreign ticket or journal.
+    // proposal without letting SQLite touch a foreign ticket or journal.
     pub(super) fn recover_journal(profile: &Path, id: &str) -> Result<(), String> {
         let path = Self::ticket_path(profile, id)?;
         let _lease = Self::existing_lease(&path.with_extension("busy"))?;
@@ -240,7 +385,7 @@ impl Job {
             .map_err(storage_error)?;
         let known: bool = probe.query_one(
             "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE
-             type NOT IN ('table','index') OR tbl_name NOT IN ('proposal','copy_attempt','copy_stage'))",
+             type NOT IN ('table','index') OR tbl_name NOT IN ('proposal','copy_attempt','copy_stage','skip_choice'))",
             [], |row| row.get(0)
         ).map_err(storage_error)?;
         if !known {
@@ -248,7 +393,7 @@ impl Job {
         }
         // Never interpret the pre-rollback attempt or infer a copy outcome
         // here. Only the proposal identity is invariant across every write.
-        let proposal = Proposal::identity(&probe, id)?;
+        let (proposal, guarded) = Proposal::journal_identity(&probe, id)?;
         proposal.check_scope(profile)?;
         drop(probe);
         let db = Connection::open_with_flags(
@@ -258,7 +403,11 @@ impl Job {
         .map_err(storage_error)?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
             .map_err(storage_error)?;
-        if Proposal::read(&db, id)?.checksum != proposal.checksum {
+        let recovered = Proposal::read(&db, id)?;
+        if recovered.checksum != proposal.checksum
+            || guarded && recovered.skip_only.is_none()
+            || proposal.skip_only.is_some() && recovered.skip_only != proposal.skip_only
+        {
             return Err("Copy proposal changed during journal recovery".into());
         }
         // The normal startup snapshot checks the recovered ticket and the
@@ -392,7 +541,7 @@ impl Job {
             Self::snapshot(profile, id, "migration")?;
         }
         let job = Self::claim(profile, id)?;
-        if job.nested() {
+        if job.nested() || job.proposal.skip_only.is_some() {
             return Err("Only version 4 tickets can migrate from a single-copy profile".into());
         }
         let mode: String = job
@@ -448,9 +597,7 @@ impl Job {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
         let proposal = Proposal::read(&tx, &self.proposal.id)?;
-        if proposal.checksum != self.proposal.checksum
-            || proposal.accepted != self.proposal.accepted
-        {
+        if proposal != self.proposal {
             return Err("Copy proposal changed during migration".into());
         }
         let attempt = Self::current_attempt(&tx, &self.profile, &proposal, false)?;
@@ -527,6 +674,9 @@ impl Job {
     }
 
     pub(super) fn matches(&self, source: &str, destination: &str) -> Result<(), String> {
+        // A pending review never authorizes a submit, even if the occupied
+        // name has disappeared since the user chose Skip.
+        self.proposal.require_choice(None)?;
         if self.proposal.source != source || self.proposal.destination != destination {
             return Err("This operation ID belongs to a different local copy".into());
         }
@@ -578,6 +728,7 @@ impl Job {
         command: &str,
         version: &str,
     ) -> Result<Option<LocalCopyReceipt>, String> {
+        self.proposal.require_choice(Some((command, version)))?;
         let saved: Option<(String, String)> = self
             .db
             .query_row(
@@ -619,6 +770,7 @@ impl Job {
         source_revision: &str,
         skip: Option<(&str, &str)>,
     ) -> Result<Option<LocalCopyReceipt>, String> {
+        self.proposal.require_choice(skip)?;
         if self.proposal.accepted != 0
             || source_revision.is_empty()
             || self
@@ -634,10 +786,10 @@ impl Job {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        if self.proposal.selection.is_some()
-            && Proposal::read(&tx, &self.proposal.id)?.checksum != self.proposal.checksum
-        {
-            return Err("The selected folders changed before acceptance".into());
+        // Re-read the guard as well as the paths and digest under the write
+        // lock. A valid ordinary and guarded ticket share the same intent.
+        if Proposal::read(&tx, &self.proposal.id)? != self.proposal {
+            return Err("Local copy proposal changed before acceptance".into());
         }
         if self.changes.is_some() {
             catalog::accept(&tx, &self.proposal.id, &digest, &self.proposal.destination)?;
@@ -655,21 +807,7 @@ impl Job {
             );",
         )
         .map_err(storage_error)?;
-        let changed = tx
-            .execute(
-                "UPDATE proposal SET accepted=1
-                 WHERE accepted=0 AND id=?1 AND source=?2 AND destination=?3 AND checksum=?4",
-                params![
-                    self.proposal.id,
-                    self.proposal.source,
-                    self.proposal.destination,
-                    self.proposal.checksum
-                ],
-            )
-            .map_err(storage_error)?;
-        if changed != 1 {
-            return Err("Local copy proposal changed before acceptance".into());
-        }
+        self.proposal.mark_accepted(&tx)?;
         let inserted = tx
             .execute(
                 "INSERT INTO copy_attempt VALUES (?1, ?2, 'accepted', '', NULL, ?3, 1, 0)",
@@ -710,6 +848,7 @@ impl Job {
         };
         catalog::commit(tx, self.changes.as_ref())?;
         self.proposal.accepted = 1;
+        self.proposal.skip_only = None;
         Ok(outcome)
     }
 

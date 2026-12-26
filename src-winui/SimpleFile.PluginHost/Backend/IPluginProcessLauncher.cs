@@ -111,9 +111,9 @@ public sealed class ProcessLauncher : IPluginProcessLauncher
                     try { onStderrLine(line); } catch { }
                 }
             };
-            process.Start();
             try
             {
+                WriterChild.Start(process);
                 job.Assign(process);
             }
             catch

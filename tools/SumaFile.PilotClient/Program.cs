@@ -1,5 +1,12 @@
 using SimpleFile.Core;
 
+try { WriterModeGate.ProtectProcess(engine: true); }
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+
 // Test process held on a private stdin pipe so a test can kill a real
 // Explorer registration without involving the shell or the installed app.
 if (args is ["--explorer-lease", var explorerProfile, var explorerEpoch] && Console.IsInputRedirected)

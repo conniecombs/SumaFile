@@ -141,7 +141,8 @@ where
     if result.is_err() {
         let _ = std::fs::remove_file(&downloaded.path);
     }
-    result
+    // Once launched, Setup owns this path even if registration failed.
+    result?.registration
 }
 
 /// The folder this copy runs from, when the SumaFile setup installed it
@@ -613,21 +614,21 @@ fn installer_version(_path: &Path) -> Result<[u64; 3], String> {
 }
 
 #[cfg(windows)]
-fn launch_installer(path: &Path, folder: &Path) -> Result<(), String> {
+fn launch_installer(path: &Path, folder: &Path) -> Result<crate::writer_child::Launch, String> {
     use std::os::windows::process::CommandExt;
     // Use the running folder after rechecking its registration.
     // `/D=` must be the last argument and must not be quoted,
     // spaces in the path included: the setup takes the rest of the line.
-    std::process::Command::new(path)
-        .arg("/S")
-        .raw_arg(format!("/D={}", folder.display()))
-        .spawn()
-        .map_err(|error| format!("Failed to launch verified SumaFile installer: {error}"))?;
-    Ok(())
+    crate::writer_child::spawn(
+        std::process::Command::new(path)
+            .arg("/S")
+            .raw_arg(format!("/D={}", folder.display())),
+        "verified SumaFile installer",
+    )
 }
 
 #[cfg(not(windows))]
-fn launch_installer(_path: &Path, _folder: &Path) -> Result<(), String> {
+fn launch_installer(_path: &Path, _folder: &Path) -> Result<crate::writer_child::Launch, String> {
     Err("Automatic update installation is only supported on Windows.".to_string())
 }
 

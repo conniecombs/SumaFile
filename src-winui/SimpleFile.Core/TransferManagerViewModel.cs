@@ -457,7 +457,8 @@ public sealed class TransferOperationViewModel : ObservableObject
 
     // The Explorer can withdraw a queued request. Once the separate engine
     // owns it, only that engine's versioned controls may change its state.
-    internal bool EngineCopy { get; init; }
+    internal string? EngineTarget { get; init; }
+    internal bool EngineCopy => EngineTarget is not null;
     public bool CanCancel => Status == TransferOperationStatus.Queued ||
         Status == TransferOperationStatus.Running && !EngineCopy;
 
@@ -1062,8 +1063,12 @@ public sealed class TransferOperationViewModel : ObservableObject
 
     private TransferPathScope Paths => _pathScope ??= new(Sources, Destination, Move);
 
-    internal bool DestinationOverlaps(TransferOperationViewModel other) =>
-        UsesTransferQueue && other.UsesTransferQueue && Paths.Overlaps(other.Paths);
+    internal bool DestinationOverlaps(TransferOperationViewModel other)
+    {
+        if (EngineTarget is { } a && other.EngineTarget is { } b && LocalCopyScope.MayShareClaim(a, b))
+            return true;
+        return UsesTransferQueue && other.UsesTransferQueue && Paths.Overlaps(other.Paths);
+    }
 
     private void RaiseStatusDerivedProperties()
     {
@@ -1354,7 +1359,8 @@ public sealed class TransferManagerViewModel : ObservableObject
     }
 
     internal TransferOperationViewModel EnqueueEngineCopy(string source, string destination, TransferOperationRunner runner)
-        => Schedule(new TransferOperationViewModel(false, [source], destination, runner, _now) { EngineCopy = true });
+        => Schedule(new TransferOperationViewModel(false, [source], destination, runner, _now)
+            { EngineTarget = Path.Combine(destination, Path.GetFileName(source)) });
 
     // A reviewed sync has its own pause and report controls, but consumes
     // the same file service and disks as a normal transfer. It is never
@@ -1524,7 +1530,7 @@ public sealed class TransferManagerViewModel : ObservableObject
         Task<TransferOperationStatus> outcome)
     {
         var operation = new TransferOperationViewModel($"Copy {Path.GetFileName(source)}", $"{source} → {destination}",
-            (_, _) => outcome, _now) { EngineCopy = true };
+            (_, _) => outcome, _now) { EngineTarget = destination };
         operation.SetOperationId(id);
         return StartIndependent(operation);
     }
@@ -1657,6 +1663,8 @@ public sealed class TransferManagerViewModel : ObservableObject
     /// <item>A transfer of the file service that was waiting is ended as failed here, with
     /// <see cref="ServiceRestartedBeforeStart"/>. Left waiting, it would start against a service that is not
     /// back yet. It can be retried.</item>
+    /// <item>Queued engine copies keep their positions. A browser reconnect
+    /// cannot reset or resubmit work belonging to the separate engine.</item>
     /// <item>Finished rows, with or without kept files, stay.</item>
     /// </list>
     /// Returns how many waiting transfers were ended.
@@ -1664,7 +1672,7 @@ public sealed class TransferManagerViewModel : ObservableObject
     public int ResetForServiceRestart()
     {
         var ended = 0;
-        foreach (var operation in _queued.Where(operation => operation.UsesTransferQueue).ToArray())
+        foreach (var operation in _queued.Where(operation => operation.UsesTransferQueue && !operation.EngineCopy).ToArray())
         {
             _queued.Remove(operation);
             operation.InterruptedBeforeStart = operation.Sync is null;
