@@ -27,6 +27,13 @@ the list on each connection. Neither peer permits unlisted domain methods.
 This separate role exposes browsing and the isolated entry-fact cache.
 Ordinary and copy-engine handshakes omit the list.
 
+The [local move golden](v1/goldens/local-move.json) binds a shared session,
+both parent identities and the selected source revision. Only
+`submit_local_move` may accept a version 7 move. The completed receipt
+uses `moved` and preserves the source file ID. Clients replay and acknowledge
+via the same receipt and history methods as copies. The initial history
+state is `moved`. Undo returns the file to its original vacant name.
+
 The [local copy golden](v1/goldens/local-copy-receipt.json) shows
 alternative terminal outcomes for one queue ID. After a lost response,
 look up that ID with `get_local_copy_receipt`. Commit the receipt and

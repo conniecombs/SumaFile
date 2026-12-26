@@ -104,6 +104,7 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `move_entry_resolved` | Conflict-aware move / undo | Undo and redo of a move (`UndoStack.PushMove`) | `FileOperationServiceTests` (`WorkspaceMove_CancelAfterSomeFilesCommit_RegistersEligibleUndoForCommittedItems`), `Sprint2WindowTests` (`PushMove_UndoResumesWithTheRemainingItemsAfterAFailure`) | Undo a move | `PASS` |
 | `get_entry_info` | Properties / type probe | Properties dialog | IPC wrapper + properties source-shape guard | Properties on file | `PASS` |
 | `submit_local_copy` | Submit one create-only file copy | Isolated service pilot only, with a typed IPC client | IPC schema and receipt golden | — | `WAIVED` |
+| `submit_local_move` | Move one file to a vacant name on the same volume | Isolated service pilot only, with a typed IPC client | IPC schema, move receipt and recovery tests | — | `WAIVED` |
 | `get_local_copy_receipt` | Query a durable copy outcome | Isolated service pilot only, with a typed IPC client | IPC schema and receipt golden | — | `WAIVED` |
 | `get_local_copy_snapshot` | Read one job's progress and receipt | Isolated service pilot only, with a typed IPC client | Snapshot golden and pipe tests | — | `WAIVED` |
 | `get_local_copy_page` | Page through profile changes in order | Shared-profile copy pilot only | Page golden and pipe tests | — | `WAIVED` |

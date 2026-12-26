@@ -6,6 +6,35 @@ using Xunit;
 
 namespace SimpleFile.Tests;
 
+// Only the compression cases depend on a compression-capable NTFS volume.
+// Keep unsupported volumes visible in the test report as skipped cases.
+public sealed class LocalCopyCompressionTheoryAttribute : TheoryAttribute
+{
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool GetVolumeInformationW(string root, nint label, uint labelLength, nint serial,
+        nint componentLength, out uint flags, nint fileSystem, uint fileSystemLength);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool GetDiskFreeSpaceW(string root, out uint sectorsPerCluster, out uint bytesPerSector,
+        out uint freeClusters, out uint totalClusters);
+
+    public LocalCopyCompressionTheoryAttribute()
+    {
+        if (string.IsNullOrEmpty(LocalCopyServiceTheoryAttribute.Service))
+        {
+            Skip = "Set SUMAFILE_COPY_TEST_SERVICE to the local-copy-pilot service build.";
+            return;
+        }
+        const uint fileFileCompression = 0x10;
+        var root = Path.GetPathRoot(Path.GetTempPath())!;
+        if ((GetVolumeInformationW(root, 0, 0, 0, 0, out var flags, 0, 0) && (flags & fileFileCompression) == 0) ||
+            (GetDiskFreeSpaceW(root, out var sectors, out var bytes, out _, out _) && (ulong)sectors * bytes > 4096))
+            Skip = "Requires a temporary NTFS volume with file compression support.";
+    }
+}
+
 public sealed partial class LocalCopyPilotTests
 {
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -16,6 +45,29 @@ public sealed partial class LocalCopyPilotTests
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern uint GetCompressedFileSizeW(string path, out uint high);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle OpenCompressionTarget(string path, uint access, FileShare share, nint security,
+        FileMode mode, uint flags, nint template);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)]
+    private static extern bool SetCompression(SafeFileHandle file, uint code, ref ushort format, uint size,
+        nint output, uint outputSize, out uint returned, nint overlapped);
+
+    private static void EnableNtfsCompression(string path)
+    {
+        const uint genericReadWrite = 0xc0000000, backupSemantics = 0x02000000, setCompression = 0x9c040;
+        using (var handle = OpenCompressionTarget(path, genericReadWrite, FileShare.None, 0, FileMode.Open, backupSemantics, 0))
+        {
+            Assert.False(handle.IsInvalid, $"Open compression target failed with {Marshal.GetLastWin32Error()}");
+            ushort format = 1; // COMPRESSION_FORMAT_DEFAULT
+            Assert.True(SetCompression(handle, setCompression, ref format, sizeof(ushort), 0, 0, out _, 0),
+                $"FSCTL_SET_COMPRESSION failed with {Marshal.GetLastWin32Error()}");
+        }
+        Assert.True(File.GetAttributes(path).HasFlag(FileAttributes.Compressed));
+    }
 
     private static void WriteSparseSource(string path, bool emptyRanges)
     {
@@ -36,7 +88,61 @@ public sealed partial class LocalCopyPilotTests
     [InlineData(true, FileAttributes.Hidden | FileAttributes.System | FileAttributes.NotContentIndexed, false)]
     [InlineData(false, FileAttributes.SparseFile, true)]
     [InlineData(true, FileAttributes.SparseFile | FileAttributes.ReadOnly | FileAttributes.Hidden, false)]
-    public async Task EngineFileFidelitySurvivesHistoryAndRestart(bool nested, FileAttributes attributes, bool emptyRanges)
+    public Task EngineFileFidelitySurvivesHistoryAndRestart(bool nested, FileAttributes attributes, bool emptyRanges) =>
+        CheckFileFidelityAsync(nested, attributes, emptyRanges, compressedFolder: false);
+
+    [LocalCopyCompressionTheory]
+    [InlineData(false, FileAttributes.Compressed)]
+    [InlineData(true, FileAttributes.Compressed | FileAttributes.ReadOnly)]
+    [InlineData(true, (FileAttributes)0)]
+    [InlineData(true, FileAttributes.SparseFile)]
+    public Task EngineFileFidelityHandlesNtfsCompression(bool compressedFolder, FileAttributes attributes) =>
+        CheckFileFidelityAsync(true, attributes, false, compressedFolder);
+
+    private static Action<string> WriteFidelitySource(string source, FileAttributes attributes, bool emptyRanges)
+    {
+        var sparse = attributes.HasFlag(FileAttributes.SparseFile);
+        var compressed = attributes.HasFlag(FileAttributes.Compressed);
+        if (sparse) WriteSparseSource(source, emptyRanges);
+        else if (compressed)
+        {
+            // In an already compressed folder NTFS may defer allocation of
+            // buffered writes. Flush before measuring the fixture's extents.
+            using (var file = File.Open(source, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(System.Text.Encoding.ASCII.GetBytes(new string('K', 2 * 1024 * 1024) + "end"));
+                file.Flush(flushToDisk: true);
+            }
+            if (!File.GetAttributes(source).HasFlag(FileAttributes.Compressed)) EnableNtfsCompression(source);
+        }
+        else File.WriteAllText(source, "preserve basic NTFS metadata");
+        var created = new DateTime(2020, 1, 8, 6, 7, 8, DateTimeKind.Utc).AddTicks(12345);
+        var modified = created.AddDays(4).AddTicks(319);
+        File.SetCreationTimeUtc(source, created);
+        File.SetLastWriteTimeUtc(source, modified);
+        File.SetAttributes(source, FileAttributes.Archive | (attributes & ~(FileAttributes.SparseFile | FileAttributes.Compressed)));
+        var hash = Hash(source);
+        void Check(string path)
+        {
+            const FileAttributes mask = FileAttributes.ReadOnly | FileAttributes.NotContentIndexed |
+                FileAttributes.Hidden | FileAttributes.System | FileAttributes.SparseFile | FileAttributes.Compressed;
+            Assert.Equal(attributes, File.GetAttributes(path) & mask);
+            Assert.Equal(hash, Hash(path));
+            Assert.Equal(created, File.GetCreationTimeUtc(path));
+            Assert.Equal(modified, File.GetLastWriteTimeUtc(path));
+            if (!sparse && !compressed) return;
+            if (sparse) Assert.Equal(12 * 1024 * 1024 + 29, new FileInfo(path).Length);
+            // Flags alone do not prove that the storage savings survived.
+            var low = GetCompressedFileSizeW(path, out var high);
+            Assert.Equal(0U, high);
+            Assert.True(low < 1024 * 1024, $"Allocated {low} bytes for {attributes}");
+        }
+
+        Check(source);
+        return Check;
+    }
+
+    private static async Task CheckFileFidelityAsync(bool nested, FileAttributes attributes, bool emptyRanges, bool compressedFolder)
     {
         var f = new ProfileFixture();
         const string name = "Résumé-東京-🌿.bin";
@@ -44,32 +150,8 @@ public sealed partial class LocalCopyPilotTests
         var target = f.Output(nested ? Path.Combine("albums", name) : name);
         Directory.CreateDirectory(Path.GetDirectoryName(source)!);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        var sparse = attributes.HasFlag(FileAttributes.SparseFile);
-        if (sparse) WriteSparseSource(source, emptyRanges);
-        else File.WriteAllText(source, "preserve basic NTFS metadata");
-        var created = new DateTime(2020, 1, 8, 6, 7, 8, DateTimeKind.Utc).AddTicks(12345);
-        var modified = created.AddDays(4).AddTicks(319);
-        File.SetCreationTimeUtc(source, created);
-        File.SetLastWriteTimeUtc(source, modified);
-        File.SetAttributes(source, FileAttributes.Archive | (attributes & ~FileAttributes.SparseFile));
-        var hash = Hash(source);
-        void Check(string path)
-        {
-            const FileAttributes mask = FileAttributes.ReadOnly | FileAttributes.NotContentIndexed |
-                FileAttributes.Hidden | FileAttributes.System | FileAttributes.SparseFile;
-            Assert.Equal(attributes, File.GetAttributes(path) & mask);
-            Assert.Equal(hash, Hash(path));
-            Assert.Equal(created, File.GetCreationTimeUtc(path));
-            Assert.Equal(modified, File.GetLastWriteTimeUtc(path));
-            if (!sparse) return;
-            Assert.Equal(12 * 1024 * 1024 + 29, new FileInfo(path).Length);
-            // The sparse bit alone does not prove that the holes survived.
-            var low = GetCompressedFileSizeW(path, out var high);
-            Assert.Equal(0U, high);
-            Assert.True(low < 1024 * 1024, $"Allocated {low} bytes for a sparse file");
-        }
-
-        Check(source);
+        if (compressedFolder) EnableNtfsCompression(Path.GetDirectoryName(target)!);
+        var check = WriteFidelitySource(source, attributes, emptyRanges);
         var id = LocalCopyPilot.ReserveShared(f.Profile, source, target);
         var kept = Path.Combine(f.Profile, $"undo-{id:N}.kept");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -78,11 +160,11 @@ public sealed partial class LocalCopyPilotTests
         {
             var receipt = await LocalCopyPilot.SubmitAsync(client, f.Profile, id, ct);
             Assert.Equal("completed", receipt.Status);
-            Check(target);
+            check(target);
             var epoch = (await client.GetLocalCopyAdmissionAsync(ct)).Epoch;
             Assert.Equal("undone", (await ApplyHistory(client, epoch, receipt, HistoryCommand(), 0, "undo", ct)).State);
             Assert.False(File.Exists(target));
-            Check(kept);
+            check(kept);
         }, ct, shared: true));
         Assert.Equal(0, await WithServiceAsync(f.Profile, id, null, async client =>
         {
@@ -90,11 +172,80 @@ public sealed partial class LocalCopyPilotTests
             var epoch = (await client.GetLocalCopyAdmissionAsync(ct)).Epoch;
             Assert.Equal("restored", (await ApplyHistory(client, epoch, receipt, HistoryCommand(), 1, "redo", ct)).State);
         }, ct, shared: true));
-        Check(source);
-        Check(target);
+        check(source);
+        check(target);
+        if (compressedFolder) Assert.True(File.GetAttributes(Path.GetDirectoryName(target)!).HasFlag(FileAttributes.Compressed));
         Assert.False(File.Exists(kept));
         f.CheckHistory(1, 1);
         File.SetAttributes(source, FileAttributes.Normal);
+        File.SetAttributes(target, FileAttributes.Normal);
+        Directory.Delete(f.Root, recursive: true);
+    }
+
+    [LocalCopyServiceTheory]
+    [InlineData(FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReadOnly | FileAttributes.NotContentIndexed)]
+    [InlineData(FileAttributes.SparseFile | FileAttributes.ReadOnly)]
+    public Task EngineMoveFidelitySurvivesHistoryAndRestart(FileAttributes attributes) =>
+        CheckMoveFidelityAsync(attributes, compressedInput: false, compressedOutput: false);
+
+    [LocalCopyCompressionTheory]
+    [InlineData(true, false, FileAttributes.Compressed | FileAttributes.Hidden)]
+    [InlineData(false, true, FileAttributes.System | FileAttributes.ReadOnly)]
+    [InlineData(false, true, FileAttributes.SparseFile | FileAttributes.Hidden)]
+    public Task EngineMoveFidelityIgnoresDestinationCompression(bool compressedInput, bool compressedOutput, FileAttributes attributes) =>
+        CheckMoveFidelityAsync(attributes, compressedInput, compressedOutput);
+
+    private static async Task CheckMoveFidelityAsync(FileAttributes attributes, bool compressedInput, bool compressedOutput)
+    {
+        var f = new ProfileFixture();
+        var input = Directory.CreateDirectory(f.Input("photos")).FullName;
+        var output = Directory.CreateDirectory(f.Output("albums")).FullName;
+        if (compressedInput) EnableNtfsCompression(input);
+        if (compressedOutput) EnableNtfsCompression(output);
+        const string name = "Résumé-東京-🌿.bin";
+        var source = Path.Combine(input, name);
+        var target = Path.Combine(output, name);
+        var check = WriteFidelitySource(source, attributes, emptyRanges: false);
+        var original = FileRevision.Read(source);
+        var id = LocalCopyPilot.ReserveMove(f.Profile, source, target, original);
+        void CheckLocation(bool atTarget)
+        {
+            var path = atTarget ? target : source;
+            check(path);
+            // A rename may change the NTFS change time, never the file ID.
+            Assert.Equal(original.Split('.').Take(5), FileRevision.Read(path).Split('.').Take(5));
+            Assert.False(File.Exists(atTarget ? source : target));
+            Assert.False(File.Exists(Path.Combine(f.Profile, $"undo-{id:N}.kept")));
+            Assert.Equal(compressedInput, File.GetAttributes(input).HasFlag(FileAttributes.Compressed));
+            Assert.Equal(compressedOutput, File.GetAttributes(output).HasFlag(FileAttributes.Compressed));
+        }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        Assert.Equal(0, await WithServiceAsync(f.Profile, id, null, async client =>
+        {
+            var epoch = (await client.GetLocalCopyAdmissionAsync(ct)).Epoch;
+            var receipt = await LocalCopyPilot.SubmitMoveAsync(client, f.Profile, id, epoch, ct);
+            Assert.Equal("completed", receipt.Status);
+            Assert.Equal("moved", receipt.Reason);
+            Assert.True(receipt.UndoEligible);
+        }, ct, shared: true));
+        CheckLocation(atTarget: true);
+
+        // Each command runs after a fresh process reopens the durable move receipt.
+        foreach (var (command, version, state) in new[] { ("undo", 0, "undone"), ("redo", 1, "restored") })
+        {
+            Assert.Equal(0, await WithServiceAsync(f.Profile, id, null, async client =>
+            {
+                var epoch = (await client.GetLocalCopyAdmissionAsync(ct)).Epoch;
+                var receipt = await LocalCopyPilot.GetReceiptAsync(client, f.Profile, id, ct);
+                var history = await ApplyHistory(client, epoch, receipt, HistoryCommand(), version, command, ct);
+                Assert.Equal(state, history.State);
+                Assert.Equal(FileRevision.Read(command == "undo" ? source : target), history.Revision);
+            }, ct, shared: true));
+            CheckLocation(atTarget: command == "redo");
+        }
+        f.CheckHistory(1, 1);
         File.SetAttributes(target, FileAttributes.Normal);
         Directory.Delete(f.Root, recursive: true);
     }

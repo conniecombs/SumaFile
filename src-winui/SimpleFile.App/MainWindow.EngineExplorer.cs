@@ -42,7 +42,7 @@ public sealed partial class MainWindow
             Environment.SetEnvironmentVariable("SIMPLEFILE_APP_DATA_DIR", shell);
             Environment.SetEnvironmentVariable("SIMPLEFILE_METADATA_DB", metadata);
             Environment.SetEnvironmentVariable("SIMPLEFILE_SERVICE_PATH", Path.Combine(stage, ServiceLocator.ExecutableName));
-            var window = new MainWindow(engine) { Title = "SumaFile · Engine copy test" };
+            var window = new MainWindow(engine) { Title = "SumaFile · Engine transfer test" };
             window.Closed += (_, _) =>
             {
                 window.ReleaseEngineFolders();
@@ -76,6 +76,39 @@ public sealed partial class MainWindow
             Stamp(workspace.Primary) == from && Stamp(workspace.Secondary) == to &&
             (selection is null ? workspace.Clipboard.Stamp == clipboard :
                 selection.SequenceEqual(ActiveSelectedRows.Select(row => row.Path), StringComparer.Ordinal));
+    }
+
+    private async Task MoveEngineFilesAsync(ExplorerEngineRoute engine, ExplorerWorkspace workspace)
+    {
+        var rows = ActiveSelectedRows;
+        if (_transfer is not { } manager || !CanCopyEngineSelection(workspace, rows))
+        {
+            SetStatusText($"Select up to {ExplorerEngineRoute.SelectionLimit} input files and open the destination in the right pane. Folders cannot be moved.");
+            return;
+        }
+        var sources = rows.Select(row => row.Path).ToArray();
+        var destination = workspace.Secondary.Path;
+        var captured = CaptureEngineReview(workspace);
+        bool Current() => captured() && CanCopyEngineSelection(workspace, ActiveSelectedRows);
+        async Task<bool> ConfirmAsync(IReadOnlyList<EngineMoveItem> files)
+        {
+            if (!Current()) throw new InvalidOperationException("The selection changed. Select the files again.");
+            var warning = "Each successful move removes the file from input. No existing file will be replaced. " +
+                (files.Count > 1 ? "Files move independently. Some may move even if others fail or are cancelled. " : "") +
+                "Once a file starts moving, it cannot be paused or cancelled.";
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = files.Count == 1 ? "Move one file?" : $"Move {files.Count} files?",
+                Content = EngineReviewContent(warning, files.Select(file => $"From {file.Source}\nTo {file.Destination}")),
+                PrimaryButtonText = files.Count == 1 ? "Move file" : $"Move {files.Count} files",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            return await DialogHost.ShowIfFreeAsync(dialog) == ContentDialogResult.Primary;
+        }
+        await QueueEngineCopiesAsync(workspace, destination,
+            _ => engine.EnqueueMoveAsync(manager, sources, destination, ConfirmAsync, Current), move: true);
     }
 
     private async Task CopyEngineFolderAsync(ExplorerEngineRoute engine, ExplorerWorkspace workspace)
@@ -124,37 +157,19 @@ public sealed partial class MainWindow
         }
 
         CheckPanes();
-        var content = new StackPanel { Spacing = 12 };
         var remaining = review.NewFiles switch
         {
             0 => "No new files will be copied.",
             1 => "The other file will be copied separately.",
             var count => $"The other {count} files will be copied independently.",
         };
-        content.Children.Add(new TextBlock
-        {
-            Text = $"Only the files listed below will be skipped. Existing files stay untouched. {remaining} " +
-                "Skipped files have no Undo.",
-            TextWrapping = TextWrapping.Wrap,
-        });
-        var paths = new TextBlock
-        {
-            Text = string.Join("\n\n", review.Existing),
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
-        };
-        content.Children.Add(new ScrollViewer
-        {
-            MaxHeight = 210,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = paths,
-        });
+        var warning = $"Only the files listed below will be skipped. Existing files stay untouched. {remaining} " +
+            "Skipped files have no Undo.";
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             Title = review.Existing.Count == 1 ? "Skip this existing file?" : $"Skip {review.Existing.Count} existing files?",
-            Content = content,
+            Content = EngineReviewContent(warning, review.Existing),
             PrimaryButtonText = review.NewFiles == 0 ? "Skip existing" : "Skip and copy others",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
@@ -164,10 +179,29 @@ public sealed partial class MainWindow
         return answer == ContentDialogResult.Primary;
     }
 
+    private static StackPanel EngineReviewContent(string warning, IEnumerable<string> entries)
+    {
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(new TextBlock { Text = warning, TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(new ScrollViewer
+        {
+            MaxHeight = 210,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = new TextBlock
+            {
+                Text = string.Join("\n\n", entries),
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+            },
+        });
+        return content;
+    }
+
     private delegate Task<TransferOperationViewModel[]> EnqueueReviewedCopies(Func<EngineConflictReview, Task<bool>> review);
 
     private async Task<TransferRunStatus> QueueEngineCopiesAsync(ExplorerWorkspace workspace, string destination,
-        EnqueueReviewedCopies enqueue)
+        EnqueueReviewedCopies enqueue, bool move = false)
     {
         if (!EngineFoldersReady(workspace)) return TransferRunStatus.NoOp;
         if (destination != workspace.Secondary.Path)
@@ -181,18 +215,18 @@ public sealed partial class MainWindow
         catch (Exception) when (_engineBrowserClosed) { return TransferRunStatus.NoOp; }
         catch (Exception error) when (error is InvalidOperationException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            ShowMessage("Engine copy", $"No files queued. {error.Message}", InfoBarSeverity.Warning);
+            ShowMessage(move ? "Engine move" : "Engine copy", $"No files queued. {error.Message}", InfoBarSeverity.Warning);
             return TransferRunStatus.NoOp;
         }
 
         if (_engineBrowserClosed) return TransferRunStatus.NoOp;
         if (rows.Length == 0)
         {
-            SetStatusText("Copy cancelled. No files were queued.");
+            SetStatusText(move ? "Move cancelled. No files were queued." : "Copy cancelled. No files were queued.");
             return TransferRunStatus.Cancelled;
         }
         if (rows.Length > 1)
-            SetStatusText($"Queued {rows.Length} items. Keep Explorer open until they start.");
+            SetStatusText($"Queued {rows.Length} {(move ? "moves" : "items")}. Keep Explorer open until they start.");
 #if SUMAFILE_PILOT_DESKTOP
         if (!_explorerSmoke)
 #endif
@@ -201,17 +235,26 @@ public sealed partial class MainWindow
         if (_engineBrowserClosed || rows.Any(row => row.EndedByReset) || !ReferenceEquals(_workspace, workspace))
             return TransferRunStatus.NoOp;
         var completed = outcomes.Count(status => status == TransferOperationStatus.Completed);
-        if (completed > 0)
+        if (completed > 0 || move)
         {
-            // The user may already be browsing one of the populated subfolders.
-            var affected = rows.Select(row => row.Destination).Append(destination).Distinct(StringComparer.OrdinalIgnoreCase);
-            try { await workspace.RefreshAffectedPanesAsync(affected, CancellationToken.None); }
-            catch (Exception error) { ShowMessage("Refresh the output folder", error.Message, InfoBarSeverity.Warning); }
+            // A lost move reply can still mean the input name disappeared.
+            var affected = rows.Select(row => row.Destination).Append(destination);
+            if (move)
+            {
+                var sources = rows.Select(row => row.Sources.Single());
+                affected = affected.Concat(sources.Select(source => Path.GetDirectoryName(source)!));
+                if (rows.Any(row => row.OperationId is not null &&
+                    workspace.Clipboard.SourcePaths.Contains(row.Sources.Single(), StringComparer.OrdinalIgnoreCase)))
+                    workspace.Clipboard.Clear();
+            }
+            try { await workspace.RefreshAffectedPanesAsync(affected.Distinct(StringComparer.OrdinalIgnoreCase), CancellationToken.None); }
+            catch (Exception error) { ShowMessage("Refresh the affected folders", error.Message, InfoBarSeverity.Warning); }
         }
         if (completed == rows.Length)
         {
             var label = completed == 1 ? Path.GetFileName(rows[0].Sources[0]) : $"{completed} files";
-            SetStatusText($"Copied {label}. Undo is available in the copy window.");
+            SetStatusText(move ? $"Moved {label}. Check the copy window for Undo."
+                : $"Copied {label}. Undo is available in the copy window.");
             return TransferRunStatus.Completed;
         }
         var failed = outcomes.Count(status => status == TransferOperationStatus.Failed);
@@ -223,7 +266,10 @@ public sealed partial class MainWindow
                 : $"Skipped {skipped} existing files. Nothing was replaced.");
             return TransferRunStatus.Skipped;
         }
-        if (rows.Length == 1 && failed == 1) ShowMessage("Engine copy", rows[0].ErrorMessage, InfoBarSeverity.Warning);
+        if (rows.Length == 1 && failed == 1)
+            ShowMessage(move ? "Engine move" : "Engine copy", rows[0].ErrorMessage, InfoBarSeverity.Warning);
+        else if (move && rows.Length == 1) SetStatusText("Move cancelled before starting.");
+        else if (move) SetStatusText($"{completed} moved, {cancelled} cancelled, {failed} failed or unconfirmed. Check Transfers and both folders.");
         else SetStatusText($"{completed} copied, {skipped} skipped, {cancelled} cancelled, {failed} failed or unconfirmed. Check Transfers for details.");
         return failed > 0 ? TransferRunStatus.Failed :
             cancelled > 0 ? TransferRunStatus.Cancelled : TransferRunStatus.Completed;

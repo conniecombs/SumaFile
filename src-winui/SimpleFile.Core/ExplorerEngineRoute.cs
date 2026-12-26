@@ -86,21 +86,31 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
                 if (chosen is not null) await chosen.RequireCurrentAsync(ct);
                 using var input = FileRevision.OpenOrdinaryFile(source);
                 using var output = selected.ExistingRevision is null ? null : FileRevision.OpenOrdinaryFile(destination);
-                if (Inspect(input, source, folder) != selected)
+                if (Inspect(input, source, folder, row.Move) != selected)
                     throw new IOException("The selected file or folder changed. Select it again.");
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(TimeSpan.FromSeconds(8));
                 var admission = await session.Client.GetLocalCopyAdmissionAsync(timeout.Token);
                 if (admission.Epoch != _epoch || admission.Frozen || admission.CapacityBlock is not null)
-                    throw new IOException("The engine is not accepting new copies. Check the copy window.");
+                    throw new IOException("The engine is not accepting new transfers. Check the copy window.");
                 RequireOwner();
                 ct.ThrowIfCancellationRequested();
                 var skip = selected.ExistingRevision is { } reviewed
                     ? new LocalCopyPilot.SkipChoice(Guid.NewGuid().ToString("N"), selected.Revision, reviewed)
                     : null;
-                operation = LocalCopyPilot.ReserveShared(_profile, source, destination, skip);
+                operation = row.Move
+                    ? LocalCopyPilot.ReserveMove(_profile, source, destination, selected.Revision)
+                    : LocalCopyPilot.ReserveShared(_profile, source, destination, skip);
                 LocalCopyReceipt result;
-                if (skip is not null)
+                if (row.Move)
+                {
+                    // The engine needs DELETE access. Release the read pin only
+                    // after binding the reviewed revision and keep both parents.
+                    input.Dispose();
+                    ct.ThrowIfCancellationRequested();
+                    result = await LocalCopyPilot.SubmitMoveAsync(session.Client, _profile, operation, _epoch, ct);
+                }
+                else if (skip is not null)
                 {
                     // Finish the already confirmed decision on detach. Never retry it as a copy.
                     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -113,7 +123,7 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
                     result = await SubmitOnceAsync(session, operation, progress, ct);
                 }
                 if (result.Source != source || result.SourceRevision != selected.Revision || result.Destination != destination)
-                    throw new InvalidDataException("The engine returned a different copy.");
+                    throw new InvalidDataException("The engine returned a different transfer.");
                 return result;
             }, ct);
             row.SetOperationId(receipt.OperationId);
@@ -126,11 +136,11 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
         }
         catch (Exception error)
         {
-            if (operation == Guid.Empty) row.SetErrorMessage($"Copy not submitted. {error.Message}");
+            if (operation == Guid.Empty) row.SetErrorMessage($"{(row.Move ? "Move" : "Copy")} not submitted. {error.Message}");
             else
             {
                 row.SetOperationId(operation.ToString("N"));
-                row.FinishWithErrors($"Check copy {operation:N} in the copy window before trying again.", true, []);
+                row.FinishWithErrors(ReviewMessage(row, operation.ToString("N")), true, []);
             }
         }
         return TransferOperationStatus.Failed;
@@ -155,13 +165,17 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
         return await submit;
     }
 
+    private static string ReviewMessage(TransferOperationViewModel row, string id) => row.Move
+        ? $"Check both locations and move {id} in the copy window before trying again."
+        : $"Check copy {id} in the copy window before trying again.";
+
     private static TransferOperationStatus Outcome(TransferOperationViewModel row, LocalCopyReceipt receipt)
     {
-        if (receipt.Status == "completed") return TransferOperationStatus.Completed;
+        if (receipt.Status == "completed" && row.Move == (receipt.Reason == "moved"))
+            return TransferOperationStatus.Completed;
         if (receipt.Reason == "cancelledBeforeStart") return TransferOperationStatus.Cancelled;
-        if (receipt.Status == "needsReview")
-            row.FinishWithErrors($"Check copy {receipt.OperationId} in the copy window.", true, []);
-        else row.SetErrorMessage("The destination already exists. Nothing was replaced.");
+        if (receipt.Reason == "destinationExists") row.SetErrorMessage("The destination already exists. Nothing was replaced.");
+        else row.FinishWithErrors(ReviewMessage(row, receipt.OperationId), true, []);
         return TransferOperationStatus.Failed;
     }
 

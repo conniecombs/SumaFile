@@ -95,7 +95,8 @@ internal static class LocalCopyMigration
         {
             // Do not unlock the owner for an altered v4 database even when
             // its proposal row still matches the original paths.
-            if (db.Scalar("SELECT count(*) FROM sqlite_schema") != 2 ||
+            if (db.Scalar("PRAGMA user_version") != 4 ||
+                db.Scalar("SELECT count(*) FROM sqlite_schema") != 2 ||
                 db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='proposal'") != 1 ||
                 db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name='sqlite_autoindex_proposal_1'") != 1 ||
                 db.Scalar("SELECT count(*) FROM proposal WHERE accepted=0 AND typeof(accepted)='integer'") != 1 ||

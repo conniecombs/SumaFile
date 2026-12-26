@@ -78,6 +78,7 @@ public class NamedPipeJsonClientTests
         Assert.Equal(Protocol.DomainMethodCount, Protocol.DomainMethods.Count);
         Assert.Equal(Protocol.PilotDomainMethodCount, Protocol.PilotDomainMethods.Count);
         Assert.Contains(Protocol.SubmitLocalCopyMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.SubmitLocalMoveMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyReceiptMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopySnapshotMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyPageMethod, Protocol.PilotDomainMethods);

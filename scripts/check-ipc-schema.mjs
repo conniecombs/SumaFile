@@ -285,6 +285,7 @@ const requiredGoldens = [
   'operation-progress.event.json',
   'transfer-receipts.sequences.json',
   'local-copy-receipt.json',
+  'local-move.json',
   'local-copy-snapshot.json',
   'local-copy-page.json',
   'local-copy-admission.json',
@@ -339,6 +340,24 @@ if (!progress?.params?.operation_id) {
 }
 
 const copy = readJson('goldens/local-copy-receipt.json');
+const move = readJson('goldens/local-move.json');
+const chosen = move.submit.params;
+const moved = move.completed.result;
+const moveProposal = createHash('sha256').update([
+  'move-proposal-v1', chosen.operationId, chosen.source, chosen.destination,
+  move.proposal.sourceParent, move.proposal.destinationParent, chosen.sourceRevision,
+].join('\0')).digest('hex');
+const moveDigest = createHash('sha256').update([
+  'local-move-v1:create-only:rename', move.proposal.profile, moveProposal, chosen.sourceRevision,
+].join('\0')).digest('hex');
+if (!pilotMethods.has(move.submit.method) || move.submit.method !== 'submit_local_move' ||
+    !chosen.epoch || !/^[a-f0-9]{32}$/.test(chosen.operationId) || moved.operationId !== chosen.operationId ||
+    moved.source !== chosen.source || moved.destination !== chosen.destination ||
+    moved.sourceRevision !== chosen.sourceRevision || moved.intentDigest !== moveDigest ||
+    moved.status !== 'completed' || moved.reason !== 'moved' || moved.sequence !== 2 || !moved.undoEligible ||
+    !isDeepStrictEqual(moved.sourceRevision.split('.').slice(0, 5), moved.revision.split('.').slice(0, 5))) {
+  fail('local-move golden must preserve file identity and bind the reviewed input, folders and operation');
+}
 const snapshot = readJson('goldens/local-copy-snapshot.json');
 const pages = readJson('goldens/local-copy-page.json');
 const admission = readJson('goldens/local-copy-admission.json');

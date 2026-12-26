@@ -1,6 +1,6 @@
 # Test the engine from the regular Explorer window
 
-This opt-in route connects the regular WinUI copy command and transfer queue
+This opt-in route connects WinUI copy and move commands and the transfer queue
 to an already running local copy engine. Use a disposable Windows stage on
 a fixed NTFS volume. Ordinary launches keep their existing transfer path.
 
@@ -49,8 +49,8 @@ replacement engine or reopens admission.
    source and output hashes. Undo and Redo there. No second Undo is added
    to the Explorer stack.
 3. Attempt the same copy again while output exists. Its bytes must stay
-   intact. Move, outside-folder and retry requests through this command are
-   refused. No alternate writer takes over.
+   intact. The copy command refuses move, outside-folder and retry requests.
+   No alternate writer takes over.
 4. For a long copy, close the Explorer window after acceptance. Recheck
    the original operation in the copy window. Reopen Explorer while the
    operation is still active. Open **Transfers** to follow its original
@@ -113,6 +113,32 @@ the input after scanning are outside this selection. Each file is rechecked
 when it starts. This command does not create folders or copy directory
 permissions, timestamps or other directory metadata.
 
+## Move selected files
+
+Use fresh disposable files in the left input pane and an existing output
+folder on the right. Select up to 32 ordinary files from one folder and
+choose **Move to other pane**. Review each source and destination. Moving
+removes the input name. An occupied target blocks the selection before
+queueing. There is no replacement, merge or automatic skip for moves.
+
+1. Choose **Cancel** first. Check that both panes and the queue are unchanged.
+2. Repeat and confirm. Every file moves independently. Check that each
+   successful entry appears only under output and reads **Moved** in the
+   original control window. A later error can leave a partial selection.
+3. Choose **Undo move** there. The same file should return to input.
+   **Redo move** sends it back to output. A new occupant at either return
+   path must block the action without changing that occupant.
+4. If a move was interrupted, inspect **both** folders and the original
+   operation ID. An uncertain rename requires review. A lost reply never
+   authorizes repeating the move. Keep the input, output and profile together.
+
+Only the explicit move command can submit this operation. The engine
+requires a single-link file, the original revision and both original
+parent folders on the same fixed NTFS volume. The rename uses the verified
+handle and cannot replace a file. Each rename is a single step with no
+in-progress pause or cancellation control in Explorer. Cut, folder moves,
+cross-volume moves and managed installation profiles remain outside this route.
+
 ## Boundaries
 
 The branch in `MainWindow.TransferWithConflictAsync` runs before the regular
@@ -128,7 +154,7 @@ file revisions. The original copy window records the existing
 is still a failure. Never retry a missing skip reply as a copy.
 
 The two roots can contain existing plain subfolders up to 32 levels deep.
-Each ticket copies one ordinary file with its original name to an absent
+Each transfer retains the file's original name and requires an absent
 target. The service rejects junctions, alternate streams, case-sensitive
 folders and unverified identities. Nested tickets store the source revision
 and both parent identities. The engine checks these again at admission and
@@ -137,12 +163,14 @@ review can block the same leaf name in another folder after a rename.
 The control window lists only the two roots and shows the relative paths
 of nested copies in history.
 
-Before publishing, the service verifies creation and write times, logical
-length, and the read-only, hidden, system, not-content-indexed and sparse
-flags on the staging file. The sparse path reads and verifies the logical
+Before publishing a copy, the service verifies creation and write times,
+logical length, and the read-only, hidden, system, not-content-indexed,
+compressed and sparse flags on the staging file. On compression-capable
+NTFS, the worker sets or clears compression on its own empty staging handle
+when the destination folder has a different default. The sparse path reads and verifies the logical
 contents, leaving whole zero blocks unwritten and extending the file to
-its full length. It does not promise identical physical allocation or
-compression. The service rechecks the original source revision and refuses
+its full length. Physical extents and compressed size may differ.
+The service rechecks the original source revision and refuses
 publication when the metadata differs.
 
 The isolated worker makes one attempt with the verified staging handle.

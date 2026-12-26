@@ -92,6 +92,15 @@ public sealed partial class LocalCopyPilotTests
     [DesktopSmoke]
     public Task ExplorerWindowSkipsAnExistingFileWithoutOfferingUndo() => ExerciseWindowCopyAsync("skip-all");
 
+    [DesktopSmoke]
+    public Task ExplorerWindowRequiresCurrentConsentForOneEngineMove() => ExerciseWindowCopyAsync("move");
+
+    [DesktopSmoke]
+    public Task ExplorerWindowMovesOnlyTheReviewedFilesToTheOtherPane() => ExerciseWindowCopyAsync("move-many");
+
+    [DesktopSmoke]
+    public Task ExplorerWindowShowsPartialResultsWhenAQueuedMoveIsCancelled() => ExerciseWindowCopyAsync("move-partial");
+
     private static async Task ExerciseWindowCopyAsync(string selection)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
@@ -108,7 +117,11 @@ public sealed partial class LocalCopyPilotTests
         var target = Path.Combine(targetFolder, name);
         File.WriteAllBytes(source, System.Security.Cryptography.RandomNumberGenerator.GetBytes(1024 * 1024));
         var original = Hash(source);
-        var expected = selection is "one" or "skip-all" ? 1 : 2;
+        var move = selection is "move" or "move-many" or "move-partial";
+        var cancelSecond = selection == "move-partial";
+        var expected = selection is "one" or "skip-all" or "move" ? 1 : 2;
+        var submitted = cancelSecond ? 1 : expected;
+        var sourceRevision = FileRevision.Read(source);
         var relative = folderCopy ? @"child\résumé.txt" : "résumé.txt";
         var second = Path.Combine(f.Input("source"), relative);
         var secondOutput = Path.Combine(targetFolder, relative);
@@ -121,6 +134,7 @@ public sealed partial class LocalCopyPilotTests
         }
         if (expected > 1) File.WriteAllText(second, "second source");
         if (folderCopy) File.SetAttributes(second, File.GetAttributes(second) | FileAttributes.Hidden);
+        var secondRevision = expected > 1 ? FileRevision.Read(second) : null;
         if (skip) File.WriteAllText(target, "previous contents");
         var existing = skip ? FileRevision.Read(target) : null;
         var before = FileRevision.Read(child);
@@ -155,7 +169,7 @@ public sealed partial class LocalCopyPilotTests
         var id = report.RootElement.GetProperty("operationId").GetString();
         Assert.True(Guid.TryParseExact(id, "N", out _));
         var ids = report.RootElement.GetProperty("operationIds").EnumerateArray().Select(item => item.GetString()).ToArray();
-        Assert.Equal(expected, ids.Distinct().Count());
+        Assert.Equal(submitted, ids.Distinct().Count());
         Assert.Contains(id, ids);
         var page = await client.GetLocalCopyPageAsync(session.Epoch, 0, 0, 64, ct);
         Assert.All(page.Entries, entry => Assert.Contains(entry.OperationId, ids));
@@ -169,6 +183,12 @@ public sealed partial class LocalCopyPilotTests
             var receipt = Assert.IsType<SimpleFile.Ipc.LocalCopyReceipt>(snapshot.Receipt);
             Assert.Equal(!skipped, receipt.UndoEligible);
             Assert.Equal(operation == id ? target : secondOutput, receipt.Destination);
+            if (move)
+            {
+                Assert.Equal("moved", receipt.Reason);
+                Assert.Equal(operation == id ? sourceRevision : secondRevision, receipt.SourceRevision);
+                Assert.Equal(FileRevision.Read(receipt.Destination), receipt.Revision);
+            }
             if (skipped)
             {
                 Assert.Equal("failed", receipt.Status);
@@ -178,8 +198,9 @@ public sealed partial class LocalCopyPilotTests
         }
         var shell = Assert.Single(Directory.GetDirectories(f.Root, "explorer-*"));
         Assert.Empty(Directory.EnumerateFiles(shell, "*.queue", SearchOption.AllDirectories));
-        Assert.Equal(expected, Directory.GetFiles(Path.Combine(f.Profile, "transfer-queue"), "*.queue").Length);
-        Assert.Equal(original, Hash(source));
+        Assert.Equal(submitted, Directory.GetFiles(Path.Combine(f.Profile, "transfer-queue"), "*.queue").Length);
+        if (move) Assert.False(File.Exists(source));
+        else Assert.Equal(original, Hash(source));
         if (skip)
         {
             Assert.False(string.IsNullOrEmpty(existing));
@@ -190,7 +211,7 @@ public sealed partial class LocalCopyPilotTests
         Assert.False(File.Exists(f.Output(name)));
         Assert.Equal("keep", File.ReadAllText(f.Output("sentinel.txt")));
         Assert.Equal(f.Output("target"), Assert.Single(Directory.EnumerateDirectories(f.Output(""))));
-        Assert.Equal(expected, Directory.GetFileSystemEntries(targetFolder).Length);
+        Assert.Equal(submitted, Directory.GetFileSystemEntries(targetFolder).Length);
         if (folderCopy)
         {
             Assert.Equal(targetFolder, Assert.Single(Directory.GetFileSystemEntries(f.Output("target"))));
@@ -201,10 +222,12 @@ public sealed partial class LocalCopyPilotTests
         }
         if (expected > 1)
         {
-            Assert.Equal("second source", File.ReadAllText(second));
-            Assert.Equal(Hash(second), Hash(secondOutput));
+            if (move && !cancelSecond) Assert.False(File.Exists(second));
+            else Assert.Equal("second source", File.ReadAllText(second));
+            if (cancelSecond) Assert.False(File.Exists(secondOutput));
+            else Assert.Equal("second source", File.ReadAllText(secondOutput));
         }
-        f.CheckHistory(expected, expected - (skip ? 1 : 0));
+        f.CheckHistory(submitted, submitted - (skip ? 1 : 0));
         var closed = await client.SetLocalCopyAdmissionAsync(session.Epoch, Guid.NewGuid().ToString("N"),
             open.Version, true, ct);
         Assert.True(closed.Frozen && closed.Drained);

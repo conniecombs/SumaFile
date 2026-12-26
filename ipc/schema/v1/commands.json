@@ -384,6 +384,11 @@
       "result": "LocalCopyReceipt",
       "notes": "Isolated service pilot for one staged create-only file copy. operationId is the queue GUID as 32 lowercase hex digits. destination names the exact new file. Repeating the same accepted intent returns its saved outcome. Reusing an ID for a changed intent is refused."
     },
+    "submit_local_move": {
+      "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "An explicit move in a shared pilot session. Bind the selected revision and both original folders to one new same-name destination on the same NTFS volume. Never replace, resubmit as a copy or delete by path. Only an exact replay of an accepted move can return its original outcome."
+    },
     "get_local_copy_receipt": {
       "params": { "operationId": "string" },
       "result": "LocalCopyReceipt",

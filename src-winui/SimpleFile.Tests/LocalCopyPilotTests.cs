@@ -329,7 +329,7 @@ public sealed partial class LocalCopyPilotTests
             start.Environment["SUMAFILE_COPY_PILOT_CUT_ID"] = id.ToString("N");
             if (compact) start.Environment["SUMAFILE_COPY_TEST_COMPACT"] = "1";
         }
-        var crash = cut is not (null or "hold-before-promotion" or "hold-after-acceptance");
+        var crash = cut is not (null or "hold-before-promotion" or "hold-after-acceptance" or "hold-before-move-rename");
         using var job = JobObject.CreateKillOnCloseOnly();
         using var process = Process.Start(start)!;
         try

@@ -21,7 +21,7 @@ internal sealed class PilotWindow : Window
     private readonly TextBlock _notice = Text("");
     private readonly ListView _input = List("Input files", "Input");
     private readonly ListView _output = List("Output files", "Output");
-    private readonly ListView _copies = List("Recent copies", "Copies");
+    private readonly ListView _copies = List("Recent transfers", "Copies");
     private readonly Button _refresh = ActionButton("Refresh", "Refresh");
     private readonly Button _start = ActionButton("Copy to output", "Start");
     private readonly Button _pause = ActionButton("Pause", "Pause");
@@ -46,7 +46,7 @@ internal sealed class PilotWindow : Window
         var page = new StackPanel { Margin = new Thickness(26, 20, 26, 20), Spacing = 14, MaxWidth = 1220 };
         AutomationProperties.SetAutomationId(page, "Pilot.Workspace");
         var heading = new StackPanel { Spacing = 3 };
-        heading.Children.Add(Text(safeMode ? "Local copies · Safe mode" : "Local copies", 26, true));
+        heading.Children.Add(Text(safeMode ? "Local transfers · Safe mode" : "Local transfers", 26, true));
         heading.Children.Add(_connection);
         page.Children.Add(Pair(heading, _refresh));
         var panes = Pair(Folder("Input", _inputPath, _input), Folder("Output", _outputPath, _output), equal: true);
@@ -54,7 +54,7 @@ internal sealed class PilotWindow : Window
         if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accent) && accent is Style style)
             _start.Style = style;
         page.Children.Add(Pair(_hint, _start));
-        page.Children.Add(Text("Recent copies", 18, true));
+        page.Children.Add(Text("Recent transfers", 18, true));
         _copies.Height = 126;
         page.Children.Add(_copies);
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -62,13 +62,13 @@ internal sealed class PilotWindow : Window
         controls.Children.Add(_pause);
         controls.Children.Add(_cancel);
         page.Children.Add(Pair(_detail, controls));
-        AutomationProperties.SetName(_progress, "Selected copy progress");
+        AutomationProperties.SetName(_progress, "Selected transfer progress");
         page.Children.Add(_progress);
         AutomationProperties.SetAutomationId(_notice, "Pilot.Notice");
         _notice.Visibility = Visibility.Collapsed;
         page.Children.Add(_notice);
         var detach = ActionButton("Close and continue", "Detach");
-        page.Children.Add(Pair(Text("Closing this window leaves accepted copies running in the engine."), detach));
+        page.Children.Add(Pair(Text("Closing this window leaves accepted transfers running in the engine."), detach));
         Content = new ScrollViewer { Content = page, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 
         _input.SelectionChanged += (_, _) => ShowSelection();
@@ -205,28 +205,32 @@ internal sealed class PilotWindow : Window
         _history.IsEnabled = ready && _state is { SafeMode: false, Frozen: false }
             && copy is { UndoEligible: true } or { RedoEligible: true };
         var redo = copy?.History?.State == "undone";
-        _history.Content = redo ? "Redo copy" : "Undo copy";
+        var move = copy?.Move == true;
+        _history.Content = move ? (redo ? "Redo move" : "Undo move") : (redo ? "Redo copy" : "Undo copy");
         AutomationProperties.SetName(_history, (string)_history.Content);
-        ToolTipService.SetToolTip(_history, redo
+        ToolTipService.SetToolTip(_history, move
+            ? (redo ? "Move the verified file back to Output without replacing another file."
+                : "Return the verified file to its original Input location without replacing another file.")
+            : redo
             ? "Restore the retained file to Output without replacing another file."
             : "Move the verified copy from Output into the pilot profile for Redo.");
         _hint.Text = _state switch
         {
-            { SafeMode: true } => "Read-only safe mode. Copy controls and history updates are off.",
-            { Frozen: true } => "The engine has stopped accepting new copies.",
-            { CapacityBlock: "catalogFull" } => "Copy history is full. Reopen the idle pilot to compact it. If still full, keep this workspace and use a fresh stage.",
-            { CapacityBlock: "pendingFull" } => "Too many unresolved copies. Wait for active copies or review interrupted work, then refresh.",
-            { CapacityBlock: not null } => "The engine has reached a copy limit. Refresh to check availability.",
+            { SafeMode: true } => "Read-only safe mode. Transfer controls and history updates are off.",
+            { Frozen: true } => "The engine has stopped accepting new transfers.",
+            { CapacityBlock: "catalogFull" } => "Transfer history is full. Keep this workspace and use a fresh stage if reopening the idle pilot does not free space.",
+            { CapacityBlock: "pendingFull" } => "Too many unresolved transfers. Wait for active transfers or review interrupted work, then refresh.",
+            { CapacityBlock: not null } => "The engine has reached a transfer limit. Refresh to check availability.",
             { Input.Available: false } or { Output.Available: false } => "A folder is unavailable. Restore it and select Refresh.",
             { Submitting: true } => "The engine is processing your copy.",
             _ when file is null => "Choose one input file. Existing files are never replaced.",
-            _ when _state?.CanStart(file) == false => "This file is already present or being copied.",
+            _ when _state?.CanStart(file) == false => "This file is already present or involved in another transfer.",
             _ => "The copy keeps its original name.",
         };
-        _detail.Text = copy is null ? "No copies to show." : $"{copy.Status}   ·   {copy.Id:N}";
+        _detail.Text = copy is null ? "No transfers to show." : $"{copy.Status}   ·   {copy.Id:N}";
         if (copy?.History?.State == "needsReview") _detail.Text += "   ·   Keep both locations for review";
         else if (copy?.UndoEligible == true) _detail.Text += "   ·   Original output verified";
-        else if (copy?.RedoEligible == true) _detail.Text += "   ·   File retained for Redo";
+        else if (copy?.RedoEligible == true) _detail.Text += move ? "   ·   Original input verified" : "   ·   File retained for Redo";
         else if (copy?.History is not null && _state?.SafeMode == false)
             _detail.Text += copy.History.Version >= 64 ? "   ·   History limit reached" : "   ·   Check the files and refresh";
         _progress.Visibility = copy?.Active == true ? Visibility.Visible : Visibility.Collapsed;

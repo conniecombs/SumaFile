@@ -82,11 +82,18 @@ public sealed partial class MainWindow
             var source = Path.Combine(input, "explorer-smoke.bin");
             var selection = Environment.GetEnvironmentVariable("SUMAFILE_EXPLORER_SELECTION_TEST");
             var folderCopy = selection is "folder" or "folder-skip";
-            var expected = selection is "one" or "skip-all" ? 1 : 2;
+            var move = selection is "move" or "move-many" or "move-partial";
+            var cancelSecond = selection == "move-partial";
+            var expected = selection is "one" or "skip-all" or "move" ? 1 : 2;
             var conflict = selection is "skip" or "skip-all" or "folder-skip"
                 ? Path.Combine(folderCopy ? Path.Combine(output, "source") : output, Path.GetFileName(source))
                 : null;
             SelectRow(PaneId.Primary, input);
+            if (move)
+            {
+                await RunAppCommandAsync(EngineMoveCommand);
+                if (_transfer!.Operations.Count != 0) throw new IOException("Move accepted a folder.");
+            }
             if (folderCopy)
             {
                 await RunAppCommandAsync("copy");
@@ -116,12 +123,66 @@ public sealed partial class MainWindow
                 workspace.ActivatePane(PaneId.Primary);
                 SelectRow(PaneId.Primary, input);
             }
+            if (move)
+            {
+                await RunAppCommandAsync(EngineMoveCommand);
+                if (_transfer!.Operations.Count != 0) throw new IOException("Move accepted an output selection.");
+                workspace.ActivatePane(PaneId.Primary);
+                SelectRow(PaneId.Primary, source);
+                if (expected > 1) SelectAllActiveFileList();
+            }
             workspace.Secondary.RefreshError = "simulated stale listing";
-            if (folderCopy) await RunAppCommandAsync(EngineFolderCommand);
+            if (move) await RunAppCommandAsync(EngineMoveCommand);
+            else if (folderCopy) await RunAppCommandAsync(EngineFolderCommand);
             else await RunKeyboardShortcutAsync("file.paste");
             if (_transfer!.Operations.Count != 0) throw new IOException("Accepted a copy into an unverified folder.");
             workspace.Secondary.RefreshError = null;
-            if (folderCopy || conflict is not null)
+            if (move)
+            {
+                if (ClassicMenuHost.Child is not ScrollViewer { Content: StackPanel toolbar } ||
+                    !toolbar.Children.OfType<Button>().Any(button => Equals(button.Content, "Move to other pane")))
+                    throw new IOException("The explicit move command is missing.");
+                var paths = ActiveSelectedRows.Select(row => $"From {row.Path}\nTo {Path.Combine(output, Path.GetFileName(row.Path))}").ToArray();
+                if (paths.Length != expected) throw new IOException("The move selection was incomplete.");
+                foreach (var (confirm, stale) in new[] { (false, false), (true, true), (true, false) })
+                {
+                    // Hold a local slot to exercise cancellation before the
+                    // second independent move can be sent to the real engine.
+                    var hold = new TaskCompletionSource<TransferOperationStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    TransferOperationViewModel? blocker = null;
+                    if (cancelSecond && confirm && !stale)
+                    {
+                        _transfer.MaxConcurrentTransfers = 1;
+                        blocker = _transfer.EnqueueEngineCopy(Path.Combine(input, "slot"), output, (_, _) => hold.Task);
+                    }
+                    var request = RunAppCommandAsync(EngineMoveCommand);
+                    await AnswerEngineDialogAsync(request, confirm, null, stale, paths);
+                    if (blocker is not null)
+                    {
+                        var deadline = Environment.TickCount64 + 10000;
+                        while (_transfer.QueuedCount != expected && !request.IsCompleted && Environment.TickCount64 < deadline)
+                            await Task.Delay(25);
+                        var second = _transfer.Operations.Single(row => row.Move && row.Sources.Single() != source);
+                        _transfer.Cancel(second);
+                        hold.SetResult(TransferOperationStatus.Completed);
+                        await blocker.CompletionTask;
+                        if (!_transfer.Remove(blocker) || second.Status != TransferOperationStatus.Cancelled ||
+                            second.OperationId is not null)
+                            throw new IOException("Could not withdraw a queued move.");
+                    }
+                    await request.WaitAsync(TimeSpan.FromSeconds(20));
+                    if ((!confirm || stale) && (_transfer.Operations.Count != 0 || !File.Exists(source)))
+                        throw new IOException("Move submitted without current consent.");
+                }
+                var summary = cancelSecond ? "1 moved, 1 cancelled, 0 failed" :
+                    expected == 1 ? "Moved explorer-smoke.bin" : "Moved 2 files";
+                if (workspace.Clipboard.HasItems || !StatusText.Text.Contains(summary) ||
+                    workspace.Primary.Entries.Any(entry => entry.Path == source) ||
+                    !workspace.Secondary.Entries.Any(entry => entry.Name == Path.GetFileName(source)))
+                    throw new IOException($"Move left stale panes, clipboard contents or status. {StatusText.Text}");
+                workspace.ActivatePane(PaneId.Secondary);
+            }
+            else if (folderCopy || conflict is not null)
             {
                 await ExerciseEngineReviewAsync(folderCopy, conflict, confirm: false);
                 if (_transfer.Operations.Count != 0) throw new IOException("Cancelling the review submitted a copy.");
@@ -147,12 +208,14 @@ public sealed partial class MainWindow
             if (_transfer.Operations.Count != expected) throw new IOException($"Expected {expected} copies. {StatusText.Text}");
             foreach (var row in _transfer.Operations)
             {
+                if (cancelSecond && row.Status == TransferOperationStatus.Cancelled) continue;
                 var skipped = conflict is not null && row.Sources.Single() == source;
-                if (!row.EngineCopy || row.Status != (skipped ? TransferOperationStatus.Skipped : TransferOperationStatus.Completed) ||
+                if (!row.EngineCopy || row.Move != move || row.CanRetry || row.CanChangeOptions ||
+                    row.Status != (skipped ? TransferOperationStatus.Skipped : TransferOperationStatus.Completed) ||
                     !Guid.TryParseExact(row.OperationId, "N", out _))
                     throw new IOException($"Explorer copy returned {row.Status}. {row.ErrorMessage}");
             }
-            operationIds = _transfer.Operations.Select(row => row.OperationId!).ToArray();
+            operationIds = _transfer.Operations.Select(row => row.OperationId).OfType<string>().ToArray();
             operationId = _transfer.Operations.Single(row => row.Sources.Single() == source).OperationId;
             await RunAppCommandAsync("go-up");
             if (workspace.Secondary.Path != engine.Output) throw new IOException("Could not return to output.");
@@ -201,7 +264,7 @@ public sealed partial class MainWindow
         await request.WaitAsync(TimeSpan.FromSeconds(20));
     }
 
-    private async Task AnswerEngineDialogAsync(Task request, bool confirm, string? conflict, bool invalidate)
+    private async Task AnswerEngineDialogAsync(Task request, bool confirm, string? conflict, bool invalidate, string[]? movePaths = null)
     {
         var buttonName = confirm ? "PrimaryButton" : "CloseButton";
         var timeout = Environment.TickCount64 + 10000;
@@ -209,7 +272,7 @@ public sealed partial class MainWindow
         {
             var dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(Content.XamlRoot)
                 .Select(popup => popup.Child).OfType<ContentDialog>().FirstOrDefault(item =>
-                    item.IsLoaded && (conflict is null ? item.Content is string : item.Content is StackPanel));
+                    item.IsLoaded && (conflict is null && movePaths is null ? item.Content is string : item.Content is StackPanel));
             if (dialog is not null && FindButton(dialog) is { IsEnabled: true } button)
             {
                 if (dialog.DefaultButton != ContentDialogButton.Close) throw new IOException("Review must default to Cancel.");
@@ -218,11 +281,22 @@ public sealed partial class MainWindow
                     if (dialog.Content is not StackPanel panel ||
                         panel.Children.OfType<ScrollViewer>().Single().Content is not TextBlock paths || paths.Text != conflict)
                         throw new IOException("The review did not identify the exact occupied path.");
-                    if (invalidate) _workspace!.Secondary.BumpContentVersion();
+                }
+                else if (movePaths is not null)
+                {
+                    if (dialog.PrimaryButtonText != (movePaths.Length == 1 ? "Move file" : $"Move {movePaths.Length} files") ||
+                        dialog.Content is not StackPanel movePanel ||
+                        movePanel.Children.OfType<ScrollViewer>().Single().Content is not TextBlock listed ||
+                        listed.Text != string.Join("\n\n", movePaths) ||
+                        movePanel.Children.OfType<TextBlock>().Single().Text is not { } warning ||
+                        movePaths.Length > 1 && !warning.Contains("Some may move even if others fail") ||
+                        !warning.Contains("removes the file from input") || !warning.Contains("No existing file will be replaced"))
+                        throw new IOException("The move dialog omitted its exact paths or removal warning.");
                 }
                 else if (dialog.Content is not string text || !text.Contains("hidden files") ||
                     !text.Contains(@"input\source") || !text.Contains(@"output\target\source"))
                     throw new IOException("The review omitted the selected folders or the hidden file warning.");
+                if (invalidate) _workspace!.Secondary.BumpContentVersion();
                 var peer = new ButtonAutomationPeer(button);
                 ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
                 return;

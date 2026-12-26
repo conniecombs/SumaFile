@@ -160,13 +160,15 @@ public sealed class TransferOperationViewModel : ObservableObject
         string title,
         string detail,
         TransferOperationRunner runner,
-        Func<DateTimeOffset>? now = null)
+        Func<DateTimeOffset>? now = null,
+        bool move = false)
     {
+        Move = move;
         _externalTitle = title;
         Sources = [];
         Destination = detail;
         _runner = runner;
-        Context = new TransferProgressContext(false, 0, "", detail);
+        Context = new TransferProgressContext(move, 0, "", detail);
         _now = now ?? (() => DateTimeOffset.UtcNow);
         _rateTracker = new TransferProgressRateTracker(_now);
     }
@@ -1358,8 +1360,9 @@ public sealed class TransferManagerViewModel : ObservableObject
         return Schedule(new TransferOperationViewModel(move, sources, destination, runner, _now));
     }
 
-    internal TransferOperationViewModel EnqueueEngineCopy(string source, string destination, TransferOperationRunner runner)
-        => Schedule(new TransferOperationViewModel(false, [source], destination, runner, _now)
+    internal TransferOperationViewModel EnqueueEngineCopy(string source, string destination,
+        TransferOperationRunner runner, bool move = false)
+        => Schedule(new TransferOperationViewModel(move, [source], destination, runner, _now)
             { EngineTarget = Path.Combine(destination, Path.GetFileName(source)) });
 
     // A reviewed sync has its own pause and report controls, but consumes
@@ -1527,10 +1530,11 @@ public sealed class TransferManagerViewModel : ObservableObject
     // An accepted engine job already owns its slot. Watching it must not
     // queue another pass or offer controls through the ordinary service.
     internal TransferOperationViewModel ObserveEngineCopy(string id, string source, string destination,
-        Task<TransferOperationStatus> outcome)
+        Task<TransferOperationStatus> outcome, bool move = false)
     {
-        var operation = new TransferOperationViewModel($"Copy {Path.GetFileName(source)}", $"{source} → {destination}",
-            (_, _) => outcome, _now) { EngineTarget = destination };
+        var verb = move ? "Move" : "Copy";
+        var operation = new TransferOperationViewModel($"{verb} {Path.GetFileName(source)}", $"{source} → {destination}",
+            (_, _) => outcome, _now, move) { EngineTarget = destination };
         operation.SetOperationId(id);
         return StartIndependent(operation);
     }

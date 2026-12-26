@@ -11,7 +11,7 @@ internal sealed record PilotFolder(string Path, PilotFile[] Files, bool Availabl
 
 internal sealed record PilotCopy(Guid Id, string Epoch, string Name, string Status, LocalCopyProgress? Progress,
     LocalCopyPause? Pause, bool Active, bool CanControl, bool UndoEligible,
-    LocalCopyHistory? History = null, bool RedoEligible = false)
+    LocalCopyHistory? History = null, bool RedoEligible = false, bool Move = false)
 {
     // Mirrors MAX_PAUSE_TRANSITIONS in the engine catalog. Cancellation has its own command.
     private const long MaxPauseTransitions = 64;
@@ -104,17 +104,10 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
         var changed = page.HighWater != _water;
         if (changed)
         {
-            // Discover recent operations even if the client died before recording
-            // its view or another window started a copy. Never submit a restored ID.
-            if (page.HasMore)
-            {
-                var after = page.HighWater - 64;
-                page = await client.GetLocalCopyPageAsync(page.Epoch, after, page.HighWater, 64, ct).ConfigureAwait(false);
-                LocalCopyReplay.ValidatePage(page, _session.Epoch, after, after + 64, 64);
-            }
+            var recent = await RecentOperationsAsync(client, page, ct).ConfigureAwait(false);
             if (!safeMode)
                 await LocalCopyReplay.CatchUpAsync(client, profile, 64, ct).ConfigureAwait(false);
-            foreach (var entry in page.Entries) Remember(Guid.ParseExact(entry.OperationId, "N"));
+            foreach (var id in recent) Remember(id);
         }
 
         var lostReply = false;
@@ -127,7 +120,7 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
         // additional row per tick for changes from another window. A manual
         // refresh reads every visible row and never repeats an action.
         var probe = _recent.Count == 0 ? Guid.Empty : _recent[_historyProbe % _recent.Count];
-        _historyProbe = (_historyProbe + 1) % 64;
+        _historyProbe = (_historyProbe + 1) % HistoryLimit;
         var historyChanged = false;
         var copies = new List<PilotCopy>();
         foreach (var id in _recent)
@@ -144,10 +137,14 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
                 await monitor.RefreshAsync(client, profile, ct).ConfigureAwait(false);
             var snapshot = monitor.Snapshot!;
             if (snapshot.Epoch != _session.Epoch) throw new InvalidDataException("Stale copy snapshot.");
+            var move = LocalCopyPilot.IsMove(profile, id, ct);
             LocalCopyPause? pause = null;
-            if (snapshot.State == "accepted")
+            if (snapshot.State == "accepted" && !move)
                 pause = await client.GetLocalCopyPauseAsync(snapshot.Epoch, snapshot.OperationId, ct).ConfigureAwait(false);
-            var copy = Present(id, snapshot, _names.GetValueOrDefault(id), monitor.Progress, pause, safeMode, false);
+            var name = move && snapshot.Receipt is null
+                ? Path.GetFileName(LocalCopyPilot.ReadProposal(profile, id, ct).Source)
+                : _names.GetValueOrDefault(id);
+            var copy = Present(id, snapshot, name, monitor.Progress, pause, safeMode, false, move);
             if (snapshot.Receipt is { } result && LocalCopyScope.Nested(profile, result.Source, result.Destination))
             {
                 var workspace = Path.GetDirectoryName(profile)!;
@@ -165,15 +162,15 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
                     (prior.Version > history.Version || prior.Version == history.Version && prior != history
                         && !(prior.State == "needsReview" && prior.CommandId == history.CommandId)))
                     throw new InvalidDataException("Inconsistent history response.");
-                var eligible = !safeMode && CanChangeHistory(id, receipt, history, ct);
+                var eligible = !safeMode && CanChangeHistory(id, receipt, history, move, ct);
                 historyChanged |= previous?.History != history;
                 copy = copy with
                 {
                     History = history,
                     Status = history.State switch
                     {
-                        "undone" => "Undone",
-                        "restored" => "Restored",
+                        "undone" => move ? "Move undone" : "Undone",
+                        "restored" => move ? "Move redone" : "Restored",
                         "needsReview" => "History needs review",
                         _ => copy.Status,
                     },
@@ -194,15 +191,43 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             Submitting = _submission is not null, LostReply = lostReply };
     }
 
+    private const int HistoryLimit = 64;
+
+    private static async Task<IEnumerable<Guid>> RecentOperationsAsync(NamedPipeJsonClient client,
+        LocalCopyPage first, CancellationToken ct)
+    {
+        // One operation emits up to three events. Read a bounded tail at
+        // one watermark so a 32-file selection cannot hide its own Undo rows.
+        const int pageSize = 64;
+        var ids = new List<Guid>();
+        var after = Math.Max(0, first.HighWater - 3 * HistoryLimit);
+        while (after < first.HighWater)
+        {
+            var page = first;
+            if (after > 0)
+            {
+                page = await client.GetLocalCopyPageAsync(first.Epoch, after, first.HighWater, pageSize, ct)
+                    .ConfigureAwait(false);
+                LocalCopyReplay.ValidatePage(page, first.Epoch, after, first.HighWater, pageSize);
+            }
+            foreach (var entry in page.Entries) ids.Add(Guid.ParseExact(entry.OperationId, "N"));
+            after = page.NextSequence;
+        }
+        // Remember inserts at the front. Replay the most recent occurrence
+        // of each ID oldest first, without evicting still-visible monitors.
+        ids.Reverse();
+        return ids.Distinct().Take(HistoryLimit).Reverse();
+    }
+
     private void Remember(Guid id)
     {
         _recent.Remove(id);
         _recent.Insert(0, id);
-        if (_recent.Count <= 64) return;
+        if (_recent.Count <= HistoryLimit) return;
         var old = _recent[^1];
         _monitors.Remove(old);
         _names.Remove(old);
-        _recent.RemoveAt(64);
+        _recent.RemoveAt(HistoryLimit);
     }
 
     internal async Task StartAsync(PilotFile file, CancellationToken ct)
@@ -270,28 +295,31 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
                 || id.ToString("N") != history.CommandId || history.CommandId == history.OperationId)
             || !(history.State switch
             {
-                "copied" => history.Version == 0 && history.Revision == snapshot.Receipt.Revision,
+                "copied" or "moved" => history.Version == 0 && history.Revision == snapshot.Receipt.Revision &&
+                    (history.State == "moved") == (snapshot.Receipt.Reason == "moved"),
                 "undone" => history.Version % 2 == 1 && SamePublication(snapshot.Receipt.Revision, history.Revision),
                 "restored" => history.Version > 0 && history.Version % 2 == 0 && SamePublication(snapshot.Receipt.Revision, history.Revision),
                 "needsReview" => history.Version > 0 && history.Revision is null,
                 _ => false,
             }))
-            throw new InvalidDataException("The history does not match the selected copy.");
+            throw new InvalidDataException("The history does not match the selected transfer.");
     }
 
-    private bool CanChangeHistory(Guid id, LocalCopyReceipt receipt, LocalCopyHistory history, CancellationToken ct)
+    private bool CanChangeHistory(Guid id, LocalCopyReceipt receipt, LocalCopyHistory history, bool move, CancellationToken ct)
     {
         if (history.Version >= 64 || history.Revision is null
             || !LocalCopyPilot.HasProjectedCopy(profile, id, receipt, ct))
             return false;
         try
         {
-            var nested = LocalCopyScope.Nested(profile, receipt.Source, receipt.Destination);
-            using var parents = nested ? LocalCopyScope.Hold(profile, Path.GetDirectoryName(receipt.Source)!,
+            var guarded = move || LocalCopyScope.Nested(profile, receipt.Source, receipt.Destination);
+            using var parents = guarded ? LocalCopyScope.Hold(profile, Path.GetDirectoryName(receipt.Source)!,
                 Path.GetDirectoryName(receipt.Destination)!) : null;
-            if (nested) LocalCopyPilot.CheckHistoryParents(profile, id, ct);
-            if (FileRevision.Read(receipt.Source) != receipt.SourceRevision) return false;
-            var kept = Path.Combine(profile, $"undo-{id:N}.kept");
+            if (guarded) LocalCopyPilot.CheckHistoryParents(profile, id, ct);
+            if (!move && FileRevision.Read(receipt.Source) != receipt.SourceRevision) return false;
+            // Undo a move to its vacant original name. Redo requires the
+            // same verified file there and a still vacant output name.
+            var kept = move ? receipt.Source : Path.Combine(profile, $"undo-{id:N}.kept");
             var redo = history.State == "undone";
             if (FileRevision.Read(redo ? kept : receipt.Destination) != history.Revision) return false;
             // Only absence of the target itself is permission to proceed.
@@ -307,8 +335,8 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             || _state.Copies.FirstOrDefault(c => c.Id == copy.Id) != copy
             || copy.History is not { } current || !(copy.UndoEligible || copy.RedoEligible)
             || !_monitors.TryGetValue(copy.Id, out var monitor) || monitor.Snapshot is not { Receipt: { } receipt } snapshot
-            || !CanChangeHistory(copy.Id, receipt, current, ct))
-            throw new InvalidOperationException("Refresh before changing this copy.");
+            || !CanChangeHistory(copy.Id, receipt, current, copy.Move, ct))
+            throw new InvalidOperationException("Refresh before changing this transfer.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
         var command = Guid.NewGuid().ToString("N");
@@ -345,29 +373,33 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
     }
 
     internal static PilotCopy Present(Guid id, LocalCopySnapshot snapshot, string? name, LocalCopyProgress? progress,
-        LocalCopyPause? pause, bool safeMode, bool eligible)
+        LocalCopyPause? pause, bool safeMode, bool eligible, bool move = false)
     {
         LocalCopyPilot.ValidateSnapshot(id, snapshot, null);
         if (snapshot.Receipt is { } receipt) LocalCopyPilot.ValidateReceiptShape(id, receipt);
+        if (snapshot.State == "completed" && move != (snapshot.Receipt?.Reason == "moved"))
+            throw new InvalidDataException("The receipt does not match the transfer type.");
         if (pause is not null && (pause.Epoch != snapshot.Epoch || pause.OperationId != snapshot.OperationId
             || pause.Version < 0 || pause.Paused && !pause.Requested || pause.Requested && !pause.Active))
             throw new InvalidDataException("Stale pause status.");
         var active = snapshot.State == "accepted";
         var status = snapshot.State switch
         {
-            "completed" => "Copied",
-            "needsReview" => "Needs review",
+            "completed" => move ? "Moved" : "Copied",
+            "needsReview" => move ? "Move needs review" : "Needs review",
             "failed" when snapshot.Receipt?.Reason == "cancelledBeforeStart" => "Cancelled",
-            "failed" => "Destination already exists",
-            "proposed" => "Not accepted",
+            "failed" => move ? "Move blocked · Destination already exists" : "Destination already exists",
+            "proposed" => move ? "Move not accepted" : "Not accepted",
+            _ when move => "Moving",
             _ when pause?.Paused == true => "Paused",
             _ when pause?.Requested == true => "Pausing…",
             _ => "Copying",
         };
         var title = snapshot.Receipt is { } result ? Path.GetFileName(result.Source) : name;
-        return new(id, snapshot.Epoch, title ?? $"Copy {id.ToString("N")[..8]}", status, active ? progress : null,
-            active ? pause : null, active, active && pause?.Active == true && !safeMode,
-            eligible && !safeMode && snapshot.Receipt?.UndoEligible == true);
+        return new(id, snapshot.Epoch, title ?? $"{(move ? "Move" : "Copy")} {id.ToString("N")[..8]}", status,
+            active && !move ? progress : null, active && !move ? pause : null,
+            active, active && !move && pause?.Active == true && !safeMode,
+            eligible && !safeMode && snapshot.Receipt?.UndoEligible == true, Move: move);
     }
 
     // Ordinary window close only detaches this pipe. Never call Shutdown or Cancel here.

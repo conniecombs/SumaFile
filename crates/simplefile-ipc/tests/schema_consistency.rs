@@ -62,6 +62,12 @@ fn pilot_methods_have_a_separate_handshake_count_and_dispatch_set() {
         assert!(!simplefile_ipc::is_control_method(name));
         assert!(commands["methods"].get(name).is_none());
     }
+    let moved = read_json("goldens/local-move.json");
+    assert_eq!(
+        moved["submit"]["method"],
+        simplefile_ipc::METHOD_SUBMIT_LOCAL_MOVE
+    );
+    assert_eq!(moved["completed"]["result"]["reason"], "moved");
     let examples = read_json("goldens/local-copy-receipt.json");
     for request in ["submit", "lookup", "acknowledge"] {
         assert!(simplefile_ipc::is_pilot_method(

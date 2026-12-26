@@ -11,8 +11,9 @@ public sealed partial class MainWindow
     // In this window there is one writer. Do not bind the ordinary toolbar,
     // workflow scheduler, shell menus, drop handlers, preview or plugin host
     // and then try to keep every individual callback disabled.
-    private const string EngineCommandUnavailable = "This window only browses folders and copies files from input to output.";
+    private const string EngineCommandUnavailable = "Use the toolbar to copy or move files from input to output.";
     private const string EngineFolderCommand = "copy-folder-contents";
+    private const string EngineMoveCommand = "move-engine-files";
     private readonly Dictionary<PaneId, IDisposable> _engineFolders = new();
     private readonly Dictionary<PaneId, TextBlock> _engineAddresses = new();
     private bool _engineNavigating;
@@ -25,7 +26,7 @@ public sealed partial class MainWindow
         // Its resize callback would rebuild navigable ancestors and drop targets
         // even without the ordinary workspace refresh.
         _breadcrumbs.Close();
-        TitleReleaseText.Text += " · Engine copy";
+        TitleReleaseText.Text += " · Engine transfers";
         PrimaryToolbarPanel.Visibility = SidebarPanel.Visibility = SidebarDivider.Visibility =
             PreviewPanel.Visibility = PreviewRail.Visibility = PreviewDivider.Visibility =
             StatusCenterButton.Visibility = PreviewToggleButton.Visibility = Visibility.Collapsed;
@@ -35,14 +36,18 @@ public sealed partial class MainWindow
         foreach (var (id, label) in new[]
         {
             ("go-up", "Up"), ("refresh", "Refresh"), ("copy", "Copy"), ("paste", "Paste"),
-            ("copy-to-pane", "Copy to other pane"), (EngineFolderCommand, "Copy folder contents"), ("transfers", "Transfers")
+            ("copy-to-pane", "Copy to other pane"), (EngineFolderCommand, "Copy folder contents"),
+            (EngineMoveCommand, "Move to other pane"), ("transfers", "Transfers")
         })
         {
             var button = new Button { Content = label, Style = ChromeStyle("SfGhostButtonStyle") };
-            if (id == EngineFolderCommand)
+            if (id is EngineFolderCommand or EngineMoveCommand)
             {
-                var help = "Copy files, including hidden files, into an existing folder of the same name in the right pane. " +
-                    "All matching subfolders must already exist.";
+                var help = id == EngineMoveCommand
+                    ? $"Review moving up to {ExplorerEngineRoute.SelectionLimit} files to the right pane. " +
+                        "Each successful move removes that file from input. Existing files stay untouched."
+                    : "Copy files, including hidden files, into an existing folder of the same name in the right pane. " +
+                        "All matching subfolders must already exist.";
                 ToolTipService.SetToolTip(button, help);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, help);
             }
@@ -95,8 +100,8 @@ public sealed partial class MainWindow
                 var dialog = new ContentDialog
                 {
                     XamlRoot = Content.XamlRoot,
-                    Title = "Close with copies waiting?",
-                    Content = "Copies still waiting in Explorer when you close will be dropped. The engine continues copies it has accepted.",
+                    Title = "Close with transfers waiting?",
+                    Content = "Transfers still waiting in Explorer when you close will be dropped. The engine continues transfers it has accepted.",
                     PrimaryButtonText = "Close Explorer",
                     CloseButtonText = "Keep open",
                     DefaultButton = ContentDialogButton.Close,
@@ -142,7 +147,7 @@ public sealed partial class MainWindow
         SyncFromWorkspace();
         SetStatusText(transfers.Operations.Count == 0
             ? $"Select up to {ExplorerEngineRoute.SelectionLimit} files in input. Copy and Paste work only inside this window."
-            : "Reconnected to the copy engine. Open Transfers to follow earlier copies.");
+            : "Reconnected to the copy engine. Open Transfers to follow earlier work.");
     }
 
     private void ReleaseEngineFolders()
@@ -266,6 +271,9 @@ public sealed partial class MainWindow
                 break;
             case EngineFolderCommand:
                 await CopyEngineFolderAsync(engine, workspace);
+                break;
+            case EngineMoveCommand:
+                await MoveEngineFilesAsync(engine, workspace);
                 break;
             case "transfers": ShowTransferProgressWindow(); break;
             default: SetStatusText(EngineCommandUnavailable); break;

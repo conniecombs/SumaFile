@@ -1,11 +1,12 @@
 # Isolated local copy engine
 
-Use this Windows test harness to exercise create-only file copies on a
+Use this Windows test harness to exercise non-replacing copies and moves on a
 fixed NTFS drive. The source and destination must have the same name in
 the fixture's `input` and `output` trees. Explorer can use existing
 subfolders and queue up to 32 individual files. It can also
 [copy folder contents](ENGINE_EXPLORER.md#copy-folder-contents) into an
-existing matching tree. The original copy picker lists root files. Each test creates its own
+existing matching tree or [move selected files](ENGINE_EXPLORER.md#move-selected-files)
+with separate confirmation. The original copy picker lists root files. Each test creates its own
 sibling `profile` directory. Never point these tools at a desktop profile.
 
 The standalone Rust executable requires the `engine-pilot` Cargo feature.
@@ -106,6 +107,36 @@ action, reuse of that destination and a successful maintenance drain.
 Preserve the input, output, retained file and entire profile. Record hashes
 and inspect the surviving files separately. The pilot has no automatic
 repair or purge command. It never guesses whether to repeat a rename.
+
+### Move receipts and history
+
+The new `submit_local_move` method is confined to shared, unmanaged test
+workspaces. A version 7 ticket binds the selected revision and both
+parent identities even for root files. Move proposals and accepted intents
+use different checksum inputs from copies. A move cannot be submitted as
+a copy, accepted by a Skip command or claimed by the old transfer queue.
+Keep the matching build with the workspace. Managed installation trials
+continue to require compatible version 4 or 5 tickets.
+
+Each move reserves both names for writing. Its durable pending record
+retains the original NTFS volume and file ID through a crash, including
+before a terminal receipt exists. The engine accepts the operation before
+one exclusive handle rename. A successful receipt uses `completed` and
+`moved`. A lost reply can be looked up by the original ID. A crash after
+acceptance without a receipt leads to review without another rename.
+
+Before a move or its Undo or Redo, the engine also checks pending version
+4 and 5 copy tickets. An external rename cannot release the original
+source or staged file for a move. If a ticket is busy or its staging
+record is still being written, wait for the copy to settle and try again.
+Missing or inconsistent evidence after an interruption requires review.
+
+Undo and Redo use the same guarded history journal as copies. They move
+the original object between the two vacant return paths. They never create
+an `undo-*.kept` copy or send a move through the ordinary copy Undo stack.
+An interrupted action blocks conflicting work pending review.
+On restart the control window restores the latest 64 distinct operations.
+Each file in a selection has its own history entry.
 
 ### Reviewed skips from Explorer
 
@@ -247,6 +278,6 @@ exercise rollback of interrupted writes to the ticket and index.
 
 The build digest detects mixed staged files and roots. It supplies no
 publisher trust or signed update path. The fixture does not qualify ordinary
-desktop transfers, arbitrary directories, overwrites, moves, provider or
+desktop transfers, arbitrary directories, overwrites, cross-volume moves, provider or
 network storage, Windows logoff, production safe mode or app updates.
 Leave the feature off for regular builds.

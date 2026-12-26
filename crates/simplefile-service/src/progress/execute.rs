@@ -1234,7 +1234,13 @@ fn copy_file_attempt_versioned(
 
     let mut stage = match first_open {
         Ok(file) => {
-            if native.is_none() && !engine_sparse(&source.initial) {
+            #[cfg(all(windows, feature = "local-copy-pilot"))]
+            let compressed = crate::local_copy::active()
+                && !moving
+                && prepare_engine_compression(&file, &source.initial, dst)?;
+            #[cfg(not(all(windows, feature = "local-copy-pilot")))]
+            let compressed = false;
+            if native.is_none() && !compressed && !engine_sparse(&source.initial) {
                 attempt.preallocate(&file);
             }
             AttemptStage {
@@ -3910,6 +3916,73 @@ fn discard_stripes(dst_file: &fs::File, dst: &Path, failure: Failure) -> Failure
     }
 }
 
+// A new NTFS stage inherits its parent's compression. Match the selected
+// source before allocating or writing bytes, including clearing inheritance
+// before the sparse writer runs. Never alter a directory or the source.
+#[cfg(all(windows, feature = "local-copy-pilot"))]
+fn prepare_engine_compression(
+    file: &fs::File,
+    source: &fs::Metadata,
+    dst: &Path,
+) -> Result<bool, Failure> {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        COMPRESSION_FORMAT_DEFAULT, COMPRESSION_FORMAT_NONE, FILE_ATTRIBUTE_COMPRESSED,
+        FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_SPARSE_FILE,
+    };
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_COMPRESSION;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    let staged = file
+        .metadata()
+        .map_err(|e| Failure::io("Inspect staged compression", dst, e))?;
+    let requested = source.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0;
+    if requested
+        && (source.file_attributes() | staged.file_attributes())
+            & (FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_SPARSE_FILE)
+            != 0
+    {
+        return Err(Failure::new("Incompatible NTFS compression flags", false));
+    }
+    if requested == (staged.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0) {
+        return Ok(requested);
+    }
+    if staged.len() != 0 {
+        return Err(Failure::new("Expected an empty staging file", false));
+    }
+    let format = if requested {
+        COMPRESSION_FORMAT_DEFAULT
+    } else {
+        COMPRESSION_FORMAT_NONE
+    };
+    let mut returned = 0;
+    count(Op::Set, dst);
+    crash_point(Op::Set, dst);
+    // SAFETY: the leased handle and both buffers remain live for this
+    // synchronous call. FSCTL_SET_COMPRESSION takes one USHORT.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_COMPRESSION,
+            (&format as *const u16).cast(),
+            std::mem::size_of_val(&format) as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(Failure::io(
+            "Set staged NTFS compression",
+            dst,
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(requested)
+}
+
 fn engine_sparse(_source: &fs::Metadata) -> bool {
     #[cfg(all(windows, feature = "local-copy-pilot"))]
     {
@@ -4890,6 +4963,14 @@ impl FileCopy<'_> {
             .in_list(ctx.records.list())
         } else {
             let begin = || {
+                #[cfg(all(windows, feature = "local-copy-pilot"))]
+                if crate::local_copy::active() && !moving {
+                    return ctx.records.begin_compression_capable_copy(
+                        &src.to_string_lossy(),
+                        dst,
+                        &staged_path,
+                    );
+                }
                 ctx.records.begin_with_sharing(
                     &src.to_string_lossy(),
                     dst,

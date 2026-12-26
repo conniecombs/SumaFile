@@ -1,4 +1,4 @@
-//! A scoped service session for disposable, staged, create-only copies.
+//! A scoped service session for staged copies and same-volume create-only moves.
 //! Only the pilot build understands the launch options. An ordinary session
 //! cannot enter this mode through IPC.
 mod admission;
@@ -9,6 +9,7 @@ pub(crate) mod handoff;
 mod history;
 mod live;
 mod migration;
+mod move_file;
 mod retention;
 mod scope;
 mod store;
@@ -18,6 +19,7 @@ pub(crate) use history::{apply_history, history_status, HistoryCommand, HistoryR
 pub(crate) use live::{
     cancel, pause_state, progress, set_pause, CancelRequest, ProgressRequest, SetPause,
 };
+pub(crate) use move_file::{submit_move, SubmitMove};
 use scope::validate_scope;
 
 use serde::{Deserialize, Serialize};

@@ -137,6 +137,7 @@ fn explorer_browser_enforces_its_advertised_methods_before_parsing_params() {
         "create_archive",
         "install_update",
         "submit_local_copy",
+        "submit_local_move",
         "plugin:action",
         "LIST_DIRECTORY",
     ] {

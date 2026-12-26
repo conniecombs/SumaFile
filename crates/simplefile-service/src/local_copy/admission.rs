@@ -12,9 +12,10 @@ use sumafile_transfer::volume;
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 use windows_sys::Win32::Storage::FileSystem::{
-    FileCaseSensitiveInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileCaseSensitiveInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_DEVICE,
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_CASE_SENSITIVE_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
 // Match the default transfer lane. Also bound the number of handles any
@@ -40,6 +41,28 @@ pub(super) struct Reservation {
 
 #[must_use]
 pub(super) struct Freeze(Admission);
+
+impl Reservation {
+    /// The original object's claim follows the file through the rename.
+    /// Both directory entries remain reserved until the receipt commits.
+    pub(super) fn move_vacant(&self, file: &File) -> Result<bool, String> {
+        let identity = file_id_from_handle(file).ok_or("Cannot identify the move source")?;
+        let state = self.admission.state()?;
+        let Some([from, to]) = state.active.get(&self.id).map(Vec::as_slice) else {
+            return Err("A move requires two reserved names".into());
+        };
+        if !from.write
+            || !to.write
+            || identity.1 == 0
+            || from.leaf.object != Some(identity)
+            || identity.0 != from.leaf.parent.0
+            || identity.0 != to.leaf.parent.0
+        {
+            return Err("Expected the selected file and its target on the same volume".into());
+        }
+        Ok(to.leaf.object.is_none())
+    }
+}
 
 impl Admission {
     fn state(&self) -> Result<MutexGuard<'_, State>, String> {
@@ -352,7 +375,9 @@ fn pin(
         Err(e) => return Err(format!("Cannot reserve [{}]: {e}", path.display())),
     };
     let meta = handle.metadata().map_err(|e| e.to_string())?;
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    if meta.file_attributes()
+        & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_DEVICE)
+        != 0
         || !(meta.is_dir() || !ancestor && meta.is_file())
     {
         return Err("Expected an ordinary file or folder".into());

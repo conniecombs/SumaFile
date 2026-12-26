@@ -7,7 +7,7 @@ internal sealed partial class ExplorerEngineRoute
     private readonly CancellationTokenSource _detached = new();
     private int _restoreStarted;
 
-    private sealed record Observed(Guid Id, string Source, string Target)
+    private sealed record Observed(Guid Id, string Source, string Target, bool Move)
     {
         internal LocalCopyMonitor Monitor { get; } = new(Id);
         internal TaskCompletionSource<TransferOperationStatus> End { get; } =
@@ -34,7 +34,7 @@ internal sealed partial class ExplorerEngineRoute
             token.ThrowIfCancellationRequested();
             if (active.Count == 0) return;
             foreach (var item in active)
-                item.Row = manager.ObserveEngineCopy(item.Id.ToString("N"), item.Source, item.Target, item.End.Task);
+                item.Row = manager.ObserveEngineCopy(item.Id.ToString("N"), item.Source, item.Target, item.End.Task, item.Move);
             _ = FollowAsync(session, active);
             session = null;
         }
@@ -74,7 +74,7 @@ internal sealed partial class ExplorerEngineRoute
             var id = Guid.ParseExact(operation, "N");
             var proposal = LocalCopyPilot.ReadProposal(_profile, id, ct);
             if (!proposal.Accepted) throw new InvalidDataException("Missing copy acceptance.");
-            result.Add(new(id, proposal.Source, proposal.Destination));
+            result.Add(new(id, proposal.Source, proposal.Destination, LocalCopyPilot.IsMove(_profile, id, ct)));
         }
         return result;
     }
@@ -102,7 +102,7 @@ internal sealed partial class ExplorerEngineRoute
                     }
                     else if (item.Monitor.Progress is { Active: true } sample)
                         item.Row.ApplyExternalProgress(sample.BytesTransferred, sample.TotalBytes,
-                            "Following the copy engine", (ulong)sample.BytesTransferred);
+                            item.Move ? "Following the move" : "Following the copy engine", (ulong)sample.BytesTransferred);
                     else
                     {
                         // An acceptance without a live worker or a receipt
@@ -122,7 +122,7 @@ internal sealed partial class ExplorerEngineRoute
 
         static void Unconfirmed(Observed item)
         {
-            item.Row.FinishWithErrors($"Check copy {item.Id:N} in the copy window.", true, []);
+            item.Row.FinishWithErrors(ReviewMessage(item.Row, item.Id.ToString("N")), true, []);
             item.End.TrySetResult(TransferOperationStatus.Failed);
         }
     }

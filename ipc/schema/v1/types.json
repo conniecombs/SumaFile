@@ -351,7 +351,7 @@
       "source": "crates/simplefile-service/src/local_copy/mod.rs",
       "fields": ["operationId", "attemptId", "receiptId", "intentDigest", "sequence", "status", "reason", "source", "sourceRevision", "destination", "revision", "undoEligible"],
       "optional": ["revision"],
-      "notes": "Durable terminal outcome for one local copy. sequence is 2 for this single-attempt pilot. sourceRevision identifies the accepted source. status is completed, failed or needsReview. reason is published, destinationExists, ownershipUncertain, interrupted, inspectionFailed or cancelledBeforeStart. cancelledBeforeStart has status failed. Only completed with undoEligible true and a nonempty owned destination revision can be eligible for Undo."
+      "notes": "Durable terminal outcome for one local copy or move. sequence is 2 for this single-attempt pilot. sourceRevision identifies the accepted source. status is completed, failed or needsReview. reason is published, moved, destinationExists, ownershipUncertain, interrupted, inspectionFailed or cancelledBeforeStart. A completed move preserves file identity and uses moved. cancelledBeforeStart has status failed. Only completed with undoEligible true and a nonempty owned destination revision can be eligible for Undo."
     },
     "LocalCopySnapshot": {
       "source": "crates/simplefile-service/src/local_copy/mod.rs",
@@ -381,7 +381,7 @@
     "LocalCopyHistory": {
       "source": "crates/simplefile-service/src/local_copy/history.rs",
       "fields": ["epoch", "operationId", "version", "state", "commandId", "revision"],
-      "notes": "Version tracks history actions independently of the original immutable receipt. State is copied, undone, restored or needsReview. Both nullable fields are always present. commandId is null only for the original copied state at version zero. revision is null only for needsReview."
+      "notes": "Version tracks history actions independently of the original immutable receipt. State is copied, moved, undone, restored or needsReview. Both nullable fields are always present. commandId is null only for the original copied or moved state at version zero. revision is null only for needsReview."
     },
     "LocalCopyConflict": {
       "source": "crates/simplefile-service/src/local_copy/conflict.rs",

@@ -371,6 +371,7 @@ impl StagingLease {
             overwrite && staged == destination,
             staged != destination,
             deny_writers,
+            false,
         ) {
             Ok(file) => file,
             Err(error) => {
@@ -755,6 +756,7 @@ fn open_staged(
     overwrite: bool,
     hidden: bool,
     deny_writers: bool,
+    read_data: bool,
 ) -> std::io::Result<File> {
     crate::ops::record(crate::ops::Op::Open, staged);
     crate::ops::crash_point(crate::ops::Op::Open, staged);
@@ -780,7 +782,14 @@ fn open_staged(
         // its final name is never renamed, and a folder may let a file be
         // created and written but not deleted.
         if hidden {
-            options.access_mode(GENERIC_WRITE | DELETE);
+            // NTFS compression control needs read and write access to the
+            // same file object. Never reopen a guarded stage by name.
+            let read = if read_data {
+                windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA
+            } else {
+                0
+            };
+            options.access_mode(GENERIC_WRITE | DELETE | read);
             if deny_writers {
                 options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
             }
@@ -919,13 +928,36 @@ impl FolderRecords {
         moved: Option<u64>,
         deny_writers: bool,
     ) -> Result<StagingLease, String> {
+        self.begin_with_access(source, destination, staged, moved, deny_writers, false)
+    }
+
+    /// A create-only copy whose compression must be set on the original
+    /// handle. Ordinary writes and moves retain their original permissions.
+    pub fn begin_compression_capable_copy(
+        &self,
+        source: &str,
+        destination: &Path,
+        staged: &Path,
+    ) -> Result<StagingLease, String> {
+        self.begin_with_access(source, destination, staged, None, true, true)
+    }
+
+    fn begin_with_access(
+        &self,
+        source: &str,
+        destination: &Path,
+        staged: &Path,
+        moved: Option<u64>,
+        deny_writers: bool,
+        read_data: bool,
+    ) -> Result<StagingLease, String> {
         let directory = staged
             .parent()
             .ok_or_else(|| "Cannot get destination directory".to_string())?;
         // Before the partial file exists: a stop right after it is created
         // leaves a file no record names, and the list is what finds it.
         self.enter(directory);
-        let create = || open_staged(staged, false, true, deny_writers);
+        let create = || open_staged(staged, false, true, deny_writers, read_data);
         let stage = match create() {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

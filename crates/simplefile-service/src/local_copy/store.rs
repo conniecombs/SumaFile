@@ -15,6 +15,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
+mod move_claims;
+pub(super) use move_claims::PendingCopies;
+
 fn storage_error(error: rusqlite::Error) -> String {
     format!("Local copy queue: {error}")
 }
@@ -67,6 +70,9 @@ struct Proposal {
     // protects the on-disk proposal. Receipt identities never change.
     checksum: String,
     accepted: i64,
+    // Unlike a temporary v6 skip choice, a v7 move remains distinct through
+    // acceptance, recovery, projection and every history action.
+    moving: bool,
     selection: Option<Selection>,
     skip_only: Option<SkipChoice>,
 }
@@ -170,7 +176,7 @@ impl Proposal {
     ) -> Result<Self, String> {
         let fields = match layout {
             4 => "SELECT id,source,destination,checksum,accepted FROM proposal",
-            5 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision FROM proposal",
+            5 | 7 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision FROM proposal",
             _ => return Err("Unsupported local copy proposal layout".into()),
         };
         let mut proposal = db
@@ -181,8 +187,9 @@ impl Proposal {
                     destination: row.get(2)?,
                     checksum: row.get(3)?,
                     accepted: row.get(4)?,
+                    moving: layout == 7,
                     skip_only: choice,
-                    selection: if layout == 5 {
+                    selection: if matches!(layout, 5 | 7) {
                         Some(Selection {
                             from: row.get(5)?,
                             to: row.get(6)?,
@@ -195,6 +202,9 @@ impl Proposal {
             })
             .map_err(storage_error)?;
         let mut fields = vec![operation_id, &proposal.source, &proposal.destination];
+        if proposal.moving {
+            fields.insert(0, "move-proposal-v1");
+        }
         if let Some(selected) = &proposal.selection {
             fields.extend([
                 selected.from.as_str(),
@@ -219,7 +229,10 @@ impl Proposal {
         Ok(proposal)
     }
 
-    fn require_choice(&self, skip: Option<(&str, &str)>) -> Result<(), String> {
+    fn require_copy(&self, skip: Option<(&str, &str)>) -> Result<(), String> {
+        if self.moving {
+            return Err("A move ticket cannot authorize a copy or skip".into());
+        }
         if let Some(choice) = &self.skip_only {
             if skip != Some((choice.command.as_str(), choice.version.as_str())) {
                 return Err("Only the reviewed skip is permitted for this proposal".into());
@@ -300,7 +313,7 @@ impl Proposal {
                 destination: self.destination.clone(),
             },
         )?;
-        if nested != self.selection.is_some() {
+        if (nested || self.moving) != self.selection.is_some() {
             return Err("Wrong ticket version for this copy scope".into());
         }
         Ok(())
@@ -625,6 +638,9 @@ impl Job {
         proposal: &Proposal,
         indexed: bool,
     ) -> Result<Option<(LocalCopyReceipt, bool)>, String> {
+        if proposal.moving && !indexed {
+            return Err("A move requires a shared profile".into());
+        }
         let attempt = (proposal.accepted == 1)
             .then(|| Self::read_attempt(db, profile, proposal))
             .transpose()?;
@@ -640,6 +656,9 @@ impl Job {
         let mut rows = query.query([&proposal.id]).map_err(storage_error)?;
         let mismatch = "The copy ticket disagrees with the profile index";
         if let Some((receipt, acknowledged)) = &attempt {
+            if proposal.moving && matches!(receipt.status.as_str(), "accepted" | "needsReview") {
+                catalog::verify_pending_move(db, receipt)?;
+            }
             for phase in 1..=receipt.sequence + i64::from(*acknowledged) {
                 let row = rows.next().map_err(storage_error)?.ok_or(mismatch)?;
                 let sequence: i64 = row.get(0).map_err(storage_error)?;
@@ -676,9 +695,30 @@ impl Job {
     pub(super) fn matches(&self, source: &str, destination: &str) -> Result<(), String> {
         // A pending review never authorizes a submit, even if the occupied
         // name has disappeared since the user chose Skip.
-        self.proposal.require_choice(None)?;
+        self.proposal.require_copy(None)?;
         if self.proposal.source != source || self.proposal.destination != destination {
             return Err("This operation ID belongs to a different local copy".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn matches_move(
+        &self,
+        source: &str,
+        destination: &str,
+        revision: &str,
+    ) -> Result<(), String> {
+        if !self.proposal.moving
+            || self.changes.is_none()
+            || self.proposal.source != source
+            || self.proposal.destination != destination
+            || self
+                .proposal
+                .selection
+                .as_ref()
+                .is_none_or(|s| s.revision != revision)
+        {
+            return Err("The selected file does not match this move".into());
         }
         Ok(())
     }
@@ -695,17 +735,25 @@ impl Job {
     }
 
     pub(super) fn revalidate_selection(&self) -> Result<(), String> {
+        self.revalidate_at(Path::new(&self.proposal.source))
+    }
+
+    pub(super) fn revalidate_at(&self, owned: &Path) -> Result<(), String> {
         if let Some(selected) = &self.proposal.selection {
             super::scope::verify_parent(&self.proposal.source, &selected.from)?;
             super::scope::verify_parent(&self.proposal.destination, &selected.to)?;
-            super::scope::verify_spelling(Path::new(&self.proposal.source))?;
+            super::scope::verify_spelling(owned)?;
         }
         Ok(())
     }
 
     fn intent(profile: &str, proposal: &Proposal, source_revision: &str) -> String {
         checksum(&[
-            "local-copy-v1:create-only:staged:flush",
+            if proposal.moving {
+                "local-move-v1:create-only:rename"
+            } else {
+                "local-copy-v1:create-only:staged:flush"
+            },
             profile,
             &proposal.checksum,
             source_revision,
@@ -713,8 +761,8 @@ impl Job {
     }
 
     pub(super) fn proposed(&self) -> Result<super::Submit, String> {
-        if self.proposal.accepted != 0 {
-            return Err("The copy was already accepted".into());
+        if self.proposal.accepted != 0 || self.proposal.moving {
+            return Err("Expected an unaccepted copy ticket".into());
         }
         Ok(super::Submit {
             operation_id: self.proposal.id.clone(),
@@ -728,7 +776,7 @@ impl Job {
         command: &str,
         version: &str,
     ) -> Result<Option<LocalCopyReceipt>, String> {
-        self.proposal.require_choice(Some((command, version)))?;
+        self.proposal.require_copy(Some((command, version)))?;
         let saved: Option<(String, String)> = self
             .db
             .query_row(
@@ -752,7 +800,16 @@ impl Job {
     }
 
     pub(super) fn accept(&mut self, source_revision: &str) -> Result<(), String> {
-        self.accept_or_skip(source_revision, None).map(|_| ())
+        self.proposal.require_copy(None)?;
+        self.accept_intent(source_revision, None).map(|_| ())
+    }
+
+    pub(super) fn accept_move(&mut self, source_revision: &str) -> Result<(), String> {
+        if !self.proposal.moving || self.changes.is_none() {
+            return Err("A move requires a shared move ticket".into());
+        }
+        super::move_file::require_unmanaged(Path::new(&self.profile))?;
+        self.accept_intent(source_revision, None).map(|_| ())
     }
 
     pub(super) fn skip(
@@ -761,16 +818,16 @@ impl Job {
         command: &str,
         version: &str,
     ) -> Result<LocalCopyReceipt, String> {
-        self.accept_or_skip(source_revision, Some((command, version)))?
+        self.proposal.require_copy(Some((command, version)))?;
+        self.accept_intent(source_revision, Some((command, version)))?
             .ok_or_else(|| "Missing skip receipt".into())
     }
 
-    fn accept_or_skip(
+    fn accept_intent(
         &mut self,
         source_revision: &str,
         skip: Option<(&str, &str)>,
     ) -> Result<Option<LocalCopyReceipt>, String> {
-        self.proposal.require_choice(skip)?;
         if self.proposal.accepted != 0
             || source_revision.is_empty()
             || self
@@ -782,6 +839,18 @@ impl Job {
             return Err("Cannot accept this local copy".into());
         }
         let digest = Self::intent(&self.profile, &self.proposal, source_revision);
+        let pending = self
+            .proposal
+            .moving
+            .then(|| {
+                PendingCopies::capture(
+                    &self.db,
+                    "catalog",
+                    Path::new(&self.profile),
+                    source_revision,
+                )
+            })
+            .transpose()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -791,8 +860,19 @@ impl Job {
         if Proposal::read(&tx, &self.proposal.id)? != self.proposal {
             return Err("Local copy proposal changed before acceptance".into());
         }
+        if let Some(pending) = pending {
+            pending.verify(&tx, "catalog")?;
+        }
         if self.changes.is_some() {
-            catalog::accept(&tx, &self.proposal.id, &digest, &self.proposal.destination)?;
+            catalog::accept_transfer(
+                &tx,
+                &self.proposal.id,
+                &digest,
+                &self.proposal.destination,
+                self.proposal
+                    .moving
+                    .then_some((&self.proposal.source, source_revision)),
+            )?;
         }
         // Deliberately no IF NOT EXISTS. A leftover attempt cannot be
         // silently re-admitted, even if the proposal flag was damaged.
@@ -855,6 +935,7 @@ impl Job {
     // Retain the staging identity even if the worker later retires its own
     // journal. This is evidence for review, never permission to remove a file.
     pub(super) fn record_stage(&self, path: &Path, identity: &str) -> Result<(), String> {
+        self.proposal.require_copy(None)?;
         let changed = self
             .db
             .execute(
@@ -870,6 +951,9 @@ impl Job {
     }
 
     fn attempt(&self) -> Result<LocalCopyReceipt, String> {
+        if self.proposal.moving && self.changes.is_none() {
+            return Err("A move requires a shared profile".into());
+        }
         Self::read_attempt(&self.db, &self.profile, &self.proposal).map(|(attempt, _)| attempt)
     }
 
@@ -915,7 +999,7 @@ impl Job {
                 && ack == 0
                 || sequence == 2
                     && matches!(ack, 0 | 1)
-                    && valid_terminal(&status, &reason, revision.as_deref()))
+                    && valid_terminal(proposal, &status, &reason, revision.as_deref()))
         {
             return Err("Damaged or mismatched local copy attempt".into());
         }
@@ -988,7 +1072,9 @@ impl Job {
         reason: &str,
         revision: Option<String>,
     ) -> Result<LocalCopyReceipt, String> {
-        if self.proposal.accepted != 1 || !valid_terminal(status, reason, revision.as_deref()) {
+        if self.proposal.accepted != 1
+            || !valid_terminal(&self.proposal, status, reason, revision.as_deref())
+        {
             return Err("Invalid local copy outcome".into());
         }
         let receipt = self.attempt()?;
@@ -1055,9 +1141,14 @@ impl Job {
 #[cfg(test)]
 mod shared_tests;
 
-fn valid_terminal(status: &str, reason: &str, revision: Option<&str>) -> bool {
+fn valid_terminal(proposal: &Proposal, status: &str, reason: &str, revision: Option<&str>) -> bool {
     match (status, reason) {
-        ("completed", "published") => revision.is_some_and(|stamp| !stamp.trim().is_empty()),
+        ("completed", "published") if !proposal.moving => {
+            revision.is_some_and(|stamp| !stamp.trim().is_empty())
+        }
+        ("completed", "moved") if proposal.moving => proposal.selection.as_ref().is_some_and(|s| {
+            revision.is_some_and(|stamp| super::history::same_move(&s.revision, stamp))
+        }),
         ("failed", "destinationExists" | "cancelledBeforeStart")
         | ("needsReview", "interrupted" | "ownershipUncertain" | "inspectionFailed") => {
             revision.is_none()

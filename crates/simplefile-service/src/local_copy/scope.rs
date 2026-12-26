@@ -89,13 +89,14 @@ pub(super) fn verify_spelling(path: &Path) -> Result<(), String> {
 // inherits its destination ACL and archive bit. Reads can change access time.
 pub(super) fn check_fidelity(source: &File, staged: &File) -> Result<(), String> {
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
-        FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
-        FILE_ATTRIBUTE_SYSTEM,
+        FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN,
+        FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM,
     };
     let input = source.metadata().map_err(|e| e.to_string())?;
     let output = staged.metadata().map_err(|e| e.to_string())?;
     let carried = FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_COMPRESSED
         | FILE_ATTRIBUTE_READONLY
         | FILE_ATTRIBUTE_SYSTEM
         | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED

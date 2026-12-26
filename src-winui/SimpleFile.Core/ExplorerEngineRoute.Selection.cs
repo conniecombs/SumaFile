@@ -4,6 +4,7 @@ using Microsoft.Win32.SafeHandles;
 namespace SimpleFile.Core;
 
 internal sealed record EngineConflictReview(IReadOnlyList<string> Existing, int NewFiles);
+internal sealed record EngineMoveItem(string Source, string Destination);
 
 internal sealed partial class ExplorerEngineRoute
 {
@@ -22,10 +23,27 @@ internal sealed partial class ExplorerEngineRoute
         string[] sources, string destination, bool move, bool fresh, TransferTarget? chosen,
         Func<EngineConflictReview, Task<bool>>? review = null)
     {
-        if (!fresh || move || chosen is not null && chosen.Path != destination ||
-            sources.Length is < 1 or > SelectionLimit)
+        if (!fresh || move || chosen is not null && chosen.Path != destination)
             throw new InvalidOperationException($"Choose up to {SelectionLimit} files to copy from input to output.");
+        return PrepareSelectionAsync(manager, sources, destination, chosen, review, null, null);
+    }
 
+    // Move has its own explicit consent. Neither a generic move flag nor a
+    // copy conflict decision is authority to remove an input name.
+    internal Task<TransferOperationViewModel[]> EnqueueMoveAsync(TransferManagerViewModel manager,
+        string[] sources, string destination, Func<IReadOnlyList<EngineMoveItem>, Task<bool>> confirm,
+        Func<bool>? stillCurrent = null)
+    {
+        ArgumentNullException.ThrowIfNull(confirm);
+        return PrepareSelectionAsync(manager, sources, destination, null, null, confirm, stillCurrent);
+    }
+
+    private Task<TransferOperationViewModel[]> PrepareSelectionAsync(TransferManagerViewModel manager,
+        string[] sources, string destination, TransferTarget? chosen, Func<EngineConflictReview, Task<bool>>? review,
+        Func<IReadOnlyList<EngineMoveItem>, Task<bool>>? confirmMove, Func<bool>? stillCurrent)
+    {
+        if (sources.Length is < 1 or > SelectionLimit)
+            throw new InvalidOperationException($"Choose between 1 and {SelectionLimit} files from input.");
         // Take a snapshot before yielding. Resolve no drive and touch no path
         // until every name has passed the same lexical checks.
         var paths = sources.ToArray();
@@ -41,21 +59,23 @@ internal sealed partial class ExplorerEngineRoute
             foreach (var path in paths)
             {
                 ct.ThrowIfCancellationRequested();
-                files.Add(InspectFile(path, destination));
+                files.Add(InspectFile(path, destination, move: confirmMove is not null));
             }
             return files;
-        });
+        }, confirmMove, stillCurrent);
     }
 
     private async Task<TransferOperationViewModel[]> PrepareAsync(TransferManagerViewModel manager,
         TransferTarget? chosen, string sourceFolder, string destinationParent, int minimumFiles,
         Func<EngineConflictReview, Task<bool>>? review,
-        Func<LocalCopyScope, CancellationToken, List<Selection>> inspect)
+        Func<LocalCopyScope, CancellationToken, List<Selection>> inspect,
+        Func<IReadOnlyList<EngineMoveItem>, Task<bool>>? confirmMove = null,
+        Func<bool>? stillCurrent = null)
     {
         void RequireSpace(int count)
         {
             if (manager.Operations.Count(row => !row.IsTerminal) + count > SelectionLimit)
-                throw new InvalidOperationException($"Wait for earlier copies to finish or select fewer files. Up to {SelectionLimit} can be queued at once.");
+                throw new InvalidOperationException($"Wait for earlier transfers to finish or select fewer files. Up to {SelectionLimit} can be queued at once.");
         }
 
         if (Interlocked.Exchange(ref _preparing, 1) != 0)
@@ -77,17 +97,22 @@ internal sealed partial class ExplorerEngineRoute
             RequireSpace(checkedFiles.Count);
             var existing = checkedFiles.Where(file => file.ExistingRevision is not null)
                 .Select(file => file.Target).ToArray();
-            if (existing.Length != 0)
+            if (existing.Length != 0 && confirmMove is not null)
+                throw new IOException($"Nothing moved. Choose another output folder. {existing[0]} already exists.");
+            if (existing.Length != 0 && review is null)
+                throw new IOException("An output name is occupied. No files were replaced.");
+            if (existing.Length != 0 || confirmMove is not null)
             {
-                if (review is null)
-                    throw new IOException("An output name is occupied. No files were replaced.");
                 // No selection handles, job, pipe request or engine slot is
                 // held while the user decides. Never infer an answer for a
                 // newly occupied name or silently copy one that disappeared.
-                if (!await review(new(Array.AsReadOnly(existing), checkedFiles.Count - existing.Length)))
-                    return [];
+                var accepted = confirmMove is null
+                    ? await review!(new(Array.AsReadOnly(existing), checkedFiles.Count - existing.Length))
+                    : await confirmMove(Array.AsReadOnly(checkedFiles
+                        .Select(file => new EngineMoveItem(file.Source, file.Target)).ToArray()));
+                if (!accepted) return [];
                 ct.ThrowIfCancellationRequested();
-                if (!checkedFiles.SequenceEqual(await ScanAsync()))
+                if (!checkedFiles.SequenceEqual(await ScanAsync()) || stillCurrent?.Invoke() == false)
                     throw new IOException("The selection changed during review. Check both folders and try again.");
                 ct.ThrowIfCancellationRequested();
                 RequireSpace(checkedFiles.Count);
@@ -97,19 +122,21 @@ internal sealed partial class ExplorerEngineRoute
             // rows. Each rechecks its own revision, parents and admission at
             // start, and can fail or be cancelled independently.
             return checkedFiles.Select(file => manager.EnqueueEngineCopy(file.Source, file.Folder,
-                (row, token) => RunAsync(row, file, chosen, token))).ToArray();
+                (row, token) => RunAsync(row, file, chosen, token), move: confirmMove is not null)).ToArray();
         }
         finally { Volatile.Write(ref _preparing, 0); }
     }
 
-    private static Selection InspectFile(string path, string folder)
+    private static Selection InspectFile(string path, string folder, bool move = false)
     {
         using var input = FileRevision.OpenOrdinaryFile(path);
-        return Inspect(input, path, folder);
+        return Inspect(input, path, folder, move);
     }
 
-    private static Selection Inspect(FileStream input, string source, string folder)
+    private static Selection Inspect(FileStream input, string source, string folder, bool move = false)
     {
+        if (move && !FileRevision.IsPlainInventoryFile(input.SafeFileHandle))
+            throw new IOException($"Move requires ordinary files without hard links or extra data streams. Check {source}.");
         var revision = InspectRevision(input, source);
         var destination = Path.Combine(folder, Path.GetFileName(source));
         var occupied = true;

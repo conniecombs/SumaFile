@@ -12,8 +12,9 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use sumafile_transfer::staging;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ,
+    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DEVICE,
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_READ, FILE_SHARE_READ,
 };
 
 // An even ceiling always reserves a final restore for a successful Undo.
@@ -166,6 +167,7 @@ pub(super) fn check_destination(
     db: &Connection,
     schema: &str,
     destination: &str,
+    moving: Option<&str>,
 ) -> Result<(), String> {
     if !has_history(db, schema)? {
         return Ok(());
@@ -187,7 +189,14 @@ pub(super) fn check_destination(
         let digest: String = row.get(4).map_err(error)?;
         let change = super::retention::decode(seq, &operation, &digest, &body, &checksum)?;
         let receipt = change.receipt.ok_or("Missing history receipt")?;
-        if admission::pending_overlap(&receipt.destination, destination)? {
+        if admission::pending_overlap(&receipt.destination, destination)?
+            || receipt.reason == "moved"
+                && admission::pending_overlap(&receipt.source, destination)?
+            || moving.is_some_and(|file| {
+                catalog::identity(&receipt.source_revision) == Some(file)
+                    || receipt.revision.as_deref().and_then(catalog::identity) == Some(file)
+            })
+        {
             return Err("A previous history action needs review".into());
         }
     }
@@ -207,10 +216,10 @@ fn original(epoch: &str, id: &str) -> Result<LocalCopyReceipt, String> {
             snapshot.acknowledged
                 && r.undo_eligible
                 && r.status == "completed"
-                && r.reason == "published"
+                && matches!(r.reason.as_str(), "published" | "moved")
                 && r.revision.is_some()
         })
-        .ok_or("Expected an acknowledged, published copy")?;
+        .ok_or("Expected an acknowledged, completed transfer")?;
     super::validate_scope(
         fixture.profile.parent().ok_or("Missing profile root")?,
         &super::Submit {
@@ -259,6 +268,12 @@ fn same_publication(original: &str, current: &str) -> bool {
         })
 }
 
+// A move never creates a new object. Require real change times on both
+// sides, including every stored Undo/Redo revision.
+pub(super) fn same_move(original: &str, current: &str) -> bool {
+    !original.ends_with(".0") && !current.ends_with(".0") && same_publication(original, current)
+}
+
 // Read the bounded chain, including prior results needed for exact retries.
 // The state alternates, so the version also binds the direction of the action.
 fn read(
@@ -271,7 +286,12 @@ fn read(
         epoch: epoch.into(),
         operation_id: receipt.operation_id.clone(),
         version: 0,
-        state: "copied".into(),
+        state: if receipt.reason == "moved" {
+            "moved"
+        } else {
+            "copied"
+        }
+        .into(),
         command_id: None,
         revision: receipt.revision.clone(),
     };
@@ -299,7 +319,12 @@ fn read(
             || version > MAX_ACTIONS
             || digest != receipt.intent_digest
             || revision.as_deref().is_some_and(|rev| {
-                !same_publication(receipt.revision.as_deref().unwrap_or_default(), rev)
+                let original = receipt.revision.as_deref().unwrap_or_default();
+                if receipt.reason == "moved" {
+                    !same_move(original, rev)
+                } else {
+                    !same_publication(original, rev)
+                }
             })
             || checksum != stamp(receipt, &id, version, revision.as_deref())
         {
@@ -338,13 +363,18 @@ pub(crate) fn history_status(request: HistoryRequest) -> Result<LocalCopyHistory
     read(&tx, &request.epoch, &receipt, None)
 }
 
-fn hold_owned(path: &Path, revision: &str) -> Result<File, String> {
+pub(super) fn hold_owned(path: &Path, revision: &str) -> Result<File, String> {
     let file = OpenOptions::new()
         .access_mode(FILE_GENERIC_READ | DELETE)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .map_err(|e| format!("Cannot hold the published file: {e}"))?;
+        .map_err(|e| format!("Cannot hold the selected file: {e}"))?;
+    verify_owned(&file, revision)?;
+    Ok(file)
+}
+
+pub(super) fn verify_owned(file: &File, revision: &str) -> Result<(), String> {
     let meta = file.metadata().map_err(|e| e.to_string())?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: this open file owns the handle for the entire call.
@@ -352,13 +382,15 @@ fn hold_owned(path: &Path, revision: &str) -> Result<File, String> {
     if inspected == 0
         || info.nNumberOfLinks != 1
         || !meta.is_file()
-        || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || staging::published_revision(&file).as_deref() != Some(revision)
-        || simplefile_core::file_ops::has_alternate_streams(&file).map_err(|e| e.to_string())?
+        || meta.file_attributes()
+            & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_DEVICE)
+            != 0
+        || staging::published_revision(file).as_deref() != Some(revision)
+        || simplefile_core::file_ops::has_alternate_streams(file).map_err(|e| e.to_string())?
     {
-        return Err("The published copy changed or is no longer exclusively owned".into());
+        return Err("The selected file changed or is no longer exclusively owned".into());
     }
-    Ok(file)
+    Ok(())
 }
 
 pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory, String> {
@@ -404,32 +436,53 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
         return Err("Stale history version".into());
     }
 
+    let moving = receipt.reason == "moved";
+    if moving {
+        super::move_file::require_unmanaged(&fixture.profile)?;
+    }
+    let input = Path::new(&receipt.source);
     let output = Path::new(&receipt.destination);
     let kept = fixture.profile.join(format!("undo-{id}.kept"));
-    let _reservation =
+    // Move history returns the very same file to its original name. A copy
+    // instead keeps the independent source pinned and uses private storage.
+    let other = if moving { input } else { kept.as_path() };
+    let (from, to) = if undo {
+        (output, other)
+    } else {
+        (other, output)
+    };
+    let reservation = if moving {
+        shared.admission.try_reserve(id, &[], &[from, to])?
+    } else {
         shared
             .admission
-            .try_reserve(id, &[Path::new(&receipt.source)], &[output, &kept])?;
-    lease.check_parents(&_reservation)?;
-    let source = open_input(&receipt.source)?;
-    if staging::published_revision(&source).as_ref() != Some(&receipt.source_revision) {
-        return Err("The original copy source changed".into());
-    }
-    let (from, to) = if undo {
-        (output, kept.as_path())
+            .try_reserve(id, &[input], &[output, &kept])?
+    };
+    let _source = if moving {
+        lease.revalidate_at(from)?;
+        None
     } else {
-        (kept.as_path(), output)
+        lease.check_parents(&reservation)?;
+        let source = open_input(&receipt.source)?;
+        if staging::published_revision(&source).as_ref() != Some(&receipt.source_revision) {
+            return Err("The original copy source changed".into());
+        }
+        Some(source)
     };
     if !matches!(fs::symlink_metadata(to),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
         return Err("The history destination is occupied or unavailable".into());
     }
-    let file = hold_owned(
-        from,
-        current
-            .revision
-            .as_deref()
-            .ok_or("Missing owned revision")?,
-    )?;
+    let expected = current
+        .revision
+        .as_deref()
+        .ok_or("Missing owned revision")?;
+    let file = hold_owned(from, expected)?;
+    if moving && !reservation.move_vacant(&file)? {
+        return Err("The history destination changed".into());
+    }
+    let pending_copies = moving
+        .then(|| store::PendingCopies::capture(&db, "main", &fixture.profile, expected))
+        .transpose()?;
     // Admission is held until settlement. The journal is committed before
     // the only mutation, with no SQLite transaction held across filesystem I/O.
     let tx = db
@@ -437,7 +490,11 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
         .map_err(error)?;
     enable(&tx)?;
     catalog::check_pending(&tx, "main", Some(&receipt.destination))?;
-    check_destination(&tx, "main", &receipt.destination)?;
+    check_destination(&tx, "main", &receipt.destination, None)?;
+    if let Some(pending) = pending_copies {
+        pending.verify(&tx, "main")?;
+        catalog::check_move_source(&tx, "main", &receipt.source, expected)?;
+    }
     if read(&tx, epoch, &receipt, None)? != current {
         return Err("History changed during admission".into());
     }
@@ -460,10 +517,17 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
     boundary(fixture, id, "after-history-intent");
 
     // Never delete, replace, or fall back to moving by name after validation.
+    if moving {
+        lease.revalidate_at(from)?;
+        verify_owned(&file, expected)?;
+    }
     staging::rename_handle_exclusive(&file, to)
         .map_err(|e| format!("History rename needs review: {e}"))?;
     boundary(fixture, id, "after-history-rename");
     let revision = staging::published_revision(&file).ok_or("History revision needs review")?;
+    if moving {
+        verify_owned(&file, &revision)?;
+    }
     let checksum = stamp(&receipt, command, next, Some(&revision));
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -504,6 +568,52 @@ mod tests {
         for revision in ["1.a.3.4.5.7", "1.2.3.4.b.6", "1.2.3.4.5.", "1.2.3.4.5.6.7"] {
             assert!(!same_publication(original, revision));
         }
+    }
+
+    #[test]
+    fn move_refuses_either_file_of_an_interrupted_history_action_after_external_rename() {
+        let db = Connection::open_in_memory().unwrap();
+        catalog::initialize_schema(&db, "main").unwrap();
+        enable(&db).unwrap();
+        let wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../ipc/schema/v1/goldens/local-copy-receipt.json"
+        ))
+        .unwrap();
+        let mut receipt: LocalCopyReceipt =
+            serde_json::from_value(wire["completed"]["result"].clone()).unwrap();
+        receipt.source_revision = "1.a.3.4.5.6".into();
+        receipt.revision = Some("1.b.3.4.5.6".into());
+        let id = &receipt.operation_id;
+        let digest = &receipt.intent_digest;
+        let command = "0123456789abcdef0123456789abcdef";
+        let pending = stamp(&receipt, command, 1, None);
+        let body = serde_json::to_string(&crate::local_copy::LocalCopyChange {
+            sequence: 2,
+            operation_id: id.clone(),
+            state: "completed".into(),
+            receipt: Some(receipt.clone()),
+        })
+        .unwrap();
+        db.execute(
+            "INSERT INTO changes VALUES(2,?1,2,?2,?3,?4)",
+            params![id, digest, body, sha256_bytes(body.as_bytes())],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO history_actions VALUES(?1,?2,1,?3,NULL,?4)",
+            params![command, id, digest, pending],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO history_heads VALUES(?1,1,?2,1)",
+            params![id, pending],
+        )
+        .unwrap();
+        let renamed = r"D:\fixture\input\renamed.jpg";
+        for revision in ["1.a.3.4.5.7", "1.b.3.4.5.7"] {
+            assert!(catalog::check_move_source(&db, "main", renamed, revision).is_err());
+        }
+        catalog::check_move_source(&db, "main", renamed, "1.c.3.4.5.7").unwrap();
     }
 
     #[test]

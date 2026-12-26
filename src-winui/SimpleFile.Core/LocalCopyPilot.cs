@@ -29,6 +29,15 @@ internal static class LocalCopyPilot
         return Reserve(profile, source, destination, shared: true, skip);
     }
 
+    internal static Guid ReserveMove(string profile, string source, string destination, string sourceRevision)
+    {
+        RequireProfile(profile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceRevision);
+        using var registration = PilotInstallation.Enter(profile);
+        if (registration is not null) throw new InvalidOperationException("Moves require an unmanaged test workspace.");
+        return Reserve(profile, source, destination, shared: true, moveRevision: sourceRevision);
+    }
+
     internal static void CreateSharedProfile(string profile)
     {
         RequireProfile(profile);
@@ -89,16 +98,21 @@ internal static class LocalCopyPilot
         }
     }
 
-    private static Guid Reserve(string profile, string source, string destination, bool shared, SkipChoice? skip = null)
+    private static Guid Reserve(string profile, string source, string destination, bool shared,
+        SkipChoice? skip = null, string? moveRevision = null)
     {
         RequireProfile(profile);
         var nested = LocalCopyScope.Nested(profile, source, destination);
         if (nested && !shared) throw new InvalidDataException("Subfolders require shared admission.");
-        using var parents = nested ? LocalCopyScope.Hold(profile, Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!) : null;
+        var bindParents = nested || moveRevision is not null;
+        using var parents = bindParents ? LocalCopyScope.Hold(profile, Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!) : null;
         SyncPaths.RequireDirectory(Path.GetDirectoryName(source)!);
         SyncPaths.RequireDirectory(Path.GetDirectoryName(destination)!);
         using var input = FileRevision.OpenOrdinaryFile(source);
-        if (nested && !NativePath.VerbatimForm(source).Equals(SyncPaths.ResolvedPath(input.SafeFileHandle), StringComparison.OrdinalIgnoreCase))
+        if (moveRevision is not null && (moveRevision != FileRevision.ViewerVersion(input) ||
+            moveRevision.EndsWith(".0", StringComparison.Ordinal)))
+            throw new IOException("The selected move source changed.");
+        if (bindParents && !NativePath.VerbatimForm(source).Equals(SyncPaths.ResolvedPath(input.SafeFileHandle), StringComparison.OrdinalIgnoreCase))
             throw new IOException("Choose the original file without an alias.");
         var id = Guid.NewGuid();
         var operation = id.ToString("N");
@@ -107,13 +121,20 @@ internal static class LocalCopyPilot
         using var owner = shared ? OpenSharedProfile(profile) : CreateOwner(profile, operation);
         using var lease = TransferTicket.AcquireLease(prefix);
         var path = prefix + ".queue";
-        CreateProposal(path, operation, source, destination, nested, skip);
+        CreateProposal(path, operation, source, destination, nested, skip, moveRevision);
         return id;
     }
 
+    private static string SelectedDigest(bool move, string operation, string source, string destination,
+        string from, string to, string revision) => move
+            ? Checksum("move-proposal-v1", operation, source, destination, from, to, revision)
+            : Checksum(operation, source, destination, from, to, revision);
+
     internal static void CreateProposal(string path, string operation, string source, string destination,
-        bool nested = false, SkipChoice? skip = null)
+        bool nested = false, SkipChoice? skip = null, string? moveRevision = null)
     {
+        if (skip is not null && moveRevision is not null)
+            throw new InvalidOperationException("A move cannot use a copy conflict choice.");
         var version = skip?.Version(operation);
         string Seal(string digest) => skip is null ? digest :
             Checksum("skip-only-v1", digest, skip.CommandId, version!, nested ? "5" : "4");
@@ -129,11 +150,11 @@ internal static class LocalCopyPilot
                 id TEXT PRIMARY KEY, source TEXT NOT NULL, destination TEXT NOT NULL,
                 checksum TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0);
             """);
-        if (nested)
+        if (nested || moveRevision is not null)
         {
             var from = LocalCopyScope.Identity(source);
             var to = LocalCopyScope.Identity(destination);
-            var revision = FileRevision.Read(source);
+            var revision = moveRevision ?? FileRevision.Read(source);
             if (revision.Length == 0) throw new IOException("Cannot identify the selected source.");
             db.Execute("""
                 ALTER TABLE proposal ADD COLUMN source_parent TEXT;
@@ -141,12 +162,13 @@ internal static class LocalCopyPilot
                 ALTER TABLE proposal ADD COLUMN selected_revision TEXT;
                 PRAGMA user_version=5;
                 """);
+            if (moveRevision is not null) db.Execute("PRAGMA user_version=7;");
             using var insert = db.Prepare("""
                 INSERT INTO proposal(id,source,destination,checksum,source_parent,destination_parent,selected_revision)
                 VALUES(?,?,?,?,?,?,?)
                 """);
             insert.Bind(1, operation).Bind(2, source).Bind(3, destination)
-                .Bind(4, Seal(Checksum(operation, source, destination, from, to, revision)))
+                .Bind(4, Seal(SelectedDigest(moveRevision is not null, operation, source, destination, from, to, revision)))
                 .Bind(5, from).Bind(6, to).Bind(7, revision).Run();
         }
         else
@@ -189,9 +211,21 @@ internal static class LocalCopyPilot
     internal static async Task<LocalCopyReceipt> SubmitAsync(NamedPipeJsonClient client, string profile, Guid id,
         CancellationToken ct = default)
     {
-        var proposal = ReadProposal(profile, id, ct);
+        var proposal = ReadIntent(profile, id, ct);
+        if (proposal.Move) throw new InvalidDataException("A move cannot be submitted as a copy.");
         var receipt = await client.SubmitLocalCopyAsync(id.ToString("N"), proposal.Source, proposal.Destination, ct)
             .ConfigureAwait(false);
+        return await ProjectAndAcknowledgeAsync(client, profile, id, receipt, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<LocalCopyReceipt> SubmitMoveAsync(NamedPipeJsonClient client, string profile,
+        Guid id, string epoch, CancellationToken ct)
+    {
+        var proposal = ReadIntent(profile, id, ct);
+        if (!proposal.Move || proposal.Revision is null)
+            throw new InvalidDataException("Expected a move with a verified source revision.");
+        var receipt = await client.SubmitLocalMoveAsync(epoch, id.ToString("N"), proposal.Source, proposal.Destination,
+            proposal.Revision, ct).ConfigureAwait(false);
         return await ProjectAndAcknowledgeAsync(client, profile, id, receipt, ct).ConfigureAwait(false);
     }
 
@@ -268,8 +302,10 @@ internal static class LocalCopyPilot
         return (p.Source, p.Destination, p.Accepted);
     }
 
+    internal static bool IsMove(string profile, Guid id, CancellationToken ct) => ReadIntent(profile, id, ct).Move;
+
     private sealed record Intent(string Source, string Destination, bool Accepted, string Digest,
-        string? SourceParent, string? DestinationParent, string? Revision);
+        string? SourceParent, string? DestinationParent, string? Revision, bool Move);
 
     private static Intent ReadIntent(string profile, Guid id, CancellationToken ct)
     {
@@ -278,7 +314,7 @@ internal static class LocalCopyPilot
         SyncPaths.RequireDirectory(Path.GetDirectoryName(prefix)!);
         using var db = new LocalDatabase(prefix + ".queue", ct, readOnly: true);
         var version = db.Scalar("PRAGMA user_version");
-        if (version is not (4 or 5))
+        if (version is not (4 or 5 or 7))
             throw new InvalidDataException("This queue record is not a local copy proposal.");
         using var query = db.Prepare("SELECT id,source,destination,checksum,accepted FROM proposal");
         var operation = id.ToString("N");
@@ -289,8 +325,9 @@ internal static class LocalCopyPilot
         var accepted = query.Int(4);
         string? from = null, to = null, revision = null;
         var nested = LocalCopyScope.Nested(profile, source, destination);
-        if (nested != (version == 5)) throw new InvalidDataException("Copy ticket has the wrong scope.");
-        if (nested)
+        var move = version == 7;
+        if (!move && nested != (version == 5)) throw new InvalidDataException("Copy ticket has the wrong scope.");
+        if (nested || move)
         {
             using var parents = db.Prepare("SELECT source_parent,destination_parent,selected_revision FROM proposal");
             if (!parents.Read()) throw new InvalidDataException("Missing copy folder identities.");
@@ -300,11 +337,11 @@ internal static class LocalCopyPilot
             if (from.Length == 0 || to.Length == 0 || revision.Length == 0)
                 throw new InvalidDataException("Missing copy identity.");
         }
-        var digest = nested ? Checksum(operation, source, destination, from!, to!, revision!)
+        var digest = nested || move ? SelectedDigest(move, operation, source, destination, from!, to!, revision!)
             : Checksum(operation, source, destination);
         if (accepted is not (0 or 1) || query.Text(3) != digest || query.Read())
             throw new InvalidDataException("The local copy proposal is inconsistent.");
-        return new(source, destination, accepted == 1, digest, from, to, revision);
+        return new(source, destination, accepted == 1, digest, from, to, revision, move);
     }
 
     internal static void CheckHistoryParents(string profile, Guid id, CancellationToken ct)
@@ -327,12 +364,26 @@ internal static class LocalCopyPilot
         var valid = (receipt.Status, receipt.Reason, receipt.UndoEligible) switch
         {
             ("completed", "published", true) => !string.IsNullOrWhiteSpace(receipt.Revision),
+            ("completed", "moved", true) => SameMovedFile(receipt.SourceRevision, receipt.Revision),
             ("failed", "destinationExists" or "cancelledBeforeStart", false) => receipt.Revision is null,
             ("needsReview", "interrupted" or "inspectionFailed" or "ownershipUncertain", false) => receipt.Revision is null,
             _ => false,
         };
         if (!valid)
             throw new InvalidDataException("Invalid local copy outcome or Undo revision.");
+    }
+
+    // A handle rename can change the NTFS change time, never the volume,
+    // file ID, length, creation time or last write time.
+    private static bool SameMovedFile(string source, string? destination)
+    {
+        if (destination is null) return false;
+        var fields = source.Split('.');
+        var moved = destination.Split('.');
+        return fields.Length == 6 && moved.Length == 6 &&
+            fields.Take(5).SequenceEqual(moved.Take(5)) &&
+            fields.Concat(moved).All(value => value.Length is > 0 and <= 32 && value.All(char.IsAsciiHexDigitLower)) &&
+            fields[1] != "0" && fields[5] != "0" && moved[5] != "0";
     }
 
     internal static void ValidateChange(string profile, LocalCopyChange change, CancellationToken ct)
@@ -348,9 +399,10 @@ internal static class LocalCopyPilot
     {
         ValidateReceiptShape(id, receipt);
         var proposal = ReadIntent(profile, id, ct);
-        var digest = Checksum("local-copy-v1:create-only:staged:flush", profile,
+        var digest = Checksum(proposal.Move ? "local-move-v1:create-only:rename" : "local-copy-v1:create-only:staged:flush", profile,
             proposal.Digest, receipt.SourceRevision);
         if (!proposal.Accepted || receipt.Source != proposal.Source || receipt.Destination != proposal.Destination
+            || receipt.Status == "completed" && proposal.Move != (receipt.Reason == "moved")
             || proposal.Revision is not null && proposal.Revision != receipt.SourceRevision
             || receipt.IntentDigest != digest)
             throw new InvalidDataException("The receipt does not match the accepted local copy.");
@@ -406,9 +458,10 @@ internal static class LocalCopyPilot
     // carries the original revision so UndoStack also rechecks it at use time.
     internal static TransferResult? UndoCandidate(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
     {
-        // A legacy Undo stack has no parent identity fields. Nested work
-        // always goes through the engine's versioned history commands.
+        // A legacy copy Undo would remove the only remaining file after a move.
+        // Both moves and nested copies require versioned engine history.
         if (!HasProjectedCopy(profile, id, receipt, ct)
+            || receipt.Reason != "published"
             || LocalCopyScope.Nested(profile, receipt.Source, receipt.Destination)
             || FileRevision.Read(receipt.Destination) != receipt.Revision)
             return null;
@@ -428,10 +481,10 @@ internal static class LocalCopyPilot
         using var query = db.Prepare("""
             SELECT 1 FROM copy_history WHERE receipt_id=? AND operation_id=? AND attempt_id=? AND intent_digest=?
                 AND source=? AND destination=? AND revision=? AND source_revision=? AND sequence=2
-                AND status='completed' AND reason='published' AND undo_eligible=1
+                AND status='completed' AND reason=? AND undo_eligible=1
             """);
         return query.Bind(1, receipt.ReceiptId).Bind(2, receipt.OperationId).Bind(3, receipt.AttemptId)
                 .Bind(4, receipt.IntentDigest).Bind(5, receipt.Source).Bind(6, receipt.Destination)
-                .Bind(7, receipt.Revision).Bind(8, receipt.SourceRevision).Read();
+                .Bind(7, receipt.Revision).Bind(8, receipt.SourceRevision).Bind(9, receipt.Reason).Read();
     }
 }

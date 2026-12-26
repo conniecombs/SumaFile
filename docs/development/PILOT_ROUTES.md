@@ -48,7 +48,7 @@ losing a reply cannot transfer that job to the ordinary service.
 [PilotRoutes.cs](../../src-winui/SimpleFile.Core/PilotRoutes.cs) records each
 entry point's strongest effect and groups routes by owner, claim, aliases,
 recovery and required evidence of shutdown. The review covers **112 ordinary
-methods, 16 pilot methods and three transport methods**. The 77 other labels
+methods, 17 pilot methods and three transport methods**. The 77 other labels
 identify alternate frames, direct calls, background work and lifecycle paths.
 These labels are local review keys. Some reserve exclusions for unqualified
 modes such as scheduled work and cloud placeholders.
@@ -72,7 +72,7 @@ intercept dispatch or grant authority to write a profile.
 | `get_local_copy_admission`, `get_local_copy_snapshot`, `get_local_copy_page`, `wait_local_copy_change`, `get_local_copy_progress`, `get_local_copy_pause`, `get_local_copy_history` | Observe. Reconcile hints and progress against the durable catalog. |
 | `set_local_copy_pause`, `cancel_local_copy`, `acknowledge_local_copy` | Existing captured operation only. A command reply cannot stand in for terminal evidence. ACK follows committed projection. |
 | `get_local_copy_receipt` | Captured operation only. Recovery may settle an abandoned attempt. |
-| `get_local_copy_conflict`, `resolve_local_copy_conflict`, `submit_local_copy` | Defer. The prompt concerns a proposal. Even skip creates an acceptance, and submission can introduce fresh work. |
+| `get_local_copy_conflict`, `resolve_local_copy_conflict`, `submit_local_copy`, `submit_local_move` | Defer. The prompt concerns a proposal. Even skip creates an acceptance, and submission can introduce fresh work. |
 | `apply_local_copy_history` | Defer. Undo and Redo each require new admission, including when the original copy was captured for drain. |
 | `set_local_copy_admission`, `ipc.shutdown` | Reserved for lifecycle coordination. Verify actual engine exit separately. |
 | All other names | Deny. This includes ordinary controls, direct writes and unknown methods. |

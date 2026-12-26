@@ -32,7 +32,7 @@ public sealed class LocalCopyRouteTests
     public void EveryReviewedEntryHasAnOwnerAndAStopCondition()
     {
         Assert.Equal(112, Protocol.DomainMethodCount);
-        Assert.Equal(16, Protocol.PilotDomainMethodCount);
+        Assert.Equal(17, Protocol.PilotDomainMethodCount);
         Assert.True(PilotRoutes.MatchesProtocol(Protocol.DomainMethods, Protocol.PilotDomainMethods));
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var route in PilotRoutes.Inventory)
@@ -115,6 +115,8 @@ public sealed class LocalCopyRouteTests
         }
         // Skip applies to a proposal and creates an acceptance. A receipt lookup can settle an abandoned job.
         Assert.Equal(PilotRouteEffect.Write, PilotRoutes.Find("resolve_local_copy_conflict")!.Effect);
+        Assert.Equal(PilotRouteEffect.Write, PilotRoutes.Find("submit_local_move")!.Effect);
+        Assert.False(PilotRoutes.AllowsDuringDrain("submit_local_move", true));
         Assert.Equal(PilotRouteEffect.Observe, PilotRoutes.Find("get_local_copy_history")!.Effect);
         Assert.Equal(PilotRouteEffect.Write, PilotRoutes.Find("apply_local_copy_history")!.Effect);
         Assert.Equal(PilotRouteEffect.Recover, PilotRoutes.Find("get_local_copy_receipt")!.Effect);
