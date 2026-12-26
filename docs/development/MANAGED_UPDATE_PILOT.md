@@ -38,8 +38,9 @@ epoch or unverified build prevents admission.
 
 Use fresh version 1 catalogs for this trial. An Undo in the
 [desktop copy pilot](ENGINE_PILOT.md#what-undo-retains) creates a version 2
-history ledger and may retain a file for Redo. The current trial refuses
-that catalog. Keep it with its original stage. Do not downgrade the catalog,
+history ledger and may retain a file for Redo. [Receipt compaction](ENGINE_PILOT.md#copy-limits)
+creates a version 3 or 4 catalog. The current trial refuses versions 2–4.
+Keep the catalog with its original stage. Do not downgrade the catalog,
 discard retained files or rerun the trial on a partial profile.
 
 1. The coordinator checks the staged generation and a user-bound request

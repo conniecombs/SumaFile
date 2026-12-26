@@ -455,7 +455,11 @@ public sealed class TransferOperationViewModel : ObservableObject
                 ? RunningStatusDetailText()
                 : SummaryText;
 
-    public bool CanCancel => Status is TransferOperationStatus.Queued or TransferOperationStatus.Running;
+    // The Explorer can withdraw a queued request. Once the separate engine
+    // owns it, only that engine's versioned controls may change its state.
+    internal bool EngineCopy { get; init; }
+    public bool CanCancel => Status == TransferOperationStatus.Queued ||
+        Status == TransferOperationStatus.Running && !EngineCopy;
 
     /// <summary>
     /// Sync has its own controller because it runs multiple passes.
@@ -473,7 +477,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     }
 
     public bool CanPause => Status == TransferOperationStatus.Queued && UsesTransferQueue ||
-        Status == TransferOperationStatus.Running && (Sync is not null || (!IsExternal || IsComparison) && _passReported);
+        Status == TransferOperationStatus.Running && !EngineCopy && (Sync is not null || (!IsExternal || IsComparison) && _passReported);
 
     /// <summary>
     /// The row of a comparison: the file service runs it as a task of its own, so it can be paused, which the
@@ -490,7 +494,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// The per-task Options button. Only the service's local engine reads <c>transfer.overrides.v1</c>, so an external
     /// row (a plugin or archive-engine row) never offers it; a remote transfer's settings live in its plugin.
     /// </summary>
-    public bool CanChangeOptions => CanCancel && !IsExternal;
+    public bool CanChangeOptions => CanCancel && !IsExternal && !EngineCopy;
 
     public bool IsTerminal => Status is
         TransferOperationStatus.Completed or
@@ -572,7 +576,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// what is left of it. So is one that finished while files of it are kept: the user let them go, and can
     /// still have them. A cancelled task kept nothing, and a plugin's own work is not the file service's.
     /// </summary>
-    public bool CanRetry => !IsExternal && !RetryPending && FailedRetryItems is not { Length: 0 }
+    public bool CanRetry => !EngineCopy && !IsExternal && !RetryPending && FailedRetryItems is not { Length: 0 }
         && (Status == TransferOperationStatus.Failed
             || (Status is TransferOperationStatus.Completed or TransferOperationStatus.Skipped && HasKeptFiles));
 
@@ -1349,6 +1353,9 @@ public sealed class TransferManagerViewModel : ObservableObject
         return Schedule(new TransferOperationViewModel(move, sources, destination, runner, _now));
     }
 
+    internal TransferOperationViewModel EnqueueEngineCopy(string source, string destination, TransferOperationRunner runner)
+        => Schedule(new TransferOperationViewModel(false, [source], destination, runner, _now) { EngineCopy = true });
+
     // A reviewed sync has its own pause and report controls, but consumes
     // the same file service and disks as a normal transfer. It is never
     // automatically replayed after a restart with an old set of decisions.
@@ -1541,7 +1548,7 @@ public sealed class TransferManagerViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(operation);
 
-        if (operation.IsTerminal)
+        if (operation.IsTerminal || operation.EngineCopy && !operation.CanCancel)
         {
             return;
         }

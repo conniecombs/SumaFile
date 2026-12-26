@@ -269,7 +269,7 @@ public sealed partial class MainWindow : Window
         try
         {
             SetStatusText("Starting SumaFile's file service...");
-            var backend = new BackendSession();
+            var backend = CreateBrowserSession();
             _connection = new WorkspaceConnection(backend, new ConnectionHost(this));
             _backend = backend;
             await backend.StartAsync();

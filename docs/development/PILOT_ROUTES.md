@@ -1,5 +1,11 @@
 # Maintenance boundary for the local copy pilot
 
+The [opt-in Explorer client](ENGINE_EXPLORER.md) submits the qualified
+copy over the existing engine connection. Its separate browser service
+uses an outbound method filter and a fresh shell profile. This limits
+ordinary IPC on that connection. Other processes and direct filesystem
+operations still need independent ownership checks before general rollout.
+
 Only registered, disposable [engine pilot](ENGINE_PILOT.md) profiles qualify for
 this maintenance exercise. One accepted copy belongs to its original engine
 and profile until settlement. Reconnecting a client, changing versions or

@@ -49,22 +49,15 @@ pub(crate) struct LocalCopyHistory {
     revision: Option<String>,
 }
 
-fn schema_version(db: &Connection, schema: &str) -> Result<i64, String> {
-    match db
-        .query_one(&format!("PRAGMA {schema}.user_version"), [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .map_err(error)?
-    {
-        v @ (1 | 2) => Ok(v),
-        _ => Err("Unsupported history catalog".into()),
-    }
+fn has_history(db: &Connection, schema: &str) -> Result<bool, String> {
+    Ok(super::retention::version(db, schema)? % 2 == 0)
 }
 
 // Only an explicitly admitted history action upgrades the catalog. A v1
 // writer will reject this profile, even after an interrupted first rename.
 fn enable(db: &Connection) -> Result<(), String> {
-    if schema_version(db, "main")? == 1 {
+    let version = super::retention::version(db, "main")?;
+    if version % 2 == 1 {
         db.execute_batch(&format!(
             "CREATE TABLE history_actions(
                 id TEXT PRIMARY KEY, operation TEXT NOT NULL,
@@ -78,7 +71,8 @@ fn enable(db: &Connection) -> Result<(), String> {
              CREATE VIEW used_commands AS SELECT id FROM commands UNION ALL
                SELECT id FROM cancellations UNION ALL SELECT id FROM skips UNION ALL
                SELECT id FROM pauses UNION ALL SELECT id FROM history_actions;
-             PRAGMA user_version=2;"
+             PRAGMA user_version={};",
+            version + 1
         ))
         .map_err(error)?;
     }
@@ -86,14 +80,14 @@ fn enable(db: &Connection) -> Result<(), String> {
 }
 
 pub(super) fn validate_schema(db: &Connection) -> Result<(), String> {
-    let version = schema_version(db, "main")?;
+    let enabled = has_history(db, "main")?;
     let count: i64 = db.query_one(
         "SELECT count(*) FROM sqlite_schema WHERE name IN ('history_actions','history_heads') AND type='table'",
         [], |row| row.get(0)).map_err(error)?;
-    if count != if version == 2 { 2 } else { 0 } {
+    if count != if enabled { 2 } else { 0 } {
         return Err("Missing or incompatible history ledger".into());
     }
-    if version == 1 {
+    if !enabled {
         return Ok(());
     }
     let valid: bool = db
@@ -114,7 +108,7 @@ pub(super) fn validate_schema(db: &Connection) -> Result<(), String> {
     check_heads(db, "main")?;
     let mut stmt = db
         .prepare(
-            "SELECT h.operation, c.body, c.checksum FROM history_heads h
+            "SELECT h.operation, c.body, c.checksum, c.seq, c.digest FROM history_heads h
          LEFT JOIN changes c ON h.operation=c.operation AND c.phase=2",
         )
         .map_err(error)?;
@@ -123,13 +117,11 @@ pub(super) fn validate_schema(db: &Connection) -> Result<(), String> {
         let operation: String = row.get(0).map_err(error)?;
         let body: String = row.get(1).map_err(error)?;
         let checksum: String = row.get(2).map_err(error)?;
-        let change: super::LocalCopyChange =
-            serde_json::from_str(&body).map_err(|_| "Invalid history receipt")?;
+        let seq: i64 = row.get(3).map_err(error)?;
+        let digest: String = row.get(4).map_err(error)?;
+        let change = super::retention::decode(seq, &operation, &digest, &body, &checksum)?;
         let receipt = change.receipt.ok_or("Missing history receipt")?;
-        if checksum != sha256_bytes(body.as_bytes())
-            || receipt.operation_id != operation
-            || !receipt.undo_eligible
-        {
+        if receipt.operation_id != operation || !receipt.undo_eligible {
             return Err("Mismatched history receipt".into());
         }
         read(db, "", &receipt, None)?;
@@ -156,7 +148,7 @@ fn check_heads(db: &Connection, schema: &str) -> Result<(), String> {
 }
 
 pub(super) fn unsettled(db: &Connection) -> Result<bool, String> {
-    if schema_version(db, "main")? == 1 {
+    if !has_history(db, "main")? {
         return Ok(false);
     }
     check_heads(db, "main")?;
@@ -175,13 +167,13 @@ pub(super) fn check_destination(
     schema: &str,
     destination: &str,
 ) -> Result<(), String> {
-    if schema_version(db, schema)? == 1 {
+    if !has_history(db, schema)? {
         return Ok(());
     }
     check_heads(db, schema)?;
     let mut stmt = db
         .prepare(&format!(
-            "SELECT c.body,c.checksum FROM {schema}.history_heads h
+            "SELECT c.body,c.checksum,c.seq,h.operation,c.digest FROM {schema}.history_heads h
          LEFT JOIN {schema}.changes c ON c.operation=h.operation AND c.phase=2
          WHERE h.pending=1"
         ))
@@ -190,12 +182,12 @@ pub(super) fn check_destination(
     while let Some(row) = rows.next().map_err(error)? {
         let body: String = row.get(0).map_err(error)?;
         let checksum: String = row.get(1).map_err(error)?;
-        let change: super::LocalCopyChange =
-            serde_json::from_str(&body).map_err(|_| "Missing history evidence")?;
+        let seq: i64 = row.get(2).map_err(error)?;
+        let operation: String = row.get(3).map_err(error)?;
+        let digest: String = row.get(4).map_err(error)?;
+        let change = super::retention::decode(seq, &operation, &digest, &body, &checksum)?;
         let receipt = change.receipt.ok_or("Missing history receipt")?;
-        if checksum != sha256_bytes(body.as_bytes())
-            || admission::same_name(&receipt.destination, destination)?
-        {
+        if admission::same_name(&receipt.destination, destination)? {
             return Err("A previous history action needs review".into());
         }
     }
@@ -283,7 +275,7 @@ fn read(
         command_id: None,
         revision: receipt.revision.clone(),
     };
-    if schema_version(db, "main")? == 1 {
+    if !has_history(db, "main")? {
         return Ok(state);
     }
     let mut stmt = db

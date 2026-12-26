@@ -9,6 +9,7 @@ pub(crate) mod handoff;
 mod history;
 mod live;
 mod migration;
+mod retention;
 mod store;
 pub(crate) use catalog::Waiter;
 pub(crate) use conflict::{inspect_conflict, resolve_conflict, ConflictRequest, ResolveConflict};

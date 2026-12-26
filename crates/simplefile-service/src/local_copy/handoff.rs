@@ -42,7 +42,7 @@ pub(crate) fn configure(
     if !already_bound && !interrupted(&previous, binding.as_bytes()) {
         return Err("Wrong profile or generation".into());
     }
-    let shared = Shared::open(&profile)?;
+    let shared = Shared::open_for_owner(&profile, already_bound)?;
     if !already_bound {
         let state = shared.control("handoff", None)?;
         if !state.frozen || !state.drained {

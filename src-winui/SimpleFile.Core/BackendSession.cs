@@ -34,6 +34,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     public IReadOnlyList<DriveInfo>? Drives { get; private set; }
     public string? ServicePath { get; private set; }
     public int ReconnectCount { get; private set; }
+    internal bool EngineExplorer { get; init; }
 
     /// <summary>The running service's process id, or null before a start and after a stop. The UI smoke kills it.</summary>
     public int? ServiceProcessId => _service?.Id;
@@ -419,7 +420,8 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
                     Protocol.ConnectTimeout,
                     PipeOptions.CurrentUserOnly,
                     pipe => RequireServer(ServerProcessId(pipe), launched),
-                    cancellationToken)
+                    cancellationToken,
+                    EngineExplorer ? PilotRoutes.AllowsExplorerBrowser : null)
                 .ConfigureAwait(false);
             timer.Mark("pipe-connected", PipeName);
             await InitializeClientAsync(candidate, _authToken, timer, cancellationToken).ConfigureAwait(false);

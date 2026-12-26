@@ -262,6 +262,7 @@ public sealed partial class LocalCopyPilotTests
         start.Environment["SUMAFILE_COPY_PILOT_ID"] = id.ToString("N");
         start.Environment["SUMAFILE_COPY_PILOT_CUT"] = cut;
         start.Environment["SUMAFILE_COPY_TEST_TRACE"] = "1";
+        start.Environment.Remove("SUMAFILE_COPY_TEST_COMPACT");
         start.Environment.Remove("SUMAFILE_COPY_PILOT_CUT_ID");
         start.Environment.Remove("SUMAFILE_COPY_MIGRATE_FROM");
         start.Environment["SIMPLEFILE_APP_DATA_DIR"] = profile;
@@ -312,7 +313,7 @@ public sealed partial class LocalCopyPilotTests
     }
 
     private static async Task<int> WithServiceAsync(string profile, Guid id, string? cut,
-        Func<NamedPipeJsonClient, Task> exercise, CancellationToken token, bool shared = false)
+        Func<NamedPipeJsonClient, Task> exercise, CancellationToken token, bool shared = false, bool compact = false)
     {
         var pipe = $"SumaFile.CopyTest.{Guid.NewGuid():N}";
         var start = StartInfo(profile, id, cut, pipe);
@@ -320,6 +321,7 @@ public sealed partial class LocalCopyPilotTests
         {
             start.Environment["SUMAFILE_COPY_PILOT_ID"] = "shared-v1";
             start.Environment["SUMAFILE_COPY_PILOT_CUT_ID"] = id.ToString("N");
+            if (compact) start.Environment["SUMAFILE_COPY_TEST_COMPACT"] = "1";
         }
         var crash = cut is not (null or "hold-before-promotion" or "hold-after-acceptance");
         using var job = JobObject.CreateKillOnCloseOnly();

@@ -106,6 +106,10 @@ public sealed class TransferQueueStore
         var ticket = Take(id);
         try
         {
+            // A quiescent handoff may have fenced the profile between the
+            // initial check and acquisition of this ticket's lease.
+            if (HasCopyOwner())
+                throw new InvalidDataException("The transfer queue belongs to the isolated copy service.");
             ticket.ReadHeader();
             if (reviewed is not null && ticket.Header != reviewed)
                 throw new IOException("The saved job changed. Reopen the queue to review it.");
@@ -127,6 +131,7 @@ public sealed class TransferQueueStore
             try
             {
                 using var ticket = Take(id);
+                if (HasCopyOwner()) return ([], 0);
                 try
                 {
                     ticket.ReadHeader();
@@ -181,11 +186,13 @@ public sealed class TransferTicket : IDisposable
     private bool _hasChecksums;
     public SavedTransfer Header { get; private set; } = null!;
 
-    internal TransferTicket(Guid id, string prefix)
+    internal TransferTicket(Guid id, string prefix, bool requireNewLease = false)
     {
         _id = id;
         _path = prefix + ".queue";
-        _lease = AcquireLease(prefix);
+        _lease = requireNewLease
+            ? new FileStream(prefix + ".busy", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose)
+            : AcquireLease(prefix);
     }
 
     internal static FileStream AcquireLease(string prefix) =>
@@ -287,6 +294,11 @@ public sealed class TransferTicket : IDisposable
     internal void ReadHeader()
     {
         using var db = Open();
+        ReadHeader(db);
+    }
+
+    private void ReadHeader(LocalDatabase db)
+    {
         var version = db.Scalar("PRAGMA user_version");
         if (version is not (1 or 2 or 3)) throw new InvalidDataException("Unknown transfer queue version.");
         // Older jobs have neither column. A partial schema is never a legacy job.
@@ -369,6 +381,25 @@ public sealed class TransferTicket : IDisposable
     public TransferItemRequest[] ReadItems(int offset = 0, int? limit = null, CancellationToken token = default)
     {
         using var db = Open();
+        return ReadItems(db, offset, limit, token);
+    }
+
+    // Read only an already pinned database. This path must never create a
+    // missing job, recover a journal, or relax a saved destination check.
+    internal void RequireQueuedCopy(LocalDatabase db, string source, string destination, TransferTarget folder)
+    {
+        ReadHeader(db);
+        if (!_hasChecksums || Header is not { State: SavedTransferState.Queued, Move: false, Count: 1, Policy: null }
+            || Header.Destination != folder.Path || Header.FirstSource != source
+            || Header.ChosenFolder is { } chosen && (chosen.Identity.Length == 0 || chosen != folder))
+            throw new InvalidDataException("Only a verified, never-started single copy can be migrated.");
+        var item = ReadItems(db, 0, null, default).Single();
+        if (item.Source != source || item.Destination != destination)
+            throw new InvalidDataException("The queued copy differs from the reviewed file.");
+    }
+
+    private TransferItemRequest[] ReadItems(LocalDatabase db, int offset, int? limit, CancellationToken token)
+    {
         offset = Math.Max(0, offset);
         var remaining = Math.Max(0, Header.Count - offset);
         var expected = limit.HasValue ? Math.Min(remaining, Math.Max(0, limit.Value)) : remaining;

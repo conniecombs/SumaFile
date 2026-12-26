@@ -44,6 +44,64 @@ public sealed partial class LocalCopyPilotTests
     }
 
     [DesktopSmoke]
+    public async Task ExplorerWindowSubmitsThroughTheRunningEngineExactlyOnce()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var ct = deadline.Token;
+        var root = Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT")!;
+        var f = await FrozenAdapterAsync(ct, root);
+        const string name = "explorer-smoke.bin";
+        File.WriteAllBytes(f.Input(name), System.Security.Cryptography.RandomNumberGenerator.GetBytes(1024 * 1024));
+        var original = Hash(f.Input(name));
+        File.WriteAllText(f.Output("sentinel.txt"), "keep");
+        using var job = JobObject.CreateKillOnCloseOnly();
+        using var supervisor = await PilotRuntime.StartAsync(root, f.Profile, ct, job);
+        await PilotRuntime.WaitForSupervisorAsync(root, f.Profile, supervisor, ct);
+        await using var session = await PilotRuntime.ConnectAsync(root, f.Profile, ct);
+        var client = session.Client;
+        var frozen = await client.GetLocalCopyAdmissionAsync(ct);
+        var open = await client.SetLocalCopyAdmissionAsync(session.Epoch, Guid.NewGuid().ToString("N"),
+            frozen.Version, false, ct);
+        // This independent client stands in for the control window. Explorer
+        // runs in a separate real WinUI process with its own general service.
+        using var recovery = Process.GetCurrentProcess();
+        PilotUiLifetime.RecordLaunch(f.Profile, recovery);
+        var start = WindowStart(root, "--engine-explorer");
+        start.ArgumentList.Add("--no-plugins");
+        start.ArgumentList.Add(Path.GetFileName(f.Root)["smoke-".Length..]);
+        using var window = Process.Start(start)!;
+        try
+        {
+            job.Assign(window);
+            await window.WaitForExitAsync(ct);
+            Assert.Equal(0, window.ExitCode);
+        }
+        finally { await ReapCopyFixtureAsync(window); }
+
+        using var report = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(f.Root, "explorer-result.json"), ct));
+        Assert.Null(report.RootElement.GetProperty("failure").GetString());
+        var id = report.RootElement.GetProperty("operationId").GetString();
+        Assert.True(Guid.TryParseExact(id, "N", out _));
+        var page = await client.GetLocalCopyPageAsync(session.Epoch, 0, 0, 64, ct);
+        Assert.Equal(["accepted", "completed", "acknowledged"], page.Entries.Select(entry => entry.State));
+        Assert.All(page.Entries, entry => Assert.Equal(id, entry.OperationId));
+        var shell = Assert.Single(Directory.GetDirectories(f.Root, "explorer-*"));
+        Assert.Empty(Directory.EnumerateFiles(shell, "*.queue", SearchOption.AllDirectories));
+        Assert.Single(Directory.EnumerateFiles(Path.Combine(f.Profile, "transfer-queue"), "*.queue"));
+        Assert.Equal(original, Hash(f.Input(name)));
+        Assert.Equal(original, Hash(f.Output(name)));
+        Assert.Equal("keep", File.ReadAllText(f.Output("sentinel.txt")));
+        Assert.Empty(Directory.EnumerateDirectories(Path.GetDirectoryName(f.Output(name))!));
+        f.CheckHistory(1, 1);
+        var closed = await client.SetLocalCopyAdmissionAsync(session.Epoch, Guid.NewGuid().ToString("N"),
+            open.Version, true, ct);
+        Assert.True(closed.Frozen && closed.Drained);
+        await client.ShutdownAsync(ct);
+        await supervisor.WaitForExitAsync(ct);
+        Assert.Equal(0, supervisor.ExitCode);
+    }
+
+    [DesktopSmoke]
     public async Task ActualWindowLossWhileParkedRestoresOneCompletedCopy()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));

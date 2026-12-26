@@ -11,6 +11,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
+mod retention_tests;
+
 const FIRST: &str = "1234567890abcdef1234567890abcdef";
 const SECOND: &str = "abcdef1234567890abcdef1234567890";
 

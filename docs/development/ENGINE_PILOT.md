@@ -10,6 +10,8 @@ The ordinary app and installers do not launch it. The supervisor and
 submitter in `tools` run against a staged build. The supervisor can also
 open an isolated WinUI desktop compiled with `SumaFilePilotDesktop=true`.
 It never hosts production folders, plugins or the normal startup flow.
+The [Explorer integration](ENGINE_EXPLORER.md) can connect the normal
+WinUI transfer command to this same engine from a second, isolated window.
 
 ## Run offline
 
@@ -87,10 +89,11 @@ file revision. The engine keeps the original receipt and records each
 action separately. It allows up to 32 pairs per copy. Refresh after a
 lost reply or an action in another window.
 
-The first admitted Undo upgrades the shared pilot catalog to version 2.
-Keep this stage together with its profile. Older engines and the current
-managed update trial require version 1. Use separate disposable workspaces
-for those tests. Reading history alone leaves a version 1 catalog unchanged.
+The first admitted Undo upgrades a version 1 index to version 2, or a
+compacted version 3 index to version 4. Keep the build with its profile.
+The managed update trial currently requires version 1. Use a separate
+disposable workspace for that trial. Reading history alone leaves the
+catalog format unchanged.
 
 If a rename was interrupted, **History needs review** blocks another
 action, reuse of that destination and a successful maintenance drain.
@@ -100,13 +103,37 @@ repair or purge command. It never guesses whether to repeat a rename.
 
 ### Copy limits
 
-The window stops offering new copies at 64 unresolved copies or 4,096
-accepted operations in the shared catalog. A fresh admission check runs
-before creating a proposal. The engine checks again on acceptance. Existing
-copies can still settle and clients can replay receipts. If pending work
-clears, refresh to check for space. The catalog keeps all accepted IDs.
-At its lifetime limit, preserve the workspace and use a fresh disposable
-stage for further tests. Never clear the index or tickets to regain space.
+The window stops offering new copies at 64 unresolved destinations,
+4,096 detailed operations or 16,384 total accepted IDs. A fresh admission
+check runs before creating a proposal. The engine checks again on acceptance.
+Existing copies can still settle. Clients can replay receipts.
+
+From 1,024 accepted jobs, an established owner checks for older receipts
+on open with admission active, or when reopening drained admission. It
+keeps the 256 newest acknowledgements in full. Compaction requires a
+settled result, its ACK and an exact match in the durable projection.
+Pending cases, operations with prior history actions and unconfirmed
+results stay in full. The owner skips a projection with outstanding
+SQLite sidecars. Each batch processes at most 64 entries.
+
+The first batch upgrades index version 1 to 3, or 2 to 4, in the same
+transaction. A compact record retains the original ID, intent digest,
+sequence and checksum. Replay reconstructs the same receipt and verifies
+that checksum. The authoritative tickets, staged evidence and Undo files
+remain intact. Compaction frees detailed slots. It does not reclaim all
+disk space or expire old IDs.
+
+When pending work clears, refresh. At the detailed limit, close and reopen
+the idle pilot to run the retention check. If every result is protected or
+the lifetime limit is reached, preserve the workspace and use a fresh
+stage. Never clear the index or tickets to regain space.
+
+To exercise the full limit separately on a disposable fixed NTFS volume,
+set `TEMP` and `TMP` to a dedicated test folder and run the following.
+
+```powershell
+cargo test --offline --locked -p simplefile-service --features engine-pilot --lib full_catalog_reopens_on_thaw_without_forgetting_any_guid -- --ignored
+```
 
 ### Check the classic menus
 
@@ -124,6 +151,11 @@ The offscreen probe covers menu construction, light and dark themes,
 compact layout and command availability. It does not load external plugins.
 
 ## Ownership and recovery
+
+For a checksum-backed version 1 or 2 unstarted copy, follow the
+[explicit legacy handoff](ENGINE_MIGRATION.md) first. A reviewed eligible
+ticket becomes an unaccepted version 4 proposal under the same ID.
+Version 3 Sync reviews stay in their original queue.
 
 1. **Upgrade a single-ticket fixture.** The service adapter accepts
    `SUMAFILE_COPY_MIGRATE_FROM` only with the original lowercase 32-digit

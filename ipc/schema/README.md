@@ -148,10 +148,14 @@ all durable destination claims have cleared. Acknowledging a `needsReview`
 receipt preserves the claim. This status covers only the isolated shared
 profile and cannot authorize application maintenance.
 
-Each profile retains up to 4,096 jobs and 4,096 freeze or reopen commands.
+Each profile retains up to 4,096 detailed jobs, 16,384 total identities
+and 4,096 freeze or reopen commands. The [retention policy](../../docs/development/ENGINE_PILOT.md#copy-limits)
+preserves the original event stream, including old pinned watermarks.
+The maximum sequence is 49,152. Compaction changes neither the wire
+receipt nor the replay cursor.
 At most 64 copy destinations may remain unresolved. Both admission calls
 return an optional `capacityBlock` for new copy submissions. The value is
-`catalogFull` at the job limit or `pendingFull` at the unresolved copy
+`catalogFull` at either job limit or `pendingFull` at the unresolved copy
 limit. The job limit takes precedence when both apply. The field is
 omitted when neither applies. Capacity can change without advancing the
 freeze version. The service checks capacity again when accepting a new

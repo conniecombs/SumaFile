@@ -29,6 +29,24 @@ internal static class PilotRoutes
     internal static PilotRoute? Find(string? name) =>
         name is not null && Reviewed.TryGetValue(name, out var route) ? route : null;
 
+    // Only used on the Explorer's *ordinary* service pipe. Its database
+    // belongs to the fresh shell profile. No filesystem writer, transfer
+    // control, shell launch or recovery command belongs to this observer.
+    internal static bool AllowsExplorerBrowser(string? method) => Find(method) switch
+    {
+        { Surface: Transport } => method is "ipc.handshake" or "ipc.health" or "ipc.shutdown",
+        { Surface: Ordinary, Effect: Observe or Inspect } => method is not "check_for_update",
+        { Surface: Ordinary, Effect: Session } => method is "open_listing_view" or "refresh_listing_view"
+            or "watch_directory" or "session_cache",
+        { Surface: Ordinary, Effect: Settle } => method is "close_listing_view" or "unwatch_directory"
+            or "cancel_entry_facts" or "cancel_folder_size" or "cancel_folder_item_count"
+            or "cancel_count_items" or "cancel_folder_metrics" or "cancel_search" or "cancel_disk_cleanup"
+            or "cancel_duplicate_check",
+        { Surface: Ordinary, Effect: Write } => method is "get_entry_facts" or "put_entry_facts"
+            or "set_db_setting" or "update_db_settings",
+        _ => false,
+    };
+
     internal static bool MatchesProtocol(IEnumerable<string>? ordinary, IEnumerable<string>? engine) =>
         Exact(ordinary, Ordinary, Protocol.DomainMethodCount) &&
         Exact(engine, Engine, Protocol.PilotDomainMethodCount) &&

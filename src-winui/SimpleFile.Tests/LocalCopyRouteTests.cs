@@ -7,6 +7,27 @@ namespace SimpleFile.Tests;
 public sealed class LocalCopyRouteTests
 {
     [Fact]
+    public void ExplorerBrowserRefusesAllOrdinaryWritersExceptItsOwnSettingsAndCaches()
+    {
+        string[] metadata = ["get_entry_facts", "put_entry_facts", "set_db_setting", "update_db_settings"];
+        foreach (var route in PilotRoutes.Inventory)
+        {
+            if (route.Surface is PilotRouteSurface.Engine or PilotRouteSurface.NonRpc)
+                Assert.False(PilotRoutes.AllowsExplorerBrowser(route.Name), route.Name);
+            if (route.Surface == PilotRouteSurface.Ordinary && route.Effect is
+                PilotRouteEffect.Write or PilotRouteEffect.Launch or PilotRouteEffect.Recover or PilotRouteEffect.Admission)
+                Assert.Equal(metadata.Contains(route.Name), PilotRoutes.AllowsExplorerBrowser(route.Name));
+        }
+
+        foreach (var read in new[] { "ipc.handshake", "ipc.health", "ipc.shutdown", "list_directory", "transfer_drives",
+            "get_entry_info", "get_db_settings", "open_listing_view", "close_listing_view", "watch_directory" })
+            Assert.True(PilotRoutes.AllowsExplorerBrowser(read), read);
+        foreach (var denied in new string?[] { null, "", "new_write", "LIST_DIRECTORY", "list_directory ",
+            "cancel_operation", "pause_operation", "register_archive_engine", "check_for_update" })
+            Assert.False(PilotRoutes.AllowsExplorerBrowser(denied), denied);
+    }
+
+    [Fact]
     public void EveryReviewedEntryHasAnOwnerAndAStopCondition()
     {
         Assert.Equal(112, Protocol.DomainMethodCount);

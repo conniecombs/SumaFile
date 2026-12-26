@@ -32,6 +32,7 @@ public sealed partial class MainWindow
     {
 #if SUMAFILE_PILOT_DESKTOP
         if (Environment.GetCommandLineArgs() is [_, "--classic-menu-smoke"]) return;
+        if (Environment.GetCommandLineArgs() is [_, "--engine-explorer", "--no-plugins", _]) return;
 #endif
         // The smoke harness is in Debug builds only.
 #if DEBUG

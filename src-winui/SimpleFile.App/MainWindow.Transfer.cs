@@ -473,6 +473,11 @@ public sealed partial class MainWindow
             return TransferRunStatus.NoOp;
         }
 
+        // An engine-owned copy must never also create a legacy queue ticket.
+        if (_engineRoute is { } engine)
+            return await CopyWithEngineAsync(engine, workspace, _transfer, sources, destination, move, chosen,
+                startItems is null && kept is null && decidedAction is null && restored is null && retryPolicy is null);
+
         // Queue immediately so the row is available to Pause/Cancel. Commit its
         // source list off the UI thread before permitting any filesystem change.
         chosen ??= restored?.Header.ChosenFolder;

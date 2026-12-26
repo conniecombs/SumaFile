@@ -1,5 +1,28 @@
 using SimpleFile.Core;
 
+// Explicit offline handoff only. No engine is started and no copy is submitted.
+if (args is ["--migrate-queued", var directory, var operationId, var fileName])
+{
+    if (!Guid.TryParseExact(operationId, "N", out var requested) || requested.ToString("N") != operationId)
+        return 2;
+    try
+    {
+        LocalCopyMigration.Upgrade(directory, requested, fileName, point =>
+        {
+            if (Environment.GetEnvironmentVariable("SUMAFILE_COPY_PILOT_CUT_ID") == operationId &&
+                Environment.GetEnvironmentVariable("SUMAFILE_COPY_PILOT_CUT") == point)
+                Environment.Exit(86);
+        });
+        Console.WriteLine($"Prepared unaccepted proposal {operationId}. No copy was started.");
+        return 0;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+}
+
 // A disposable submitter for the process-death tests. It can only attach to an
 // existing staged engine and submit an already reserved, isolated queue ticket.
 if (args is not [var profile, var operation, var epoch] ||

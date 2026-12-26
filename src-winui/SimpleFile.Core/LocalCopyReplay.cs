@@ -9,8 +9,8 @@ namespace SimpleFile.Core;
 /// </summary>
 internal static class LocalCopyReplay
 {
-    // The shared pilot reserves three immutable transitions per job in its 4,096-job catalog.
-    private const long MaxSequence = 4096 * 3;
+    // Compacted receipts keep their sequence slots. Mirrors retention::MAX_IDENTITIES.
+    private const long MaxSequence = 16_384 * 3;
 
     internal static async Task<long> CatchUpAsync(NamedPipeJsonClient client, string profile, int limit,
         CancellationToken ct = default)

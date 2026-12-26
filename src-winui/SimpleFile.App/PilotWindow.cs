@@ -214,7 +214,7 @@ internal sealed class PilotWindow : Window
         {
             { SafeMode: true } => "Read-only safe mode. Copy controls and history updates are off.",
             { Frozen: true } => "The engine has stopped accepting new copies.",
-            { CapacityBlock: "catalogFull" } => "Copy history is full. Keep this workspace intact and use a fresh pilot stage for new copies.",
+            { CapacityBlock: "catalogFull" } => "Copy history is full. Reopen the idle pilot to compact it. If still full, keep this workspace and use a fresh stage.",
             { CapacityBlock: "pendingFull" } => "Too many unresolved copies. Wait for active copies or review interrupted work, then refresh.",
             { CapacityBlock: not null } => "The engine has reached a copy limit. Refresh to check availability.",
             { Input.Available: false } or { Output.Available: false } => "A folder is unavailable. Restore it and select Refresh.",

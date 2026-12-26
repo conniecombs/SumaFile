@@ -3,6 +3,7 @@
 //! Acceptance, publication outcome and ACK each commit with their replay entry.
 //! No transaction spans file I/O or a client round trip.
 use super::admission::{self, Admission, Freeze};
+use super::retention;
 use super::{
     LocalCopyAdmission, LocalCopyChange, LocalCopyPage, LocalCopyReceipt, PageRequest, SetAdmission,
 };
@@ -19,7 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 // Reserve space for both later transitions at admission. Never remove evidence
 // or forget an accepted GUID in order to make room for new work.
-const MAX_JOBS: i64 = 4096;
+pub(super) const MAX_JOBS: i64 = 4096;
 const MAX_PENDING: i64 = 64;
 const MAX_COMMANDS: i64 = 4096;
 // An even limit always leaves room to resume the last allowed pause.
@@ -206,15 +207,22 @@ pub(super) fn validate_index(db: &Connection, schema: &str) -> Result<(bool, i64
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(error)?;
-    if !valid || !(0..=MAX_JOBS * 3).contains(&high_water) {
+    if !valid || !(0..=retention::MAX_IDENTITIES * 3).contains(&high_water) {
         return Err("Damaged copy index".into());
     }
     check_pending(db, schema, None)?;
+    retention::validate(db, schema)?;
     Ok((frozen, high_water))
 }
 
 impl Shared {
     pub(super) fn open(profile: &Path) -> Result<Self, String> {
+        Self::open_for_owner(profile, true)
+    }
+
+    // A would-be engine must not upgrade a profile before the adapter
+    // has actually handed it off, even if the request will be refused.
+    pub(super) fn open_for_owner(profile: &Path, established: bool) -> Result<Self, String> {
         let path = profile.join("transfer-queue").join("copy-index.db");
         let fresh = profile.join("local-copy.new");
         let initialize = fresh.try_exists().map_err(|e| e.to_string())?;
@@ -248,7 +256,7 @@ impl Shared {
             let tx = db.transaction().map_err(error)?;
             initialize_schema(&tx, "main")?;
             tx.commit().map_err(error)?;
-        } else if !matches!(version, 1 | 2) {
+        } else if !matches!(version, 1..=4) {
             return Err("Unsupported copy index version".into());
         }
         let (frozen, high_water) = validate_index(&db, "main")?;
@@ -274,6 +282,9 @@ impl Shared {
         shared.validate_queue(profile, jobs)?;
         super::history::validate_schema(&db)?;
         enable_pause_commands(&mut db)?;
+        if established && !initialize && !frozen {
+            retention::on_open(&mut db, profile, jobs)?;
+        }
         if initialize {
             fs::remove_file(fresh).map_err(|e| e.to_string())?;
         }
@@ -584,18 +595,40 @@ impl Shared {
         }
         // Capacity can change without a freeze transition. Observe it in the
         // same snapshot and let submit recheck it inside the acceptance write.
-        let (jobs, pending): (i64, i64) = tx
-            .query_one(
-                "SELECT jobs,(SELECT count(*) FROM pending) FROM profile WHERE id=1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+        let (jobs, detailed) = retention::counts(&tx, "main")?;
+        let pending: i64 = tx
+            .query_one("SELECT count(*) FROM pending", [], |r| r.get(0))
             .map_err(error)?;
         let unresolved = pending != 0 || super::history::unsettled(&tx)?;
+        // The desktop stops its idle engine frozen. A normal restart therefore
+        // reaches maintenance on the first confirmed thaw, not at process open.
+        let maintain = !frozen
+            && !unresolved
+            && jobs >= retention::START_AT
+            && match freeze.as_ref() {
+                Some(guard) => guard.is_drained()?,
+                None => false,
+            };
         tx.commit().map_err(error)?;
+        // Keep the in-memory gate closed while compacting. Always release it
+        // after the committed thaw, even on an I/O error or a lost reply.
+        let capacity = if maintain {
+            retention::on_open(
+                &mut db,
+                self.path
+                    .parent()
+                    .and_then(Path::parent)
+                    .expect("catalog profile"),
+                jobs,
+            )
+            .and_then(|()| retention::counts(&db, "main"))
+        } else {
+            Ok((jobs, detailed))
+        };
         if pending_freeze.is_some() || !frozen {
             *freeze = pending_freeze;
         }
+        let (jobs, detailed) = capacity?;
         let drained = match freeze.as_ref() {
             Some(guard) => !unresolved && guard.is_drained()?,
             None => false,
@@ -605,7 +638,7 @@ impl Shared {
             version,
             frozen,
             drained,
-            capacity_block: capacity_block(jobs, pending).map(str::to_owned),
+            capacity_block: capacity_block(jobs, detailed, pending).map(str::to_owned),
         })
     }
 
@@ -631,10 +664,10 @@ impl Shared {
             })
             .map_err(error)?;
         let high_water = if through == 0 { current } else { through };
-        if high_water > current || after > high_water || current > MAX_JOBS * 3 {
+        if high_water > current || after > high_water || current > retention::MAX_IDENTITIES * 3 {
             return Err("Invalid copy page watermark".into());
         }
-        let mut query = tx.prepare("SELECT seq,body,checksum FROM changes WHERE seq>?1 AND seq<=?2 ORDER BY seq LIMIT ?3").map_err(error)?;
+        let mut query = tx.prepare("SELECT seq,body,checksum,operation,digest FROM changes WHERE seq>?1 AND seq<=?2 ORDER BY seq LIMIT ?3").map_err(error)?;
         let mut rows = query
             .query(params![after, high_water, limit])
             .map_err(error)?;
@@ -644,13 +677,12 @@ impl Shared {
             let seq: i64 = row.get(0).map_err(error)?;
             let body: String = row.get(1).map_err(error)?;
             let checksum: String = row.get(2).map_err(error)?;
-            if seq != next + 1 || checksum != sha256_bytes(body.as_bytes()) {
+            if seq != next + 1 {
                 return Err("Damaged copy change or sequence gap".into());
             }
-            let change: LocalCopyChange = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            if change.sequence != seq {
-                return Err("Copy sequence mismatch".into());
-            }
+            let id: String = row.get(3).map_err(error)?;
+            let digest: String = row.get(4).map_err(error)?;
+            let change = retention::decode(seq, &id, &digest, &body, &checksum)?;
             next = seq;
             entries.push(change);
         }
@@ -677,8 +709,8 @@ pub(super) fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn capacity_block(jobs: i64, pending: i64) -> Option<&'static str> {
-    if jobs >= MAX_JOBS {
+fn capacity_block(jobs: i64, detailed: i64, pending: i64) -> Option<&'static str> {
+    if jobs >= retention::MAX_IDENTITIES || detailed >= MAX_JOBS {
         Some("catalogFull")
     } else if pending >= MAX_PENDING {
         Some("pendingFull")
@@ -694,18 +726,17 @@ pub(super) fn accept(
     digest: &str,
     destination: &str,
 ) -> Result<(), String> {
-    let (jobs, frozen): (i64, bool) = db
-        .query_one(
-            "SELECT jobs,frozen FROM catalog.profile WHERE id=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    let (jobs, detailed) = retention::counts(db, "catalog")?;
+    let frozen: bool = db
+        .query_one("SELECT frozen FROM catalog.profile WHERE id=1", [], |r| {
+            r.get(0)
+        })
         .map_err(error)?;
     if frozen {
         return Err("Copy admission frozen".into());
     }
     let pending = check_pending(db, "catalog", Some(destination))?;
-    if let Some(reason) = capacity_block(jobs, pending) {
+    if let Some(reason) = capacity_block(jobs, detailed, pending) {
         return Err(format!("Copy admission capacity reached: {reason}"));
     }
     super::history::check_destination(db, "catalog", destination)?;

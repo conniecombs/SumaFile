@@ -96,7 +96,13 @@ internal static class LocalCopyPilot
         using var owner = shared ? OpenSharedProfile(profile) : CreateOwner(profile, operation);
         using var lease = TransferTicket.AcquireLease(prefix);
         var path = prefix + ".queue";
-        using (File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        CreateProposal(path, operation, source, destination);
+        return id;
+    }
+
+    internal static void CreateProposal(string path, string operation, string source, string destination)
+    {
+        using var pin = File.Open(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite);
         using var db = new LocalDatabase(path);
         db.Execute("PRAGMA synchronous=FULL;");
         using var transaction = db.Begin();
@@ -111,7 +117,6 @@ internal static class LocalCopyPilot
         insert.Bind(1, operation).Bind(2, source).Bind(3, destination)
             .Bind(4, Checksum(operation, source, destination)).Run();
         transaction.Commit();
-        return id;
     }
 
     internal static async Task<LocalCopyReceipt> SubmitAsync(NamedPipeJsonClient client, string profile, Guid id,
@@ -200,7 +205,7 @@ internal static class LocalCopyPilot
             throw new InvalidDataException("The local copy must use the same file name in the input and output folders.");
     }
 
-    private static (string Source, string Destination, bool Accepted) ReadProposal(string profile, Guid id, CancellationToken ct)
+    internal static (string Source, string Destination, bool Accepted) ReadProposal(string profile, Guid id, CancellationToken ct)
     {
         RequireProfile(profile);
         var prefix = new TransferQueueStore(profile).TicketPrefix(id);

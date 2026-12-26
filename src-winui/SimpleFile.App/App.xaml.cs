@@ -22,6 +22,35 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        // A selected engine session must never silently open an ordinary
+        // writer, including through a child window inheriting this profile.
+        var arguments = Environment.GetCommandLineArgs();
+        if (arguments.Contains("--engine-explorer") ||
+            Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_EXPLORER_SESSION") is not null)
+        {
+#if SUMAFILE_PILOT_DESKTOP
+            if (arguments is [_, "--engine-explorer", "--no-plugins", var fixture] &&
+                Guid.TryParseExact(fixture, "N", out var probe))
+            {
+                var window = MainWindow.OpenEngineExplorer(probe);
+                _window = window;
+                window.RunEngineExplorerSmoke();
+                return;
+            }
+#endif
+            if (arguments is [_, "--engine-explorer", "--no-plugins"])
+            {
+                try
+                {
+                    _window = MainWindow.OpenEngineExplorer();
+                    _window.Activate();
+                    return;
+                }
+                catch (Exception error) { System.Diagnostics.Debug.WriteLine(error.Message); }
+            }
+            Exit();
+            return;
+        }
         try
         {
 #if SUMAFILE_PILOT_DESKTOP

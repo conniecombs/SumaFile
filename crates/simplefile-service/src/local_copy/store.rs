@@ -3,7 +3,7 @@
 //! No transaction spans the copy. An accepted attempt without a terminal
 //! record after the owner dies is ambiguous, even when the target is absent.
 
-use super::{catalog, Acknowledge, LocalCopyChange, LocalCopyReceipt, LocalCopySnapshot};
+use super::{catalog, Acknowledge, LocalCopyReceipt, LocalCopySnapshot};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use simplefile_core::checksum::sha256_bytes;
 use std::fs::{self, File, OpenOptions};
@@ -463,7 +463,9 @@ impl Job {
                 let digest: String = row.get(2).map_err(storage_error)?;
                 let body: String = row.get(3).map_err(storage_error)?;
                 let checksum: String = row.get(4).map_err(storage_error)?;
-                let change: LocalCopyChange = serde_json::from_str(&body).map_err(|_| mismatch)?;
+                let change =
+                    super::retention::decode(sequence, &proposal.id, &digest, &body, &checksum)
+                        .map_err(|_| mismatch)?;
                 let state = match phase {
                     1 => "accepted",
                     2 => receipt.status.as_str(),
@@ -472,7 +474,6 @@ impl Job {
                 if sequence <= 0
                     || saved_phase != phase
                     || digest != receipt.intent_digest
-                    || checksum != sha256_bytes(body.as_bytes())
                     || change.sequence != sequence
                     || change.operation_id != proposal.id
                     || change.state != state

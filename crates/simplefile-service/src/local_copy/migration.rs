@@ -209,7 +209,7 @@ pub(super) fn index(
                 catalog::append(db, id, digest, "acknowledged", None)?;
             }
         }
-    } else if version != 1 {
+    } else if !(1..=4).contains(&version) {
         return Err("Missing or unsupported migration index".into());
     }
     let verified: bool = db
