@@ -1940,6 +1940,34 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    // A failed two-rename swap still has a source. Offering that Move
+    // again would let it replace an unexpected occupant of the final name.
+    #[test]
+    fn an_unresolved_replacement_blocks_replay_of_the_crashed_move() {
+        let root = root("review_swap");
+        let source = root.join("input.txt");
+        fs::write(&source, b"new").unwrap();
+        let list = cut_short(&root, "swap", TaskKind::Move, &selection(&[&source]));
+        let destination = root.join("out").join("input.txt");
+        fs::write(&destination, b"old").unwrap();
+        let backup = crate::staging::unique_backup_path(&destination).unwrap();
+        let swap = crate::journal::SwapRecord::begin(&source, &destination, &backup).unwrap();
+        fs::rename(&destination, &backup).unwrap();
+        fs::write(&destination, b"bad").unwrap();
+        drop(swap);
+
+        let report = recover_interrupted(&lists(&root));
+
+        assert_eq!(report.review_required, 1);
+        assert!(report.resumable.is_empty());
+        assert!(report.kept.contains(&backup));
+        assert!(!list.exists());
+        assert_eq!(fs::read(source).unwrap(), b"new");
+        assert_eq!(fs::read(destination).unwrap(), b"bad");
+        assert_eq!(fs::read(backup).unwrap(), b"old");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// A copy that a crash cut short can be continued: recovery cleans up
     /// and says what was selected and where it goes.
     #[test]

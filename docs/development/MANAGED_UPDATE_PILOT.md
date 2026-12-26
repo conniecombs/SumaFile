@@ -44,9 +44,9 @@ and the minimum and maximum ticket versions in each profile. Version 4
 is a flat copy, 5 binds nested selections, 7 moves one file and 8 copies
 to a reviewed alternate name. An unresolved version 6 skip cannot drain.
 Version 9 binds a reviewed replacement to both file revisions. Version 10
-verified moves remain outside managed workspaces because their Undo state
-can span volumes.
-A version 5, 7, 8 or 9 ticket or a newer catalog
+retains a verified move's source and can span two fixed NTFS volumes.
+Version 11 records creation of a single empty folder.
+A version 5, 7, 8, 9, 10 or 11 ticket or a newer catalog
 requires matching projected and acknowledged receipts for every job.
 The original version 1 catalog with only version 4 tickets can still drain
 after a durable terminal result. The trial is limited to 4,096 jobs and
@@ -57,20 +57,53 @@ Explorer launch invalidates prior consent.
 Keep the catalog with its original stage. Do not downgrade the catalog,
 discard retained files or rerun the trial on a partial profile.
 
-New enrollment checks the signed trial assembly for move, Keep both and
-replacement readers before creating a version 3 selection. The membership
+Enrollment checks the signed trial assembly for move, Keep both, replacement
+and verified move readers, plus the folder creation reader. The membership
 marker binds the installation and profile directory identities. Version 1
 selections keep copies and skips. Version 2 adds move and Keep both.
-Version 3 adds replacement. Each generation change, including rollback,
+Version 3 adds replacement. Version 4 adds verified moves. Version 5 adds
+folder creation. Enrollment
+records the highest consecutive set of readers the initial build supports.
+Each generation change, including rollback,
 requires the readers promised by that selection, even in an empty profile.
 The probe reads a version 2 shadow for the original copy layouts, version 3
-for moves or Keep both and version 4 for profiles with replacement tickets.
+for moves or Keep both, version 4 for replacements, version 5 for verified
+moves and version 6 for folder creation. A mixed profile uses the highest
+required version.
+
+For [folder creation](ENGINE_EXPLORER.md#create-a-matching-folder) the
+trial checks the accepted proposal, terminal receipt and both parent
+identities. It requires the original and created directories to keep their
+names, volume IDs, file IDs and creation times. Adding children changes
+directory timestamps and is allowed. Neither file staging nor Undo history
+is valid for a directory. A late collision grants no rights to the
+existing entry. An uncertain outcome blocks the trial.
 
 For a completed replacement, the trial checks the staged identity, receipt,
 checksums and each prepared, parked and published step against history.
 The profile must retain exactly the original in `replace-<id>.kept` after
 publication or Redo, or the new copy in `undo-<id>.kept` after Undo.
 An incomplete exchange or an extra, missing or changed file blocks the trial.
+
+For a completed [verified move](ENGINE_PILOT.md#verified-moves-between-volumes),
+keep the original drive available for the owner, coordinator and rollback.
+For histories spanning multiple destinations, set
+`SUMAFILE_PILOT_MAINTENANCE_DRIVES` to a comma-separated list of distinct
+uppercase drive letters without spaces (for example `D,E`). This list replaces
+`SUMAFILE_PILOT_MOVE_DRIVE` only during maintenance checks. It never authorizes
+new moves. Include every destination drive needed for update and rollback.
+
+The trial checks both parent identities, both files and the return paths.
+Before Undo it expects the retained source in the profile
+and the published copy at its destination. After Undo it expects the
+source in input and the parked copy beside the destination. Return paths
+must be vacant unless a later acknowledged transfer accounts for the exact
+file revision or created directory identity there. The trial follows
+subsequent transfers in receipt order and rejects missing or substituted
+successors. Both move files
+count toward the profile's 128 MiB limit and must still have equal contents.
+A missing volume or changed file blocks a handoff. Restore access to the
+original volumes before recovery. Never substitute a new drive at the old letter.
 
 An undone version 7 move has returned the original file to input. It must have no
 `.kept` file. An undone copy still requires exactly its own retained file.

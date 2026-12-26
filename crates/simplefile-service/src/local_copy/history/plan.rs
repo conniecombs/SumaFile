@@ -140,7 +140,7 @@ impl Plan {
         current: &LocalCopyHistory,
         undo: bool,
     ) -> Result<Self, String> {
-        verified_move::authorize(&fixture.profile, &receipt.destination)?;
+        let membership = verified_move::authorize(&fixture.profile, &receipt.destination)?;
         let input = Path::new(&receipt.source);
         let output = Path::new(&receipt.destination);
         let paths = verified_move::Paths::new(&fixture.profile, job.operation_id(), output);
@@ -181,7 +181,7 @@ impl Plan {
         scope::verify_exact_leaf(original_path)?;
         scope::verify_exact_leaf(copy_path)?;
         Ok(Self {
-            _membership: None,
+            _membership: membership,
             _reservation: reservation,
             _source: None,
             file,

@@ -72,18 +72,20 @@ struct Proposal {
     // protects the on-disk proposal. Receipt identities never change.
     checksum: String,
     accepted: i64,
-    // Unlike a temporary v6 skip choice, a v7 move remains distinct through
+    // Unlike a temporary skip choice the operation stays distinct through
     // acceptance, recovery, projection and every history action.
-    movement: Option<MoveKind>,
+    action: Action,
     reviewed: Option<Reviewed>,
     selection: Option<Selection>,
     skip_only: Option<SkipChoice>,
 }
 
 #[derive(PartialEq)]
-enum MoveKind {
+enum Action {
+    Copy,
     Rename,
-    Verified,
+    VerifiedMove,
+    CreateFolder,
 }
 
 #[derive(PartialEq)]
@@ -206,7 +208,7 @@ impl Proposal {
     ) -> Result<Self, String> {
         let fields = match layout {
             4 => "SELECT id,source,destination,checksum,accepted FROM proposal",
-            5 | 7 | 10 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision FROM proposal",
+            5 | 7 | 10 | 11 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision FROM proposal",
             8 | 9 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision,existing_revision FROM proposal",
             _ => return Err("Unsupported local copy proposal layout".into()),
         };
@@ -218,10 +220,11 @@ impl Proposal {
                     destination: row.get(2)?,
                     checksum: row.get(3)?,
                     accepted: row.get(4)?,
-                    movement: match layout {
-                        7 => Some(MoveKind::Rename),
-                        10 => Some(MoveKind::Verified),
-                        _ => None,
+                    action: match layout {
+                        7 => Action::Rename,
+                        10 => Action::VerifiedMove,
+                        11 => Action::CreateFolder,
+                        _ => Action::Copy,
                     },
                     reviewed: match layout {
                         8 => Some(Reviewed::KeepBoth(row.get(8)?)),
@@ -229,7 +232,7 @@ impl Proposal {
                         _ => None,
                     },
                     skip_only: choice,
-                    selection: if matches!(layout, 5 | 7..=10) {
+                    selection: if matches!(layout, 5 | 7..=11) {
                         Some(Selection {
                             from: row.get(5)?,
                             to: row.get(6)?,
@@ -242,14 +245,11 @@ impl Proposal {
             })
             .map_err(storage_error)?;
         let mut fields = vec![operation_id, &proposal.source, &proposal.destination];
-        if let Some(kind) = &proposal.movement {
-            fields.insert(
-                0,
-                match kind {
-                    MoveKind::Rename => "move-proposal-v1",
-                    MoveKind::Verified => "verified-move-proposal-v1",
-                },
-            );
+        match proposal.action {
+            Action::Copy => (),
+            Action::Rename => fields.insert(0, "move-proposal-v1"),
+            Action::VerifiedMove => fields.insert(0, "verified-move-proposal-v1"),
+            Action::CreateFolder => fields.insert(0, "folder-proposal-v1"),
         }
         if let Some(selected) = &proposal.selection {
             fields.extend([
@@ -280,8 +280,8 @@ impl Proposal {
     }
 
     fn require_copy(&self, skip: Option<(&str, &str)>) -> Result<(), String> {
-        if self.movement.is_some() {
-            return Err("A move ticket cannot authorize a copy or skip".into());
+        if self.action != Action::Copy {
+            return Err("This ticket cannot authorize a copy or skip".into());
         }
         if self.reviewed.is_some() && skip.is_some() {
             return Err("A reviewed transfer cannot authorize a skip".into());
@@ -359,7 +359,20 @@ impl Proposal {
 
     fn check_scope(&self, profile: &Path) -> Result<(), String> {
         let root = profile.parent().ok_or("Missing fixture root")?;
-        if self.movement == Some(MoveKind::Verified) {
+        if self.action == Action::CreateFolder {
+            // Opening a proposal for replay or recovery also requires the
+            // enrolled folder reader, even before an attempt exists.
+            let _membership = super::membership::pin(profile, super::membership::Reader::Folder)?;
+            if self
+                .selection
+                .as_ref()
+                .is_none_or(|s| !super::folder::valid_revision(&s.revision))
+            {
+                return Err("Invalid selected directory revision".into());
+            }
+            return super::folder::validate_scope(root, &self.source, &self.destination);
+        }
+        if self.action == Action::VerifiedMove {
             return super::scope::validate_verified_move(root, &self.source, &self.destination);
         }
         if matches!(self.reviewed, Some(Reviewed::KeepBoth(_))) {
@@ -376,7 +389,7 @@ impl Proposal {
                 destination: self.destination.clone(),
             },
         )?;
-        if (nested || self.movement.is_some()) != self.selection.is_some() {
+        if (nested || self.action != Action::Copy) != self.selection.is_some() {
             return Err("Wrong ticket version for this copy scope".into());
         }
         Ok(())
@@ -707,7 +720,7 @@ impl Job {
         proposal: &Proposal,
         indexed: bool,
     ) -> Result<Option<(LocalCopyReceipt, bool)>, String> {
-        if (proposal.movement.is_some() || proposal.reviewed.is_some()) && !indexed {
+        if (proposal.action != Action::Copy || proposal.reviewed.is_some()) && !indexed {
             return Err("This transfer requires a shared profile".into());
         }
         let attempt = (proposal.accepted == 1)
@@ -725,7 +738,7 @@ impl Job {
         let mut rows = query.query([&proposal.id]).map_err(storage_error)?;
         let mismatch = "The copy ticket disagrees with the profile index";
         if let Some((receipt, acknowledged)) = &attempt {
-            if proposal.movement == Some(MoveKind::Rename)
+            if proposal.action == Action::Rename
                 && matches!(receipt.status.as_str(), "accepted" | "needsReview")
             {
                 catalog::verify_pending_move(db, receipt)?;
@@ -782,7 +795,7 @@ impl Job {
         destination: &str,
         revision: &str,
     ) -> Result<(), String> {
-        if self.proposal.movement.is_none()
+        if !matches!(self.proposal.action, Action::Rename | Action::VerifiedMove)
             || self.changes.is_none()
             || self.proposal.source != source
             || self.proposal.destination != destination
@@ -801,8 +814,42 @@ impl Job {
         self.proposal.selection.is_some()
     }
 
+    pub(super) fn matches_folder(
+        &self,
+        source: &str,
+        destination: &str,
+        stamp: &str,
+    ) -> Result<(), String> {
+        if self.proposal.action != Action::CreateFolder
+            || self.changes.is_none()
+            || self.proposal.source != source
+            || self.proposal.destination != destination
+            || self
+                .proposal
+                .selection
+                .as_ref()
+                .is_none_or(|s| s.revision != stamp)
+        {
+            return Err("The selected folder does not match this creation ticket".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn accept_folder(&mut self, stamp: &str) -> Result<Option<File>, String> {
+        if self.proposal.action != Action::CreateFolder
+            || self.changes.is_none()
+            || !super::folder::valid_revision(stamp)
+        {
+            return Err("Expected a bound folder creation ticket".into());
+        }
+        let membership =
+            super::membership::pin(Path::new(&self.profile), super::membership::Reader::Folder)?;
+        self.accept_intent(stamp, None)?;
+        Ok(membership)
+    }
+
     pub(super) fn verified_move(&self) -> bool {
-        self.proposal.movement == Some(MoveKind::Verified)
+        self.proposal.action == Action::VerifiedMove
     }
 
     pub(super) fn keep_both(&self) -> bool {
@@ -853,14 +900,14 @@ impl Job {
 
     fn intent(profile: &str, proposal: &Proposal, source_revision: &str) -> String {
         checksum(&[
-            if proposal.movement == Some(MoveKind::Verified) {
-                "local-move-v2:create-only:staged:retain"
-            } else if proposal.movement == Some(MoveKind::Rename) {
-                "local-move-v1:create-only:rename"
-            } else if matches!(proposal.reviewed, Some(Reviewed::Replace(_))) {
-                "local-replace-v1:retain:staged:flush"
-            } else {
-                "local-copy-v1:create-only:staged:flush"
+            match proposal.action {
+                Action::CreateFolder => "local-folder-v1:create-only",
+                Action::VerifiedMove => "local-move-v2:create-only:staged:retain",
+                Action::Rename => "local-move-v1:create-only:rename",
+                Action::Copy if matches!(proposal.reviewed, Some(Reviewed::Replace(_))) => {
+                    "local-replace-v1:retain:staged:flush"
+                }
+                Action::Copy => "local-copy-v1:create-only:staged:flush",
             },
             profile,
             &proposal.checksum,
@@ -870,7 +917,7 @@ impl Job {
 
     pub(super) fn proposed(&self) -> Result<super::Submit, String> {
         if self.proposal.accepted != 0
-            || self.proposal.movement.is_some()
+            || self.proposal.action != Action::Copy
             || self.proposal.reviewed.is_some()
         {
             return Err("Expected an unaccepted ordinary copy ticket".into());
@@ -990,7 +1037,7 @@ impl Job {
     }
 
     pub(super) fn accept_move(&mut self, source_revision: &str) -> Result<Option<File>, String> {
-        if self.proposal.movement != Some(MoveKind::Rename) || self.changes.is_none() {
+        if self.proposal.action != Action::Rename || self.changes.is_none() {
             return Err("A move requires a shared move ticket".into());
         }
         let membership = super::membership::pin(
@@ -1034,7 +1081,7 @@ impl Job {
         }
         let digest = Self::intent(&self.profile, &self.proposal, source_revision);
         let replaced = self.replacement_revision().map(str::to_owned);
-        let mutated = if self.proposal.movement.is_some() {
+        let mutated = if matches!(self.proposal.action, Action::Rename | Action::VerifiedMove) {
             Some(source_revision)
         } else {
             replaced.as_deref()
@@ -1059,7 +1106,7 @@ impl Job {
         if let Some(revision) = replaced.as_deref() {
             catalog::check_move_source(&tx, "catalog", &self.proposal.destination, revision)?;
             swap::create(&tx)?;
-        } else if self.proposal.movement == Some(MoveKind::Verified) {
+        } else if self.proposal.action == Action::VerifiedMove {
             // This is a staged publication. Keep the copy-style pending claim
             // so PendingCopies protects both file IDs even after a restart.
             catalog::check_move_source(&tx, "catalog", &self.proposal.source, source_revision)?;
@@ -1071,7 +1118,7 @@ impl Job {
                 &self.proposal.id,
                 &digest,
                 &self.proposal.destination,
-                (self.proposal.movement == Some(MoveKind::Rename))
+                (self.proposal.action == Action::Rename)
                     .then_some((&self.proposal.source, source_revision)),
             )?;
         }
@@ -1154,7 +1201,7 @@ impl Job {
     }
 
     fn attempt(&self) -> Result<LocalCopyReceipt, String> {
-        if (self.proposal.movement.is_some() || self.proposal.reviewed.is_some())
+        if (self.proposal.action != Action::Copy || self.proposal.reviewed.is_some())
             && self.changes.is_none()
         {
             return Err("This transfer requires a shared profile".into());
@@ -1167,6 +1214,18 @@ impl Job {
         profile: &str,
         proposal: &Proposal,
     ) -> Result<(LocalCopyReceipt, bool), String> {
+        if proposal.action == Action::CreateFolder
+            && db
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM copy_stage)
+             OR EXISTS(SELECT 1 FROM sqlite_schema WHERE name='replacement_steps')",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(storage_error)?
+        {
+            return Err("Unexpected staging or exchange state on a folder ticket".into());
+        }
         let (source_revision, digest, status, revision, saved_checksum, reason, sequence, ack) = db.query_one(
             "SELECT source_revision, intent_digest, status, revision, checksum, reason, sequence, acknowledged
              FROM copy_attempt",
@@ -1217,7 +1276,7 @@ impl Job {
                 intent_digest: digest,
                 sequence,
                 source_revision,
-                undo_eligible: status == "completed",
+                undo_eligible: undo_eligible(&status, &reason),
                 reason,
                 status,
                 source: proposal.source.clone(),
@@ -1334,7 +1393,7 @@ impl Job {
         receipt.status = status.into();
         receipt.sequence = 2;
         receipt.reason = reason.into();
-        receipt.undo_eligible = status == "completed";
+        receipt.undo_eligible = undo_eligible(status, reason);
         receipt.revision = revision;
         if indexed {
             catalog::append(tx, &receipt.operation_id, digest, status, Some(&receipt))?;
@@ -1346,19 +1405,28 @@ impl Job {
 #[cfg(test)]
 mod shared_tests;
 
+pub(super) fn undo_eligible(status: &str, reason: &str) -> bool {
+    status == "completed" && matches!(reason, "published" | "moved" | "verifiedMove")
+}
+
 fn valid_terminal(proposal: &Proposal, status: &str, reason: &str, revision: Option<&str>) -> bool {
     match (status, reason) {
-        ("completed", "published") if proposal.movement.is_none() => {
+        ("completed", "folderCreated") if proposal.action == Action::CreateFolder => {
+            proposal.selection.as_ref().is_some_and(|s| {
+                revision.is_some_and(|stamp| super::folder::matches_creation(&s.revision, stamp))
+            })
+        }
+        ("completed", "published") if proposal.action == Action::Copy => {
             revision.is_some_and(|stamp| !stamp.trim().is_empty())
         }
-        ("completed", "verifiedMove") if proposal.movement == Some(MoveKind::Verified) => {
+        ("completed", "verifiedMove") if proposal.action == Action::VerifiedMove => {
             proposal.selection.as_ref().is_some_and(|s| {
                 revision.is_some_and(|stamp| {
                     super::verified_move::matches_publication(&s.revision, stamp)
                 })
             })
         }
-        ("completed", "moved") if proposal.movement == Some(MoveKind::Rename) => {
+        ("completed", "moved") if proposal.action == Action::Rename => {
             proposal.selection.as_ref().is_some_and(|s| {
                 revision.is_some_and(|stamp| super::history::same_move(&s.revision, stamp))
             })

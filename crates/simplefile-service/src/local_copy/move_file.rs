@@ -1,5 +1,5 @@
-//! One shared, same-volume NTFS move. Acceptance precedes the single
-//! non-replacing rename. Only the handle that performed it can earn Undo.
+//! Shared move admission. A version 10 request explicitly selects a verified
+//! copy. Version 7 performs one non-replacing rename on the source volume.
 use super::{boundary, claim, history, hold_for_test, live, shared_session, LocalCopyReceipt};
 use serde::Deserialize;
 use std::fs;
@@ -33,7 +33,7 @@ pub(crate) fn submit_move(request: SubmitMove) -> Result<LocalCopyReceipt, Strin
         return Ok(receipt);
     }
     if job.verified_move() {
-        super::verified_move::authorize(&fixture.profile, &request.destination)?;
+        let _membership = super::verified_move::authorize(&fixture.profile, &request.destination)?;
         let transfer = super::Submit {
             operation_id: request.operation_id,
             source: request.source,

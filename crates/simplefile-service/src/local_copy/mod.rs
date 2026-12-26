@@ -4,6 +4,7 @@
 mod admission;
 mod catalog;
 mod conflict;
+mod folder;
 #[cfg(feature = "engine-pilot")]
 pub(crate) mod handoff;
 mod history;
@@ -18,6 +19,7 @@ mod store;
 mod verified_move;
 pub(crate) use catalog::Waiter;
 pub(crate) use conflict::{inspect_conflict, resolve_conflict, ConflictRequest, ResolveConflict};
+pub(crate) use folder::{submit_folder, SubmitFolder};
 pub(crate) use history::{apply_history, history_status, HistoryCommand, HistoryRequest};
 pub(crate) use live::{
     cancel, pause_state, progress, set_pause, CancelRequest, ProgressRequest, SetPause,

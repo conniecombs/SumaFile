@@ -43,6 +43,24 @@ pub(super) struct Reservation {
 pub(super) struct Freeze(Admission);
 
 impl Reservation {
+    pub(super) fn require_folder(&self, source: &File) -> Result<(), String> {
+        let identity = file_id_from_handle(source).ok_or("Cannot identify the source directory")?;
+        let state = self.admission.state()?;
+        let Some([from, to]) = state.active.get(&self.id).map(Vec::as_slice) else {
+            return Err("Expected two reserved directory paths".into());
+        };
+        if from.write
+            || !to.write
+            || identity.1 == 0
+            || from.leaf.object != Some(identity)
+            || identity.0 != to.leaf.parent.0
+            || to.leaf.object.is_some()
+        {
+            return Err("The directory selection changed or the destination is occupied".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn require_replacement(&self, source: &File, existing: &File) -> Result<(), String> {
         let input = file_id_from_handle(source).ok_or("Cannot identify the copy source")?;
         let original = file_id_from_handle(existing).ok_or("Cannot identify the original")?;

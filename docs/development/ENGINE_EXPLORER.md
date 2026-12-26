@@ -95,7 +95,7 @@ submission was interrupted.
 
 ## Review a replacement
 
-Use an unmanaged workspace or a [version 3 managed installation](MANAGED_UPDATE_PILOT.md).
+Use an unmanaged workspace or a [version 3 or later managed installation](MANAGED_UPDATE_PILOT.md).
 Put different text in `input\notes.txt`
 and `output\notes.txt`. Select just the input file and copy it to the
 output folder. Choose **Review replacement…** and check both full paths.
@@ -112,6 +112,28 @@ multi-file selections and older managed profiles.
 An interruption can leave the output name vacant. Preserve the entire
 workspace and [check both versions](ENGINE_PILOT.md#reviewed-replacements)
 before doing anything else. Do not resubmit the operation.
+
+## Create a matching folder
+
+Use a shared fixed NTFS workspace, either unmanaged or enrolled with a
+[version 5 folder reader](MANAGED_UPDATE_PILOT.md). Select one ordinary
+input folder, navigate the right pane to its intended parent and choose
+**Create matching folder**. Check both paths. Try **Cancel** first and
+verify that nothing appears on the right. Repeat and choose **Create
+folder**. Refresh the copy window to see **Folder created**.
+
+This command creates one empty directory with inherited permissions.
+It accepts empty source folders and leaves the full source tree intact.
+It does not copy children or folder settings. To prepare a deeper tree,
+open the matching folders on both sides and repeat for each missing child
+within the 32-level limit. Then copy or move the files separately.
+
+The service records acceptance before creating the leaf exclusively
+under its original parent. An existing name, junction, changed selection
+or missing parent cannot authorize a merge. Folder receipts have no Undo
+because new files may already be inside. After a lost reply, check the
+original operation in the copy window. Keep the entire tree intact if
+review is required.
 
 ## Copy folder contents
 

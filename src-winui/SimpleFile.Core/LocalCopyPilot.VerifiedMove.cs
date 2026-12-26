@@ -7,6 +7,7 @@ namespace SimpleFile.Core;
 internal static partial class LocalCopyPilot
 {
     private const string MoveDriveVariable = "SUMAFILE_PILOT_MOVE_DRIVE";
+    private const string MaintenanceDrivesVariable = "SUMAFILE_PILOT_MAINTENANCE_DRIVES";
 
     // Advertising the action must not enumerate or probe a second drive.
     // The desktop requires explicit opt-in even for the same-drive trial.
@@ -14,34 +15,34 @@ internal static partial class LocalCopyPilot
     {
         var drive = Environment.GetEnvironmentVariable(MoveDriveVariable);
         if (drive is not { Length: 1 } || !char.IsAsciiLetterUpper(drive[0])) return null;
-        using var registration = PilotInstallation.Enter(profile);
-        return registration is null ? drive : null;
+        return PilotInstallation.SupportsVerifiedMove(profile) ? drive : null;
     }
 
     internal static Guid ReserveVerifiedMove(string profile, string source, string destination, string sourceRevision)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceRevision);
-        return Reserve(profile, source, destination, shared: true, move: new(sourceRevision, Verified: true));
+        return Reserve(profile, source, destination, shared: true, move: new(sourceRevision, ActionKind.VerifiedMove));
     }
 
     internal static bool IsVerifiedMove(string profile, Guid id, CancellationToken ct) =>
         ReadIntent(profile, id, ct).VerifiedMove;
 
-    private static void RequireUnmanagedMove(string profile)
-    {
-        using var registration = PilotInstallation.Enter(profile);
-        if (registration is not null)
-            throw new InvalidDataException("Verified moves require an unmanaged pilot profile.");
-    }
-
     // Never probe a saved destination until the user has enabled this exact
     // drive. Reading the proposal or replaying a receipt needs no such probe.
-    internal static string RequireVerifiedMoveScope(string profile, string source, string destination)
+    internal static string RequireVerifiedMoveScope(string profile, string source, string destination) =>
+        CheckMoveVolume(profile, LocalCopyScope.VerifiedMoveOutput(profile, source, destination,
+            Environment.GetEnvironmentVariable(MoveDriveVariable)));
+
+    // Called only while launches are fenced. The maintenance list never
+    // enables a live move, Undo or Redo.
+    internal static string RequireVerifiedMoveSnapshotScope(string profile, string source, string destination) =>
+        CheckMoveVolume(profile, LocalCopyScope.VerifiedMoveSnapshotOutput(profile, source, destination,
+            Environment.GetEnvironmentVariable(MoveDriveVariable),
+            Environment.GetEnvironmentVariable(MaintenanceDrivesVariable)));
+
+    private static string CheckMoveVolume(string profile, string output)
     {
         RequireProfile(profile);
-        RequireUnmanagedMove(profile);
-        var output = LocalCopyScope.VerifiedMoveOutput(profile, source, destination,
-            Environment.GetEnvironmentVariable(MoveDriveVariable));
         var volume = new System.IO.DriveInfo(Path.GetPathRoot(output)!);
         if (volume.DriveType != DriveType.Fixed || volume.DriveFormat != "NTFS")
             throw new InvalidDataException("Verified moves require a fixed NTFS output drive.");
@@ -53,16 +54,10 @@ internal static partial class LocalCopyPilot
         if (!FileRevision.IsPlainInventoryFile(input.SafeFileHandle) ||
             Path.GetFileName(SyncPaths.ResolvedPath(input.SafeFileHandle)) != Path.GetFileName(source))
             throw new IOException("Select the original file without links or aliases.");
-        if (!Vacant(destination)) throw new IOException("The verified move destination is occupied.");
+        if (!LocalCopyScope.Vacant(destination)) throw new IOException("The verified move destination is occupied.");
     }
 
-    private static bool Vacant(string path)
-    {
-        try { _ = File.GetAttributes(path); return false; }
-        catch (FileNotFoundException) { return true; }
-    }
-
-    private static bool VerifiedPublication(string source, string? destination)
+    internal static bool VerifiedPublication(string source, string? destination)
     {
         if (destination is null || !BoundRevision(source) || !BoundRevision(destination)) return false;
         var input = source.Split('.');
@@ -89,6 +84,6 @@ internal static partial class LocalCopyPilot
         using var copy = FileRevision.OpenOrdinaryFile(redo ? parked : receipt.Destination);
         return FileRevision.ViewerVersion(selected) == original && FileRevision.ViewerVersion(copy) == history.Revision &&
             FileRevision.IsPlainInventoryFile(selected.SafeFileHandle) && FileRevision.IsPlainInventoryFile(copy.SafeFileHandle) &&
-            Vacant(redo ? retained : receipt.Source) && Vacant(redo ? receipt.Destination : parked);
+            LocalCopyScope.Vacant(redo ? retained : receipt.Source) && LocalCopyScope.Vacant(redo ? receipt.Destination : parked);
     }
 }

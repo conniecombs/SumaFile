@@ -6,52 +6,39 @@ namespace SimpleFile.Core;
 
 // The managed reader mirrors local_copy/store/swap.rs. A receipt alone
 // cannot say which object should be in the profile after Undo or Redo.
-internal static class PilotReplacementSnapshot
+internal static class PilotExchangeSnapshot
 {
     private readonly record struct Pair(string Original, string Replacement);
+    internal sealed record State(string Source, string Destination, string SelectedOriginal, string Original,
+        string Published, bool Undone);
 
     // The caller validates the proposal and pins its ticket throughout the
     // read. Offline verification also compares the sealed digest of every
     // file, so it never needs a live engine or a write to the workspace.
-    internal static string? RetainedOriginal(LocalDatabase db, IReadOnlyList<string> actions, LocalCopyReceipt? receipt)
+    internal static State? Read(LocalDatabase db, IReadOnlyList<string> actions, LocalCopyReceipt? receipt,
+        bool verifiedMove)
     {
-        using var row = db.Prepare("""
-            SELECT p.checksum,p.existing_revision,p.selected_revision,p.destination,
-                   a.intent_digest,a.status,a.reason,a.revision,a.checksum
-            FROM proposal p CROSS JOIN copy_attempt a
-            WHERE p.accepted=1 AND a.source_revision=p.selected_revision AND a.sequence=2 AND a.acknowledged=1
-            """);
-        if (db.Scalar("SELECT count(*) FROM copy_attempt") != 1 || !row.Read())
-            throw new InvalidDataException("Missing acknowledged replacement attempt.");
-        var proposal = row.Text(0);
-        var original = row.Text(1);
-        var source = row.Text(2);
-        var destination = row.Text(3);
-        var intent = row.Text(4);
-        var status = row.Text(5);
-        var reason = row.Text(6);
-        var published = row.String(7);
-        if (row.Text(8) != LocalCopyPilot.Checksum(intent, status, reason, published ?? "") || row.Read() ||
-            receipt is not null && (receipt.IntentDigest != intent || receipt.Status != status ||
-                receipt.Reason != reason || receipt.Revision != published))
-            throw new InvalidDataException("Replacement ticket and terminal receipt disagree.");
+        var (proposal, original, source, destination, intent, status, reason, published, path) =
+            PilotTicketAttempt.Read(db, receipt, replacement: !verifiedMove);
 
-        // Only a cancellation before staging can settle without an exchange.
-        if ((status, reason, published) == ("failed", "cancelledBeforeStart", null))
+        // A late collision can stop a verified move before staging.
+        if (status == "failed" && published is null &&
+            (reason == "cancelledBeforeStart" || verifiedMove && reason == "destinationExists"))
         {
             if (actions.Count != 0 || db.Scalar("SELECT count(*) FROM replacement_steps") != 0 ||
                 db.Scalar("SELECT count(*) FROM copy_stage") != 0)
                 throw new InvalidDataException("Unexpected state after a cancelled replacement.");
             return null;
         }
-        if (status != "completed" || reason != "published" || published is null)
+        if (status != "completed" || reason != (verifiedMove ? "verifiedMove" : "published") || published is null)
             throw new InvalidDataException("Unsettled replacement.");
-        CheckStage(db, destination, intent, source, original, published);
-        return ReadExchanges(db, proposal, original, published, actions);
+        CheckStage(db, destination, intent, source, original, published, verifiedMove);
+        var last = ReadExchanges(db, proposal, original, published, actions, verifiedMove);
+        return new(path, destination, original, last.Original, last.Replacement, actions.Count % 2 == 1);
     }
 
     private static void CheckStage(LocalDatabase db, string destination, string intent, string source,
-        string original, string published)
+        string original, string published, bool verifiedMove)
     {
         static string Identity(string revision)
         {
@@ -64,15 +51,16 @@ internal static class PilotReplacementSnapshot
         var input = Identity(source);
         var existing = Identity(original);
         var output = Identity(published);
-        if (input == existing || input == output || existing == output ||
+        if ((verifiedMove ? !LocalCopyPilot.VerifiedPublication(source, published) : input == existing) ||
+            input == output || existing == output ||
             !stage.Read() || stage.Text(0) != intent || stage.Text(2) != output ||
             Path.GetDirectoryName(stage.Text(1)) != Path.GetDirectoryName(destination) ||
             !stage.Text(1).EndsWith(".sumafile-partial", StringComparison.Ordinal) || stage.Read())
             throw new InvalidDataException("Replacement publication differs from its staging evidence.");
     }
 
-    private static string? ReadExchanges(LocalDatabase db, string proposal, string original, string published,
-        IReadOnlyList<string> actions)
+    private static Pair ReadExchanges(LocalDatabase db, string proposal, string original, string published,
+        IReadOnlyList<string> actions, bool verifiedMove)
     {
         using var rows = db.Prepare("""
             SELECT version,phase,original,replacement,checksum,typeof(version) FROM replacement_steps
@@ -102,12 +90,14 @@ internal static class PilotReplacementSnapshot
             // Only the new copy's revision is recorded in the history ledger.
             var expectedParked = undo ? new Pair(before.Original, after.Replacement)
                 : new Pair(after.Original, before.Replacement);
-            if (before.Original != prior.Original || version > 0 && before.Replacement != prior.Replacement ||
+            // A verified move already published the copy before the first
+            // prepared step. A replacement still has to rename its stage.
+            if (before.Original != prior.Original || (version > 0 || verifiedMove) && before.Replacement != prior.Replacement ||
                 parked != expectedParked || after.Replacement != (version == 0 ? published : actions[version - 1]))
                 throw new InvalidDataException("Replacement journal and history disagree.");
             prior = after;
         }
         if (rows.Read()) throw new InvalidDataException("Unexpected replacement history.");
-        return actions.Count % 2 == 0 ? prior.Original : null;
+        return prior;
     }
 }

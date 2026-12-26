@@ -84,6 +84,9 @@ public sealed partial class LocalCopyPilotTests
     public Task ExplorerWindowCopiesFolderContentsIntoMatchingSubfolders() => ExerciseWindowCopyAsync("folder");
 
     [DesktopSmoke]
+    public Task ExplorerWindowCreatesOneMatchingFolderOnlyAfterConfirmation() => ExerciseWindowCopyAsync("create-folder");
+
+    [DesktopSmoke]
     public Task ExplorerWindowReviewsOnlyExistingFilesAndRejectsStaleConsent() => ExerciseWindowCopyAsync("skip");
 
     [DesktopSmoke]
@@ -120,6 +123,7 @@ public sealed partial class LocalCopyPilotTests
         var root = Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT")!;
         var f = await FrozenAdapterAsync(ct, root);
         const string name = "explorer-smoke.bin";
+        var createFolder = selection == "create-folder";
         var moveFolder = selection == "move-folder";
         var folder = moveFolder || selection is "folder" or "folder-skip";
         var skip = selection is "skip" or "folder-skip" or "skip-all";
@@ -135,7 +139,7 @@ public sealed partial class LocalCopyPilotTests
         var original = Hash(source);
         var move = moveFolder || selection is "move" or "move-many" or "move-partial";
         var cancelSecond = selection == "move-partial";
-        var expected = selection is "one" or "skip-all" or "move" or "keep-both" or "replace" ? 1 : 2;
+        var expected = createFolder || selection is "one" or "skip-all" or "move" or "keep-both" or "replace" ? 1 : 2;
         var submitted = cancelSecond ? 1 : expected;
         var sourceRevision = FileRevision.Read(source);
         var relative = folder ? @"child\résumé.txt" : "résumé.txt";
@@ -203,6 +207,20 @@ public sealed partial class LocalCopyPilotTests
             Assert.True(snapshot.Acknowledged);
             var receipt = Assert.IsType<SimpleFile.Ipc.LocalCopyReceipt>(snapshot.Receipt);
             Assert.True(receipts.Add(receipt.ReceiptId));
+            if (createFolder)
+            {
+                var created = Path.Combine(targetFolder, "source");
+                Assert.Equal("folderCreated", receipt.Reason);
+                Assert.False(receipt.UndoEligible);
+                Assert.Equal(inputFolder, receipt.Source);
+                Assert.Equal(inputBefore, receipt.SourceRevision);
+                Assert.Equal(created, receipt.Destination);
+                Assert.Equal(FileRevision.Read(created), receipt.Revision);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(created));
+                Assert.Equal(sourceRevision, FileRevision.Read(source));
+                Assert.Equal(source, Assert.Single(Directory.EnumerateFileSystemEntries(inputFolder)));
+                continue;
+            }
             Assert.Equal(operation == id ? source : second, receipt.Source);
             Assert.Equal(!skipped, receipt.UndoEligible);
             Assert.Equal(operation != id ? secondOutput : keepBoth ? alternate : target, receipt.Destination);
@@ -253,7 +271,7 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal(existing, FileRevision.Read(target));
             Assert.Equal("previous contents", File.ReadAllText(target));
         }
-        else Assert.Equal(original, Hash(target));
+        else if (!createFolder) Assert.Equal(original, Hash(target));
         Assert.False(File.Exists(f.Output(name)));
         Assert.Equal("keep", File.ReadAllText(f.Output("sentinel.txt")));
         Assert.Equal(f.Output("target"), Assert.Single(Directory.EnumerateDirectories(f.Output(""))));
@@ -281,7 +299,7 @@ public sealed partial class LocalCopyPilotTests
             if (cancelSecond) Assert.False(File.Exists(secondOutput));
             else Assert.Equal("second source", File.ReadAllText(secondOutput));
         }
-        f.CheckHistory(submitted, submitted - (skip ? 1 : 0));
+        f.CheckHistory(submitted, submitted - (skip || createFolder ? 1 : 0));
         var closed = await client.SetLocalCopyAdmissionAsync(session.Epoch, Guid.NewGuid().ToString("N"),
             open.Version, true, ct);
         Assert.True(closed.Frozen && closed.Drained);

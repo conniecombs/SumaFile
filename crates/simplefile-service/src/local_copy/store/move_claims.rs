@@ -126,7 +126,7 @@ impl Claim {
         let proposal = Proposal::read(&tx, &self.id)?;
         proposal.check_scope(profile)?;
         if proposal.accepted != 1
-            || proposal.movement == Some(super::MoveKind::Rename)
+            || proposal.action == super::Action::Rename
             || proposal.destination != self.destination
         {
             return Err(REVIEW.into());
@@ -141,6 +141,11 @@ impl Claim {
         }
         if !matches!(receipt.status.as_str(), "accepted" | "needsReview") {
             return Err(WAIT.into());
+        }
+        // A mirror only reserves a directory name. It never owns a staged
+        // file or moves an existing object, even after an interruption.
+        if proposal.action == super::Action::CreateFolder {
+            return Ok(());
         }
         let source = catalog::identity(&receipt.source_revision)
             .filter(|s| valid_identity(s))

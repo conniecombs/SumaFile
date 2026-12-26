@@ -37,13 +37,7 @@ internal static class PilotHealthTrial
         {
             // Earlier trials must reject the entire shadow if any ticket
             // uses a layout they cannot verify, including during rollback.
-            Version = evidence.MaxTicketVersion switch
-            {
-                0 or 4 or 5 => 2,
-                7 or 8 => 3,
-                9 => 4,
-                _ => throw new InvalidDataException("Unsupported trial ticket layout."),
-            },
+            Version = PilotSelection.ShadowVersion(evidence.MaxTicketVersion),
             evidence.ProfileId, evidence.MinTicketVersion, evidence.MaxTicketVersion, evidence.CatalogVersion,
             WorkspaceVersion = 1, CommandLayoutVersion = 2, evidence.CatalogWatermark, evidence.ReceiptWatermark,
             evidence.StateDigest, evidence.AcceptedSet,

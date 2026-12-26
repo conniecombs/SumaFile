@@ -48,7 +48,7 @@ losing a reply cannot transfer that job to the ordinary service.
 [PilotRoutes.cs](../../src-winui/SimpleFile.Core/PilotRoutes.cs) records each
 entry point's strongest effect and groups routes by owner, claim, aliases,
 recovery and required evidence of shutdown. The review covers **112 ordinary
-methods, 18 pilot methods and three transport methods**. The 77 other labels
+methods, 19 pilot methods and three transport methods**. The 77 other labels
 identify alternate frames, direct calls, background work and lifecycle paths.
 These labels are local review keys. Some reserve exclusions for unqualified
 modes such as scheduled work and cloud placeholders.

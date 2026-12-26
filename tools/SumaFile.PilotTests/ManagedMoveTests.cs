@@ -8,38 +8,6 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
-    private sealed class EnrolledMove
-    {
-        private readonly ProfileFixture _files;
-        internal readonly string Source, Target, Original;
-        internal readonly Guid Id;
-        internal string Kept => Path.Combine(_files.Profile, $"undo-{Id:N}.kept");
-
-        internal EnrolledMove(ProfileFixture files, bool nested = false)
-        {
-            _files = files;
-            Source = files.Input(nested ? @"inbox\move.txt" : "move.txt");
-            Target = files.Output(nested ? @"archive\move.txt" : "move.txt");
-            Directory.CreateDirectory(Path.GetDirectoryName(Source)!);
-            Directory.CreateDirectory(Path.GetDirectoryName(Target)!);
-            File.WriteAllText(Source, "original managed file");
-            Original = FileRevision.Read(Source);
-            Id = LocalCopyPilot.ReserveMove(files.Profile, Source, Target, Original);
-        }
-
-        internal Task<LocalCopyReceipt> Submit(NamedPipeJsonClient client, string epoch, CancellationToken ct) =>
-            LocalCopyPilot.SubmitMoveAsync(client, _files.Profile, Id, epoch, ct);
-
-        internal void Check(bool undone)
-        {
-            var path = undone ? Source : Target;
-            Assert.False(File.Exists(undone ? Target : Source));
-            Assert.Equal("original managed file", File.ReadAllText(path));
-            Assert.Equal(Original.Split('.').Take(5), FileRevision.Read(path).Split('.').Take(5));
-            Assert.False(File.Exists(Kept));
-        }
-    }
-
     [Theory]
     [InlineData(7, false)]
     [InlineData(5, true)]
@@ -302,7 +270,7 @@ public sealed partial class LocalCopyPilotTests
     {
         using var setup = new ManagedSetup { MissingReader = (2, TrialReader.Move) };
         await setup.StartAsync();
-        Assert.Equal(3, setup.Install.Read().Version);
+        Assert.Equal(PilotSelection.FolderCreation, setup.Install.Read().Version);
         var f = Assert.Single(setup.Profiles);
         var move = new EnrolledMove(f);
         var ct = setup.Ct;

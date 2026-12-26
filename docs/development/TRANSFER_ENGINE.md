@@ -287,6 +287,9 @@ Replacement records use versions 5, 6 and 7 for ordinary, folder and
 resumable work respectively. Recovery holds the files open while checking
 their contents and acts on the verified backup handle. Older size-only
 records, missing evidence and mismatches leave the files for review.
+An unresolved replacement in an interrupted job also blocks replay of the
+parent move. This applies even if only the backup survives or a later
+checkpoint follows the damaged record.
 If the volume or required metadata cannot be read, the service stops
 before starting the replacement.
 

@@ -2168,63 +2168,8 @@ pub(crate) fn recover_directory_noting(
             }
             continue;
         };
-        let lines: Vec<&[u8]> = bytes[..end].split(|byte| *byte == b'\n').collect();
-        // The record of a file that can be continued: its state is the last
-        // line that is one, and the lines after it are checkpoints.
-        if let Some((record, checkpoints)) =
-            kept::state_of(&bytes[..end]).filter(|(record, _)| record.version == RESUME_RECORD)
-        {
-            if !record_path(&record.staged).is_some_and(|own| same_path(&own, &path))
-                || !within(&record, directory)
-            {
-                continue;
-            }
-            // Kept until its time is up; the only copy of a moved file is
-            // not a kept file but the file, and `recover` sees to it first.
-            if !is_only_copy(&record) && kept::is_kept(&record, &checkpoints, now) {
-                kept.push(KeptFile::of(record, &checkpoints));
-                continue;
-            }
-            if let Err(error) = recover(&record, report) {
-                log::warn!(
-                    "Retained unrecoverable transfer record [{}]: {error}",
-                    path.display()
-                );
-                if path_exists_no_follow(&record.staged) {
-                    report.kept.push(record.staged.clone());
-                }
-                continue;
-            }
-            crate::ops::record(crate::ops::Op::Delete, &path);
-            crate::ops::crash_point(crate::ops::Op::Delete, &path);
-            fs::remove_file(&path).map_err(|e| {
-                format!("Remove recovered transfer record [{}]: {e}", path.display())
-            })?;
+        let Some(owned) = records_to_recover(&path, directory, &bytes[..end], now, kept) else {
             continue;
-        }
-        let last = lines.last().and_then(|line| Record::decode(line));
-        let owned = match last {
-            // A file's own record: its last line is its state.
-            Some(last)
-                if matches!(last.version, OWN_RECORD | REVIEW_RECORD)
-                    && (record_path(&last.staged).is_some_and(|own| same_path(&own, &path))
-                        || is_115_direct_record(&last, &path))
-                    && within(&last, directory) =>
-            {
-                vec![last]
-            }
-            // A folder record: every line is a file. When its last line
-            // cannot be read, the others still stand. A file's own record is
-            // its last line, so with that line unreadable nothing is known.
-            Some(Record {
-                version: FOLDER_RECORD | REVIEW_RECORD,
-                ..
-            })
-            | None => match folder_record_lines(&path, &lines, directory) {
-                Some(records) => records,
-                None => continue,
-            },
-            Some(_) => continue,
         };
         // A record that cannot be recovered safely (its artifact changed
         // identity) is retained for inspection and logged. It must not fail
@@ -2238,15 +2183,15 @@ pub(crate) fn recover_directory_noting(
                     path.display()
                 );
                 retained = true;
-                // A lost acknowledgement can leave no partial name. Keep
-                // the review itself visible even when only the final name exists.
-                if record.version == REVIEW_RECORD {
-                    // A job that ended already reported its unresolved files.
-                    // Retain the evidence without announcing the same record
-                    // each time a sibling checkpoint is offered at startup.
-                    if !report_unconfirmed {
-                        continue;
-                    }
+                // A failed replacement can leave no partial name. Without
+                // a review count, startup could offer the parent Move again
+                // even though we could not verify its backup or destination.
+                if record.version == REVIEW_RECORD && !report_unconfirmed {
+                    continue;
+                }
+                if report_unconfirmed
+                    && (record.version == REVIEW_RECORD || record.backup.is_some())
+                {
                     report.review_required += 1;
                     if !report.kept.contains(&path) {
                         report.kept.push(path.clone());
@@ -2274,6 +2219,56 @@ pub(crate) fn recover_directory_noting(
             .map_err(|e| format!("Remove recovered transfer record [{}]: {e}", path.display()))?;
     }
     Ok(())
+}
+
+// Send all three journal layouts through the same recovery and reporting
+// path. Only a healthy resumable record may be offered as a checkpoint.
+fn records_to_recover(
+    path: &Path,
+    directory: &Path,
+    bytes: &[u8],
+    now: SystemTime,
+    kept: &mut Vec<KeptFile>,
+) -> Option<Vec<Record>> {
+    // A checkpoint may follow the last state, even when missing replacement
+    // evidence makes that state review-only.
+    if let Some((record, checkpoints)) = kept::state_of(bytes).filter(|(record, _)| {
+        record.version == RESUME_RECORD
+            || (record.version == REVIEW_RECORD && record.resume.is_some())
+    }) {
+        if !record_path(&record.staged).is_some_and(|own| same_path(&own, path))
+            || !within(&record, directory)
+        {
+            return None;
+        }
+        if record.version == RESUME_RECORD
+            && !is_only_copy(&record)
+            && kept::is_kept(&record, &checkpoints, now)
+        {
+            kept.push(KeptFile::of(record, &checkpoints));
+            return None;
+        }
+        return Some(vec![record]);
+    }
+    let lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    match lines.last().and_then(|line| Record::decode(line)) {
+        // An individual record requires a readable final state.
+        Some(last)
+            if matches!(last.version, OWN_RECORD | REVIEW_RECORD)
+                && (record_path(&last.staged).is_some_and(|own| same_path(&own, path))
+                    || is_115_direct_record(&last, path))
+                && within(&last, directory) =>
+        {
+            Some(vec![last])
+        }
+        // A folder journal can still recover independent, readable entries.
+        Some(Record {
+            version: FOLDER_RECORD | REVIEW_RECORD,
+            ..
+        })
+        | None => folder_record_lines(path, &lines, directory),
+        Some(_) => None,
+    }
 }
 
 /// A record without a complete line is removed when it is at least this old.

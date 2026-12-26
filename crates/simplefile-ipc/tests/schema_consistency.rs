@@ -68,6 +68,13 @@ fn pilot_methods_have_a_separate_handshake_count_and_dispatch_set() {
         simplefile_ipc::METHOD_SUBMIT_LOCAL_MOVE
     );
     assert_eq!(moved["completed"]["result"]["reason"], "moved");
+    let folder = read_json("goldens/local-folder.json");
+    assert_eq!(
+        folder["submit"]["method"],
+        simplefile_ipc::METHOD_SUBMIT_LOCAL_FOLDER
+    );
+    assert_eq!(folder["completed"]["result"]["reason"], "folderCreated");
+    assert_eq!(folder["completed"]["result"]["undoEligible"], false);
     let replaced = read_json("goldens/local-replace.json");
     assert_eq!(
         replaced["submit"]["method"],

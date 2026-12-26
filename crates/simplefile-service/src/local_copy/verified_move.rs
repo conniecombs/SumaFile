@@ -57,10 +57,8 @@ impl Paths {
 
 // The proposal parser checks the complete drive-relative path. Require
 // separate launch-time consent before the admission walk probes that drive.
-pub(super) fn authorize(profile: &Path, destination: &str) -> Result<(), String> {
-    if membership::pin(profile, membership::Reader::Replacement)?.is_some() {
-        return Err("The managed trial cannot read verified moves".into());
-    }
+pub(super) fn authorize(profile: &Path, destination: &str) -> Result<Option<File>, String> {
+    let membership = membership::pin(profile, membership::Reader::VerifiedMove)?;
     let drive = destination.get(..1).ok_or("Missing output drive")?;
     let local = profile
         .to_str()
@@ -71,7 +69,7 @@ pub(super) fn authorize(profile: &Path, destination: &str) -> Result<(), String>
     {
         return Err("The output drive was not selected for this session".into());
     }
-    Ok(())
+    Ok(membership)
 }
 
 pub(super) fn finish(

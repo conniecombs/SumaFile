@@ -63,6 +63,7 @@ internal sealed partial class PilotInstallation
         var stamps = new List<string> { "explorer." + owner.ExplorerFence };
         long remaining = SnapshotBudget;
         var history = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var locations = new PilotMoveLocations(profile);
         var kept = new Dictionary<string, string>(StringComparer.Ordinal);
         int catalog = 0, minTicket = 0, maxTicket = 0;
         long jobs = -1;
@@ -87,7 +88,7 @@ internal sealed partial class PilotInstallation
                     db.Scalar("SELECT frozen FROM profile WHERE id=1") != 1 || db.Scalar("SELECT count(*) FROM pending") != 0)
                     throw new InvalidDataException("Catalog and engine watermarks differ.");
                 catalog = (int)version;
-                CheckLedger(db, catalog, history, receipts);
+                CheckLedger(db, catalog, history, receipts, locations);
             }
             // Rust leaves the zero-byte lease name behind. A live exclusive
             // lease would have refused the read handle above.
@@ -100,9 +101,7 @@ internal sealed partial class PilotInstallation
                 using var db = OpenSnapshot(path, file, ct);
                 var version = db.Scalar("PRAGMA user_version");
                 var operation = id.ToString("N");
-                if (version is not (4 or 5 or 7 or 8 or 9) ||
-                    version >= 7 && selectionVersion < PilotSelection.ReviewedTransfers ||
-                    version == 9 && selectionVersion < PilotSelection.Replacements)
+                if (selectionVersion < PilotSelection.MinimumVersion(version))
                     throw new InvalidDataException("Unknown ticket layout.");
                 LocalCopyReceipt? receipt = null;
                 if (receipts is not null)
@@ -116,11 +115,20 @@ internal sealed partial class PilotInstallation
                 else if (!LocalCopyPilot.ReadProposal(profile, id, ct).Accepted)
                     throw new InvalidDataException("Unknown or pending ticket.");
                 history.Remove(operation, out var actions);
-                if (version == 9 && PilotReplacementSnapshot.RetainedOriginal(db, actions ?? [], receipt) is { } original)
-                    kept.Add($"replace-{operation}.kept", original);
-                // Undo of a move returns the original to input. Undo of a
-                // replacement restores the original and parks the new copy.
-                if (version != 7 && actions is not null && actions.Count % 2 == 1)
+                PilotExchangeSnapshot.State? pair = null;
+                if (version is 9 or 10)
+                {
+                    pair = PilotExchangeSnapshot.Read(db, actions ?? [], receipt, verifiedMove: version == 10);
+                    if (pair is { Undone: false })
+                        kept.Add(version == 10 ? $"move-{operation}.kept" : $"replace-{operation}.kept", pair.Original);
+                }
+                if (version == 11)
+                    PilotFolderSnapshot.Check(db, profile, id, actions, receipt, ct);
+                if (selectionVersion >= PilotSelection.VerifiedMoves)
+                    locations.Record(db, id, version, pair, actions);
+                // v7 has no retained object. The v10 Redo copy stays
+                // beside its destination, outside this profile.
+                if (version is not (7 or 10) && actions is not null && actions.Count % 2 == 1)
                     kept.Add($"undo-{operation}.kept", actions[^1]);
                 minTicket = minTicket == 0 ? (int)version : Math.Min(minTicket, (int)version);
                 maxTicket = Math.Max(maxTicket, (int)version);
@@ -135,6 +143,7 @@ internal sealed partial class PilotInstallation
         stamps.AddRange(queueStamps);
         if (history.Count != 0 || jobs != identities.Count || Fingerprint(identities) != owner.AcceptedSet)
             throw new InvalidDataException("Captured work does not match the queue.");
+        locations.Seal(stamps, ref remaining, ct);
         var held = Directory.EnumerateFileSystemEntries(profile, "*.kept").Take(kept.Count + 1)
             .Order(StringComparer.Ordinal).ToArray();
         if (held.Length != kept.Count) throw new InvalidDataException("Missing or orphaned history files.");
@@ -200,14 +209,15 @@ internal sealed partial class PilotInstallation
     }
 
     private static void CheckLedger(LocalDatabase db, int version, Dictionary<string, List<string>> history,
-        Dictionary<string, LocalCopyReceipt>? receipts)
+        Dictionary<string, LocalCopyReceipt>? receipts, PilotMoveLocations locations)
     {
         // The live engine verifies the original checksum even for retained
         // bodies. Count those exact rows without relying on SQLite JSON1.
         int retained = 0;
-        using var changes = db.Prepare("SELECT body FROM changes WHERE phase=2");
+        using var changes = db.Prepare("SELECT body,operation,seq FROM changes WHERE phase=2");
         while (changes.Read())
         {
+            locations.SetOrder(changes.Text(1), changes.Long(2));
             using var json = JsonDocument.Parse(changes.Text(0));
             if (json.RootElement.TryGetProperty("retained", out _)) retained++;
         }

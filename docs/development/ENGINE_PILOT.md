@@ -8,7 +8,9 @@ conflict choices for copies, including Keep both and a separately confirmed
 subfolders and queue up to 32 individual files. It can also
 [copy folder contents](ENGINE_EXPLORER.md#copy-folder-contents) into an
 existing matching tree or [move selected files](ENGINE_EXPLORER.md#move-selected-files)
-with separate confirmation. The original copy picker lists root files and
+with separate confirmation. Explorer can also
+[create one matching folder](ENGINE_EXPLORER.md#create-a-matching-folder).
+The original copy picker lists root files and
 can offer [verified moves between volumes](#verified-moves-between-volumes).
 Each test creates its own
 sibling `profile` directory. Never point these tools at a desktop profile.
@@ -121,7 +123,7 @@ use different checksum inputs from copies. A move cannot be submitted as
 a copy, accepted by a Skip command or claimed by the old transfer queue.
 Keep the matching build with the workspace. New [managed test installations](MANAGED_UPDATE_PILOT.md)
 require the enrolled profile, its original installation and a selected
-trial reader that supports moves, Keep both and replacements. Existing
+trial reader that supports each enrolled operation. Existing
 version 2 installations still support moves and Keep both. Version 1
 selections remain eligible for their original copy operations.
 
@@ -147,7 +149,8 @@ Each file in a selection has its own history entry.
 
 ### Verified moves between volumes
 
-Use a disposable, unmanaged shared workspace. Set
+Use a disposable shared workspace, either unmanaged or enrolled with a
+[version 4 selection](MANAGED_UPDATE_PILOT.md). Set
 `SUMAFILE_PILOT_MOVE_DRIVE` to one uppercase drive letter before launching
 the supervisor and desktop. Both drives must be fixed local NTFS. Create
 the destination's `output` folder in advance at the same workspace path
@@ -166,6 +169,8 @@ Undo parks the verified copy beside the destination as
 `.sumafile-<operationId>.undo` and restores the retained source. Redo
 reverses those steps. Each rename stays on its own volume. Keep both
 trees, the profile and the same drive choice available for history.
+For managed profiles with receipts on several drives, see the
+[maintenance drive settings](MANAGED_UPDATE_PILOT.md) before updating.
 After an interruption, look up the original ID. If it needs review, keep
 all surviving files on both volumes and do not repeat the move.
 
@@ -181,7 +186,7 @@ alternate destination. Undo and Redo leave the existing file alone.
 ### Reviewed replacements
 
 Explorer can propose a version 9 ticket in an unmanaged workspace or a
-[version 3 managed installation](MANAGED_UPDATE_PILOT.md). The
+[version 3 or later managed installation](MANAGED_UPDATE_PILOT.md). The
 `submit_local_replace` command must match the epoch, operation ID, paths
 and both reviewed revisions. An ordinary copy, skip or move cannot become
 a replacement. [Try both confirmations](ENGINE_EXPLORER.md#review-a-replacement)

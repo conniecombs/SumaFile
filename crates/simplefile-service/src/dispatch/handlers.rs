@@ -182,6 +182,14 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                 }),
                 Err(response) => Dispatch::Reply(response),
             },
+            METHOD_SUBMIT_LOCAL_FOLDER => {
+                match parse_params::<crate::local_copy::SubmitFolder>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {
+                        crate::local_copy::submit_folder(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
             METHOD_SUBMIT_LOCAL_MOVE => {
                 match parse_params::<crate::local_copy::SubmitMove>(request) {
                     Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {

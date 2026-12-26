@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using SimpleFile.Core;
 using Windows.System;
+using static SimpleFile.App.EngineToolbar;
 
 namespace SimpleFile.App;
 
@@ -12,9 +13,6 @@ public sealed partial class MainWindow
     // workflow scheduler, shell menus, drop handlers, preview or plugin host
     // and then try to keep every individual callback disabled.
     private const string EngineCommandUnavailable = "Use the toolbar to copy or move files from input to output.";
-    private const string EngineFolderCommand = "copy-folder-contents";
-    private const string EngineMoveCommand = "move-engine-files";
-    private const string EngineMoveFolderCommand = "move-folder-contents";
     private readonly Dictionary<PaneId, IDisposable> _engineFolders = new();
     private readonly Dictionary<PaneId, TextBlock> _engineAddresses = new();
     private bool _engineNavigating;
@@ -33,39 +31,8 @@ public sealed partial class MainWindow
             StatusCenterButton.Visibility = PreviewToggleButton.Visibility = Visibility.Collapsed;
         SidebarColumn.MinWidth = PreviewColumn.MinWidth = 0;
         SidebarColumn.Width = SidebarDividerColumn.Width = PreviewColumn.Width = PreviewDividerColumn.Width = new GridLength(0);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Padding = new Thickness(10, 6, 10, 6) };
-        foreach (var (id, label) in new[]
-        {
-            ("go-up", "Up"), ("refresh", "Refresh"), ("copy", "Copy"), ("paste", "Paste"),
-            ("copy-to-pane", "Copy to other pane"), (EngineFolderCommand, "Copy folder contents"),
-            (EngineMoveCommand, "Move to other pane"), (EngineMoveFolderCommand, "Move folder contents"),
-            ("transfers", "Transfers")
-        })
-        {
-            var button = new Button { Content = label, Style = ChromeStyle("SfGhostButtonStyle") };
-            if (id is EngineFolderCommand or EngineMoveCommand or EngineMoveFolderCommand)
-            {
-                var help = id switch
-                {
-                    EngineMoveCommand => $"Review moving up to {ExplorerEngineRoute.SelectionLimit} files to the right pane. " +
-                        "Each successful move removes that file from input. Existing files stay untouched.",
-                    EngineMoveFolderCommand => $"Review moving up to {ExplorerEngineRoute.SelectionLimit} files, including hidden files, " +
-                        "into matching folders that already exist in the right pane. Source folders stay in place.",
-                    _ => "Copy files, including hidden files, into an existing folder of the same name in the right pane. " +
-                        "All matching subfolders must already exist.",
-                };
-                ToolTipService.SetToolTip(button, help);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, help);
-            }
-            else ToolTipService.SetToolTip(button, WithShortcutSuffix(label, id));
-            button.Click += (_, _) => _ = RunUiActionAsync(label, () => RunAppCommandAsync(id));
-            actions.Children.Add(button);
-        }
-        ClassicMenuHost.Child = new ScrollViewer
-        {
-            Content = actions, HorizontalScrollMode = ScrollMode.Auto, VerticalScrollMode = ScrollMode.Disabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        };
+        ClassicMenuHost.Child = EngineToolbar.Build(WithShortcutSuffix,
+            (label, id) => _ = RunUiActionAsync(label, () => RunAppCommandAsync(id)));
 
         AttachPaneActivationHandlers();
         foreach (var pane in new[] { PrimaryPane, SecondaryPane })
@@ -240,7 +207,7 @@ public sealed partial class MainWindow
                 Path.GetDirectoryName(row.Path) == workspace.Primary.Path))
             return true;
         SetStatusText(folderContents
-            ? "Select one folder in input. The right pane must contain a folder with the same name and matching subfolders."
+            ? "Select one input folder. Use Create matching folder for a missing output folder."
             : $"Select up to {ExplorerEngineRoute.SelectionLimit} input files. For one folder, use Copy folder contents or Move folder contents.");
         return false;
     }
@@ -274,6 +241,9 @@ public sealed partial class MainWindow
             case "copy-to-pane":
                 if (CanCopyEngineSelection(workspace, ActiveSelectedRows))
                     await CopyOrMoveToOtherPaneAsync(move: false);
+                break;
+            case CreateFolderCommand:
+                await CreateEngineFolderAsync(engine, workspace);
                 break;
             case EngineFolderCommand:
                 await CopyEngineFolderAsync(engine, workspace);

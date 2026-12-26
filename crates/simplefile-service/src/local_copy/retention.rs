@@ -75,7 +75,7 @@ pub(super) fn decode(
         receipt_id: format!("{id}-1-terminal"),
         intent_digest: digest.into(),
         sequence: 2,
-        undo_eligible: state == "completed",
+        undo_eligible: super::store::undo_eligible(&state, &retained.reason),
         status: state.clone(),
         source: retained.source,
         destination: retained.destination,

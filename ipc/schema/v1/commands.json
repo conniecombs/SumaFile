@@ -384,10 +384,15 @@
       "result": "LocalCopyReceipt",
       "notes": "Isolated service pilot for one staged create-only file copy. operationId is the queue GUID as 32 lowercase hex digits. destination names the exact new file. Repeating the same accepted intent returns its saved outcome. Reusing an ID for a changed intent is refused."
     },
+    "submit_local_folder": {
+      "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Create one matching empty folder in a shared unmanaged NTFS pilot. A version 11 ticket binds the reviewed source directory and both parents. Refuse existing entries and missing parents. Successful creation has no file Undo. Look up the original operation after a lost reply."
+    },
     "submit_local_move": {
       "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string" },
       "result": "LocalCopyReceipt",
-      "notes": "An explicit move in a shared NTFS pilot session. Bind the selected revision and both original folders to one vacant same-name destination. Version 7 renames on one volume. An explicit unmanaged version 10 ticket verifies a staged copy on the chosen drive and retains the original for Undo. Never replace, resubmit as a copy or delete by path. Only an exact replay of an accepted move can return its original outcome."
+      "notes": "An explicit move in a shared NTFS pilot session. Bind the selected revision and both original folders to one vacant same-name destination. Version 7 renames on one volume. Version 10 verifies a staged copy on the chosen drive and retains the original for Undo. Managed version 10 requires a version 4 selection. Never replace, resubmit as a copy or delete by path. Only an exact replay of an accepted move can return its original outcome."
     },
     "submit_local_replace": {
       "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string", "existingRevision": "string" },

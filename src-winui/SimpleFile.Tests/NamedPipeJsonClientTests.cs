@@ -104,10 +104,12 @@ public class NamedPipeJsonClientTests
         return JsonDocument.Parse(File.ReadAllText(path));
     }
 
-    [Fact]
-    public async Task ReviewedReplacementSendsBothRevisionsAndReceivesThePublishedReceipt()
+    [Theory]
+    [InlineData("local-replace.json")]
+    [InlineData("local-folder.json")]
+    public async Task ReviewedTransferSendsExactSelectionAndReceivesThePublishedReceipt(string fixture)
     {
-        using var golden = ReadCopyGolden("local-replace.json");
+        using var golden = ReadCopyGolden(fixture);
         var submit = golden.RootElement.GetProperty("submit");
         var expected = submit.GetProperty("params");
         string Field(string key) => expected.GetProperty(key).GetString()!;
@@ -117,8 +119,11 @@ public class NamedPipeJsonClientTests
         await using var serverLifetime = server;
         await using var clientLifetime = client;
 
-        var pending = client.SubmitLocalReplaceAsync(Field("epoch"), Field("operationId"), Field("source"),
-            Field("destination"), Field("sourceRevision"), Field("existingRevision"), ct);
+        var pending = fixture == "local-folder.json"
+            ? client.SubmitLocalFolderAsync(Field("epoch"), Field("operationId"), Field("source"),
+                Field("destination"), Field("sourceRevision"), ct)
+            : client.SubmitLocalReplaceAsync(Field("epoch"), Field("operationId"), Field("source"),
+                Field("destination"), Field("sourceRevision"), Field("existingRevision"), ct);
         var request = await server.ReadRequestAsync(ct);
         Assert.Equal(submit.GetProperty("method").GetString(), request.Method);
         Assert.True(JsonElement.DeepEquals(expected, Assert.IsType<JsonElement>(request.Params)));

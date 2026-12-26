@@ -29,12 +29,13 @@ internal static class Program
     {
         // The parent checks every ticket individually, including any mixed
         // layouts between these bounds. A pending v6 choice is never eligible.
-        private bool KnownTickets => (Version, MinTicketVersion, MaxTicketVersion) switch
+        private bool KnownTickets => (Version, MaxTicketVersion) switch
         {
-            (2, 0, 0) => CatalogVersion == 1 && CatalogWatermark == 0,
-            (2, 4, 4 or 5) or (2, 5, 5) => ReceiptWatermark > 0,
+            (2, 0) => MinTicketVersion == 0 && CatalogVersion == 1 && CatalogWatermark == 0,
+            (2, 4 or 5) => MinTicketVersion is 4 or 5 && MinTicketVersion <= MaxTicketVersion && ReceiptWatermark > 0,
             // Every job in these profiles has acceptance, receipt and ACK.
-            (3, 4 or 5 or 7, 7 or 8) or (3, 8, 8) or (4, 4 or 5 or 7 or 8 or 9, 9) =>
+            (3, 7 or 8) or (4, 9) or (5, 10) or (6, 11) =>
+                MinTicketVersion is 4 or 5 or >= 7 && MinTicketVersion <= MaxTicketVersion &&
                 ReceiptWatermark >= 2 && ReceiptWatermark < CatalogWatermark && CatalogWatermark % 3 == 0,
             _ => false,
         };

@@ -6,7 +6,7 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
-    private enum TrialReader { Move, KeepBoth, Replace }
+    private enum TrialReader { Move, KeepBoth, Replace, VerifiedMove, FolderCreation }
 
     private sealed partial class ManagedSetup
     {
@@ -26,6 +26,8 @@ public sealed partial class LocalCopyPilotTests
                 TrialReader.Move => "SumaFile.PilotTrial.MoveTicket"u8,
                 TrialReader.KeepBoth => "SumaFile.PilotTrial.KeepBothTicket"u8,
                 TrialReader.Replace => "SumaFile.PilotTrial.ReplaceTicket"u8,
+                TrialReader.VerifiedMove => "SumaFile.PilotTrial.VerifiedMoveTicket"u8,
+                TrialReader.FolderCreation => "SumaFile.PilotTrial.FolderTicket"u8,
                 _ => throw new ArgumentOutOfRangeException(nameof(missing)),
             };
             var offset = bytes.AsSpan().IndexOf(key);
@@ -43,6 +45,61 @@ public sealed partial class LocalCopyPilotTests
         Assert.True(state.Frozen && state.Drained);
         await client.SetLocalCopyAdmissionAsync(state.Epoch, HistoryCommand(), state.Version, false, ct);
         return state.Epoch;
+    }
+
+    private sealed class EnrolledMove
+    {
+        private readonly ProfileFixture _files;
+        internal readonly string Source, Target, Original;
+        internal readonly Guid Id;
+        internal string Kept => Path.Combine(_files.Profile, $"undo-{Id:N}.kept");
+        internal string Retained => Path.Combine(_files.Profile, $"move-{Id:N}.kept");
+        internal string Parked => Path.Combine(Path.GetDirectoryName(Target)!, $".sumafile-{Id:N}.undo");
+
+        // Both endpoints stay on the disposable test drive. A v10 request
+        // must still publish a new object and preserve the exact original.
+        internal EnrolledMove(ProfileFixture files, bool nested = false, bool verified = false)
+        {
+            _files = files;
+            Source = files.Input(nested ? @"inbox\move.txt" : "move.txt");
+            Target = files.Output(nested ? @"archive\move.txt" : "move.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(Source)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(Target)!);
+            File.WriteAllText(Source, "original managed file");
+            Original = FileRevision.Read(Source);
+            Id = verified ? LocalCopyPilot.ReserveVerifiedMove(files.Profile, Source, Target, Original)
+                : LocalCopyPilot.ReserveMove(files.Profile, Source, Target, Original);
+        }
+
+        internal Task<LocalCopyReceipt> Submit(NamedPipeJsonClient client, string epoch, CancellationToken ct) =>
+            LocalCopyPilot.SubmitMoveAsync(client, _files.Profile, Id, epoch, ct);
+
+        internal void Check(bool undone)
+        {
+            var path = undone ? Source : Target;
+            Assert.False(File.Exists(undone ? Target : Source));
+            Assert.Equal("original managed file", File.ReadAllText(path));
+            Assert.Equal(Original.Split('.').Take(5), FileRevision.Read(path).Split('.').Take(5));
+            Assert.False(File.Exists(Kept));
+        }
+
+        internal void CheckVerified(LocalCopyReceipt receipt, bool undone)
+        {
+            Assert.Equal("verifiedMove", receipt.Reason);
+            Assert.Equal(Original, receipt.SourceRevision);
+            Assert.True(receipt.UndoEligible);
+            var original = undone ? Source : Retained;
+            var copy = undone ? Parked : Target;
+            Assert.False(File.Exists(undone ? Retained : Source));
+            Assert.False(File.Exists(undone ? Target : Parked));
+            Assert.False(File.Exists(Kept));
+            Assert.True(LocalCopyPilot.SameMovedFile(Original, FileRevision.Read(original)));
+            var revision = Assert.IsType<string>(receipt.Revision);
+            Assert.False(LocalCopyPilot.SameMovedFile(Original, revision));
+            Assert.True(LocalCopyPilot.SameMovedFile(revision, FileRevision.Read(copy)));
+            Assert.Equal("original managed file", File.ReadAllText(original));
+            Assert.Equal(Hash(original), Hash(copy));
+        }
     }
 
     private sealed class ManagedConflict

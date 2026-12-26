@@ -126,7 +126,7 @@ Run `npm run check:window-dependencies` for project boundaries and
 `npm run check:window-architecture` for the Roslyn checks. The latter counts handwritten
 Release lines in every `MainWindow` declaration regardless of filename. It reports smoke code
 separately and rejects smoke declarations that reach Release. The current count and ceiling are
-**14,882** lines in 67 declarations. The 20 remaining event exceptions are outside Sync.
+**14,867** lines in 67 declarations. The 20 remaining event exceptions are outside Sync.
 Lower the limit in `tools/WindowArchitecture/limits.json` after extracting code.
 
 The checks also flag methods over 150 lines, reject methods over 250 lines without a reviewed

@@ -53,6 +53,23 @@ internal sealed record PilotSelection(int Version, string InstallId, string Runt
 {
     internal const int ReviewedTransfers = 2;
     internal const int Replacements = 3;
+    internal const int VerifiedMoves = 4;
+    internal const int FolderCreation = 5;
+
+    // Only an empty profile has a zero maximum. Individual tickets must
+    // always have a settled layout, including when validating rollback.
+    internal static int MinimumVersion(long ticket) => Compatibility(ticket).Selection;
+    internal static int ShadowVersion(int maximum) => maximum == 0 ? 2 : Compatibility(maximum).Shadow;
+
+    private static (int Selection, int Shadow) Compatibility(long ticket) => ticket switch
+    {
+        4 or 5 => (1, 2),
+        7 or 8 => (ReviewedTransfers, 3),
+        9 => (Replacements, 4),
+        10 => (VerifiedMoves, 5),
+        11 => (FolderCreation, 6),
+        _ => throw new InvalidDataException("Unknown or unsettled ticket layout."),
+    };
 
     internal bool AllowsLaunch => Phase is PilotPhase.Stable or PilotPhase.RolledBack or PilotPhase.Deferred;
 }
@@ -87,6 +104,8 @@ internal sealed partial class PilotInstallation
         1 => _identity,
         PilotSelection.ReviewedTransfers => $"move-v7:{_identity}:{profileIdentity}",
         PilotSelection.Replacements => $"replace-v9:{_identity}:{profileIdentity}",
+        PilotSelection.VerifiedMoves => $"verified-v10:{_identity}:{profileIdentity}",
+        PilotSelection.FolderCreation => $"folder-v11:{_identity}:{profileIdentity}",
         _ => throw new InvalidDataException("Unknown managed membership version."),
     };
 
@@ -174,7 +193,7 @@ internal sealed partial class PilotInstallation
         file.ReadExactly(bytes);
         var state = JsonSerializer.Deserialize<PilotSelection>(
             ProtectedData.Unprotect(bytes, _entropy, DataProtectionScope.CurrentUser), Strict);
-        if (state is not { Version: 1 or PilotSelection.ReviewedTransfers or PilotSelection.Replacements, Revision: > 0 } ||
+        if (state is not { Version: >= 1 and <= PilotSelection.FolderCreation, Revision: > 0 } ||
             state.InstallId != _identity ||
             state.Selected.Sequence > state.SequenceFloor || !Enum.IsDefined(state.Phase) ||
             !Members().SequenceEqual(state.Members))
@@ -185,20 +204,19 @@ internal sealed partial class PilotInstallation
 
     // All new connections, engine launches and proposals cross this same gate.
     // A managed profile cannot opt out by moving or aliasing its directory.
-    internal static IDisposable? Enter(string profile, string? runtime = null, bool requireNewReader = false,
-        bool requireReplacementReader = false)
-    {
-        var minimum = requireReplacementReader ? PilotSelection.Replacements :
-            requireNewReader ? PilotSelection.ReviewedTransfers : 1;
-        return OpenGate(profile, runtime, minimum, out _);
-    }
+    internal static IDisposable? Enter(string profile, string? runtime = null, int minimum = 1) =>
+        OpenGate(profile, runtime, minimum, out _);
 
-    // The UI may offer replacement only after the same checks as admission.
+    // The UI may offer a new ticket only after the same checks as admission.
     // Release the gate before prompting and require it again at reservation.
-    internal static bool SupportsReplacement(string profile)
+    internal static bool SupportsReplacement(string profile) => Supports(profile, PilotSelection.Replacements);
+    internal static bool SupportsVerifiedMove(string profile) => Supports(profile, PilotSelection.VerifiedMoves);
+    internal static bool SupportsFolderCreation(string profile) => Supports(profile, PilotSelection.FolderCreation);
+
+    private static bool Supports(string profile, int minimum)
     {
         using var access = OpenGate(profile, null, 1, out var version);
-        return access is null || version >= PilotSelection.Replacements;
+        return access is null || version >= minimum;
     }
 
     private static IDisposable? OpenGate(string profile, string? runtime, int minimum, out int version)

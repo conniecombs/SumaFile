@@ -11,7 +11,18 @@ namespace SimpleFile.App;
 // for the expected prompt so a closing dialog can never answer the next one.
 internal sealed class EngineReviewSmoke(XamlRoot root, Action invalidatePane)
 {
-    private enum Prompt { Folder, Move, Conflict, Replacement }
+    private enum Prompt { Folder, CreateFolder, Move, Conflict, Replacement }
+
+    internal Task CreateFolderAsync(Task request, bool confirm, string source, string target) =>
+        InvokeAsync(request, Prompt.CreateFolder, confirm ? "PrimaryButton" : "CloseButton", dialog =>
+        {
+            if (dialog.PrimaryButtonText != "Create folder" || dialog.CloseButtonText != "Cancel" ||
+                Paths(dialog) != $"Selected folder {source}\nNew folder {target}" ||
+                dialog.Content is not StackPanel panel ||
+                panel.Children.OfType<TextBlock>().Single().Text is not { } warning ||
+                !warning.Contains("one empty folder") || !warning.Contains("no Undo"))
+                throw new IOException("The folder review omitted the exact paths, scope or Undo warning.");
+        });
 
     internal Task FolderAsync(Task request, bool confirm) =>
         InvokeAsync(request, Prompt.Folder, confirm ? "PrimaryButton" : "CloseButton", dialog =>
@@ -83,6 +94,7 @@ internal sealed class EngineReviewSmoke(XamlRoot root, Action invalidatePane)
         bool Matches(ContentDialog dialog) => prompt switch
         {
             Prompt.Folder => dialog.Content is string,
+            Prompt.CreateFolder => Equals(dialog.Title, "Create matching folder?"),
             Prompt.Move => dialog.Content is StackPanel && dialog.PrimaryButtonText.StartsWith("Move ", StringComparison.Ordinal),
             Prompt.Conflict => dialog.PrimaryButtonText is "Skip existing" or "Skip and copy others",
             Prompt.Replacement => dialog.PrimaryButtonText == "Replace file",

@@ -1,0 +1,37 @@
+{
+  "proposal": {
+    "profile": "D:\\fixture\\profile",
+    "sourceParent": "1a.21.0.401",
+    "destinationParent": "1a.22.0.402"
+  },
+  "submit": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "submit_local_folder",
+    "params": {
+      "epoch": "folder-session",
+      "operationId": "3fe725ef6bf94342a11476e8498a5712",
+      "source": "D:\\fixture\\input\\chapter",
+      "destination": "D:\\fixture\\output\\archive\\chapter",
+      "sourceRevision": "1a.2b.0.500.510.520"
+    }
+  },
+  "completed": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "3fe725ef6bf94342a11476e8498a5712",
+      "attemptId": "3fe725ef6bf94342a11476e8498a5712-1",
+      "receiptId": "3fe725ef6bf94342a11476e8498a5712-1-terminal",
+      "intentDigest": "e97d3648b435058b1bcfa80a3b723346306b7b85dc43332206751c8c46da064e",
+      "sequence": 2,
+      "status": "completed",
+      "reason": "folderCreated",
+      "source": "D:\\fixture\\input\\chapter",
+      "sourceRevision": "1a.2b.0.500.510.520",
+      "destination": "D:\\fixture\\output\\archive\\chapter",
+      "revision": "1a.34.0.600.600.600",
+      "undoEligible": false
+    }
+  }
+}

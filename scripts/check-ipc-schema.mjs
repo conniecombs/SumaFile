@@ -286,6 +286,7 @@ const requiredGoldens = [
   'transfer-receipts.sequences.json',
   'local-copy-receipt.json',
   'local-move.json',
+  'local-folder.json',
   'local-replace.json',
   'local-copy-snapshot.json',
   'local-copy-page.json',
@@ -341,6 +342,26 @@ if (!progress?.params?.operation_id) {
 }
 
 const copy = readJson('goldens/local-copy-receipt.json');
+const folder = readJson('goldens/local-folder.json');
+const directory = folder.submit.params;
+const created = folder.completed.result;
+const folderProposal = createHash('sha256').update([
+  'folder-proposal-v1', directory.operationId, directory.source, directory.destination,
+  folder.proposal.sourceParent, folder.proposal.destinationParent, directory.sourceRevision,
+].join('\0')).digest('hex');
+const folderDigest = createHash('sha256').update([
+  'local-folder-v1:create-only', folder.proposal.profile, folderProposal, directory.sourceRevision,
+].join('\0')).digest('hex');
+if (!pilotMethods.has(folder.submit.method) || folder.submit.method !== 'submit_local_folder' ||
+    !directory.epoch || !/^[a-f0-9]{32}$/.test(directory.operationId) || created.operationId !== directory.operationId ||
+    created.source !== directory.source || created.destination !== directory.destination ||
+    created.sourceRevision !== directory.sourceRevision || created.intentDigest !== folderDigest ||
+    created.status !== 'completed' || created.reason !== 'folderCreated' || created.sequence !== 2 ||
+    created.undoEligible !== false || created.revision.split('.')[2] !== '0' ||
+    created.revision.split('.')[0] !== created.sourceRevision.split('.')[0] ||
+    created.revision.split('.')[1] === created.sourceRevision.split('.')[1]) {
+  fail('local-folder golden must bind a single new directory to the reviewed source and parents without file Undo');
+}
 const move = readJson('goldens/local-move.json');
 const chosen = move.submit.params;
 const moved = move.completed.result;

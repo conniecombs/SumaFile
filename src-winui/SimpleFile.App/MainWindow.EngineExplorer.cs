@@ -110,6 +110,22 @@ public sealed partial class MainWindow
             : engine.EnqueueMoveAsync(manager, sources, destination, ConfirmAsync, Current), move: true);
     }
 
+    private async Task CreateEngineFolderAsync(ExplorerEngineRoute engine, ExplorerWorkspace workspace)
+    {
+        var rows = ActiveSelectedRows;
+        if (!CanCopyEngineSelection(workspace, rows, folderContents: true)) return;
+        var current = CaptureEngineReview(workspace);
+        var parent = workspace.Secondary.Path;
+        var receipt = await engine.CreateFolderAsync(rows[0].Path, parent,
+            review => EngineFolderDialog.ConfirmAsync(Content.XamlRoot, review), current);
+        if (_engineBrowserClosed || !ReferenceEquals(workspace, _workspace)) return;
+        if (receipt is null) { SetStatusText("Folder creation cancelled."); return; }
+        await workspace.RefreshAffectedPanesAsync([parent], CancellationToken.None);
+        SetStatusText(receipt.Status == "completed" ? $"Created {receipt.Destination}."
+            : receipt.Reason == "destinationExists" ? "The output name is in use. Nothing was replaced."
+            : $"Check folder operation {receipt.OperationId} in the copy window.");
+    }
+
     private async Task CopyEngineFolderAsync(ExplorerEngineRoute engine, ExplorerWorkspace workspace)
     {
         var rows = ActiveSelectedRows;

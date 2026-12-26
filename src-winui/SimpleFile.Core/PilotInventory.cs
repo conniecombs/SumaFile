@@ -270,16 +270,14 @@ internal sealed partial class PilotInventory : IDisposable
     // A successful trial on an empty profile proves nothing about its
     // ticket readers. Inspect the signed, pinned DLL without loading it.
     // Each selection version requires every reader from the previous one.
-    // Do not grant a newer format based on a replacement declaration alone.
+    // A declaration for a later ticket cannot fill a gap in that chain.
     internal int SupportedSelectionVersion()
     {
         var (_, file) = _files.Single(pair => pair.Entry.Path == "SumaFile.PilotTrial.dll");
         file.Position = 0;
         using var image = new PEReader(file, PEStreamOptions.LeaveOpen);
         var metadata = image.GetMetadataReader();
-        var move = false;
-        var keepBoth = false;
-        var replace = false;
+        var readers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var handle in metadata.GetAssemblyDefinition().GetCustomAttributes())
         {
             var attribute = metadata.GetCustomAttribute(handle);
@@ -291,26 +289,23 @@ internal sealed partial class PilotInventory : IDisposable
                 !metadata.StringComparer.Equals(type.Name, "AssemblyMetadataAttribute")) continue;
             var value = metadata.GetBlobReader(attribute.Value);
             if (value.ReadUInt16() != 1) throw Invalid();
-            switch (value.ReadSerializedString())
+            var expected = value.ReadSerializedString() switch
             {
-                case "SumaFile.PilotTrial.MoveTicket":
-                    if (move || value.ReadSerializedString() != "7") throw Invalid();
-                    move = true;
-                    break;
-                case "SumaFile.PilotTrial.KeepBothTicket":
-                    if (keepBoth || value.ReadSerializedString() != "8") throw Invalid();
-                    keepBoth = true;
-                    break;
-                case "SumaFile.PilotTrial.ReplaceTicket":
-                    if (replace || value.ReadSerializedString() != "9") throw Invalid();
-                    replace = true;
-                    break;
-                default: continue;
-            }
-            if (value.ReadUInt16() != 0 || value.RemainingBytes != 0) throw Invalid();
+                "SumaFile.PilotTrial.MoveTicket" => "7",
+                "SumaFile.PilotTrial.KeepBothTicket" => "8",
+                "SumaFile.PilotTrial.ReplaceTicket" => "9",
+                "SumaFile.PilotTrial.VerifiedMoveTicket" => "10",
+                "SumaFile.PilotTrial.FolderTicket" => "11",
+                _ => null,
+            };
+            if (expected is null) continue;
+            if (!readers.Add(expected) || value.ReadSerializedString() != expected ||
+                value.ReadUInt16() != 0 || value.RemainingBytes != 0) throw Invalid();
         }
-        if (!move || !keepBoth) return 1;
-        return replace ? PilotSelection.Replacements : PilotSelection.ReviewedTransfers;
+        if (!readers.Contains("7") || !readers.Contains("8")) return 1;
+        if (!readers.Contains("9")) return PilotSelection.ReviewedTransfers;
+        if (!readers.Contains("10")) return PilotSelection.Replacements;
+        return readers.Contains("11") ? PilotSelection.FolderCreation : PilotSelection.VerifiedMoves;
     }
 
     internal void RequireReaders(int selectionVersion)

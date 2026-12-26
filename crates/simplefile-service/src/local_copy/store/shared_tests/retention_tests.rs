@@ -78,7 +78,7 @@ fn full_catalog_reopens_on_thaw_without_forgetting_any_guid() {
     });
 }
 
-fn projection(profile: &Path) -> Connection {
+pub(super) fn projection(profile: &Path) -> Connection {
     let db = Connection::open(profile.join("copy-history.db")).unwrap();
     db.execute_batch(
         "CREATE TABLE copy_history(
@@ -96,8 +96,13 @@ fn settle(profile: &Path, shared: &Shared, db: &Connection, id: &str) {
     let r = job
         .finish("completed", "published", Some("1.2.3.4.5.6".into()))
         .unwrap();
+    project(db, &r);
+    job.acknowledge(&ack(&r)).unwrap();
+}
+
+pub(super) fn project(db: &Connection, r: &LocalCopyReceipt) {
     db.execute(
-        "INSERT INTO copy_history VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,2,?10,1)",
+        "INSERT INTO copy_history VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,2,?10,?11)",
         params![
             r.receipt_id,
             r.operation_id,
@@ -108,11 +113,11 @@ fn settle(profile: &Path, shared: &Shared, db: &Connection, id: &str) {
             r.destination,
             r.revision,
             r.source_revision,
-            r.reason
+            r.reason,
+            r.undo_eligible
         ],
     )
     .unwrap();
-    job.acknowledge(&ack(&r)).unwrap();
 }
 
 #[test]

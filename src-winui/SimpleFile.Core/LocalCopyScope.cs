@@ -66,6 +66,14 @@ internal sealed class LocalCopyScope : IDisposable
             throw new InvalidDataException("The file name is reserved for transfer recovery.");
     }
 
+    // A missing parent, inaccessible disk or uninspectable entry is never
+    // permission to create. Only the last path component may be absent.
+    internal static bool Vacant(string path)
+    {
+        try { _ = File.GetAttributes(path); return false; }
+        catch (FileNotFoundException) { return true; }
+    }
+
     internal static bool Accepts(string input, string output, string source, string folder) =>
         !IsPrivateFile(source) && Fits(input, output, source, folder);
 
@@ -102,6 +110,26 @@ internal sealed class LocalCopyScope : IDisposable
         if (output[0] != char.ToUpperInvariant(profile[0]) && authorizedDrive != output[0].ToString())
             throw new InvalidDataException("The selected drive is not enabled for verified moves.");
         return output;
+    }
+
+    // Only a fenced snapshot can inspect several drives in one process.
+    // Validate the entire list before permitting even its first entry.
+    internal static string VerifiedMoveSnapshotOutput(string profile, string source, string destination,
+        string? authorizedDrive, string? maintenanceDrives)
+    {
+        if (maintenanceDrives is null) return VerifiedMoveOutput(profile, source, destination, authorizedDrive);
+        const string invalid = "Use distinct uppercase drive letters separated by commas for maintenance.";
+        if (maintenanceDrives.Length > 26 + 25) throw new InvalidDataException(invalid);
+        var drives = new HashSet<char>();
+        foreach (var item in maintenanceDrives.Split(','))
+        {
+            if (item.Length != 1 || !char.IsAsciiLetterUpper(item[0]) || !drives.Add(item[0]))
+                throw new InvalidDataException(invalid);
+        }
+        // An explicit maintenance list replaces the live setting. The shared
+        // lexical checks still restrict each ticket to its exact output tree.
+        var selected = destination.Length > 0 && drives.Contains(destination[0]) ? destination[..1] : null;
+        return VerifiedMoveOutput(profile, source, destination, selected);
     }
 
     internal static bool Nested(string profile, string source, string destination,
@@ -164,11 +192,14 @@ internal sealed class LocalCopyScope : IDisposable
     internal static LocalCopyScope Hold(string profile, params string[] folders) =>
         new LocalCopyScope(profile).PinAll(folders);
 
-    internal static LocalCopyScope HoldVerifiedMove(string profile, string source, string destination)
-    {
-        var output = LocalCopyPilot.RequireVerifiedMoveScope(profile, source, destination);
-        return new LocalCopyScope(profile, output).PinAll([Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!]);
-    }
+    internal static LocalCopyScope HoldVerifiedMove(string profile, string source, string destination) =>
+        HoldMoveFolders(profile, source, destination, LocalCopyPilot.RequireVerifiedMoveScope(profile, source, destination));
+
+    internal static LocalCopyScope HoldVerifiedMoveSnapshot(string profile, string source, string destination) =>
+        HoldMoveFolders(profile, source, destination, LocalCopyPilot.RequireVerifiedMoveSnapshotScope(profile, source, destination));
+
+    private static LocalCopyScope HoldMoveFolders(string profile, string source, string destination, string output) =>
+        new LocalCopyScope(profile, output).PinAll([Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!]);
 
     private LocalCopyScope PinAll(string[] folders)
     {
@@ -217,7 +248,7 @@ internal static partial class FileRevision
     private static extern bool ReadCopyCaseFlags(Microsoft.Win32.SafeHandles.SafeFileHandle handle, uint kind,
         out uint flags, uint size);
 
-    internal static IDisposable HoldCopyFolder(string path)
+    internal static IDisposable HoldCopyFolder(string path, bool exactLeaf = false)
     {
         // An attributes-only open does not reliably participate in Windows
         // delete sharing. Request list access and keep the actual handle.
@@ -231,7 +262,8 @@ internal static partial class FileRevision
             if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info)
                 || ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory
                 || !ReadCopyCaseFlags(handle, fileCaseSensitiveInfo, out var flags, sizeof(uint)) || flags != 0
-                || !native.Equals(SyncPaths.ResolvedPath(handle), StringComparison.OrdinalIgnoreCase))
+                || !native.Equals(SyncPaths.ResolvedPath(handle), StringComparison.OrdinalIgnoreCase)
+                || exactLeaf && Path.GetFileName(native) != Path.GetFileName(SyncPaths.ResolvedPath(handle)))
                 throw new IOException($"Folder unavailable, linked, aliased or case-sensitive. Check {path}.");
             return handle;
         }

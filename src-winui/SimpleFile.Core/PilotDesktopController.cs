@@ -157,13 +157,15 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             var move = transfer.Move;
             var replace = transfer.Replace;
             LocalCopyPause? pause = null;
-            if (snapshot.State == "accepted" && (!move || transfer.VerifiedMove))
+            if (snapshot.State == "accepted" && !transfer.Folder && (!move || transfer.VerifiedMove))
                 pause = await client.GetLocalCopyPauseAsync(snapshot.Epoch, snapshot.OperationId, ct).ConfigureAwait(false);
-            var name = (move || replace) && snapshot.Receipt is null
+            var name = (move || replace || transfer.Folder) && snapshot.Receipt is null
                 ? Path.GetFileName(transfer.Source)
                 : _names.GetValueOrDefault(id);
-            var copy = Present(id, snapshot, name, monitor.Progress, pause, safeMode, false, move, replace, transfer.VerifiedMove);
-            if (snapshot.Receipt is { } result && (replace || transfer.VerifiedMove || LocalCopyScope.RequiresParents(profile, result)))
+            var copy = transfer.Folder
+                ? PresentFolder(id, snapshot, name)
+                : Present(id, snapshot, name, monitor.Progress, pause, safeMode, false, move, replace, transfer.VerifiedMove);
+            if (snapshot.Receipt is { } result && (transfer.Folder || replace || transfer.VerifiedMove || LocalCopyScope.RequiresParents(profile, result)))
             {
                 var workspace = Path.GetDirectoryName(profile)!;
                 copy = copy with
@@ -428,6 +430,20 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
         }
         else if (!await _session.Client.CancelLocalCopyAsync(copy.Epoch, operation, command, 1, deadline.Token).ConfigureAwait(false))
             throw new InvalidOperationException("The cancellation window has closed.");
+    }
+
+    private static PilotCopy PresentFolder(Guid id, LocalCopySnapshot snapshot, string? name)
+    {
+        LocalCopyPilot.ValidateSnapshot(id, snapshot, null);
+        var status = snapshot.State switch
+        {
+            "completed" when snapshot.Receipt is { Reason: "folderCreated", UndoEligible: false } => "Folder created",
+            "failed" => "Folder creation blocked",
+            "accepted" => "Creating folder",
+            "proposed" => "Folder not accepted",
+            _ => "Folder needs review",
+        };
+        return new(id, snapshot.Epoch, name ?? "Folder", status, null, null, snapshot.State == "accepted", false, false);
     }
 
     internal static PilotCopy Present(Guid id, LocalCopySnapshot snapshot, string? name, LocalCopyProgress? progress,

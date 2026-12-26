@@ -8,10 +8,13 @@ use std::path::Path;
 use sumafile_transfer::staging;
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
-#[derive(Clone, Copy)]
+// Each enrollment promises every reader from the preceding version.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Reader {
-    Reviewed,
-    Replacement,
+    Reviewed = 2,
+    Replacement = 3,
+    VerifiedMove = 4,
+    Folder = 5,
 }
 
 pub(super) fn pin(profile: &Path, required: Reader) -> Result<Option<File>, String> {
@@ -59,15 +62,25 @@ pub(super) fn pin(profile: &Path, required: Reader) -> Result<Option<File>, Stri
         .as_bytes(),
     );
     let suffix = format!("{install}:{}", identity(profile)?);
-    let current = format!("replace-v9:{suffix}");
-    let mut bytes = Vec::new();
+    // The prefix records the highest reader promised at enrollment. Later
+    // trial upgrades cannot grant a capability to an older installation.
+    let mut contents = String::new();
     (&mut marker)
-        .take(current.len() as u64 + 1)
-        .read_to_end(&mut bytes)
+        .take(("verified-v10:".len() + suffix.len() + 1) as u64)
+        .read_to_string(&mut contents)
         .map_err(|e| e.to_string())?;
-    let legacy =
-        matches!(required, Reader::Reviewed) && bytes == format!("move-v7:{suffix}").as_bytes();
-    if (!legacy && bytes != current.as_bytes())
+    let (prefix, binding) = contents
+        .split_once(':')
+        .ok_or("Invalid managed membership")?;
+    let enrolled = match prefix {
+        "move-v7" => Reader::Reviewed,
+        "replace-v9" => Reader::Replacement,
+        "verified-v10" => Reader::VerifiedMove,
+        "folder-v11" => Reader::Folder,
+        _ => return Err("Unknown managed transfer membership".into()),
+    };
+    if enrolled < required
+        || binding != suffix
         || simplefile_core::file_ops::has_alternate_streams(&marker).map_err(|e| e.to_string())?
     {
         return Err("Missing or incompatible managed transfer membership".into());

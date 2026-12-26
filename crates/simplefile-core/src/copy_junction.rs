@@ -25,7 +25,14 @@ use windows_sys::{
     },
 };
 
-fn create_directory(parent: &File, leaf: &OsStr) -> io::Result<File> {
+// FILE_CREATE returns the new object's handle atomically. Opening a
+// directory again after creation could pick up a different object.
+pub(super) fn create_directory(
+    parent: &File,
+    leaf: &OsStr,
+    destination: &Path,
+    access: u32,
+) -> io::Result<File> {
     let mut name: Vec<u16> = leaf.encode_wide().collect();
     let size = u16::try_from(name.len() * 2).map_err(io::Error::other)?;
     let name = UNICODE_STRING {
@@ -42,18 +49,18 @@ fn create_directory(parent: &File, leaf: &OsStr) -> io::Result<File> {
     };
     let mut handle = null_mut();
     let mut status = IO_STATUS_BLOCK::default();
-    // crash-point: copy_if_junction's, just above its one call, which knows the path
+    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, destination);
     let code = unsafe {
         NtCreateFile(
             &mut handle,
-            FILE_GENERIC_WRITE | DELETE,
+            access,
             &attrs,
             &mut status,
             null(),
             FILE_ATTRIBUTE_NORMAL,
             0,
             FILE_CREATE,
-            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
             null(),
             0,
         )
@@ -133,8 +140,7 @@ pub(super) fn copy_if_junction(src: &Path, dst: &Path) -> io::Result<bool> {
             parent
         })?;
     let leaf = dst.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, dst);
-    let folder = create_directory(&parent, leaf)?;
+    let folder = create_directory(&parent, leaf, dst, FILE_GENERIC_WRITE | DELETE)?;
     let mut written = 0;
     sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::Set, dst);
     if unsafe {

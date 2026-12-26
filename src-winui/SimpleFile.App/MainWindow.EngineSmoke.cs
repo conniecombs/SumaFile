@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
+using static SimpleFile.App.EngineToolbar;
 
 namespace SimpleFile.App;
 
@@ -90,6 +91,12 @@ public sealed partial class MainWindow
                 ? Path.Combine(folderCopy ? Path.Combine(output, "source") : output, Path.GetFileName(source))
                 : null;
             SelectRow(PaneId.Primary, input);
+            if (selection == "create-folder")
+            {
+                operationId = await ExerciseFolderCreationAsync(workspace, input, output);
+                operationIds = [operationId];
+                return;
+            }
             if (move)
             {
                 await RunAppCommandAsync(EngineMoveCommand);
@@ -278,6 +285,37 @@ public sealed partial class MainWindow
     }
 
     private EngineReviewSmoke Reviews => new(Content.XamlRoot, () => _workspace!.Secondary.BumpContentVersion());
+
+    private async Task<string> ExerciseFolderCreationAsync(ExplorerWorkspace workspace, string source, string parent)
+    {
+        if (ClassicMenuHost.Child is not ScrollViewer { Content: StackPanel toolbar } ||
+            !toolbar.Children.OfType<Button>().Any(button => Equals(button.Content, "Create matching folder")))
+            throw new IOException("The matching folder command is missing from the restricted toolbar.");
+        var queue = Path.Combine(Path.GetDirectoryName(workspace.Primary.Path)!, "profile", "transfer-queue");
+        var target = Path.Combine(parent, Path.GetFileName(source));
+        workspace.ActivatePane(PaneId.Secondary);
+        SelectRow(PaneId.Secondary, parent);
+        await OpenSelectedFile(PaneId.Secondary);
+        if (workspace.Secondary.Path != parent) throw new IOException("Could not open the output folder.");
+        foreach (var confirm in new[] { false, true })
+        {
+            workspace.ActivatePane(PaneId.Primary);
+            SelectRow(PaneId.Primary, source);
+            var request = RunAppCommandAsync(CreateFolderCommand);
+            await Reviews.CreateFolderAsync(request, confirm, source, target);
+            await request.WaitAsync(TimeSpan.FromSeconds(20));
+            if (_transfer!.Operations.Count != 0 || workspace.Clipboard.HasItems)
+                throw new IOException("Folder creation started an unrelated transfer.");
+            if (!confirm && (Path.Exists(target) || Directory.EnumerateFiles(queue, "*.queue").Any()))
+                throw new IOException("Cancelling the folder review created a directory or a ticket.");
+        }
+        if (!workspace.Secondary.Entries.Any(entry => entry.Path == target && entry.IsDir) ||
+            !StatusText.Text.Contains($"Created {target}") || StatusText.Text.Contains("Undo"))
+            throw new IOException($"The folder result did not refresh correctly. {StatusText.Text}");
+        // Folder creation has no file transfer row. Read the single ticket ID
+        // so the independent test client can verify its receipt.
+        return Path.GetFileNameWithoutExtension(Directory.EnumerateFiles(queue, "*.queue").Single());
+    }
 
     private async Task ExerciseEngineReviewAsync(bool folderCopy, string? conflict, bool keepBoth, string? replaceFrom,
         bool confirm, bool invalidate = false)
