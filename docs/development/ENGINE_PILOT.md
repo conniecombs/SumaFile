@@ -1,8 +1,10 @@
 # Isolated local copy engine
 
-Use this Windows test harness to exercise non-replacing copies and moves on a
-fixed NTFS drive. The source and destination must have the same name in
-the fixture's `input` and `output` trees. Explorer can use existing
+Use this Windows test harness to exercise copies and moves on a fixed NTFS
+drive. A transfer normally uses the same name in the fixture's `input` and
+`output` trees and requires a vacant destination. Explorer offers reviewed
+conflict choices for copies, including Keep both and a separately confirmed
+[single-file replacement](#reviewed-replacements). Explorer can use existing
 subfolders and queue up to 32 individual files. It can also
 [copy folder contents](ENGINE_EXPLORER.md#copy-folder-contents) into an
 existing matching tree or [move selected files](ENGINE_EXPLORER.md#move-selected-files)
@@ -110,13 +112,15 @@ repair or purge command. It never guesses whether to repeat a rename.
 
 ### Move receipts and history
 
-The new `submit_local_move` method is confined to shared, unmanaged test
-workspaces. A version 7 ticket binds the selected revision and both
+The `submit_local_move` method is confined to shared test workspaces.
+A version 7 ticket binds the selected revision and both
 parent identities even for root files. Move proposals and accepted intents
 use different checksum inputs from copies. A move cannot be submitted as
 a copy, accepted by a Skip command or claimed by the old transfer queue.
-Keep the matching build with the workspace. Managed installation trials
-continue to require compatible version 4 or 5 tickets.
+Keep the matching build with the workspace. New [managed test installations](MANAGED_UPDATE_PILOT.md)
+require the enrolled profile, its original installation and a selected
+trial reader that supports both moves and Keep both. Older selections
+remain eligible for their original copy operations.
 
 Each move reserves both names for writing. Its durable pending record
 retains the original NTFS volume and file ID through a crash, including
@@ -125,9 +129,9 @@ one exclusive handle rename. A successful receipt uses `completed` and
 `moved`. A lost reply can be looked up by the original ID. A crash after
 acceptance without a receipt leads to review without another rename.
 
-Before a move or its Undo or Redo, the engine also checks pending version
-4 and 5 copy tickets. An external rename cannot release the original
-source or staged file for a move. If a ticket is busy or its staging
+Before a move or a history change, the engine also checks pending version
+4, 5 and 8 copy tickets. An external rename cannot release the source,
+staged file or the original occupant of a Keep both copy. If a ticket is busy or its staging
 record is still being written, wait for the copy to settle and try again.
 Missing or inconsistent evidence after an interruption requires review.
 
@@ -137,6 +141,43 @@ an `undo-*.kept` copy or send a move through the ordinary copy Undo stack.
 An interrupted action blocks conflicting work pending review.
 On restart the control window restores the latest 64 distinct operations.
 Each file in a selection has its own history entry.
+
+### Reviewed alternate names
+
+When the user chooses Keep both, Explorer creates a version 8 ticket for
+the exact alternate name. The engine reserves the source and existing
+file for reading and the alternate name for writing. It verifies the
+two file revisions and both parents again before publication. A late
+collision never permits replacement. A completed receipt records the
+alternate destination. Undo and Redo leave the existing file alone.
+
+### Reviewed replacements
+
+Only an unmanaged Explorer session can propose a version 9 ticket. The
+`submit_local_replace` command must match the epoch, operation ID, paths
+and both reviewed revisions. An ordinary copy, skip or move cannot become
+a replacement. [Try both confirmations](ENGINE_EXPLORER.md#review-a-replacement)
+before testing interruptions.
+
+The worker verifies a private copy in the destination folder. The original
+stays in place during copying. With both files open, the engine records
+three steps in the ticket's `replacement_steps` table for each exchange.
+
+| Last recorded step | Files at the time of that record during initial publication |
+| --- | --- |
+| `prepared` | The existing file at the destination and the verified copy at `.sumafile-<operationId>.ready` beside it |
+| `parked` | The existing file in `profile\replace-<operationId>.kept` and the verified copy still beside the destination |
+| `published` | The original retained in the profile and the verified copy at the destination |
+
+These are two separate renames. Neither can displace an unexpected file.
+An interruption between a rename and its record can leave the files one
+step ahead. Preserve the entire workspace on a review result. The engine
+will neither repeat the exchange nor roll it back automatically.
+
+Undo parks the new file in `profile\undo-<operationId>.kept` and restores
+the original. Redo parks the original again and restores the new file.
+Each action checks both identities, their revisions and the completed
+record chain. A pending action protects both objects even after a rename.
 
 ### Reviewed skips from Explorer
 

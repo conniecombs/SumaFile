@@ -1,12 +1,13 @@
-//! Explicit, reversible history actions for the shared create-only pilot.
+//! Explicit, reversible history actions for the shared transfer pilot.
 //! The original ticket, receipt and projection remain immutable. Every action
 //! has its own command key and revision. No recovery path reissues a rename.
 use super::catalog::{self, error};
-use super::{admission, boundary, open_input, session, shared_session, store, LocalCopyReceipt};
+use super::{admission, boundary, session, shared_session, store, LocalCopyReceipt};
+mod plan;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use simplefile_core::checksum::sha256_bytes;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -175,7 +176,9 @@ pub(super) fn check_destination(
     check_heads(db, schema)?;
     let mut stmt = db
         .prepare(&format!(
-            "SELECT c.body,c.checksum,c.seq,h.operation,c.digest FROM {schema}.history_heads h
+            "SELECT c.body,c.checksum,c.seq,h.operation,c.digest,h.checksum,h.version,a.id
+         FROM {schema}.history_heads h
+         JOIN {schema}.history_actions a ON a.operation=h.operation AND a.version=h.version
          LEFT JOIN {schema}.changes c ON c.operation=h.operation AND c.phase=2
          WHERE h.pending=1"
         ))
@@ -189,11 +192,16 @@ pub(super) fn check_destination(
         let digest: String = row.get(4).map_err(error)?;
         let change = super::retention::decode(seq, &operation, &digest, &body, &checksum)?;
         let receipt = change.receipt.ok_or("Missing history receipt")?;
+        let pending: String = row.get(5).map_err(error)?;
+        let version: i64 = row.get(6).map_err(error)?;
+        let command: String = row.get(7).map_err(error)?;
+        let partner = pending_partner(&receipt, &command, version, &pending)?;
         if admission::pending_overlap(&receipt.destination, destination)?
             || receipt.reason == "moved"
                 && admission::pending_overlap(&receipt.source, destination)?
             || moving.is_some_and(|file| {
-                catalog::identity(&receipt.source_revision) == Some(file)
+                partner == Some(file)
+                    || catalog::identity(&receipt.source_revision) == Some(file)
                     || receipt.revision.as_deref().and_then(catalog::identity) == Some(file)
             })
         {
@@ -220,14 +228,9 @@ fn original(epoch: &str, id: &str) -> Result<LocalCopyReceipt, String> {
                 && r.revision.is_some()
         })
         .ok_or("Expected an acknowledged, completed transfer")?;
-    super::validate_scope(
-        fixture.profile.parent().ok_or("Missing profile root")?,
-        &super::Submit {
-            operation_id: id.into(),
-            source: receipt.source.clone(),
-            destination: receipt.destination.clone(),
-        },
-    )?;
+    // snapshot_shared validates the proposal's version-specific scope and
+    // reconstructs both names from that same ticket. A v8 copy legitimately
+    // has a different output leaf. Do not reinterpret it as a v4/v5 copy.
     Ok(receipt)
 }
 
@@ -249,6 +252,40 @@ fn stamp(
         .join("\0")
         .as_bytes(),
     )
+}
+
+// The receipt already identifies the source and the new file. Protect the
+// original as well, even if it is renamed after a crash during Undo or Redo.
+fn pending_stamp(
+    receipt: &LocalCopyReceipt,
+    command: &str,
+    version: i64,
+    partner: Option<&str>,
+) -> String {
+    let base = stamp(receipt, command, version, None);
+    match partner {
+        None => base,
+        Some(id) => {
+            let digest = sha256_bytes(format!("replace-history-v1\0{base}\0{id}").as_bytes());
+            format!("replace-v1:{id}:{digest}")
+        }
+    }
+}
+
+fn pending_partner<'a>(
+    receipt: &LocalCopyReceipt,
+    command: &str,
+    version: i64,
+    saved: &'a str,
+) -> Result<Option<&'a str>, String> {
+    let id = saved
+        .strip_prefix("replace-v1:")
+        .and_then(|s| s.split_once(':'))
+        .map(|(id, _)| id);
+    if saved != pending_stamp(receipt, command, version, id) {
+        return Err("Invalid pending history identity".into());
+    }
+    Ok(id)
 }
 
 // Rename may advance ChangeTime. It must preserve the volume and file ID,
@@ -326,7 +363,10 @@ fn read(
                     !same_publication(original, rev)
                 }
             })
-            || checksum != stamp(receipt, &id, version, revision.as_deref())
+            || match revision.as_deref() {
+                Some(rev) => checksum != stamp(receipt, &id, version, Some(rev)),
+                None => pending_partner(receipt, &id, version, &checksum).is_err(),
+            }
         {
             return Err("Damaged history action".into());
         }
@@ -436,69 +476,19 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
         return Err("Stale history version".into());
     }
 
-    let moving = receipt.reason == "moved";
-    if moving {
-        super::move_file::require_unmanaged(&fixture.profile)?;
-    }
-    let input = Path::new(&receipt.source);
-    let output = Path::new(&receipt.destination);
-    let kept = fixture.profile.join(format!("undo-{id}.kept"));
-    // Move history returns the very same file to its original name. A copy
-    // instead keeps the independent source pinned and uses private storage.
-    let other = if moving { input } else { kept.as_path() };
-    let (from, to) = if undo {
-        (output, other)
-    } else {
-        (other, output)
-    };
-    let reservation = if moving {
-        shared.admission.try_reserve(id, &[], &[from, to])?
-    } else {
-        shared
-            .admission
-            .try_reserve(id, &[input], &[output, &kept])?
-    };
-    let _source = if moving {
-        lease.revalidate_at(from)?;
-        None
-    } else {
-        lease.check_parents(&reservation)?;
-        let source = open_input(&receipt.source)?;
-        if staging::published_revision(&source).as_ref() != Some(&receipt.source_revision) {
-            return Err("The original copy source changed".into());
-        }
-        Some(source)
-    };
-    if !matches!(fs::symlink_metadata(to),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
-        return Err("The history destination is occupied or unavailable".into());
-    }
-    let expected = current
-        .revision
-        .as_deref()
-        .ok_or("Missing owned revision")?;
-    let file = hold_owned(from, expected)?;
-    if moving && !reservation.move_vacant(&file)? {
-        return Err("The history destination changed".into());
-    }
-    let pending_copies = moving
-        .then(|| store::PendingCopies::capture(&db, "main", &fixture.profile, expected))
-        .transpose()?;
-    // Admission is held until settlement. The journal is committed before
-    // the only mutation, with no SQLite transaction held across filesystem I/O.
+    let plan = plan::Plan::prepare(fixture, &lease, &receipt, &current, undo)?;
+    let claims = plan.capture_claims(&db, &fixture.profile)?;
+    // Keep all handles and reservations through settlement. No transaction
+    // spans a rename, and a pending command cannot be executed again.
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(error)?;
     enable(&tx)?;
-    catalog::check_pending(&tx, "main", Some(&receipt.destination))?;
-    check_destination(&tx, "main", &receipt.destination, None)?;
-    if let Some(pending) = pending_copies {
-        pending.verify(&tx, "main")?;
-        catalog::check_move_source(&tx, "main", &receipt.source, expected)?;
-    }
+    plan.check_claims(&tx, &receipt, claims)?;
     if read(&tx, epoch, &receipt, None)? != current {
         return Err("History changed during admission".into());
     }
-    let pending = stamp(&receipt, command, next, None);
+    let pending = pending_stamp(&receipt, command, next, plan.partner_id()?);
     let inserted = tx
         .execute(
             "INSERT INTO history_actions(id,operation,version,digest,revision,checksum)
@@ -516,18 +506,7 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
     tx.commit().map_err(error)?;
     boundary(fixture, id, "after-history-intent");
 
-    // Never delete, replace, or fall back to moving by name after validation.
-    if moving {
-        lease.revalidate_at(from)?;
-        verify_owned(&file, expected)?;
-    }
-    staging::rename_handle_exclusive(&file, to)
-        .map_err(|e| format!("History rename needs review: {e}"))?;
-    boundary(fixture, id, "after-history-rename");
-    let revision = staging::published_revision(&file).ok_or("History revision needs review")?;
-    if moving {
-        verify_owned(&file, &revision)?;
-    }
+    let revision = plan.apply(fixture, &lease, next)?;
     let checksum = stamp(&receipt, command, next, Some(&revision));
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)

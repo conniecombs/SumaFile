@@ -68,7 +68,7 @@ public sealed partial class MainWindow : Window
     private readonly WindowPaneRows _primaryRows;
     private readonly WindowPaneRows _secondaryRows;
     private CancellationTokenSource? _startupNavigationCts;
-    private readonly Dictionary<int, Style> _tileItemStyles = new();
+    private readonly FileListPresentation _fileListPresentation;
     private ElementTheme? _appliedTheme;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _viewportReportTimer;
     private LazyColumnFillStatus? _shownLazyColumnFill;
@@ -105,6 +105,7 @@ public sealed partial class MainWindow : Window
 
         _breadcrumbs = new(PrimaryPane, SecondaryPane, BreadcrumbContext, OpenBreadcrumbAsync, AttachPathDropTarget,
             Brush, ChromeStyle("SfBreadcrumbButtonStyle"), _uiActions);
+        _fileListPresentation = new(PrimaryPane, SecondaryPane, () => _workspace, OnThumbnailViewportChanged);
         _windowLayout = new WindowLayoutController(
             new LayoutViews(RootGrid, PanesGrid, PaneDivider, PrimaryColumn, DividerColumn, SecondaryColumn,
                 PrimaryPane, SecondaryPane), new LayoutHost(this));

@@ -7,7 +7,7 @@ internal sealed partial class ExplorerEngineRoute
     private readonly CancellationTokenSource _detached = new();
     private int _restoreStarted;
 
-    private sealed record Observed(Guid Id, string Source, string Target, bool Move)
+    private sealed record Observed(Guid Id, string Source, string Target, bool Move, bool Replace)
     {
         internal LocalCopyMonitor Monitor { get; } = new(Id);
         internal TaskCompletionSource<TransferOperationStatus> End { get; } =
@@ -72,9 +72,9 @@ internal sealed partial class ExplorerEngineRoute
             if (state != "accepted") continue;
             if (result.Count >= 64) throw new InvalidDataException("Too many outstanding copies.");
             var id = Guid.ParseExact(operation, "N");
-            var proposal = LocalCopyPilot.ReadProposal(_profile, id, ct);
+            var proposal = LocalCopyPilot.ReadTransfer(_profile, id, ct);
             if (!proposal.Accepted) throw new InvalidDataException("Missing copy acceptance.");
-            result.Add(new(id, proposal.Source, proposal.Destination, LocalCopyPilot.IsMove(_profile, id, ct)));
+            result.Add(new(id, proposal.Source, proposal.Destination, proposal.Move, proposal.Replace));
         }
         return result;
     }
@@ -97,7 +97,7 @@ internal sealed partial class ExplorerEngineRoute
                     if (snapshot.Epoch != _epoch) throw new IOException("The engine changed.");
                     if (snapshot.Receipt is { } receipt)
                     {
-                        item.End.TrySetResult(Outcome(item.Row, receipt));
+                        item.End.TrySetResult(Outcome(item.Row, receipt, item.Replace));
                         active.Remove(item);
                     }
                     else if (item.Monitor.Progress is { Active: true } sample)
@@ -122,7 +122,7 @@ internal sealed partial class ExplorerEngineRoute
 
         static void Unconfirmed(Observed item)
         {
-            item.Row.FinishWithErrors(ReviewMessage(item.Row, item.Id.ToString("N")), true, []);
+            item.Row.FinishWithErrors(ReviewMessage(item.Row, item.Id.ToString("N"), item.Replace), true, []);
             item.End.TrySetResult(TransferOperationStatus.Failed);
         }
     }

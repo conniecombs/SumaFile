@@ -47,6 +47,16 @@ pub use shortcut::{create_shortcut, ShortcutRequest};
 pub fn has_alternate_streams(file: &fs::File) -> io::Result<bool> {
     alternate_stream_names(file).map(|streams| !streams.is_empty())
 }
+
+/// Compare the complete user EA sets on the two held files. Even a source
+/// without any EAs requires an empty destination set before publication.
+#[cfg(windows)]
+pub fn user_extended_attributes_match(source: &fs::File, staged: &fs::File) -> io::Result<bool> {
+    Ok(same_extended_attributes(
+        &extended_attributes(source)?,
+        &extended_attributes(staged)?,
+    ))
+}
 pub use tree::{list_subdirectories, list_subdirectories_with_hints, TreeHints};
 
 // ============================================================================
@@ -1400,6 +1410,34 @@ mod tests {
         ));
         fs::create_dir_all(&path).expect("create temp dir");
         path
+    }
+
+    #[test]
+    fn staged_attributes_must_match_in_both_directions_and_be_readable() {
+        use super::{give_an_extended_attribute, user_extended_attributes_match};
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+
+        let root = temp_dir("stage-attributes");
+        let a = root.join("input");
+        let b = root.join("stage");
+        let source = fs::File::create_new(&a).unwrap();
+        let staged = fs::File::create_new(&b).unwrap();
+        assert!(user_extended_attributes_match(&source, &staged).unwrap());
+        give_an_extended_attribute(&source, &a);
+        assert!(!user_extended_attributes_match(&source, &staged).unwrap());
+        assert!(!user_extended_attributes_match(&staged, &source).unwrap());
+        give_an_extended_attribute(&staged, &b);
+        assert!(user_extended_attributes_match(&source, &staged).unwrap());
+
+        // FILE_READ_ATTRIBUTES alone cannot prove anything about user EAs.
+        let limited = fs::File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .open(&b)
+            .unwrap();
+        assert!(user_extended_attributes_match(&source, &limited).is_err());
+        drop((source, staged, limited));
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Undo of a made junction sends it to the Recycle Bin: the link goes, the

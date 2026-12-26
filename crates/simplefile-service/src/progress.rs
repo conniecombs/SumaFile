@@ -409,12 +409,54 @@ pub(crate) fn copy_staged_file(
     cancel: Arc<AtomicBool>,
     report: &dyn Fn(u64),
 ) -> Result<Vec<TransferResult>, TransferBatchError> {
-    transfer_with_policy_blocking(
-        "copy",
+    run_staged_copy(
         Request::Selection {
             sources: vec![source],
             conflict_action: "create-only".into(),
         },
+        folder,
+        pass,
+        cancel,
+        report,
+    )
+}
+
+// Keep both already has a reviewed, reserved name. Do not ask the normal
+// conflict planner to choose a fresh suffix if that name becomes occupied.
+#[cfg(all(windows, feature = "local-copy-pilot"))]
+pub(crate) fn copy_staged_alternate(
+    source: String,
+    destination: String,
+    folder: String,
+    pass: String,
+    cancel: Arc<AtomicBool>,
+    report: &dyn Fn(u64),
+) -> Result<Vec<TransferResult>, TransferBatchError> {
+    run_staged_copy(
+        Request::Items(vec![TransferItem {
+            source,
+            destination,
+            action: "create-only".into(),
+            allow_stream_loss: false,
+        }]),
+        folder,
+        pass,
+        cancel,
+        report,
+    )
+}
+
+#[cfg(all(windows, feature = "local-copy-pilot"))]
+fn run_staged_copy(
+    request: Request,
+    folder: String,
+    pass: String,
+    cancel: Arc<AtomicBool>,
+    report: &dyn Fn(u64),
+) -> Result<Vec<TransferResult>, TransferBatchError> {
+    transfer_with_policy_blocking(
+        "copy",
+        request,
         folder,
         pass,
         cancel,

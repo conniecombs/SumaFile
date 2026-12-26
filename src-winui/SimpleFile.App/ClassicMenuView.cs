@@ -54,7 +54,7 @@ internal sealed class ClassicMenuView : Grid
         Children.Add(_compact);
         _commands = new Button
         {
-            Style = style, Padding = new Thickness(10, 0, 10, 0), Height = 32,
+            Style = style, Padding = new Thickness(10, 0, 10, 0), MinHeight = 32,
             Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7,
                 Children = { new FontIcon { Glyph = "\uE756", FontSize = 14 }, _caption } },
         };
@@ -67,7 +67,7 @@ internal sealed class ClassicMenuView : Grid
             // A collapsed StackPanel reports a width of zero. Measure the
             // buttons for the active text scale even when expanding again.
             foreach (var button in _buttons)
-                button.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 40));
+                button.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
             var needed = Math.Max(560, _buttons.Sum(b => b.DesiredSize.Width) + (_buttons.Count - 1) * _headings.Spacing);
             var compact = e.NewSize.Width < needed + 76;
             _caption.Visibility = e.NewSize.Width < needed + 158 ? Visibility.Collapsed : Visibility.Visible;
@@ -90,7 +90,7 @@ internal sealed class ClassicMenuView : Grid
         var flyout = new MenuFlyout();
         var button = new Button
         {
-            Content = title, Style = style, Height = 32, FontSize = 14, Padding = new Thickness(10, 0, 10, 0),
+            Content = title, Style = style, MinHeight = 32, FontSize = 14, Padding = new Thickness(10, 0, 10, 0),
             HorizontalAlignment = HorizontalAlignment.Left, Flyout = flyout,
         };
         Identify(button, title, title);

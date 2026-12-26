@@ -563,7 +563,7 @@ public sealed partial class MainWindow
         _tagsCollapsed = _workspace.Settings.TagsCollapsed;
     }
 
-    private static T? ChromeResource<T>(string key) where T : class
+    internal static T? ChromeResource<T>(string key) where T : class
     {
         return Application.Current.Resources.TryGetValue(key, out var value) && value is T resource
             ? resource
@@ -608,8 +608,8 @@ public sealed partial class MainWindow
         PrimaryColumnHeader.Visibility = primaryView == "details" ? Visibility.Visible : Visibility.Collapsed;
         SecondaryColumnHeader.Visibility = secondaryView == "details" ? Visibility.Visible : Visibility.Collapsed;
 
-        ApplyFileListPresentation(PrimaryFileList, primaryView, primaryIconSize);
-        ApplyFileListPresentation(SecondaryFileList, secondaryView, secondaryIconSize);
+        _fileListPresentation.Apply(PrimaryFileList, primaryView, primaryIconSize);
+        _fileListPresentation.Apply(SecondaryFileList, secondaryView, secondaryIconSize);
         ApplyFileListSurfaceVisibility(PaneId.Primary, primaryView);
         ApplyFileListSurfaceVisibility(PaneId.Secondary, secondaryView);
     }
@@ -633,149 +633,6 @@ public sealed partial class MainWindow
         var list = pane == PaneId.Secondary ? SecondaryFileList : PrimaryFileList;
         detailsList.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
         list.Visibility = details ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private void ApplyFileListPresentation(ListView list, string view, int iconSize)
-    {
-        var usesTiles = view == "tiles";
-        var usesDetails = view == "details";
-        var itemStyleKey = usesTiles
-            ? "SfFileTileItemStyle"
-            : usesDetails
-                ? "SfFileDetailsItemStyle"
-                : "SfFileListItemStyle";
-        var itemsPanelKey = usesTiles ? "SfWrapItemsPanelTemplate" : "SfStackItemsPanelTemplate";
-
-        var style = usesTiles ? TileItemStyleFor(iconSize) : ChromeStyle(itemStyleKey);
-        if (style is not null && !ReferenceEquals(list.ItemContainerStyle, style))
-        {
-            list.ItemContainerStyle = style;
-        }
-
-        var itemsPanel = ChromeResource<ItemsPanelTemplate>(itemsPanelKey);
-        if (itemsPanel is not null && !ReferenceEquals(list.ItemsPanel, itemsPanel))
-        {
-            list.ItemsPanel = itemsPanel;
-        }
-
-        list.Loaded -= OnTileFileListLoaded;
-        if (usesTiles)
-        {
-            list.Loaded += OnTileFileListLoaded;
-            ApplyTileItemsPanelMetrics(list, iconSize);
-        }
-
-        list.Padding = usesTiles
-            ? new Thickness(6, 6, 2, 6)
-            : usesDetails
-                ? new Thickness(10, 4, 0, 6)
-                : new Thickness(2, 4, 2, 6);
-        ScrollViewer.SetHorizontalScrollBarVisibility(
-            list,
-            ScrollBarVisibility.Disabled);
-        ScrollViewer.SetHorizontalScrollMode(
-            list,
-            ScrollMode.Disabled);
-        ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Auto);
-        list.Loaded -= OnFileListLoadedResetHiddenHorizontalScroll;
-        list.Loaded += OnFileListLoadedResetHiddenHorizontalScroll;
-        WindowLayoutController.ResetHiddenListHorizontalScroll(list);
-        list.ContainerContentChanging -= OnFileListContainerContentChanging;
-        if (usesDetails)
-        {
-            list.ContainerContentChanging += OnFileListContainerContentChanging;
-        }
-    }
-
-    private void OnFileListLoadedResetHiddenHorizontalScroll(object sender, RoutedEventArgs e)
-    {
-        if (sender is ListView list)
-        {
-            WindowLayoutController.ResetHiddenListHorizontalScroll(list);
-            if (FindDescendant<ScrollViewer>(list) is { } scroll)
-            {
-                scroll.ViewChanged -= OnThumbnailViewportChanged;
-                scroll.ViewChanged += OnThumbnailViewportChanged;
-            }
-        }
-    }
-
-    private Style? TileItemStyleFor(int iconSize)
-    {
-        var normalized = UiSettings.NormalizeIconSize(iconSize);
-        if (_tileItemStyles.TryGetValue(normalized, out var cached))
-        {
-            return cached;
-        }
-
-        var baseStyle = ChromeStyle("SfFileTileItemStyle");
-        if (baseStyle is null)
-        {
-            return null;
-        }
-
-        var style = new Style(typeof(ListViewItem))
-        {
-            BasedOn = baseStyle,
-        };
-        style.Setters.Add(new Setter(FrameworkElement.WidthProperty, FileTileLayoutMetrics.ContainerWidthFor(normalized)));
-        _tileItemStyles[normalized] = style;
-        return style;
-    }
-
-    private void OnTileFileListLoaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is not ListView list || _workspace is null)
-        {
-            return;
-        }
-
-        var pane = ReferenceEquals(list, SecondaryFileList) ? PaneId.Secondary : PaneId.Primary;
-        if (_workspace.ViewFor(pane) == "tiles")
-        {
-            ApplyTileItemsPanelMetrics(list, _workspace.IconSizeFor(pane));
-        }
-    }
-
-    private void ApplyTileItemsPanelMetrics(ListView list, int iconSize, bool deferIfMissing = true)
-    {
-        if (FindDescendant<ItemsWrapGrid>(list) is { } panel)
-        {
-            ApplyTileItemsPanelMetrics(panel, iconSize);
-            return;
-        }
-
-        if (deferIfMissing)
-        {
-            _ = DispatcherQueue.TryEnqueue(() => ApplyTileItemsPanelMetrics(list, iconSize, deferIfMissing: false));
-        }
-    }
-
-    private static void ApplyTileItemsPanelMetrics(ItemsWrapGrid panel, int iconSize)
-    {
-        SetPanelDimension(panel.ItemWidth, FileTileLayoutMetrics.ContainerWidthFor(iconSize), value => panel.ItemWidth = value);
-        SetPanelDimension(panel.ItemHeight, FileTileLayoutMetrics.ContainerHeightFor(iconSize), value => panel.ItemHeight = value);
-    }
-
-    private static void SetPanelDimension(double current, double next, Action<double> assign)
-    {
-        if (double.IsNaN(current) || Math.Abs(current - next) > 0.1)
-        {
-            assign(next);
-        }
-    }
-
-    private void OnFileListContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
-    {
-        if (args.ItemContainer is ListViewItem item)
-        {
-            var pane = ReferenceEquals(sender, SecondaryFileList) ? PaneId.Secondary : PaneId.Primary;
-            var viewport = pane == PaneId.Secondary ? SecondaryFileViewport : PrimaryFileViewport;
-            var viewportWidth = Math.Max(1, viewport.ActualWidth > 0 ? viewport.ActualWidth : sender.ActualWidth);
-            item.Width = viewportWidth;
-            item.MinWidth = 0;
-            item.HorizontalAlignment = HorizontalAlignment.Left;
-        }
     }
 
     private void ApplyFileListThumbnailPolicy()

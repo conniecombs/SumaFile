@@ -286,6 +286,7 @@ const requiredGoldens = [
   'transfer-receipts.sequences.json',
   'local-copy-receipt.json',
   'local-move.json',
+  'local-replace.json',
   'local-copy-snapshot.json',
   'local-copy-page.json',
   'local-copy-admission.json',
@@ -358,6 +359,29 @@ if (!pilotMethods.has(move.submit.method) || move.submit.method !== 'submit_loca
     !isDeepStrictEqual(moved.sourceRevision.split('.').slice(0, 5), moved.revision.split('.').slice(0, 5))) {
   fail('local-move golden must preserve file identity and bind the reviewed input, folders and operation');
 }
+function checkReplacementGolden(replace) {
+  const reviewed = replace.submit.params;
+  const published = replace.completed.result;
+  const replaceProposal = createHash('sha256').update([
+    'replace-proposal-v1', reviewed.operationId, reviewed.source, reviewed.destination,
+    replace.proposal.sourceParent, replace.proposal.destinationParent, reviewed.sourceRevision, reviewed.existingRevision,
+  ].join('\0')).digest('hex');
+  const replaceDigest = createHash('sha256').update([
+    'local-replace-v1:retain:staged:flush', replace.proposal.profile, replaceProposal, reviewed.sourceRevision,
+  ].join('\0')).digest('hex');
+  if (!pilotMethods.has(replace.submit.method) || replace.submit.method !== 'submit_local_replace' ||
+      !reviewed.epoch || !reviewed.sourceRevision || !reviewed.existingRevision ||
+      !/^[a-f0-9]{32}$/.test(reviewed.operationId) || published.operationId !== reviewed.operationId ||
+      reviewed.source.split('\\').at(-1) !== reviewed.destination.split('\\').at(-1) ||
+      published.source !== reviewed.source || published.destination !== reviewed.destination ||
+      published.sourceRevision !== reviewed.sourceRevision || published.intentDigest !== replaceDigest ||
+      published.status !== 'completed' || published.reason !== 'published' || published.sequence !== 2 || !published.undoEligible ||
+      new Set([reviewed.sourceRevision, reviewed.existingRevision, published.revision]
+        .map(revision => revision.split('.').slice(0, 2).join('.'))).size !== 3) {
+    fail('local-replace golden must bind both reviewed revisions and folders and publish a new file identity');
+  }
+}
+checkReplacementGolden(readJson('goldens/local-replace.json'));
 const snapshot = readJson('goldens/local-copy-snapshot.json');
 const pages = readJson('goldens/local-copy-page.json');
 const admission = readJson('goldens/local-copy-admission.json');

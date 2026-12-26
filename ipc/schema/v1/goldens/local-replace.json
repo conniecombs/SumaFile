@@ -1,0 +1,38 @@
+{
+  "proposal": {
+    "profile": "D:\\fixture\\profile",
+    "sourceParent": "1a.21.0.401",
+    "destinationParent": "1a.22.0.402"
+  },
+  "submit": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "submit_local_replace",
+    "params": {
+      "epoch": "replace-session",
+      "operationId": "f73c71e3b5394b02adcc29996b8de904",
+      "source": "D:\\fixture\\input\\chapter\\notes.txt",
+      "destination": "D:\\fixture\\output\\archive\\notes.txt",
+      "sourceRevision": "1a.2b.4.500.510.520",
+      "existingRevision": "1a.2c.7.480.490.501"
+    }
+  },
+  "completed": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "operationId": "f73c71e3b5394b02adcc29996b8de904",
+      "attemptId": "f73c71e3b5394b02adcc29996b8de904-1",
+      "receiptId": "f73c71e3b5394b02adcc29996b8de904-1-terminal",
+      "intentDigest": "9376062488613ebfdae64466201865b3ab507c6a52f06f6ae15b97b3bd0d424d",
+      "sequence": 2,
+      "status": "completed",
+      "reason": "published",
+      "source": "D:\\fixture\\input\\chapter\\notes.txt",
+      "sourceRevision": "1a.2b.4.500.510.520",
+      "destination": "D:\\fixture\\output\\archive\\notes.txt",
+      "revision": "1a.2d.4.500.510.530",
+      "undoEligible": true
+    }
+  }
+}

@@ -1,5 +1,6 @@
-//! A pending v4/v5 copy predates catalog file IDs. Its stage can be the
-//! published file after a crash, even if someone renamed it into input.
+//! The catalog stores only a pending copy's target. The ticket also binds
+//! the source, the stage (possibly already published) and, for Keep both,
+//! the original occupant. External renames must not release any of them.
 //! Compare immutable ticket evidence before taking the catalog write lock.
 use super::{catalog, storage_error, Job, Proposal};
 use crate::local_copy::migration;
@@ -7,7 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::time::Duration;
 
-const WAIT: &str = "A copy is still in progress. Wait for it to settle, then try the move again.";
+const WAIT: &str = "A copy is still in progress. Wait for it to settle, then try again.";
 const REVIEW: &str =
     "An interrupted copy lacks verified staging evidence. Review it before moving files.";
 
@@ -144,6 +145,19 @@ impl Claim {
         if source == current {
             return Err("A pending copy still owns this source file".into());
         }
+        // The catalog's pending name is the alternate, not the original.
+        // Even Undo of an earlier transfer must leave the original in place.
+        let original = if let Some(reviewed) = &proposal.reviewed {
+            let id = catalog::identity(reviewed.revision())
+                .filter(|id| valid_identity(id) && *id != source)
+                .ok_or(REVIEW)?;
+            if id == current {
+                return Err("A reviewed copy still owns the original file".into());
+            }
+            Some(id)
+        } else {
+            None
+        };
         let (digest, path, stage): (String, String, String) = tx
             .query_one(
                 "SELECT intent_digest,path,file_id FROM copy_stage",
@@ -159,6 +173,7 @@ impl Claim {
         if digest != self.digest
             || !valid_identity(&stage)
             || source == stage
+            || original == Some(stage.as_str())
             || Path::new(&path).parent() != Path::new(&self.destination).parent()
             || !path.ends_with(".sumafile-partial")
         {

@@ -77,6 +77,11 @@ internal sealed partial class PilotInstallation
 
     private string Profile(PilotMember member) => Path.Combine(_root, "profiles", member.Name, "profile");
 
+    // The v2 selection and marker are a pair. Old coordinators cannot
+    // enroll a move, or reopen a profile with a newer history layout.
+    private string Membership(int version, string profileIdentity) =>
+        version == 1 ? _identity : $"move-v7:{_identity}:{profileIdentity}";
+
     // Read-only trial equivalent of following either managed shortcut.
     internal string ResolveBridge(PilotGeneration build)
     {
@@ -122,6 +127,7 @@ internal sealed partial class PilotInstallation
         portable?.Revalidate(_root, publisher);
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
         using var verified = baseline.Verify(_root, publisher, 0);
+        var version = verified.SupportsReviewedTransfers() ? 2 : 1;
         var members = Members();
         using var gate = new FileStream(Path.Combine(_root, Gate), FileMode.CreateNew, FileAccess.Write, FileShare.None);
         foreach (var member in members)
@@ -132,11 +138,11 @@ internal sealed partial class PilotInstallation
                 throw new InvalidDataException("Only unused shared fixtures can enroll.");
             using var explorers = PilotExplorerParticipant.Fence(profile, create: true);
             using var marker = new FileStream(Path.Combine(profile, MemberFile), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            marker.Write(Encoding.UTF8.GetBytes(_identity));
+            marker.Write(Encoding.UTF8.GetBytes(Membership(version, member.Identity)));
             marker.Flush(true);
         }
         Directory.CreateDirectory(Path.Combine(_root, "shadows"));
-        Save(new(1, _identity, build.Digest, publisher, members, 1, baseline.Sequence,
+        Save(new(version, _identity, build.Digest, publisher, members, 1, baseline.Sequence,
             PilotPhase.Stable, baseline, null, null, null, [], "Initialized", PortableDigest: portable?.Digest));
     }
 
@@ -159,7 +165,7 @@ internal sealed partial class PilotInstallation
         file.ReadExactly(bytes);
         var state = JsonSerializer.Deserialize<PilotSelection>(
             ProtectedData.Unprotect(bytes, _entropy, DataProtectionScope.CurrentUser), Strict);
-        if (state is not { Version: 1, Revision: > 0 } || state.InstallId != _identity ||
+        if (state is not { Version: 1 or 2, Revision: > 0 } || state.InstallId != _identity ||
             state.Selected.Sequence > state.SequenceFloor || !Enum.IsDefined(state.Phase) ||
             !Members().SequenceEqual(state.Members))
             throw new InvalidDataException("Invalid installation selection or membership.");
@@ -169,7 +175,7 @@ internal sealed partial class PilotInstallation
 
     // All new connections, engine launches and proposals cross this same gate.
     // A managed profile cannot opt out by moving or aliasing its directory.
-    internal static IDisposable? Enter(string profile, string? runtime = null)
+    internal static IDisposable? Enter(string profile, string? runtime = null, bool requireNewReader = false)
     {
         var parent = Directory.GetParent(profile)?.Parent;
         var markerPath = Path.Combine(profile, MemberFile);
@@ -184,12 +190,15 @@ internal sealed partial class PilotInstallation
         try
         {
             var state = install.Read();
-            VerifyMarker(markerPath, install._identity);
-            if (!state.AllowsLaunch ||
+            var identity = PilotEndpoint.Identity(profile);
+            VerifyMarker(markerPath, install.Membership(state.Version, identity));
+            if (!state.AllowsLaunch || requireNewReader && state.Version != 2 ||
                 runtime is not null && state.Runtime != runtime ||
-                !state.Members.Any(m => install.Profile(m) == profile && PilotEndpoint.Identity(profile) == m.Identity))
+                !state.Members.Any(m => install.Profile(m) == profile && identity == m.Identity))
                 throw new IOException("Managed profile is fenced or has changed.");
             using var selected = state.Selected.Verify(root, state.Publisher, state.Selected.Sequence - 1);
+            if (requireNewReader && !selected.SupportsReviewedTransfers())
+                throw new InvalidDataException("The selected trial cannot read reviewed transfers.");
             return access;
         }
         catch { access.Dispose(); throw; }

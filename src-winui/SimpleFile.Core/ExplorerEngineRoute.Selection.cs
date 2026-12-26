@@ -3,7 +3,13 @@ using Microsoft.Win32.SafeHandles;
 
 namespace SimpleFile.Core;
 
-internal sealed record EngineConflictReview(IReadOnlyList<string> Existing, int NewFiles);
+internal sealed record EngineConflictReview(IReadOnlyList<string> Existing, int NewFiles,
+    IReadOnlyList<string> Alternatives, string? ReplaceSource = null)
+{
+    internal bool KeepBoth { get; set; }
+    internal bool CanReplace => ReplaceSource is not null && Existing.Count == 1 && NewFiles == 0;
+    internal bool Replace { get; set; }
+}
 internal sealed record EngineMoveItem(string Source, string Destination);
 
 internal sealed partial class ExplorerEngineRoute
@@ -14,18 +20,19 @@ internal sealed partial class ExplorerEngineRoute
     private int _preparing;
 
     private sealed record Selection(string Source, string Folder, string Revision, string From, string To,
-        string? ExistingRevision)
+        string? ExistingRevision, bool CanKeepBoth, bool ExactPair, string? Alternate = null, bool Replace = false)
     {
-        internal string Target => Path.Combine(Folder, Path.GetFileName(Source));
+        internal string Original => Path.Combine(Folder, Path.GetFileName(Source));
+        internal string Target => Alternate ?? Original;
     }
 
     internal Task<TransferOperationViewModel[]> EnqueueAsync(TransferManagerViewModel manager,
         string[] sources, string destination, bool move, bool fresh, TransferTarget? chosen,
-        Func<EngineConflictReview, Task<bool>>? review = null)
+        Func<EngineConflictReview, Task<bool>>? review = null, Func<bool>? stillCurrent = null)
     {
         if (!fresh || move || chosen is not null && chosen.Path != destination)
             throw new InvalidOperationException($"Choose up to {SelectionLimit} files to copy from input to output.");
-        return PrepareSelectionAsync(manager, sources, destination, chosen, review, null, null);
+        return PrepareSelectionAsync(manager, sources, destination, chosen, review, null, stillCurrent);
     }
 
     // Move has its own explicit consent. Neither a generic move flag nor a
@@ -62,7 +69,7 @@ internal sealed partial class ExplorerEngineRoute
                 files.Add(InspectFile(path, destination, move: confirmMove is not null));
             }
             return files;
-        }, confirmMove, stillCurrent);
+        }, confirmMove, stillCurrent, allowReplace: paths.Length == 1 && confirmMove is null);
     }
 
     private async Task<TransferOperationViewModel[]> PrepareAsync(TransferManagerViewModel manager,
@@ -70,7 +77,7 @@ internal sealed partial class ExplorerEngineRoute
         Func<EngineConflictReview, Task<bool>>? review,
         Func<LocalCopyScope, CancellationToken, List<Selection>> inspect,
         Func<IReadOnlyList<EngineMoveItem>, Task<bool>>? confirmMove = null,
-        Func<bool>? stillCurrent = null)
+        Func<bool>? stillCurrent = null, bool allowReplace = false)
     {
         void RequireSpace(int count)
         {
@@ -85,14 +92,20 @@ internal sealed partial class ExplorerEngineRoute
             using var participant = _participant.Hold();
             var ct = _detached.Token;
             RequireSpace(minimumFiles);
-            Task<List<Selection>> ScanAsync() => Task.Run(async () =>
+            Task<(List<Selection> Files, string[] Names, string? ReplaceSource)> ScanAsync() => Task.Run(async () =>
             {
                 RequireOwner();
                 using var parents = LocalCopyScope.Hold(_profile, sourceFolder, destinationParent);
                 if (chosen is not null) await chosen.RequireCurrentAsync(ct);
-                return inspect(parents, ct);
+                var files = inspect(parents, ct);
+                // The number of conflicts alone is insufficient. A folder
+                // containing one occupied file is still a folder command.
+                var replaceSource = allowReplace && review is not null &&
+                    files is [{ ExactPair: true } file] && LocalCopyPilot.IsUnmanaged(_profile)
+                    ? file.Source : null;
+                return (files, review is null ? Array.Empty<string>() : SuggestAlternatives(files, ct), replaceSource);
             }, ct);
-            var checkedFiles = await ScanAsync();
+            var (checkedFiles, alternatives, replaceSource) = await ScanAsync();
             ct.ThrowIfCancellationRequested();
             RequireSpace(checkedFiles.Count);
             var existing = checkedFiles.Where(file => file.ExistingRevision is not null)
@@ -106,14 +119,32 @@ internal sealed partial class ExplorerEngineRoute
                 // No selection handles, job, pipe request or engine slot is
                 // held while the user decides. Never infer an answer for a
                 // newly occupied name or silently copy one that disappeared.
+                var choice = new EngineConflictReview(Array.AsReadOnly(existing), checkedFiles.Count - existing.Length,
+                    Array.AsReadOnly(alternatives), replaceSource);
                 var accepted = confirmMove is null
-                    ? await review!(new(Array.AsReadOnly(existing), checkedFiles.Count - existing.Length))
+                    ? await review!(choice)
                     : await confirmMove(Array.AsReadOnly(checkedFiles
                         .Select(file => new EngineMoveItem(file.Source, file.Target)).ToArray()));
                 if (!accepted) return [];
                 ct.ThrowIfCancellationRequested();
-                if (!checkedFiles.SequenceEqual(await ScanAsync()) || stillCurrent?.Invoke() == false)
+                var keepBoth = choice.KeepBoth;
+                var replace = choice.Replace;
+                if (replace && (!choice.CanReplace || keepBoth))
+                    throw new InvalidOperationException("Replace requires a single reviewed input file and no other choice.");
+                var verified = await ScanAsync();
+                if (!checkedFiles.SequenceEqual(verified.Files) || stillCurrent?.Invoke() == false ||
+                    replace && verified.ReplaceSource != replaceSource ||
+                    keepBoth && (alternatives.Length != existing.Length || !alternatives.SequenceEqual(verified.Names)))
                     throw new IOException("The selection changed during review. Check both folders and try again.");
+                if (replace)
+                    checkedFiles[0] = checkedFiles[0] with { Replace = true };
+                else if (keepBoth)
+                {
+                    var index = 0;
+                    for (var i = 0; i < checkedFiles.Count; i++)
+                        if (checkedFiles[i].ExistingRevision is not null)
+                            checkedFiles[i] = checkedFiles[i] with { Alternate = alternatives[index++] };
+                }
                 ct.ThrowIfCancellationRequested();
                 RequireSpace(checkedFiles.Count);
             }
@@ -122,9 +153,42 @@ internal sealed partial class ExplorerEngineRoute
             // rows. Each rechecks its own revision, parents and admission at
             // start, and can fail or be cancelled independently.
             return checkedFiles.Select(file => manager.EnqueueEngineCopy(file.Source, file.Folder,
-                (row, token) => RunAsync(row, file, chosen, token), move: confirmMove is not null)).ToArray();
+                (row, token) => RunAsync(row, file, chosen, token), move: confirmMove is not null,
+                alternate: file.Alternate)).ToArray();
         }
         finally { Volatile.Write(ref _preparing, 0); }
+    }
+
+    // Reserve the original target names for the whole selection first.
+    // If even one conflict lacks a safe alternative, still offer Skip.
+    private static string[] SuggestAlternatives(List<Selection> files, CancellationToken ct)
+    {
+        var used = files.Select(file => file.Original).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var names = new List<string>();
+        foreach (var file in files)
+        {
+            if (file.ExistingRevision is null) continue;
+            var name = Path.GetFileName(file.Source);
+            if (!file.CanKeepBoth || name.TrimEnd() != name) return [];
+            var dot = name.LastIndexOf('.');
+            var stem = dot > 0 ? name[..dot] : name;
+            var extension = dot > 0 ? name[dot..] : "";
+            string? available = null;
+            for (var n = 2; n <= 100; n++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var leaf = FormattableString.Invariant($"{stem} ({n}){extension}");
+                if (leaf.Length > 255 || !SyncPaths.ValidPart(leaf) || SyncPaths.Leftover(leaf)) break;
+                var candidate = Path.Combine(file.Folder, leaf);
+                if (!used.Add(candidate)) continue;
+                try { _ = File.GetAttributes(candidate); }
+                catch (FileNotFoundException) { available = candidate; break; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+            }
+            if (available is null) return [];
+            names.Add(available);
+        }
+        return [.. names];
     }
 
     private static Selection InspectFile(string path, string folder, bool move = false)
@@ -143,14 +207,22 @@ internal sealed partial class ExplorerEngineRoute
         try { _ = File.GetAttributes(destination); }
         catch (FileNotFoundException) { occupied = false; }
         string? existing = null;
+        var canKeepBoth = false;
+        var exactPair = false;
         if (occupied)
         {
             using var output = FileRevision.OpenOrdinaryFile(destination);
             existing = InspectRevision(output, destination);
             if (FileRevision.ReadIdentity(input) == FileRevision.ReadIdentity(output))
                 throw new IOException("The input and output identify the same file.");
+            // Skip needs no write authority. Only offer Keep both when
+            // every reviewed pair passes the engine's stricter checks.
+            canKeepBoth = FileRevision.IsPlainInventoryFile(input.SafeFileHandle) &&
+                FileRevision.IsPlainInventoryFile(output.SafeFileHandle);
+            exactPair = canKeepBoth && LocalCopyScope.ExactPair(input, output, source);
         }
-        return new(source, folder, revision, LocalCopyScope.Identity(source), LocalCopyScope.Identity(destination), existing);
+        return new(source, folder, revision, LocalCopyScope.Identity(source), LocalCopyScope.Identity(destination),
+            existing, canKeepBoth, exactPair);
     }
 
     private static string InspectRevision(FileStream file, string path)

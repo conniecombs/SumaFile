@@ -224,6 +224,9 @@ public sealed partial class NamedPipeJsonClient
     public Task<LocalCopyReceipt> SubmitLocalMoveAsync(string epoch, string operationId, string source, string destination, string sourceRevision, CancellationToken ct = default)
         => InvokeAsync<LocalCopyReceipt>(Protocol.SubmitLocalMoveMethod, new { epoch, operationId, source, destination, sourceRevision }, ct);
 
+    public Task<LocalCopyReceipt> SubmitLocalReplaceAsync(string epoch, string operationId, string source, string destination, string sourceRevision, string existingRevision, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyReceipt>(Protocol.SubmitLocalReplaceMethod, new { epoch, operationId, source, destination, sourceRevision, existingRevision }, ct);
+
     public Task<LocalCopyReceipt> GetLocalCopyReceiptAsync(string operationId, CancellationToken ct = default)
         => InvokeAsync<LocalCopyReceipt>(Protocol.GetLocalCopyReceiptMethod, new { operationId }, ct);
 

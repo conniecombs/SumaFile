@@ -72,6 +72,14 @@ Repeat and choose **Skip and copy others**, or **Skip existing** if every
 name was occupied. Verify the existing bytes stay unchanged and only new
 copies offer Undo. The same choice applies to folder contents.
 
+To copy without disturbing an occupied name, choose **Keep both**. Check
+each pair first. For example, an existing `report.tar.gz` can stay beside
+`report.tar (2).gz`. Explorer tries suffixes 2 through 100, reserving names
+for the whole selection. If any conflict lacks a suitable name, Keep both
+is unavailable. A changed original or a new occupant at the
+reviewed path blocks that copy. The engine never chooses another name on
+its own. Undo and Redo apply only to the new copy.
+
 During review the window holds no selected file handle or engine reservation.
 For a stale-choice test, edit one of the listed files before confirming.
 Explorer must refuse the selection. A changed folder, new conflict or
@@ -84,6 +92,25 @@ affects that file independently. Earlier successful copies stay in place.
 Closing Explorer drops any requests still waiting locally. Only accepted
 operations survive the window. Check the original copy window when a
 submission was interrupted.
+
+## Review a replacement
+
+In an unmanaged pilot workspace, put different text in `input\notes.txt`
+and `output\notes.txt`. Select just the input file and copy it to the
+output folder. Choose **Review replacement…** and check both full paths.
+Try cancelling first. Both dialogs default to Cancel. Neither file should
+change and no request should be queued.
+
+Repeat and choose **Replace file**. Verify the input still exists and
+the output now contains its text. In the copy window, refresh and use
+**Undo** to restore the original output. **Redo** returns the new copy.
+Changing the source, the output or the retained file blocks the next
+history action. Replacement is unavailable for moves, folder contents,
+multi-file selections and managed profiles.
+
+An interruption can leave the output name vacant. Preserve the entire
+workspace and [check both versions](ENGINE_PILOT.md#reviewed-replacements)
+before doing anything else. Do not resubmit the operation.
 
 ## Copy folder contents
 
@@ -132,12 +159,26 @@ queueing. There is no replacement, merge or automatic skip for moves.
    operation ID. An uncertain rename requires review. A lost reply never
    authorizes repeating the move. Keep the input, output and profile together.
 
-Only the explicit move command can submit this operation. The engine
+Only explicit move commands can submit this operation. The engine
 requires a single-link file, the original revision and both original
 parent folders on the same fixed NTFS volume. The rename uses the verified
 handle and cannot replace a file. Each rename is a single step with no
-in-progress pause or cancellation control in Explorer. Cut, folder moves,
-cross-volume moves and managed installation profiles remain outside this route.
+in-progress pause or cancellation control in Explorer. Cut, moving the
+directories themselves and cross-volume moves remain outside this route.
+
+## Move folder contents
+
+Use the [folder example](#copy-folder-contents) with fresh, empty matching
+output folders. Select **books** and choose **Move folder contents**.
+Check both file paths in the review. Hidden and system files are included.
+Cancel first, then repeat and confirm. Both input folders must remain in
+place, along with any unrelated files in the output folders. Undo one file
+and verify that only that file returns to its original input folder.
+
+The same file, depth and folder limits apply as for folder copies. One
+occupied name or a missing output folder blocks the entire selection
+before queueing. Each accepted file moves independently. If the window
+closes midway, review the individual receipts before continuing.
 
 ## Boundaries
 
@@ -154,8 +195,8 @@ file revisions. The original copy window records the existing
 is still a failure. Never retry a missing skip reply as a copy.
 
 The two roots can contain existing plain subfolders up to 32 levels deep.
-Each transfer retains the file's original name and requires an absent
-target. The service rejects junctions, alternate streams, case-sensitive
+Only **Keep both** selects a different output name. Every rename requires
+a vacant target, including each step of a replacement. The service rejects junctions, alternate streams, case-sensitive
 folders and unverified identities. Nested tickets store the source revision
 and both parent identities. The engine checks these again at admission and
 before publishing. Undo and Redo also check the original parents. A pending
@@ -164,7 +205,7 @@ The control window lists only the two roots and shows the relative paths
 of nested copies in history.
 
 Before publishing a copy, the service verifies creation and write times,
-logical length, and the read-only, hidden, system, not-content-indexed,
+logical length, user extended attributes and the read-only, hidden, system, not-content-indexed,
 compressed and sparse flags on the staging file. On compression-capable
 NTFS, the worker sets or clears compression on its own empty staging handle
 when the destination folder has a different default. The sparse path reads and verifies the logical

@@ -61,7 +61,7 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
     {
         var source = selected.Source;
         var folder = selected.Folder;
-        var name = Path.GetFileName(source);
+        var name = Path.GetFileName(selected.Target);
         var destination = selected.Target;
         Guid operation = default;
         var progress = new Progress<LocalCopyProgress>(sample =>
@@ -85,8 +85,8 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
                 using var parents = LocalCopyScope.Hold(_profile, Path.GetDirectoryName(source)!, folder);
                 if (chosen is not null) await chosen.RequireCurrentAsync(ct);
                 using var input = FileRevision.OpenOrdinaryFile(source);
-                using var output = selected.ExistingRevision is null ? null : FileRevision.OpenOrdinaryFile(destination);
-                if (Inspect(input, source, folder, row.Move) != selected)
+                using var output = selected.ExistingRevision is null ? null : FileRevision.OpenOrdinaryFile(selected.Original);
+                if (Inspect(input, source, folder, row.Move) != (selected with { Alternate = null, Replace = false }))
                     throw new IOException("The selected file or folder changed. Select it again.");
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(TimeSpan.FromSeconds(8));
@@ -95,11 +95,15 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
                     throw new IOException("The engine is not accepting new transfers. Check the copy window.");
                 RequireOwner();
                 ct.ThrowIfCancellationRequested();
-                var skip = selected.ExistingRevision is { } reviewed
+                var skip = !selected.Replace && selected.Alternate is null && selected.ExistingRevision is { } reviewed
                     ? new LocalCopyPilot.SkipChoice(Guid.NewGuid().ToString("N"), selected.Revision, reviewed)
                     : null;
                 operation = row.Move
                     ? LocalCopyPilot.ReserveMove(_profile, source, destination, selected.Revision)
+                    : selected.Replace
+                    ? LocalCopyPilot.ReserveReplace(_profile, source, destination, selected.Revision, selected.ExistingRevision!)
+                    : selected.Alternate is not null
+                    ? LocalCopyPilot.ReserveKeepBoth(_profile, source, destination, selected.Revision, selected.ExistingRevision!)
                     : LocalCopyPilot.ReserveShared(_profile, source, destination, skip);
                 LocalCopyReceipt result;
                 if (row.Move)
@@ -119,16 +123,20 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
                 }
                 else
                 {
+                    // Replace needs delete access on the original. Keep its
+                    // read pin through ticket creation, then let the service
+                    // reopen and verify that exact revision before moving it.
+                    if (selected.Replace) output!.Dispose();
                     ct.ThrowIfCancellationRequested();
-                    result = await SubmitOnceAsync(session, operation, progress, ct);
+                    result = await SubmitOnceAsync(session, operation, progress, selected.Replace, ct);
                 }
                 if (result.Source != source || result.SourceRevision != selected.Revision || result.Destination != destination)
                     throw new InvalidDataException("The engine returned a different transfer.");
                 return result;
             }, ct);
             row.SetOperationId(receipt.OperationId);
-            if (selected.ExistingRevision is not null) return TransferOperationStatus.Skipped;
-            return Outcome(row, receipt);
+            if (selected is { ExistingRevision: not null, Alternate: null, Replace: false }) return TransferOperationStatus.Skipped;
+            return Outcome(row, receipt, selected.Replace);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested && operation == Guid.Empty)
         {
@@ -140,17 +148,19 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
             else
             {
                 row.SetOperationId(operation.ToString("N"));
-                row.FinishWithErrors(ReviewMessage(row, operation.ToString("N")), true, []);
+                row.FinishWithErrors(ReviewMessage(row, operation.ToString("N"), selected.Replace), true, []);
             }
         }
         return TransferOperationStatus.Failed;
     }
 
     private async Task<LocalCopyReceipt> SubmitOnceAsync(PilotSession session, Guid id,
-        IProgress<LocalCopyProgress> progress, CancellationToken ct)
+        IProgress<LocalCopyProgress> progress, bool replace, CancellationToken ct)
     {
         var monitor = new LocalCopyMonitor(id);
-        var submit = LocalCopyPilot.SubmitAsync(session.Client, _profile, id, ct);
+        var submit = replace
+            ? LocalCopyPilot.SubmitReplaceAsync(session.Client, _profile, id, _epoch, ct)
+            : LocalCopyPilot.SubmitAsync(session.Client, _profile, id, ct);
         while (await Task.WhenAny(submit, Task.Delay(400, ct)) != submit && !ct.IsCancellationRequested)
         {
             using var tick = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -165,17 +175,19 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
         return await submit;
     }
 
-    private static string ReviewMessage(TransferOperationViewModel row, string id) => row.Move
+    private static string ReviewMessage(TransferOperationViewModel row, string id, bool replace) => replace
+        ? $"Review replacement {id} in the copy window. Keep the profile and both folders together. Do not retry."
+        : row.Move
         ? $"Check both locations and move {id} in the copy window before trying again."
         : $"Check copy {id} in the copy window before trying again.";
 
-    private static TransferOperationStatus Outcome(TransferOperationViewModel row, LocalCopyReceipt receipt)
+    private static TransferOperationStatus Outcome(TransferOperationViewModel row, LocalCopyReceipt receipt, bool replace)
     {
         if (receipt.Status == "completed" && row.Move == (receipt.Reason == "moved"))
             return TransferOperationStatus.Completed;
         if (receipt.Reason == "cancelledBeforeStart") return TransferOperationStatus.Cancelled;
         if (receipt.Reason == "destinationExists") row.SetErrorMessage("The destination already exists. Nothing was replaced.");
-        else row.FinishWithErrors(ReviewMessage(row, receipt.OperationId), true, []);
+        else row.FinishWithErrors(ReviewMessage(row, receipt.OperationId, replace), true, []);
         return TransferOperationStatus.Failed;
     }
 

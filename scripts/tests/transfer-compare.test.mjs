@@ -30,7 +30,9 @@ test('the UI smoke compares with the real file service and drives the real dialo
   // is measured against the room its button has.
   assert.match(scenario, /probe\.Measure\(/u);
   assert.match(scenario, /has \{room:0\} units for a text of/u);
-  const dialog = read('src-winui/SimpleFile.App/MainWindow.TransferComparison.cs');
+  const window = read('src-winui/SimpleFile.App/MainWindow.TransferComparison.cs');
+  assert.match(window, /new TransferComparisonDialog\(RootGrid, pickFolder \?\? PickFolderAsync\)/u);
+  const dialog = read('src-winui/SimpleFile.App/TransferComparisonDialog.cs');
   assert.match(dialog, /TransferComparisonText\.ContentWidth\(/u, 'the dialog is as wide as three buttons need');
 });
 

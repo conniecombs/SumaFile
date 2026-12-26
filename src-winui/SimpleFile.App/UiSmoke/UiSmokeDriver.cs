@@ -93,6 +93,12 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
                 await SmokeWaitAsync(() => _layout.RootGrid.ActualTheme == expected, $"main window in {theme} theme");
                 results.Add(new { scenario = "window-theme", theme });
             }
+            if (Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_MENU") == "1")
+            {
+                await CheckpointAsync("classic-menu");
+                await SmokeClassicMenuAsync(results, root);
+                return true;
+            }
             if (Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_CONNECTION") is "ftp" or "sftp")
             {
                 await CheckpointAsync("connection-pane");
@@ -461,6 +467,7 @@ internal sealed partial class UiSmokeDriver(IWindowProbe probes)
 
             // Exercise narrow panes and repeated changes between virtualizing panel types.
             await CheckpointAsync("layout");
+            await SmokeClassicMenuAsync(results);
             var sample = folders[0];
             await workspace.NavigatePaneAsync(PaneId.Primary, sample);
             if (!workspace.DualPaneEnabled) await workspace.ToggleDualPaneAsync();

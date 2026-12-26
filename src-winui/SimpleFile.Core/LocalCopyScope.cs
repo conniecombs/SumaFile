@@ -1,3 +1,5 @@
+using SimpleFile.Ipc;
+
 namespace SimpleFile.Core;
 
 // Path checks on a saved ticket must work even if the user has since moved
@@ -46,12 +48,31 @@ internal sealed class LocalCopyScope : IDisposable
             IsFolder(input, parent) && IsFolder(output, folder) && source == Path.Combine(parent, name);
     }
 
-    internal static bool Nested(string profile, string source, string destination)
+    internal static bool Nested(string profile, string source, string destination, bool alternate = false, bool replace = false)
     {
         var workspace = Path.GetDirectoryName(profile)!;
         var input = Path.Combine(workspace, "input");
         var output = Path.Combine(workspace, "output");
         var name = Path.GetFileName(source);
+        // Flat replacements also bind both parent identities. Resolve the
+        // output from the exact input name, never a case-insensitive alias.
+        if (replace)
+        {
+            if (alternate || name.TrimEnd() != name || Path.GetDirectoryName(destination) is not { } target ||
+                !Accepts(input, output, source, target) || destination != Path.Combine(target, name))
+                throw new InvalidDataException("Replacement requires matching file names in input and output.");
+            return true;
+        }
+        if (alternate)
+        {
+            var other = Path.GetFileName(destination);
+            if (Path.GetDirectoryName(destination) is not { } parent ||
+                !Accepts(input, output, source, parent) || !ValidPart(other) ||
+                name.TrimEnd() != name || other.TrimEnd() != other ||
+                other.Equals(name, StringComparison.OrdinalIgnoreCase) || destination != Path.Combine(parent, other))
+                throw new InvalidDataException("Keep both requires a different file name in the output folder.");
+            return true;
+        }
         if (SyncPaths.ValidPart(name) && source == Path.Combine(input, name) &&
             destination == Path.Combine(output, name)) return false;
         if (Path.GetDirectoryName(destination) is not { } folder || !Accepts(input, output, source, folder)
@@ -59,6 +80,22 @@ internal sealed class LocalCopyScope : IDisposable
             throw new InvalidDataException("Choose matching file names under the engine input and output folders.");
         return true;
     }
+
+    // Parent paths are checked separately, including aliases. The final
+    // spelling on both handles must match the user's exact selection.
+    internal static bool ExactPair(FileStream source, FileStream existing, string path)
+    {
+        var leaf = Path.GetFileName(path);
+        return leaf.TrimEnd() == leaf &&
+            Path.GetFileName(SyncPaths.ResolvedPath(source.SafeFileHandle)) == leaf &&
+            Path.GetFileName(SyncPaths.ResolvedPath(existing.SafeFileHandle)) == leaf;
+    }
+
+    // An alternate name requires parent checks even without subfolders.
+    // A matching leaf replacement is identified by its ticket, not by its path.
+    internal static bool RequiresParents(string profile, LocalCopyReceipt receipt) =>
+        Nested(profile, receipt.Source, receipt.Destination,
+            !Path.GetFileName(receipt.Source).Equals(Path.GetFileName(receipt.Destination), StringComparison.Ordinal));
 
     internal static LocalCopyScope Hold(string profile, params string[] folders)
     {

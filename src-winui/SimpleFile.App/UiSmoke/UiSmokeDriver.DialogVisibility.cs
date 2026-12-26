@@ -357,7 +357,9 @@ internal sealed partial class UiSmokeDriver
         // The two queue halves have different surfaces. Only the restart half
         // opens dialogs (review and collision). Scrolling opens none.
         var queue = Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_QUEUE");
-        var applicable = queue != "start" && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_WATCH") != "1" && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_PERFORMANCE") != "1";
+        var applicable = queue != "start" && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_WATCH") != "1"
+            && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_PERFORMANCE") != "1"
+            && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_MENU") != "1";
         var covered = Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_HELP") == "1"
             ? looks.DialogsLookedAtTwice >= 3 && looks.Controls >= 15
             : queue == "resume"

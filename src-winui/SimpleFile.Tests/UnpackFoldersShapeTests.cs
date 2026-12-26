@@ -75,13 +75,16 @@ public class UnpackFoldersShapeTests
     [Fact]
     public void TheQuestionIsADialogWithTheThreeAnswers()
     {
-        var transfer = Read("MainWindow.Transfer.cs");
-        var ask = Method(transfer, "private async Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions)")
-            + Method(transfer, "private (ContentDialog Dialog, RadioButtons Answers) BuildUnpackQuestion(int folders, UnpackCollisions collisions)")
-            + Method(transfer, "private static UnpackCollisionAnswer? UnpackAnswerOf(RadioButtons answers)");
+        Assert.Contains("FolderTransferDialogs.AskAboutUnpackCollisionsAsync(Content.XamlRoot, folders, collisions)",
+            Read("MainWindow.Transfer.cs"));
+        var dialogs = Read("FolderTransferDialogs.cs");
+        var ask = Method(dialogs, "internal static async Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(")
+            + Method(dialogs, "private static (ContentDialog Dialog, RadioButtons Answers) BuildUnpackQuestion(")
+            + Method(dialogs, "private static UnpackCollisionAnswer? UnpackAnswerOf(RadioButtons answers)");
         // The UI smoke asks through the same method, and so shows the same dialog.
         Assert.Contains("AskAboutUnpackCollisionsAsync(", Read("UiSmoke/UiSmokeDriver.UnpackFolders.cs"));
-        Assert.Contains("var (dialog, answers) = BuildUnpackQuestion(folders, collisions);", ask);
+        Assert.Contains("var (dialog, answers) = BuildUnpackQuestion(root, folders, collisions);", ask);
+        Assert.Contains("XamlRoot = root", ask);
 
         Assert.Contains("Title = UnpackText.Title(folders)", ask);
         Assert.Contains("UnpackText.Question(collisions)", ask);

@@ -1361,9 +1361,9 @@ public sealed class TransferManagerViewModel : ObservableObject
     }
 
     internal TransferOperationViewModel EnqueueEngineCopy(string source, string destination,
-        TransferOperationRunner runner, bool move = false)
+        TransferOperationRunner runner, bool move = false, string? alternate = null)
         => Schedule(new TransferOperationViewModel(move, [source], destination, runner, _now)
-            { EngineTarget = Path.Combine(destination, Path.GetFileName(source)) });
+            { EngineTarget = alternate ?? Path.Combine(destination, Path.GetFileName(source)) });
 
     // A reviewed sync has its own pause and report controls, but consumes
     // the same file service and disks as a normal transfer. It is never

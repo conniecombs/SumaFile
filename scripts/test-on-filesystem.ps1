@@ -24,18 +24,127 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$originalSweeps = $env:SUMAFILE_CRASH_SWEEPS
 $root = Split-Path -Parent $PSScriptRoot
-$vhd = Join-Path ([IO.Path]::GetTempPath()) "sumafile-test-$FileSystem.vhdx"
+$Letter = $Letter.ToUpperInvariant()
+$id = [guid]::NewGuid().ToString('N')
+$scratch = Join-Path ([IO.Path]::GetTempPath()) "sumafile-$id"
+$vhd = Join-Path $scratch 'test.vhdx'
+$label = 'SF' + $id.Substring(0, 8).ToUpperInvariant()
+
+# Hold the folder against renames. The VHD driver may need exclusive data
+# access, so retain its file ID and compare each fresh open with the original.
+if (-not ('SumaFile.TestDiskGuard' -as [type])) {
+    Add-Type -Namespace SumaFile -Name TestDiskGuard -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+public static extern bool CreateDirectoryW(string path, IntPtr security);
+
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+    string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+private struct Info {
+    internal uint Attributes;
+    internal ulong Created, Accessed, Modified;
+    internal uint Volume, SizeHigh, SizeLow, Links;
+    internal ulong Index;
+}
+
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out Info info);
+
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+    int kind, ref int value, uint size);
+
+private static Info Inspect(Microsoft.Win32.SafeHandles.SafeFileHandle file, bool directory)
+{
+    Info info;
+    if (!GetFileInformationByHandle(file, out info))
+        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    if ((info.Attributes & 0x410) != (directory ? 0x10 : 0) ||
+        (!directory && (info.Links != 1 || info.Index == 0)))
+        throw new System.IO.IOException("Expected a plain, unaliased test path.");
+    return info;
+}
+
+public static Microsoft.Win32.SafeHandles.SafeFileHandle Pin(string path, bool directory, bool delete)
+{
+    const uint listAndReadAttributes = 0x81, deleteAndReadAttributes = 0x10080;
+    const uint openExisting = 3, openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
+    var handle = CreateFileW(path, directory ? listAndReadAttributes : delete ? deleteAndReadAttributes : 0,
+        directory ? 3u : delete ? 0u : 7u, IntPtr.Zero, openExisting,
+        openReparsePoint | backupSemantics, IntPtr.Zero);
+    if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    try {
+        Inspect(handle, directory);
+        return handle;
+    } catch {
+        handle.Dispose();
+        throw;
+    }
+}
+
+public static void CheckImage(string path, Microsoft.Win32.SafeHandles.SafeFileHandle original, bool remove)
+{
+    var expected = Inspect(original, false);
+    using (var current = Pin(path, false, remove)) {
+        var actual = Inspect(current, false);
+        if (expected.Volume != actual.Volume || expected.Index != actual.Index)
+            throw new System.IO.IOException("The test image changed.");
+        // Mark only the checked file for deletion. Never reopen the name to remove it.
+        const int fileDispositionInfo = 4;
+        int discard = 1;
+        if (remove && !SetFileInformationByHandle(current, fileDispositionInfo, ref discard, sizeof(int)))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+}
+'@
+}
 
 function Invoke-DiskPart([string[]]$Lines) {
-    $script = New-TemporaryFile
+    $commands = Join-Path $scratch "$([guid]::NewGuid().ToString('N')).txt"
+    $file = [IO.File]::Open($commands, 'CreateNew', 'Write', 'None')
     try {
-        Set-Content -LiteralPath $script -Value $Lines -Encoding ascii
-        $output = & diskpart /s $script 2>&1
+        try {
+            $bytes = [Text.Encoding]::ASCII.GetBytes(($Lines -join "`r`n") + "`r`n")
+            $file.Write($bytes, 0, $bytes.Length)
+        } finally {
+            $file.Dispose()
+        }
+        $output = & (Join-Path ([Environment]::SystemDirectory) 'diskpart.exe') /s $commands 2>&1
         if ($LASTEXITCODE -ne 0) { throw "diskpart failed ($LASTEXITCODE):`n$($output -join "`n")" }
     } finally {
-        Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $commands
+    }
+}
+
+function Assert-FreeTestLetter {
+    if ([Environment]::GetLogicalDrives() -contains "${Letter}:\" -or
+        (Get-PSDrive -Name $Letter -ErrorAction SilentlyContinue)) {
+        throw "Drive letter $Letter is already in use."
+    }
+}
+
+function Get-TestImage {
+    $images = @(Get-DiskImage -ImagePath $vhd -ErrorAction Stop)
+    if ($images.Count -ne 1 -or $images[0].ImagePath -ne $vhd) {
+        throw "Could not identify the new virtual disk at $vhd."
+    }
+    return $images[0]
+}
+
+function Assert-TestVolume {
+    $image = Get-TestImage
+    if ($image.Attached -ne $true) { throw "The new virtual disk is not attached." }
+    $volumes = @(Get-Volume -DiskImage $image -ErrorAction Stop)
+    $assigned = @(Get-Volume -DriveLetter $Letter -ErrorAction Stop)
+    if ($volumes.Count -ne 1 -or $assigned.Count -ne 1 -or
+        [string]::IsNullOrWhiteSpace($volumes[0].UniqueId) -or
+        $volumes[0].UniqueId -ne $assigned[0].UniqueId -or
+        $assigned[0].DriveLetter -ne $Letter -or $assigned[0].FileSystem -ne $FileSystem -or
+        $assigned[0].FileSystemLabel -ne $label) {
+        throw "The test disk, drive letter, label and file system do not match."
     }
 }
 
@@ -45,23 +154,11 @@ function Write-Outcome([string]$Text) {
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "$Text`n" }
 }
 
-$failure = $null
-try {
-    if (Test-Path -LiteralPath $vhd) { Remove-Item -LiteralPath $vhd -Force }
+function Invoke-TestSuite {
+    $originalRoot = $env:SUMAFILE_TEST_ROOT
+    $originalEfs = $env:SUMAFILE_EFS
+    $originalSweeps = $env:SUMAFILE_CRASH_SWEEPS
     try {
-        Invoke-DiskPart @(
-            "create vdisk file=`"$vhd`" maximum=512 type=expandable",
-            "select vdisk file=`"$vhd`"",
-            'attach vdisk',
-            'create partition primary',
-            "format fs=$FileSystem quick label=SUMATEST",
-            "assign letter=$Letter"
-        )
-    } catch {
-        $failure = "A $FileSystem test disk could not be made on this machine: $_"
-    }
-
-    if (-not $failure) {
         $env:SUMAFILE_TEST_ROOT = "${Letter}:\"
         # An encrypted file goes there encrypted, or fails alone: the EFS tests run, and fail where EFS cannot.
         $env:SUMAFILE_EFS = 'required'
@@ -81,21 +178,71 @@ try {
         if ($code -eq 0) {
             Write-Outcome "The recovery, crash and metadata tests pass on $FileSystem."
         } else {
-            $failure = "The recovery, crash and metadata tests fail on $FileSystem (exit code $code). The step's log names the tests."
+            throw "The recovery, crash and metadata tests fail on $FileSystem (exit code $code). The step's log names the tests."
         }
+    } finally {
+        $env:SUMAFILE_CRASH_SWEEPS = $originalSweeps
+        $env:SUMAFILE_TEST_ROOT = $originalRoot
+        if ($null -eq $originalEfs) { Remove-Item Env:SUMAFILE_EFS -ErrorAction SilentlyContinue }
+        else { $env:SUMAFILE_EFS = $originalEfs }
     }
+}
+
+$failure = $null
+$folderPin = $null
+$imagePin = $null
+try {
+    # DiskPart reads ASCII commands. Never substitute another path through
+    # lossy encoding, quotes, newlines or an ambiguous relative path.
+    if ($vhd -notmatch '^[a-zA-Z]:\\[ -~]+\z' -or $vhd.Contains('"') -or $vhd.Length -ge 260) {
+        throw "Choose a short local ASCII temporary directory for DiskPart."
+    }
+    Assert-FreeTestLetter
+    Get-Command -Name Get-DiskImage, Get-Volume -ErrorAction Stop | Out-Null
+    if (-not [SumaFile.TestDiskGuard]::CreateDirectoryW($scratch, [IntPtr]::Zero)) {
+        throw "Could not create a new private test directory at $scratch."
+    }
+    $folderPin = [SumaFile.TestDiskGuard]::Pin($scratch, $true, $false)
+    if (Test-Path -LiteralPath $vhd) { throw "The test image path is already occupied." }
+    # Separate creation from attachment. An interrupted attach may leave
+    # the image mounted without a letter, while a failed create owns nothing.
+    Invoke-DiskPart @("create vdisk file=`"$vhd`" maximum=512 type=expandable")
+    $imagePin = [SumaFile.TestDiskGuard]::Pin($vhd, $false, $false)
+    Assert-FreeTestLetter
+    [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $false)
+    Invoke-DiskPart @(
+        "select vdisk file=`"$vhd`"",
+        'attach vdisk',
+        'create partition primary',
+        "format fs=$FileSystem quick label=$label",
+        "assign letter=$Letter"
+    )
+    [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $false)
+    Assert-TestVolume
+    Invoke-TestSuite
+} catch {
+    $failure = "The $FileSystem test run failed. $_"
 } finally {
-    $env:SUMAFILE_CRASH_SWEEPS = $originalSweeps
-    Remove-Item Env:SUMAFILE_TEST_ROOT -ErrorAction SilentlyContinue
-    Remove-Item Env:SUMAFILE_EFS -ErrorAction SilentlyContinue
-    # Whatever diskpart got as far as: a disk attached without a letter is attached all the same. A detach of a disk
-    # that is not attached fails, and is passed over.
-    if (Test-Path -LiteralPath $vhd) {
-        try { Invoke-DiskPart @("select vdisk file=`"$vhd`"", 'detach vdisk') } catch {
-            Write-Host "The test disk could not be detached, or was not attached: $_"
+    if ($null -ne $imagePin) {
+        try {
+            [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $false)
+            if (Test-Path -LiteralPath $vhd) {
+                try { Invoke-DiskPart @("select vdisk file=`"$vhd`"", 'detach vdisk') } catch {
+                    Write-Warning "Checking the image after a detach error. $_"
+                }
+                if ((Get-TestImage).Attached -ne $false) { throw "The test disk could not be detached." }
+                [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $true)
+            } else { throw "The pinned image is missing." }
+        } catch {
+            $failure = "$failure Kept $vhd after a cleanup error. $_"
         }
+        $imagePin.Dispose()
     }
-    Remove-Item -LiteralPath $vhd -Force -ErrorAction SilentlyContinue
+    if ($null -ne $folderPin) {
+        $folderPin.Dispose()
+        try { [IO.Directory]::Delete($scratch, $false) }
+        catch { $failure = "$failure Kept test directory $scratch. $_" }
+    }
 }
 
 if ($failure) {

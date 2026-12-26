@@ -68,6 +68,14 @@ fn pilot_methods_have_a_separate_handshake_count_and_dispatch_set() {
         simplefile_ipc::METHOD_SUBMIT_LOCAL_MOVE
     );
     assert_eq!(moved["completed"]["result"]["reason"], "moved");
+    let replaced = read_json("goldens/local-replace.json");
+    assert_eq!(
+        replaced["submit"]["method"],
+        simplefile_ipc::METHOD_SUBMIT_LOCAL_REPLACE
+    );
+    let reviewed = &replaced["submit"]["params"];
+    assert_ne!(reviewed["sourceRevision"], reviewed["existingRevision"]);
+    assert_eq!(replaced["completed"]["result"]["reason"], "published");
     let examples = read_json("goldens/local-copy-receipt.json");
     for request in ["submit", "lookup", "acknowledge"] {
         assert!(simplefile_ipc::is_pilot_method(

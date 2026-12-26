@@ -253,7 +253,9 @@ public class WinUiSourceShapeTests
         Assert.Contains("view.DetailsFileList.UpdateLayout()", layout);
         Assert.Contains("ResetHiddenListHorizontalScroll(view.FileList)", layout);
         Assert.Contains("scroller.ChangeView(0, null, null, disableAnimation: true)", layout);
-        Assert.Contains("ScrollViewer.SetHorizontalScrollMode", mainWindow);
+        var presentation = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileListPresentation.cs"));
+        Assert.Contains("ScrollViewer.SetHorizontalScrollMode", presentation);
+        Assert.Contains("ScrollMode.Disabled", presentation);
         Assert.Contains("ScrollMode.Disabled", layout);
         Assert.Contains("ScrollBar scrollBar", layout);
         Assert.DoesNotContain("HookFileListColumnScroll", mainWindow);
@@ -301,18 +303,21 @@ public class WinUiSourceShapeTests
         var metrics = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileTileLayoutMetrics.cs"));
         var fileRowView = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileRowView.xaml.cs"));
         var mainWindow = ReadMainWindowSource(Path.Combine(root, "SimpleFile.App"));
+        var presentation = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileListPresentation.cs"));
         var app = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "App.xaml"));
 
         Assert.Contains("StackedIconThreshold = 128", metrics);
         Assert.Contains("ContainerHeightFor", metrics);
         Assert.Contains("UsesStackedLayout", fileRowView);
         Assert.Contains("RebuildStackedTileLayout(iconSize)", fileRowView);
-        Assert.Contains("TileItemStyleFor(iconSize)", mainWindow);
-        Assert.Contains("ContainerWidthFor(normalized)", mainWindow);
-        Assert.Contains("ApplyTileItemsPanelMetrics(list, iconSize)", mainWindow);
-        Assert.Contains("FindDescendant<ItemsWrapGrid>(list)", mainWindow);
-        Assert.Contains("panel.ItemWidth", mainWindow);
-        Assert.Contains("panel.ItemHeight", mainWindow);
+        Assert.Contains("_fileListPresentation.Apply(PrimaryFileList, primaryView, primaryIconSize)", mainWindow);
+        Assert.Contains("_fileListPresentation.Apply(SecondaryFileList, secondaryView, secondaryIconSize)", mainWindow);
+        Assert.Contains("TileItemStyleFor(iconSize)", presentation);
+        Assert.Contains("ContainerWidthFor(normalized)", presentation);
+        Assert.Contains("ApplyTileItemsPanelMetrics(list, iconSize)", presentation);
+        Assert.Contains("VisualDescendants.Find<ItemsWrapGrid>(list)", presentation);
+        Assert.Contains("panel.ItemWidth", presentation);
+        Assert.Contains("panel.ItemHeight", presentation);
         Assert.Contains("HorizontalContentAlignment\" Value=\"Left", app);
         Assert.DoesNotContain("<Setter Property=\"Width\" Value=\"236\" />", app);
     }

@@ -98,7 +98,8 @@ internal static class PilotRoutes
         Add(Engine, Observe, engine, "get_local_copy_snapshot", "get_local_copy_page", "wait_local_copy_change",
             "get_local_copy_progress", "get_local_copy_pause", "get_local_copy_history", "get_local_copy_admission");
         Add(Engine, Inspect, engine, "get_local_copy_conflict");
-        Add(Engine, Write, engine, "submit_local_copy", "submit_local_move", "resolve_local_copy_conflict", "apply_local_copy_history");
+        Add(Engine, Write, engine, "submit_local_copy", "submit_local_move", "submit_local_replace",
+            "resolve_local_copy_conflict", "apply_local_copy_history");
         Add(Engine, Settle, engine, "set_local_copy_pause", "cancel_local_copy", "acknowledge_local_copy");
         Add(Engine, Recover, engine, "get_local_copy_receipt");
         Add(Engine, Admission, engine, "set_local_copy_admission");

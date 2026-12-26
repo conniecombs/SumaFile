@@ -105,6 +105,7 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `get_entry_info` | Properties / type probe | Properties dialog | IPC wrapper + properties source-shape guard | Properties on file | `PASS` |
 | `submit_local_copy` | Submit one create-only file copy | Isolated service pilot only, with a typed IPC client | IPC schema and receipt golden | — | `WAIVED` |
 | `submit_local_move` | Move one file to a vacant name on the same volume | Isolated service pilot only, with a typed IPC client | IPC schema, move receipt and recovery tests | — | `WAIVED` |
+| `submit_local_replace` | Replace one reviewed file while retaining its original | Shared unmanaged pilot only, with a typed IPC client | Replacement golden and named pipe test | — | `WAIVED` |
 | `get_local_copy_receipt` | Query a durable copy outcome | Isolated service pilot only, with a typed IPC client | IPC schema and receipt golden | — | `WAIVED` |
 | `get_local_copy_snapshot` | Read one job's progress and receipt | Isolated service pilot only, with a typed IPC client | Snapshot golden and pipe tests | — | `WAIVED` |
 | `get_local_copy_page` | Page through profile changes in order | Shared-profile copy pilot only | Page golden and pipe tests | — | `WAIVED` |

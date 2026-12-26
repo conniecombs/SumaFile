@@ -27,10 +27,19 @@ internal static class Program
         int WorkspaceVersion, int CommandLayoutVersion, long CatalogWatermark, long ReceiptWatermark,
         string StateDigest, string AcceptedSet)
     {
-        internal bool Compatible => Version == 2 && CatalogVersion is >= 1 and <= 4
-            && (CatalogWatermark == 0
-                ? CatalogVersion == 1 && MinTicketVersion == 0 && MaxTicketVersion == 0
-                : (MinTicketVersion, MaxTicketVersion) is (4, 4) or (4, 5) or (5, 5) && ReceiptWatermark > 0)
+        // The parent checks every ticket individually, including any mixed
+        // layouts between these bounds. A pending v6 choice is never eligible.
+        private bool KnownTickets => (Version, MinTicketVersion, MaxTicketVersion) switch
+        {
+            (2, 0, 0) => CatalogVersion == 1 && CatalogWatermark == 0,
+            (2, 4, 4 or 5) or (2, 5, 5) => ReceiptWatermark > 0,
+            // Every job in these profiles has acceptance, receipt and ACK.
+            (3, 4 or 5 or 7, 7 or 8) or (3, 8, 8) => ReceiptWatermark >= 2 && ReceiptWatermark < CatalogWatermark
+                && CatalogWatermark % 3 == 0,
+            _ => false,
+        };
+
+        internal bool Compatible => KnownTickets && CatalogVersion is >= 1 and <= 4
             && WorkspaceVersion == 1 && CommandLayoutVersion == 2
             && CatalogWatermark >= ReceiptWatermark && ReceiptWatermark >= 0
             && StateDigest.Length == 64 && StateDigest.All(char.IsAsciiHexDigitLower)

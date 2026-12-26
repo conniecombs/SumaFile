@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private const string EngineCommandUnavailable = "Use the toolbar to copy or move files from input to output.";
     private const string EngineFolderCommand = "copy-folder-contents";
     private const string EngineMoveCommand = "move-engine-files";
+    private const string EngineMoveFolderCommand = "move-folder-contents";
     private readonly Dictionary<PaneId, IDisposable> _engineFolders = new();
     private readonly Dictionary<PaneId, TextBlock> _engineAddresses = new();
     private bool _engineNavigating;
@@ -37,17 +38,22 @@ public sealed partial class MainWindow
         {
             ("go-up", "Up"), ("refresh", "Refresh"), ("copy", "Copy"), ("paste", "Paste"),
             ("copy-to-pane", "Copy to other pane"), (EngineFolderCommand, "Copy folder contents"),
-            (EngineMoveCommand, "Move to other pane"), ("transfers", "Transfers")
+            (EngineMoveCommand, "Move to other pane"), (EngineMoveFolderCommand, "Move folder contents"),
+            ("transfers", "Transfers")
         })
         {
             var button = new Button { Content = label, Style = ChromeStyle("SfGhostButtonStyle") };
-            if (id is EngineFolderCommand or EngineMoveCommand)
+            if (id is EngineFolderCommand or EngineMoveCommand or EngineMoveFolderCommand)
             {
-                var help = id == EngineMoveCommand
-                    ? $"Review moving up to {ExplorerEngineRoute.SelectionLimit} files to the right pane. " +
-                        "Each successful move removes that file from input. Existing files stay untouched."
-                    : "Copy files, including hidden files, into an existing folder of the same name in the right pane. " +
-                        "All matching subfolders must already exist.";
+                var help = id switch
+                {
+                    EngineMoveCommand => $"Review moving up to {ExplorerEngineRoute.SelectionLimit} files to the right pane. " +
+                        "Each successful move removes that file from input. Existing files stay untouched.",
+                    EngineMoveFolderCommand => $"Review moving up to {ExplorerEngineRoute.SelectionLimit} files, including hidden files, " +
+                        "into matching folders that already exist in the right pane. Source folders stay in place.",
+                    _ => "Copy files, including hidden files, into an existing folder of the same name in the right pane. " +
+                        "All matching subfolders must already exist.",
+                };
                 ToolTipService.SetToolTip(button, help);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(button, help);
             }
@@ -235,7 +241,7 @@ public sealed partial class MainWindow
             return true;
         SetStatusText(folderContents
             ? "Select one folder in input. The right pane must contain a folder with the same name and matching subfolders."
-            : $"Select up to {ExplorerEngineRoute.SelectionLimit} input files. For one folder, use Copy folder contents.");
+            : $"Select up to {ExplorerEngineRoute.SelectionLimit} input files. For one folder, use Copy folder contents or Move folder contents.");
         return false;
     }
 
@@ -274,6 +280,9 @@ public sealed partial class MainWindow
                 break;
             case EngineMoveCommand:
                 await MoveEngineFilesAsync(engine, workspace);
+                break;
+            case EngineMoveFolderCommand:
+                await MoveEngineFilesAsync(engine, workspace, folderContents: true);
                 break;
             case "transfers": ShowTransferProgressWindow(); break;
             default: SetStatusText(EngineCommandUnavailable); break;

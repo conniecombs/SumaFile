@@ -31,6 +31,14 @@ public sealed partial class LocalCopyPilotTests
         internal async Task StartAsync(int count = 1, bool hold = false, bool incremental = false, bool delta = false,
             Func<ProfileFixture, Task>? beforeLaunch = null)
         {
+            await EnrollAsync(count, incremental, delta);
+            if (beforeLaunch is not null) await beforeLaunch(Profiles.Single());
+            if (hold) Held = Profiles.Single().Reserve("active.txt");
+            foreach (var f in Profiles) await LaunchAsync(f, hold ? Held.ToString("N") : null);
+        }
+
+        internal async Task EnrollAsync(int count = 1, bool incremental = false, bool delta = false)
+        {
             if (delta) StageHybrid();
             else
             {
@@ -40,14 +48,12 @@ public sealed partial class LocalCopyPilotTests
             for (int i = 0; i < count; i++)
                 Profiles.Add(await FrozenAdapterAsync(Ct, Path.Combine(Root, "profiles"), managed: true));
             Install.Initialize(Build, Baseline, _key.ExportSubjectPublicKeyInfo());
-            if (beforeLaunch is not null) await beforeLaunch(Profiles.Single());
-            if (hold) Held = Profiles.Single().Reserve("active.txt");
-            foreach (var f in Profiles) await LaunchAsync(f, hold ? Held.ToString("N") : null);
         }
 
         internal PilotRelease Stage(long sequence)
         {
             var source = Path.Combine(Build.Root, sequence == 1 ? "trial-baseline" : "trial-source");
+            if (sequence == LegacyReaderSequence) source = LegacyReaderSource(source);
             var manifest = PilotInventory.Describe(Root, source, sequence, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
             var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
             var signature = _key.SignData(bytes, HashAlgorithmName.SHA256);

@@ -42,9 +42,14 @@ public class TransferComparisonShapeTests
     [Fact]
     public void TheDialogShowsTheClassesAndClosesByDefault()
     {
-        var dialog = Slice(Window(), "private async Task<string?> ShowComparisonAsync(", "\n    }\n");
-
-        Assert.Contains("_transferPromptGate.WaitAsync(", dialog);
+        var show = Slice(Window(), "private async Task<string?> ShowComparisonAsync(", "\n    }\n");
+        Assert.Contains("_transferPromptGate.WaitAsync(cancellationToken)", show);
+        Assert.Contains("new TransferComparisonDialog(RootGrid, pickFolder ?? PickFolderAsync)", show);
+        Assert.Contains("return await dialog.ShowAsync(found, destination, cancellationToken);", show);
+        Assert.Contains("_transferPromptGate.Release();", show);
+        var presenter = Read("TransferComparisonDialog.cs").ReplaceLineEndings("\n");
+        var dialog = Slice(presenter, "internal async Task<string?> ShowAsync(", "\n    }\n");
+        Assert.Contains("XamlRoot = owner.XamlRoot", dialog);
         Assert.Contains("TransferComparisonText.DialogTitle(destination)", dialog);
         Assert.Contains("TransferComparisonText.Read(found)", dialog);
         Assert.Contains("TransferComparisonText.Rows(found.Total)", dialog);
@@ -67,7 +72,7 @@ public class TransferComparisonShapeTests
         // Each selected item has its own rows when more than one was compared.
         Assert.Contains("found.Items.Length > 1", dialog);
         // The examples of a class, and how many more there are.
-        Assert.Contains("row.More is { } more", Window());
+        Assert.Contains("row.More is { } more", presenter);
     }
 
     /// <summary>

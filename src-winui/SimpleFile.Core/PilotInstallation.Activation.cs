@@ -145,6 +145,8 @@ internal sealed partial class PilotInstallation
         RequireExits(state);
         CheckProfiles(state, ct);
         inventory.Revalidate();
+        if (state.Version == 2 && !inventory.SupportsReviewedTransfers())
+            throw new InvalidDataException("The trial reader must support moves and Keep both.");
         for (int i = 0; i < state.Evidence.Length; i++)
         {
             var proof = state.Evidence[i];
@@ -191,5 +193,6 @@ internal sealed partial class PilotInstallation
 
     private static bool ExpectedFailure(Exception error) => error is IOException or UnauthorizedAccessException
         or InvalidDataException or InvalidOperationException or CryptographicException or JsonException
-        or TimeoutException or OperationCanceledException or IpcException or System.ComponentModel.Win32Exception;
+        or TimeoutException or OperationCanceledException or IpcException or BadImageFormatException
+        or System.ComponentModel.Win32Exception;
 }

@@ -63,7 +63,8 @@ internal sealed partial class PilotInstallation
         var identities = new List<string>();
         var stamps = new List<string> { "explorer." + owner.ExplorerFence };
         long remaining = SnapshotBudget;
-        var kept = new Dictionary<string, string>(StringComparer.Ordinal);
+        var undone = new Dictionary<string, string>(StringComparer.Ordinal);
+        var moves = new HashSet<string>(StringComparer.Ordinal);
         int catalog = 0, minTicket = 0, maxTicket = 0;
         long jobs = -1;
         foreach (var path in files)
@@ -84,7 +85,7 @@ internal sealed partial class PilotInstallation
                     db.Scalar("SELECT frozen FROM profile WHERE id=1") != 1 || db.Scalar("SELECT count(*) FROM pending") != 0)
                     throw new InvalidDataException("Catalog and engine watermarks differ.");
                 catalog = (int)version;
-                CheckLedger(db, catalog, kept, receipts);
+                CheckLedger(db, catalog, undone, receipts);
             }
             // Rust leaves the zero-byte lease name behind. A live exclusive
             // lease would have refused the read handle above.
@@ -96,11 +97,23 @@ internal sealed partial class PilotInstallation
             {
                 using var db = OpenSnapshot(path, file, ct);
                 var version = db.Scalar("PRAGMA user_version");
-                if (version is not (4 or 5) || !LocalCopyPilot.ReadProposal(profile, id, ct).Accepted)
+                var operation = id.ToString("N");
+                if (version is not (4 or 5 or 7 or 8))
+                    throw new InvalidDataException("Unknown ticket layout.");
+                if (receipts is not null)
+                {
+                    // Bind the replay result to this pinned ticket before hashing it.
+                    // This also checks that a move cannot masquerade as a copy.
+                    if (!receipts.TryGetValue(operation, out var receipt))
+                        throw new InvalidDataException("Missing terminal receipt.");
+                    LocalCopyPilot.ValidateReceipt(profile, id, receipt, ct);
+                }
+                else if (!LocalCopyPilot.ReadProposal(profile, id, ct).Accepted)
                     throw new InvalidDataException("Unknown or pending ticket.");
+                if (version == 7) moves.Add(operation);
                 minTicket = minTicket == 0 ? (int)version : Math.Min(minTicket, (int)version);
                 maxTicket = Math.Max(maxTicket, (int)version);
-                identities.Add(id.ToString("N"));
+                identities.Add(operation);
             }
             else throw new InvalidDataException("Unclassified queue entry.");
             var digest = Convert.ToHexString(SHA256.HashData(file));
@@ -110,6 +123,11 @@ internal sealed partial class PilotInstallation
         }
         if (jobs != identities.Count || Fingerprint(identities) != owner.AcceptedSet)
             throw new InvalidDataException("Captured work does not match the queue.");
+        // Catalog and ticket filenames can sort in either order. Derive the
+        // exact retained set after reading both, including on offline rollback.
+        // An undone move returned the original file to input, outside the profile.
+        var kept = undone.Where(pair => !moves.Contains(pair.Key))
+            .ToDictionary(pair => $"undo-{pair.Key}.kept", pair => pair.Value, StringComparer.Ordinal);
         var held = Directory.EnumerateFileSystemEntries(profile, "*.kept").Take(kept.Count + 1)
             .Order(StringComparer.Ordinal).ToArray();
         if (held.Length != kept.Count) throw new InvalidDataException("Missing or orphaned history files.");
@@ -125,7 +143,7 @@ internal sealed partial class PilotInstallation
         }
         // Preserve passive user state. No recovery, projection, schema writes
         // or backup restoration are permitted while testing a generation.
-        var requireProjection = catalog > 1 || maxTicket == 5;
+        var requireProjection = catalog > 1 || maxTicket >= 5;
         foreach (var name in new[] { "copy-history.db", PilotWorkspaceCheckpoint.FileName })
         {
             var path = Path.Combine(profile, name);
@@ -174,7 +192,7 @@ internal sealed partial class PilotInstallation
         }
     }
 
-    private static void CheckLedger(LocalDatabase db, int version, Dictionary<string, string> kept,
+    private static void CheckLedger(LocalDatabase db, int version, Dictionary<string, string> undone,
         Dictionary<string, LocalCopyReceipt>? receipts)
     {
         // The live engine verifies the original checksum even for retained
@@ -226,15 +244,17 @@ internal sealed partial class PilotInstallation
             if (receipts is not null)
             {
                 if (!receipts.TryGetValue(operation, out var r) || !r.UndoEligible || r.Revision is null ||
-                    rows.Text(3) != r.IntentDigest || !SamePublication(r.Revision, revision))
+                    rows.Text(3) != r.IntentDigest || !(r.Reason == "moved"
+                        ? LocalCopyPilot.SameMovedFile(r.Revision, revision)
+                        : SamePublication(r.Revision, revision)))
                     throw new InvalidDataException("History no longer matches the publication.");
                 var fields = string.Join('\0', "copy-history-v1", r.ReceiptId, r.IntentDigest, command,
                     step.ToString(System.Globalization.CultureInfo.InvariantCulture), revision);
                 if (rows.Text(5) != Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(fields))))
                     throw new InvalidDataException("Invalid history action checksum.");
             }
-            if (step == rows.Long(6) && step % 2 == 1 && !kept.TryAdd($"undo-{operation}.kept", revision))
-                throw new InvalidDataException("Conflicting Undo files.");
+            if (step == rows.Long(6) && step % 2 == 1 && !undone.TryAdd(operation, revision))
+                throw new InvalidDataException("Conflicting Undo entries.");
         }
     }
 

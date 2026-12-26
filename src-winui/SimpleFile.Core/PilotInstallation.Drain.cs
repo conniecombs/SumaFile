@@ -11,7 +11,7 @@ internal sealed partial class PilotInstallation
         return state.Members.Select(member =>
         {
             var profile = Profile(member);
-            VerifyMarker(Path.Combine(profile, MemberFile), _identity);
+            VerifyMarker(Path.Combine(profile, MemberFile), Membership(state.Version, member.Identity));
             if (PilotUiLifetime.Status(profile).Running) throw new IOException("Desktop session still open.");
             using var explorers = PilotExplorerParticipant.Fence(profile);
             var endpoint = PilotEndpoint.Read(profile, state.Runtime);
@@ -160,9 +160,9 @@ internal sealed partial class PilotInstallation
         }
         owner = owner with { CatalogWatermark = page.HighWater, ReceiptWatermark = receipt };
         var captured = ReadProfile(profile, owner, ct, receipts, catalog);
-        if ((captured.CatalogVersion != 1 || captured.MaxTicketVersion == 5) &&
+        if ((captured.CatalogVersion != 1 || captured.MaxTicketVersion >= 5) &&
             operations.Values.Any(value => value != "acknowledged"))
-            throw new InvalidDataException("Newer copy layouts require acknowledged receipts.");
+            throw new InvalidDataException("Newer transfer layouts require acknowledged receipts.");
         return captured;
     }
 
@@ -230,7 +230,7 @@ internal sealed partial class PilotInstallation
         {
             var evidence = state.Evidence[i];
             var profile = Profile(state.Members[i]);
-            VerifyMarker(Path.Combine(profile, MemberFile), _identity);
+            VerifyMarker(Path.Combine(profile, MemberFile), Membership(state.Version, state.Members[i].Identity));
             VerifyMarker(Path.Combine(profile, "local-copy.owner"), "engine-v1:" + state.Runtime);
             using var explorers = PilotExplorerParticipant.Fence(profile);
             if (!evidence.Exited || evidence.AcceptedSet.Length != 64 ||
@@ -253,7 +253,7 @@ internal sealed partial class PilotInstallation
             {
                 var entry = state.Evidence[i];
                 var profile = Profile(state.Members[i]);
-                VerifyMarker(Path.Combine(profile, MemberFile), _identity);
+                VerifyMarker(Path.Combine(profile, MemberFile), Membership(state.Version, state.Members[i].Identity));
                 VerifyMarker(Path.Combine(profile, "local-copy.owner"), "engine-v1:" + build.Digest, liveOwner: !entry.Exited);
                 if (entry.Exited)
                 {

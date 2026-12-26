@@ -206,9 +206,14 @@ internal sealed class PilotWindow : Window
             && copy is { UndoEligible: true } or { RedoEligible: true };
         var redo = copy?.History?.State == "undone";
         var move = copy?.Move == true;
-        _history.Content = move ? (redo ? "Redo move" : "Undo move") : (redo ? "Redo copy" : "Undo copy");
+        var replace = copy?.Replace == true;
+        _history.Content = replace ? (redo ? "Redo replacement" : "Undo replacement")
+            : move ? (redo ? "Redo move" : "Undo move") : (redo ? "Redo copy" : "Undo copy");
         AutomationProperties.SetName(_history, (string)_history.Content);
-        ToolTipService.SetToolTip(_history, move
+        ToolTipService.SetToolTip(_history, replace
+            ? (redo ? "Put the verified new copy back in Output and retain the original for Undo."
+                : "Restore the retained original to Output and keep the new copy for Redo.")
+            : move
             ? (redo ? "Move the verified file back to Output without replacing another file."
                 : "Return the verified file to its original Input location without replacing another file.")
             : redo
@@ -223,12 +228,14 @@ internal sealed class PilotWindow : Window
             { CapacityBlock: not null } => "The engine has reached a transfer limit. Refresh to check availability.",
             { Input.Available: false } or { Output.Available: false } => "A folder is unavailable. Restore it and select Refresh.",
             { Submitting: true } => "The engine is processing your copy.",
+            _ when replace => "Replacement history requires the unchanged input, output and retained file. Keep the profile for review if interrupted.",
             _ when file is null => "Choose one input file. Existing files are never replaced.",
             _ when _state?.CanStart(file) == false => "This file is already present or involved in another transfer.",
             _ => "The copy keeps its original name.",
         };
         _detail.Text = copy is null ? "No transfers to show." : $"{copy.Status}   ·   {copy.Id:N}";
         if (copy?.History?.State == "needsReview") _detail.Text += "   ·   Keep both locations for review";
+        else if (replace && copy is { UndoEligible: true } or { RedoEligible: true }) _detail.Text += "   ·   Both versions verified";
         else if (copy?.UndoEligible == true) _detail.Text += "   ·   Original output verified";
         else if (copy?.RedoEligible == true) _detail.Text += move ? "   ·   Original input verified" : "   ·   File retained for Redo";
         else if (copy?.History is not null && _state?.SafeMode == false)

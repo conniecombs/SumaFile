@@ -43,6 +43,58 @@ pub(super) struct Reservation {
 pub(super) struct Freeze(Admission);
 
 impl Reservation {
+    pub(super) fn require_replacement(&self, source: &File, existing: &File) -> Result<(), String> {
+        let input = file_id_from_handle(source).ok_or("Cannot identify the copy source")?;
+        let original = file_id_from_handle(existing).ok_or("Cannot identify the original")?;
+        let state = self.admission.state()?;
+        let Some([from, occupied, ready, kept]) = state.active.get(&self.id).map(Vec::as_slice)
+        else {
+            return Err("Replacement requires four reserved names".into());
+        };
+        if from.write
+            || !occupied.write
+            || !ready.write
+            || !kept.write
+            || input == original
+            || input.1 == 0
+            || original.1 == 0
+            || from.leaf.object != Some(input)
+            || occupied.leaf.object != Some(original)
+            || occupied.leaf.parent != ready.leaf.parent
+            || kept.leaf.parent.0 != original.0
+            || ready.leaf.object.is_some()
+            || kept.leaf.object.is_some()
+        {
+            return Err("The replacement selection changed or a retention name is occupied".into());
+        }
+        Ok(())
+    }
+
+    // Reads of the two reviewed files are distinct from the single write.
+    // An existing short-name alias also has an object ID and is not vacant.
+    pub(super) fn require_alternate(&self, source: &File, existing: &File) -> Result<(), String> {
+        let input = file_id_from_handle(source).ok_or("Cannot identify the copy source")?;
+        let original = file_id_from_handle(existing).ok_or("Cannot identify the existing file")?;
+        let state = self.admission.state()?;
+        let Some([from, occupied, to]) = state.active.get(&self.id).map(Vec::as_slice) else {
+            return Err("Keep both requires three reserved names".into());
+        };
+        if from.write
+            || occupied.write
+            || !to.write
+            || input == original
+            || input.1 == 0
+            || original.1 == 0
+            || from.leaf.object != Some(input)
+            || occupied.leaf.object != Some(original)
+            || occupied.leaf.parent != to.leaf.parent
+            || to.leaf.object.is_some()
+        {
+            return Err("The reviewed files changed or the alternate name is occupied".into());
+        }
+        Ok(())
+    }
+
     /// The original object's claim follows the file through the rename.
     /// Both directory entries remain reserved until the receipt commits.
     pub(super) fn move_vacant(&self, file: &File) -> Result<bool, String> {
@@ -128,6 +180,15 @@ impl Admission {
         operation_id: &str,
         staged: FileIdentity,
     ) -> Result<(), String> {
+        self.bind_stage(operation_id, staged, false)
+    }
+
+    pub(super) fn bind_stage(
+        &self,
+        operation_id: &str,
+        staged: FileIdentity,
+        replacing: bool,
+    ) -> Result<(), String> {
         let mut state = self.state()?;
         if staged.1 == 0
             || state.active.values().flatten().any(|scope| {
@@ -144,12 +205,25 @@ impl Admission {
             .active
             .get_mut(operation_id)
             .ok_or("No active reservation")?;
-        let mut writes = scopes.iter_mut().filter(|scope| scope.write);
-        let target = writes.next().ok_or("No reserved destination")?;
-        if writes.next().is_some()
-            || target.leaf.object.is_some()
-            || target.leaf.parent.0 != staged.0
-        {
+        let target = if replacing {
+            // Keep the occupied target's identity and the retention name
+            // protected. The staged object's claim follows both renames.
+            let [_, occupied, ready, kept] = scopes.as_mut_slice() else {
+                return Err("Missing replacement reservations".into());
+            };
+            if !occupied.write || occupied.leaf.object.is_none() || !ready.write || !kept.write {
+                return Err("Invalid replacement reservations".into());
+            }
+            ready
+        } else {
+            let mut writes = scopes.iter_mut().filter(|scope| scope.write);
+            let only = writes.next().ok_or("No reserved destination")?;
+            if writes.next().is_some() {
+                return Err("Expected a single publication".into());
+            }
+            only
+        };
+        if target.leaf.object.is_some() || target.leaf.parent.0 != staged.0 {
             return Err("Expected one absent destination on the staging volume".into());
         }
         // A freeze stops new grants. It must still let existing grants finish.

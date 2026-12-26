@@ -117,6 +117,8 @@ creates the per-window presenters. Keep WinUI types, dispatch and dialog lifetim
 | Transfers | Core's `TransferCoordinator` runs each pass. `TransferRunReceipt` records outcomes and eligible undo work across retries. App implements `ITransferPrompts` and `ITransferPresentation` and owns the visible queue. |
 | Commands and shortcuts | `CommandDispatcher` and `ShortcutController` select actions. App binds accelerators, focus and the command palette. |
 | Profiles, inspection, history and layout | App presenters and the layout controller own dialogs, selection lifetimes and gestures. Core validates which reviewed entry can be undone. |
+| File list and Open with | `FileListPresentation` applies the view settings. `OpenWithChooser` owns app selection. The window supplies the current selection and runs the chosen action. |
+| Transfer dialogs | `FolderTransferDialogs` and `TransferComparisonDialog` collect folder choices and present comparisons. `EngineConflictDialog` collects explicit decisions. Core rechecks the selection after review. Only the service accepts a ticket or changes files. |
 | Plugins | `PluginIntegrationController`, `PluginPanelHost` and `PluginSidebarPresenter` manage per-window integration. Pending callbacks must check that their session is still current. |
 | Debug smoke | `UiSmokeDriver` uses scoped probes through `IWindowProbe`. Keep the harness and probe implementations under `UiSmoke` and behind `#if DEBUG`. |
 
@@ -124,7 +126,7 @@ Run `npm run check:window-dependencies` for project boundaries and
 `npm run check:window-architecture` for the Roslyn checks. The latter counts handwritten
 Release lines in every `MainWindow` declaration regardless of filename. It reports smoke code
 separately and rejects smoke declarations that reach Release. The current count and ceiling are
-**15,101** lines in 65 declarations. The 20 remaining event exceptions are outside Sync.
+**14,882** lines in 67 declarations. The 20 remaining event exceptions are outside Sync.
 Lower the limit in `tools/WindowArchitecture/limits.json` after extracting code.
 
 The checks also flag methods over 150 lines, reject methods over 250 lines without a reviewed

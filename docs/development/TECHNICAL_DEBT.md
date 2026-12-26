@@ -167,8 +167,10 @@ and verifies both the current workspace and the stored value. These tests
 replace assertions about private fields and cleanup call counts.
 
 The [architecture gate](../../tools/WindowArchitecture/limits.json) now
-allows 15,101 handwritten Release lines in `MainWindow` across 65 declarations,
-down 204 lines from baseline. The allowance for unguarded handlers fell from
+allows 14,882 handwritten Release lines in `MainWindow` across 67 declarations,
+down 423 lines from baseline. The [window responsibilities](ARCHITECTURE.md)
+now identify separate owners for list presentation, Open with and transfer
+dialogs. The allowance for unguarded handlers fell from
 42 to 20, including 22 to zero in Sync. Review the other dialogs separately.
 Keep [tab-strip rendering](../../src-winui/SimpleFile.App/MainWindow.Chrome.cs)
 with the window for now. Keyboard focus, pointer capture, context menus and

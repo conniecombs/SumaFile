@@ -79,6 +79,7 @@ public class NamedPipeJsonClientTests
         Assert.Equal(Protocol.PilotDomainMethodCount, Protocol.PilotDomainMethods.Count);
         Assert.Contains(Protocol.SubmitLocalCopyMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.SubmitLocalMoveMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.SubmitLocalReplaceMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyReceiptMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopySnapshotMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyPageMethod, Protocol.PilotDomainMethods);
@@ -101,6 +102,29 @@ public class NamedPipeJsonClientTests
     {
         var path = Path.Combine(UiAuditSprint3Tests.FindRepoRoot(), "..", "ipc", "schema", "v1", "goldens", name);
         return JsonDocument.Parse(File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task ReviewedReplacementSendsBothRevisionsAndReceivesThePublishedReceipt()
+    {
+        using var golden = ReadCopyGolden("local-replace.json");
+        var submit = golden.RootElement.GetProperty("submit");
+        var expected = submit.GetProperty("params");
+        string Field(string key) => expected.GetProperty(key).GetString()!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        var (server, client) = await FakeIpcServer.ConnectAsync(ct);
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        var pending = client.SubmitLocalReplaceAsync(Field("epoch"), Field("operationId"), Field("source"),
+            Field("destination"), Field("sourceRevision"), Field("existingRevision"), ct);
+        var request = await server.ReadRequestAsync(ct);
+        Assert.Equal(submit.GetProperty("method").GetString(), request.Method);
+        Assert.True(JsonElement.DeepEquals(expected, Assert.IsType<JsonElement>(request.Params)));
+        var result = golden.RootElement.GetProperty("completed").GetProperty("result");
+        await server.SendResultAsync(request.Id, result, ct);
+        Assert.Equal(result.Deserialize<LocalCopyReceipt>(), await pending);
     }
 
     [Theory]

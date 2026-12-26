@@ -34,6 +34,15 @@ uses `moved` and preserves the source file ID. Clients replay and acknowledge
 via the same receipt and history methods as copies. The initial history
 state is `moved`. Undo returns the file to its original vacant name.
 
+The [local replacement golden](v1/goldens/local-replace.json) shows the
+separate `submit_local_replace` command. Only a shared, unmanaged NTFS
+pilot can accept this version 9 ticket. The source and destination have
+the same file name. The proposal binds both parent identities, the source
+revision and the exact existing revision reviewed by the user. The engine
+retains the original destination before publishing the staged file.
+A completed receipt carries `published` and the new file revision. If the
+reply is lost, look up the original operation ID before taking any action.
+
 The [local copy golden](v1/goldens/local-copy-receipt.json) shows
 alternative terminal outcomes for one queue ID. After a lost response,
 look up that ID with `get_local_copy_receipt`. Commit the receipt and
@@ -54,6 +63,16 @@ also covers source parent identity, destination parent identity and selected
 source revision, in that order. The intent digest embeds this checksum.
 The wire request and receipt shape are unchanged. Earlier readers reject
 the new version. Never downgrade an accepted ticket.
+
+A reviewed **Keep both** copy uses `submit_local_copy` with a version 8
+ticket. Its checksum binds `keep-both-v1`, the operation, source, alternate
+destination, both parent identities and the source and occupied file
+revisions in that order. The occupied file is the original source name in
+the destination folder. Only the alternate may receive a new file. The
+wire result is a normal `published` copy with that exact destination.
+Keep both is separate from `resolve_local_copy_conflict`, which accepts
+only an explicit skip.
+
 The service binds the staged file identity to the accepted operation before
 publication. Only a verified rename through the original handle can supply an
 Undo revision. Recovery preserves an accepted copy with no durable outcome

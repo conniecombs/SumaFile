@@ -40,8 +40,12 @@ An Undo in the
 [desktop copy pilot](ENGINE_PILOT.md#what-undo-retains) creates a version 2
 history ledger and may retain a file for Redo. [Receipt compaction](ENGINE_PILOT.md#copy-limits)
 creates a version 3 or 4 catalog. The trial measures catalog versions 1–4
-and the minimum and maximum ticket versions (4 or 5) in each profile.
-Version 5 binds nested selections. A version 5 ticket or a newer catalog
+and the minimum and maximum ticket versions in each profile. Version 4
+is a flat copy, 5 binds nested selections, 7 moves one file and 8 copies
+to a reviewed alternate name. An unresolved version 6 skip cannot drain.
+Version 9 replacement tickets require an unmanaged workspace. The managed
+trial cannot validate the two retained versions or their exchange history.
+A version 5, 7 or 8 ticket or a newer catalog
 requires matching projected and acknowledged receipts for every job.
 The original version 1 catalog with only version 4 tickets can still drain
 after a durable terminal result. The trial is limited to 4,096 jobs and
@@ -51,6 +55,20 @@ Explorer lease or incomplete checkpoint defers the change. Even a brief
 Explorer launch invalidates prior consent.
 Keep the catalog with its original stage. Do not downgrade the catalog,
 discard retained files or rerun the trial on a partial profile.
+
+New enrollment checks the signed trial assembly for both reader declarations
+before creating a version 2 selection. The membership marker binds the
+installation and profile directory identities. Legacy version 1 selections
+continue to support copies and skips. They cannot create moves or Keep both
+tickets. A version 2 installation requires both readers at each generation
+change, including rollback. The probe reads a version 2 shadow for existing
+copy layouts and version 3 for any profile containing a move or Keep both.
+
+An undone move has returned the original file to input. It must have no
+`.kept` file. An undone copy still requires exactly its own retained file.
+The trial checks the receipts and journals, including compacted histories.
+It leaves input and output files in place. The engine verifies current
+ownership before performing any later Undo or Redo.
 
 1. The coordinator checks the staged generation and a user-bound request
    covering source, target, selection revision, owner epochs, transaction ID

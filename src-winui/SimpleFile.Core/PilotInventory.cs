@@ -1,3 +1,5 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -263,6 +265,45 @@ internal sealed partial class PilotInventory : IDisposable
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             throw;
         }
+    }
+
+    // A successful trial on an empty profile proves nothing about its
+    // ticket readers. Inspect the signed, pinned DLL without loading it.
+    // Profiles with moves or Keep both must also pass the v3 shadow trial.
+    internal bool SupportsReviewedTransfers()
+    {
+        var (_, file) = _files.Single(pair => pair.Entry.Path == "SumaFile.PilotTrial.dll");
+        file.Position = 0;
+        using var image = new PEReader(file, PEStreamOptions.LeaveOpen);
+        var metadata = image.GetMetadataReader();
+        var move = false;
+        var keepBoth = false;
+        foreach (var handle in metadata.GetAssemblyDefinition().GetCustomAttributes())
+        {
+            var attribute = metadata.GetCustomAttribute(handle);
+            if (attribute.Constructor.Kind != HandleKind.MemberReference) continue;
+            var constructor = metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor);
+            if (constructor.Parent.Kind != HandleKind.TypeReference) continue;
+            var type = metadata.GetTypeReference((TypeReferenceHandle)constructor.Parent);
+            if (!metadata.StringComparer.Equals(type.Namespace, "System.Reflection") ||
+                !metadata.StringComparer.Equals(type.Name, "AssemblyMetadataAttribute")) continue;
+            var value = metadata.GetBlobReader(attribute.Value);
+            if (value.ReadUInt16() != 1) throw Invalid();
+            switch (value.ReadSerializedString())
+            {
+                case "SumaFile.PilotTrial.MoveTicket":
+                    if (move || value.ReadSerializedString() != "7") throw Invalid();
+                    move = true;
+                    break;
+                case "SumaFile.PilotTrial.KeepBothTicket":
+                    if (keepBoth || value.ReadSerializedString() != "8") throw Invalid();
+                    keepBoth = true;
+                    break;
+                default: continue;
+            }
+            if (value.ReadUInt16() != 0 || value.RemainingBytes != 0) throw Invalid();
+        }
+        return move && keepBoth;
     }
 
     internal void Revalidate()

@@ -54,6 +54,37 @@ pub(super) fn validate_scope(root: &Path, request: &Submit) -> Result<bool, Stri
     Ok(from_child || to_child)
 }
 
+pub(super) fn validate_replacement(
+    root: &Path,
+    source: &str,
+    destination: &str,
+) -> Result<(), String> {
+    let (original, _) = relative(&root.join("input"), source)?;
+    let (target, _) = relative(&root.join("output"), destination)?;
+    if original != target || source.trim_end() != source || destination.trim_end() != destination {
+        return Err("Replacement requires the exact original file name".into());
+    }
+    Ok(())
+}
+
+// Only v8 can change the leaf. Use the full component policy even when
+// both files are at the root. Exact-item planning must never trim a path.
+pub(super) fn validate_keep_both(
+    root: &Path,
+    source: &str,
+    destination: &str,
+) -> Result<(), String> {
+    let (original, _) = relative(&root.join("input"), source)?;
+    let (alternate, _) = relative(&root.join("output"), destination)?;
+    if admission::same_name(original, alternate)?
+        || source.trim_end() != source
+        || destination.trim_end() != destination
+    {
+        return Err("Expected a distinct, exact Keep both name".into());
+    }
+    Ok(())
+}
+
 // Only called with the admission walk's ancestor handles still pinned.
 // The parent survives sibling changes, but moving a replacement into the
 // same directory entry must invalidate the command, including Redo.
@@ -72,6 +103,18 @@ pub(super) fn verify_parent(path: &str, expected: &str) -> Result<(), String> {
 }
 
 pub(super) fn verify_spelling(path: &Path) -> Result<(), String> {
+    resolve_spelling(path).map(|_| ())
+}
+
+// Replacement must restore the reviewed name, including its original case.
+pub(super) fn verify_exact_leaf(path: &Path) -> Result<(), String> {
+    if resolve_spelling(path)?.file_name() != path.file_name() {
+        return Err("The reviewed file name differs in case".into());
+    }
+    Ok(())
+}
+
+fn resolve_spelling(path: &Path) -> Result<std::path::PathBuf, String> {
     let resolved = fs::canonicalize(path).map_err(|e| e.to_string())?;
     let normal = resolved
         .to_str()
@@ -80,7 +123,7 @@ pub(super) fn verify_spelling(path: &Path) -> Result<(), String> {
     if !admission::same_name(normal, path.to_str().ok_or("Invalid copy path")?)? {
         return Err("A copy path is an alias".into());
     }
-    Ok(())
+    Ok(resolved)
 }
 
 // The ordinary copier can warn when a destination refuses metadata. The
@@ -111,6 +154,8 @@ pub(super) fn check_fidelity(source: &File, staged: &File) -> Result<(), String>
         || from & !to & FILE_ATTRIBUTE_ENCRYPTED != 0
         || simplefile_core::file_ops::has_alternate_streams(source).map_err(|e| e.to_string())?
         || simplefile_core::file_ops::has_alternate_streams(staged).map_err(|e| e.to_string())?
+        || !simplefile_core::file_ops::user_extended_attributes_match(source, staged)
+            .map_err(|e| format!("Cannot verify the staged extended attributes: {e}"))?
     {
         return Err("The staged copy did not preserve the selected file metadata".into());
     }
@@ -120,6 +165,32 @@ pub(super) fn check_fidelity(source: &File, staged: &File) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_both_requires_a_distinct_ordinary_leaf_on_both_flat_and_nested_paths() {
+        let root = Path::new(r"R:\work");
+        for folder in ["", "sub\\"] {
+            let source = format!(r"R:\work\input\{folder}item.txt");
+            let check = |name: &str| {
+                validate_keep_both(root, &source, &format!(r"R:\work\output\{folder}{name}"))
+            };
+            check("item (2).txt").unwrap();
+            for name in [
+                "item.txt",
+                "ITEM.TXT",
+                ".sumafile-versions",
+                ".item.sumafile-partial",
+                "NUL.txt",
+                "COM².txt",
+                "other.txt:hidden",
+                r"..\other.txt",
+                "other.txt\u{2002}",
+            ] {
+                assert!(check(name).is_err(), "{name}");
+            }
+            assert!(validate_keep_both(root, &source, r"R:\work\outside\other.txt").is_err());
+        }
+    }
 
     #[test]
     fn only_unambiguous_relative_paths_under_both_roots() {

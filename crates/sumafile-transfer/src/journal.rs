@@ -782,10 +782,11 @@ fn open_staged(
         // its final name is never renamed, and a folder may let a file be
         // created and written but not deleted.
         if hidden {
-            // NTFS compression control needs read and write access to the
-            // same file object. Never reopen a guarded stage by name.
+            // Compression control and EA verification must use this same
+            // guarded file object. Never reopen the staging name for them.
             let read = if read_data {
                 windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA
+                    | windows_sys::Win32::Storage::FileSystem::FILE_READ_EA
             } else {
                 0
             };
@@ -931,8 +932,9 @@ impl FolderRecords {
         self.begin_with_access(source, destination, staged, moved, deny_writers, false)
     }
 
-    /// A create-only copy whose compression must be set on the original
-    /// handle. Ordinary writes and moves retain their original permissions.
+    /// A create-only copy whose compression is set and extended attributes
+    /// verified on the original handle. Ordinary writes and moves keep their
+    /// original permissions.
     pub fn begin_compression_capable_copy(
         &self,
         source: &str,

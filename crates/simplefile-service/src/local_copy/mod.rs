@@ -10,6 +10,7 @@ mod history;
 mod live;
 mod migration;
 mod move_file;
+mod replacement;
 mod retention;
 mod scope;
 mod store;
@@ -20,6 +21,7 @@ pub(crate) use live::{
     cancel, pause_state, progress, set_pause, CancelRequest, ProgressRequest, SetPause,
 };
 pub(crate) use move_file::{submit_move, SubmitMove};
+pub(crate) use replacement::{submit_replace, SubmitReplace};
 use scope::validate_scope;
 
 use serde::{Deserialize, Serialize};
@@ -164,6 +166,7 @@ struct Execution {
     source_revision: String,
     worker: Arc<live::Worker>,
     job: store::Job,
+    conflict: Option<store::PinnedConflict>,
     staged: Option<staging::FileIdentity>,
     published: Option<String>,
 }
@@ -345,7 +348,11 @@ pub(crate) fn before_promotion(
         let claim = fixture.execution(pass)?;
         let mut copy = claim.lock().map_err(|_| "Copy worker failed")?;
         if let Some(shared) = &fixture.shared {
-            shared.admission.bind_publication(&copy.operation_id, id)?;
+            if copy.job.replacing() {
+                shared.admission.bind_stage(&copy.operation_id, id, true)?;
+            } else {
+                shared.admission.bind_publication(&copy.operation_id, id)?;
+            }
         }
         copy.job
             .record_stage(path, &format!("{:x}.{:x}", id.0, id.1))?;
@@ -370,6 +377,10 @@ pub(crate) fn before_promotion(
     let claim = fixture.execution(pass)?;
     let copy = claim.lock().map_err(|_| "Copy worker failed")?;
     copy.job.revalidate_selection()?;
+    if let Some(conflict) = &copy.conflict {
+        copy.job
+            .recheck_conflict(&copy.source, &copy.source_revision, conflict)?;
+    }
     if staging::published_revision(handle).as_ref() != Some(&revision)
         || staging::published_revision(&copy.source).as_ref() != Some(&copy.source_revision)
     {
@@ -518,24 +529,38 @@ fn open_input(path: &str) -> Result<File, String> {
 }
 
 pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
-    let (fixture, mut job) = claim(&request.operation_id)?;
+    let (fixture, job) = claim(&request.operation_id)?;
     job.matches(&request.source, &request.destination)?;
+    run_copy(fixture, &request, job)
+}
+
+fn run_copy(
+    fixture: &'static Fixture,
+    request: &Submit,
+    mut job: store::Job,
+) -> Result<LocalCopyReceipt, String> {
     if let Some(receipt) = job.recover()? {
         return Ok(receipt);
     }
     let id = &request.operation_id;
-    let _reservation = fixture
+    let existing = job.keep_both().then(|| job.existing_path()).transpose()?;
+    let mut reads = vec![Path::new(&request.source)];
+    if let Some(original) = existing.as_deref() {
+        reads.push(original);
+    }
+    let replacement = job
+        .replacing()
+        .then(|| replacement::Paths::new(fixture, request));
+    let mut writes = vec![Path::new(&request.destination)];
+    if let Some(names) = &replacement {
+        writes.extend([names.ready.as_path(), names.original.as_path()]);
+    }
+    let reservation = fixture
         .shared
         .as_ref()
-        .map(|shared| {
-            shared.admission.try_reserve(
-                id,
-                &[Path::new(&request.source)],
-                &[Path::new(&request.destination)],
-            )
-        })
+        .map(|shared| shared.admission.try_reserve(id, &reads, &writes))
         .transpose()?;
-    if let Some(reservation) = &_reservation {
+    if let Some(reservation) = &reservation {
         job.check_parents(reservation)?;
     } else if job.nested() {
         return Err("Nested copies require shared admission".into());
@@ -546,7 +571,20 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
         source.metadata().map_err(|e| e.to_string())?.len(),
     ));
     boundary(fixture, id, "before-acceptance");
-    job.accept(&stamp)?;
+    let conflict = if replacement.is_some() {
+        let held = reservation
+            .as_ref()
+            .ok_or("Missing replacement reservation")?;
+        Some(job.accept_replace(&source, &stamp, held)?)
+    } else if existing.is_some() {
+        let held = reservation
+            .as_ref()
+            .ok_or("Missing Keep both reservation")?;
+        Some(job.accept_keep_both(&source, &stamp, held)?)
+    } else {
+        job.accept(&stamp)?;
+        None
+    };
     let _live = fixture
         .shared
         .as_ref()
@@ -557,7 +595,14 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
     if !worker.checkpoint(false)? {
         return job.finish("failed", "cancelledBeforeStart", None);
     }
-    match fs::symlink_metadata(&request.destination) {
+    let target = match &replacement {
+        Some(paths) => paths.ready.to_str().ok_or("Invalid replacement path")?,
+        None => &request.destination,
+    };
+    match fs::symlink_metadata(target) {
+        Ok(_) if replacement.is_some() => {
+            return job.finish("needsReview", "ownershipUncertain", None)
+        }
         Ok(_) => return job.finish("failed", "destinationExists", None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return job.finish("needsReview", "inspectionFailed", None),
@@ -573,6 +618,7 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
         source_revision: stamp,
         worker: worker.clone(),
         job,
+        conflict,
         staged: None,
         published: None,
     }));
@@ -581,13 +627,25 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
         .lock()
         .map_err(|_| "Copy registry failed")?
         .insert(pass.clone(), execution.clone());
-    let result = crate::progress::copy_staged_file(
-        request.source.clone(),
-        folder,
-        pass.clone(),
-        worker.cancelled.clone(),
-        &|bytes| worker.report(bytes),
-    );
+    let report = |bytes| worker.report(bytes);
+    let result = if existing.is_some() || replacement.is_some() {
+        crate::progress::copy_staged_alternate(
+            request.source.clone(),
+            target.to_owned(),
+            folder,
+            pass.clone(),
+            worker.cancelled.clone(),
+            &report,
+        )
+    } else {
+        crate::progress::copy_staged_file(
+            request.source.clone(),
+            folder,
+            pass.clone(),
+            worker.cancelled.clone(),
+            &report,
+        )
+    };
     fixture
         .executing
         .lock()
@@ -599,15 +657,19 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
     let receipt = match result.as_deref() {
         Ok([item])
             if item.source == request.source
-                && item.destination == request.destination
+                && item.destination == target
                 && !item.streams_omitted
                 && item.changes.is_none()
                 && item.revision == execution.published
                 && item.revision.as_ref().is_some_and(|r| !r.is_empty()) =>
         {
-            execution
-                .job
-                .finish("completed", "published", item.revision.clone())?
+            if let Some(paths) = replacement {
+                replacement::publish(fixture, &mut execution, paths)?
+            } else {
+                execution
+                    .job
+                    .finish("completed", "published", item.revision.clone())?
+            }
         }
         _ => execution
             .job

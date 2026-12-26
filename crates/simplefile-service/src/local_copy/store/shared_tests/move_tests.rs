@@ -267,7 +267,7 @@ fn move_rechecks_pending_copy_set_before_writing_either_intent() {
 }
 
 #[test]
-fn move_refuses_managed_members_and_tampered_kind_or_parent() {
+fn move_refuses_unverified_members_and_tampered_kind_or_parent() {
     fixture(|profile, shared| {
         move_ticket(profile, FIRST, true);
         let mut db = Connection::open(Job::ticket_path(profile, FIRST).unwrap()).unwrap();
@@ -292,6 +292,6 @@ fn move_refuses_managed_members_and_tampered_kind_or_parent() {
         assert_committed(profile, &shared, 0);
         let managed = profile.join(r"pilot-install\profiles\member\profile");
         fs::create_dir_all(&managed).unwrap();
-        assert!(crate::local_copy::move_file::require_unmanaged(&managed).is_err());
+        assert!(crate::local_copy::move_file::pin_membership(&managed).is_err());
     });
 }

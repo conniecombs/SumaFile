@@ -10,7 +10,7 @@ public sealed partial class MainWindow
 
     private void InstallClassicMenu()
     {
-        _classicMenu = new ClassicMenuView(ChromeStyle("SfToolbarButtonStyle"), CaptureClassicMenu,
+        _classicMenu = new ClassicMenuView(ChromeStyle("SfGhostButtonStyle"), CaptureClassicMenu,
             InvokeClassicEntryAsync, DescribeClassicEntry, () =>
                 _ = RunUiActionAsync("Commands", () => RunAppCommandAsync("command-palette")));
         ClassicMenuHost.Child = _classicMenu;
