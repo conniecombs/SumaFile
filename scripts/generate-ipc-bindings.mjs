@@ -326,7 +326,7 @@ const wrappers = [
   { method: 'delete_smart_folder', signature: 'public Task<SmartFolder[]> DeleteSmartFolderAsync(string id, CancellationToken ct = default)', body: 'InvokeAsync<SmartFolder[]>(Protocol.DeleteSmartFolderMethod, new { id }, ct)' },
   { method: 'get_app_about_info', signature: 'public Task<AppAboutInfo> GetAppAboutInfoAsync(CancellationToken ct = default)', body: 'InvokeAsync<AppAboutInfo>(Protocol.GetAppAboutInfoMethod, new { }, ct)' },
   { method: 'check_for_update', signature: 'public Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)', body: 'InvokeAsync<UpdateInfo?>(Protocol.CheckForUpdateMethod, new { }, ct)' },
-  { method: 'install_update', signature: 'public Task InstallUpdateAsync(CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.InstallUpdateMethod, new { }, ct)' },
+  { method: 'install_checked_update', signature: 'public Task InstallUpdateAsync(UpdateOffer offer, CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.InstallCheckedUpdateMethod, offer, ct)' },
   { method: 'open_terminal', signature: 'public Task OpenTerminalAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.OpenTerminalMethod, new { path }, ct)' },
   { method: 'open_powershell_admin', signature: 'public Task OpenPowershellAdminAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.OpenPowershellAdminMethod, new { path }, ct)' },
 ];

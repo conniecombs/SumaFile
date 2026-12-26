@@ -20,7 +20,9 @@ internal sealed partial class PilotInventory : IDisposable
     internal const string Executable = "SumaFile.PilotTrial.exe";
     internal const string DataFile = "trial-data.bin";
     private const string Target = "sumafile/pilot-trial/windows-x64";
-    private const long MaxFile = 64L << 20, MaxGeneration = 128L << 20, Margin = 16L << 20;
+    internal const int MaxManifestBytes = 16 * 1024;
+    internal const long MaxFile = 64L << 20;
+    private const long MaxGeneration = 128L << 20, Margin = 16L << 20;
     private static readonly string[] Required = [Executable, "SumaFile.PilotTrial.dll",
         "SumaFile.PilotTrial.deps.json", "SumaFile.PilotTrial.runtimeconfig.json"];
     private static readonly JsonSerializerOptions Format = new()
@@ -87,22 +89,16 @@ internal sealed partial class PilotInventory : IDisposable
         byte[] pinnedKey, long previousSequence, bool includeData, PilotRelease? predecessor = null, string? fullFallback = null,
         BundleRequest? request = null)
     {
-        if (bytes is not { Length: > 0 and <= 16384 } || signature is not { Length: 64 }
+        if (bytes is not { Length: > 0 and <= MaxManifestBytes } || signature is not { Length: 64 }
             || pinnedKey is not { Length: > 0 and <= 256 } || previousSequence < 0) throw Invalid();
         bytes = [.. bytes];
         pinnedKey = [.. pinnedKey];
-        var manifest = Verify<PilotInventoryManifest>(bytes, signature, pinnedKey);
-        if (manifest.Version != 1 || manifest.Target != Target || manifest.Sequence <= previousSequence
-            || manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() || manifest.Held) throw Invalid();
-        CheckEntries(manifest.Files);
-        if (includeData && !manifest.Files.Any(f => f.Path == DataFile)) throw Invalid();
-        var selected = manifest.Files.Where(f => includeData || f.Component == "app").ToArray();
+        InstallId = InstallIdentity(installRoot);
+        var (manifest, selected) = Authenticate(bytes, signature, pinnedKey, InstallId, previousSequence, includeData);
         _install = installRoot;
         _expires = manifest.Expires;
         IncludeData = includeData;
         Sequence = manifest.Sequence;
-        InstallId = InstallIdentity(installRoot);
-        if (manifest.InstallId != InstallId) throw Invalid();
         Digest = ComputeDigest(includeData, bytes);
         if (request is not null && (request.Target != Digest || request.Sequence != Sequence)) throw Invalid();
         ExecutableDigest = selected.Single(f => f.Path == Executable).Sha256;
@@ -138,6 +134,18 @@ internal sealed partial class PilotInventory : IDisposable
             Revalidate();
         }
         catch { Dispose(); throw; }
+    }
+
+    private static (PilotInventoryManifest Manifest, PilotInventoryEntry[] Selected) Authenticate(
+        byte[] bytes, byte[] signature, byte[] pinnedKey, string installId, long floor, bool includeData)
+    {
+        var manifest = Verify<PilotInventoryManifest>(bytes, signature, pinnedKey);
+        if (manifest.Version != 1 || manifest.Target != Target || manifest.InstallId != installId ||
+            manifest.Sequence <= floor || manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() ||
+            manifest.Held) throw Invalid();
+        CheckEntries(manifest.Files);
+        if (includeData && !manifest.Files.Any(f => f.Path == DataFile)) throw Invalid();
+        return (manifest, manifest.Files.Where(f => includeData || f.Component == "app").ToArray());
     }
 
     internal static string ComputeDigest(bool includeData, byte[] bytes) =>
@@ -211,60 +219,26 @@ internal sealed partial class PilotInventory : IDisposable
         Dictionary<PilotInventoryEntry, FileStream> reused,
         Func<PilotInventoryEntry, Stream>? reconstruct = null, BundleRequest? request = null)
     {
-        RequireSpace(Available(), selected.Sum(file => file.Length));
-        var temp = Path.Combine(generations, ".preparing-" + Guid.NewGuid().ToString("N"));
-        if (!CreateDirectoryW(NativePath.VerbatimForm(temp), IntPtr.Zero))
-            throw new IOException("Cannot create a fresh trial directory.");
-        using var directory = FileRevision.HoldForRename(temp, directory: true, shareDelete: false);
-        SyncPaths.RequireDirectory(temp);
-        var owned = new List<(string Path, string Identity)>();
-        try
+        using var pending = new PendingGeneration(generations, selected);
+        var buffer = new byte[64 * 1024];
+        foreach (var entry in selected)
         {
-            var buffer = new byte[64 * 1024];
-            foreach (var entry in selected)
+            using var output = pending.Create(entry);
+            using var decoded = !reused.ContainsKey(entry) ? reconstruct?.Invoke(entry) : null;
+            var input = decoded ?? (reused.TryGetValue(entry, out var existing) ? existing : inputs[entry]);
+            input.Position = 0;
+            for (long remaining = entry.Length; remaining > 0;)
             {
-                var path = Path.Combine(temp, entry.Path);
-                using var output = FileRevision.CreateReport(path);
-                var id = FileRevision.ReadIdentity(output);
-                if (id.Length == 0) throw Invalid();
-                owned.Add((path, id));
-                using var decoded = !reused.ContainsKey(entry) ? reconstruct?.Invoke(entry) : null;
-                var input = decoded ?? (reused.TryGetValue(entry, out var existing) ? existing : inputs[entry]);
-                input.Position = 0;
-                for (long remaining = entry.Length; remaining > 0;)
-                {
-                    request?.Pace();
-                    var count = input.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
-                    if (count == 0) throw Invalid();
-                    output.Write(buffer, 0, count);
-                    remaining -= count;
-                }
-                if (input.ReadByte() != -1) throw Invalid();
-                output.Flush(flushToDisk: true);
+                request?.Pace();
+                var count = input.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                if (count == 0) throw Invalid();
+                output.Write(buffer, 0, count);
+                remaining -= count;
             }
-            CheckNames(temp, selected);
-            foreach (var entry in selected) { using var file = OpenChecked(temp, entry); }
-            request?.Token.ThrowIfCancellationRequested();
-            FileRevision.RequireHeldName(directory, temp);
-            FileRevision.RenameHeld(directory, temp, Root);
+            if (input.ReadByte() != -1) throw Invalid();
+            output.Flush(flushToDisk: true);
         }
-        catch
-        {
-            // Never recursively delete scratch or discard a replaced file.
-            // A crash leaves an unselected directory. A retry starts clean.
-            try
-            {
-                foreach (var item in owned)
-                {
-                    var stamp = FileRevision.Read(item.Path);
-                    if (stamp.StartsWith(item.Identity, StringComparison.Ordinal))
-                        FileRevision.DeleteConfirmed(item.Path, stamp);
-                }
-                FileRevision.DeleteConfirmed(temp, FileRevision.Read(temp), directory: true, held: directory);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            throw;
-        }
+        pending.Publish(Root, request?.Token ?? default);
     }
 
     // A successful trial on an empty profile proves nothing about its

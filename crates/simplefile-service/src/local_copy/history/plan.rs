@@ -35,6 +35,16 @@ enum Action {
     },
 }
 
+// Metadata can survive a lost write. Compare the source and its copy
+// through held handles before recording intent, while a refusal leaves
+// both names and history untouched.
+fn verify_copy_contents(source: &mut File, copy: &mut File) -> Result<(), String> {
+    if staging::hash_file_contents(source)? != staging::hash_file_contents(copy)? {
+        return Err("The source and copy no longer have matching contents".into());
+    }
+    Ok(())
+}
+
 impl Plan {
     pub(super) fn prepare(
         fixture: &Fixture,
@@ -77,7 +87,7 @@ impl Plan {
                 .admission
                 .try_reserve(id, &[input], &[output, &kept])?
         };
-        let source = if moving {
+        let mut source = if moving {
             job.revalidate_at(from)?;
             None
         } else {
@@ -98,7 +108,7 @@ impl Plan {
             return Err("The history destination is occupied or unavailable".into());
         }
         let expected = current.revision.clone().ok_or("Missing owned revision")?;
-        let file = hold_owned(from, &expected)?;
+        let mut file = hold_owned(from, &expected)?;
         if moving && !reservation.move_vacant(&file)? {
             return Err("The history destination changed".into());
         }
@@ -121,6 +131,11 @@ impl Plan {
                 moving,
             }
         };
+        // A replacement's old occupant is unrelated to the copied bytes.
+        // A same-volume move renames a single object and has no copy.
+        if let Some(source) = &mut source {
+            verify_copy_contents(source, &mut file)?;
+        }
         Ok(Self {
             _membership: membership,
             _reservation: reservation,
@@ -176,10 +191,11 @@ impl Plan {
             .clone()
             .ok_or("Missing owned move revision")?;
         let pair = job.completed_swap(current.version, &expected)?;
-        let original = hold_owned(original_path, &pair.original)?;
-        let file = hold_owned(copy_path, &pair.replacement)?;
+        let mut original = hold_owned(original_path, &pair.original)?;
+        let mut file = hold_owned(copy_path, &pair.replacement)?;
         scope::verify_exact_leaf(original_path)?;
         scope::verify_exact_leaf(copy_path)?;
+        verify_copy_contents(&mut original, &mut file)?;
         Ok(Self {
             _membership: membership,
             _reservation: reservation,

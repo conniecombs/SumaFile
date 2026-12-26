@@ -102,6 +102,13 @@ file revision. The engine keeps the original receipt and records each
 action separately. It allows up to 32 pairs per copy. Refresh after a
 lost reply or an action in another window.
 
+Before Undo or Redo for Copy, Keep both or Replace, the service reads
+the entire source and the published or parked copy through held handles.
+If the bytes differ, even with unchanged file identities and times, it
+refuses the action before writing history. The previous occupant in a
+replacement has different contents by design and keeps its own revision
+check. A same-volume move only renames one file.
+
 The first admitted Undo upgrades a version 1 index to version 2, or a
 compacted version 3 index to version 4. Keep the build with its profile.
 The [managed update trial](MANAGED_UPDATE_PILOT.md#g6-owner-coordination)
@@ -170,7 +177,12 @@ drive.** The receipt reason is `verifiedMove` and history starts at `moved`.
 
 Undo parks the verified copy beside the destination as
 `.sumafile-<operationId>.undo` and restores the retained source. Redo
-reverses those steps. Each rename stays on its own volume. Keep both
+reverses those steps. Before either command, the service hashes both
+files through the handles it holds for the renames. This costs one full
+read of each file, outside the history transaction. A read error or
+content mismatch leaves the files and history unchanged, even if both
+stored revisions still match. Preserve both files for inspection.
+Each rename stays on its own volume. Keep both
 trees, the profile and the same drive choice available for history.
 For managed profiles with receipts on several drives, see the
 [maintenance drive settings](MANAGED_UPDATE_PILOT.md) before updating.
@@ -207,6 +219,43 @@ the staged pilot on the selected disks. The ordinary transfer engine has a
 separate [FAT32, exFAT and ReFS procedure](TRANSFER_VALIDATION.md#qualify-local-filesystems)
 and [physical media checks](TRANSFER_VALIDATION.md#test-an-existing-physical-drive).
 Those results do not expand the pilot's fixed NTFS admission rules.
+
+#### Disconnect and remount the pilot output
+
+Use a standard PowerShell 7 session on Windows with a matching isolated
+pilot stage, including the two trial builds. Choose a short local fixed
+NTFS directory for `$work`. Keep it, `$stage` and temporary paths off
+the test letter. Choose an unused letter in place of T if necessary.
+The hardware and remount suites have separate build flags.
+
+```powershell
+dotnet build tools/SumaFile.PilotTests -p:SumaFileFixedRemount=true `
+    --artifacts-path "$work\build" -o "$work\remount-tests"
+if ($LASTEXITCODE) { throw 'Remount test build failed' }
+.\scripts\test-fixed-remount.ps1 -Letter T -Stage $stage -WorkRoot $work `
+    -TestAssembly "$work\remount-tests\SimpleFile.Tests.dll"
+```
+
+The [controller](../../scripts/test-fixed-remount.ps1) runs the pilot and
+test host without elevation. Review the UAC prompt for the [disk helper](../../scripts/lib/fixed-remount-disks.ps1)
+on a trusted checkout. The helper creates two new 512 MiB expandable NTFS
+images. It never accepts existing images. No physical disk unplug is needed.
+
+1. A managed move publishes a file. A separate unmanaged move is undone,
+   leaving its verified copy parked on the first image.
+2. With the image absent, activation must defer and Redo must fail without
+   altering the history or retained files.
+3. A second image takes the same letter. Identical copies occupy the same
+   names. Neither can authorize a handoff or Redo.
+4. The first image returns. Activation, relaunch and history must succeed.
+   The controller requires one passing test in `remount.trx` and confirmed
+   image cleanup before printing `SUMAFILE_FIXED_REMOUNT_VERIFIED`.
+
+Keep the private `run-…` evidence directory with the build record. Check
+`failed` if the helper stopped. An image whose identity or detachment
+cannot be verified is left in place. This test disconnects an idle output
+volume between commands. See [power-loss qualification](TRANSFER_VALIDATION.md#power-loss-qualification)
+for the separate active-write and hardware checks.
 
 ### Reviewed alternate names
 

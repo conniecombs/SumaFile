@@ -356,7 +356,11 @@
     "get_app_version": { "params": null, "result": "string" },
     "get_app_about_info": { "params": null, "result": "AppAboutInfo" },
     "check_for_update": { "params": null, "result": "UpdateInfo?" },
-    "install_update": { "params": null, "result": "null" },
+    "install_checked_update": {
+      "params": { "version": "string", "channel": "string?", "url": "string", "sha256": "string", "size": "number" },
+      "result": "null",
+      "notes": "Match the installer offered by check_for_update before download and again before launch. Never fall back to the parameterless legacy command."
+    },
     "show_main_window": {
       "params": null,
       "result": "null",

@@ -472,8 +472,14 @@ where
                     }
                     write_json(&writer, &JsonRpcResponse::result(id, Value::Null)).await?;
                 }
-                Dispatch::InstallUpdate { id } => {
-                    spawn_install_update(writer.clone(), scheduler.clone(), events.clone(), id);
+                Dispatch::InstallUpdate { id, offer } => {
+                    spawn_install_update(
+                        writer.clone(),
+                        scheduler.clone(),
+                        events.clone(),
+                        id,
+                        offer,
+                    );
                 }
                 Dispatch::GenerateThumbnail {
                     id,

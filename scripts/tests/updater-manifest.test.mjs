@@ -84,6 +84,7 @@ test('bad release metadata cannot produce a manifest', t => {
     [{ setup: '../' + setup }, /--setup/],
     [{ size: bytes.length + '.5' }, /--size/],
     [{ size: bytes.length + 'xyz' }, /--size/],
+    [{ size: 512 * 1024 * 1024 + 1 }, /512 MiB/],
     [{ size: bytes.length + 1 }, /byte count/],
     [{ sha256: 'f'.repeat(64) }, /--sha256/],
     [{ signature: '' }, /--signature/],

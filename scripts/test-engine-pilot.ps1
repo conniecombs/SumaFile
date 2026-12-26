@@ -117,7 +117,7 @@ $env:SUMAFILE_ENGINE_DESKTOP_SMOKE = if ($DesktopSmoke) { '1' } else { $null }
 $env:SUMAFILE_COPY_TEST_SERVICE = Join-Path $stage 'simplefile-service.exe'
 $filter = @()
 if ($MaintenanceOnly) {
-    $filter = @('--filter', 'FullyQualifiedName~ManagedTransaction|FullyQualifiedName~LocalCopyInventory|FullyQualifiedName~LocalCopyRoute|FullyQualifiedName~MaintenanceRequires|FullyQualifiedName~EnginePilotPause')
+    $filter = @('--filter', 'FullyQualifiedName~ManagedTransaction|FullyQualifiedName~LocalCopyInventory|FullyQualifiedName~LocalCopyFeedTransport|FullyQualifiedName~LocalCopyRoute|FullyQualifiedName~MaintenanceRequires|FullyQualifiedName~EnginePilotPause|FullyQualifiedName~CheckedUpdateOffer')
 }
 $evidence = @()
 if ($Delta) {

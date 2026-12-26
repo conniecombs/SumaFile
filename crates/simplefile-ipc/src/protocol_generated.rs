@@ -127,7 +127,7 @@ pub const METHOD_GET_FILE_METADATA: &str = "get_file_metadata";
 pub const METHOD_GET_APP_VERSION: &str = "get_app_version";
 pub const METHOD_GET_APP_ABOUT_INFO: &str = "get_app_about_info";
 pub const METHOD_CHECK_FOR_UPDATE: &str = "check_for_update";
-pub const METHOD_INSTALL_UPDATE: &str = "install_update";
+pub const METHOD_INSTALL_CHECKED_UPDATE: &str = "install_checked_update";
 pub const METHOD_SHOW_MAIN_WINDOW: &str = "show_main_window";
 pub const METHOD_GET_ALL_TAGS: &str = "get_all_tags";
 pub const METHOD_CREATE_TAG: &str = "create_tag";
@@ -260,7 +260,7 @@ pub const DOMAIN_METHODS: &[&str] = &[
     METHOD_GET_APP_VERSION,
     METHOD_GET_APP_ABOUT_INFO,
     METHOD_CHECK_FOR_UPDATE,
-    METHOD_INSTALL_UPDATE,
+    METHOD_INSTALL_CHECKED_UPDATE,
     METHOD_SHOW_MAIN_WINDOW,
     METHOD_GET_ALL_TAGS,
     METHOD_CREATE_TAG,

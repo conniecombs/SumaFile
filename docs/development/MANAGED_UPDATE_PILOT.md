@@ -148,6 +148,37 @@ component set contributes to the generation digest. Both source and staged
 files are bounded, checked for aliases, hashed and pinned. The staging
 directory is published by same-volume rename.
 
+### Stage a signed feed offer
+
+[StageFeedAsync](../../src-winui/SimpleFile.Core/PilotInventory.Feed.cs)
+uses the publisher key and committed sequence floor in the protected
+installation record. The caller chooses the HTTPS origin and optional
+component. The [transport](../../src-winui/SimpleFile.Core/PilotFeedTransport.cs)
+does not follow redirects, send credentials or cookies, or accept encoded
+or partial responses. The whole operation has a five-minute deadline.
+
+1. Read `/v1/manifest.json` (at most 16 KiB) and its 64-byte
+   `/v1/manifest.sig`. Verify the raw bytes, installation, target, sequence,
+   expiry, hold and inventory before requesting any content.
+2. Stream selected files from `/v1/objects/<sha256>`. Each file has a
+   64 MiB limit and the complete inventory has a 128 MiB limit. Verify the
+   actual length and hash even if the response has no length header.
+3. Recheck the signed offer after downloading. A changed or withdrawn
+   offer requires another check. File, bundle and feed paths share the
+   [same staging and cleanup code](../../src-winui/SimpleFile.Core/PilotInventory.Preparation.cs).
+   Reopen and verify even an already staged generation before offering it.
+4. Obtain separate consent and use the existing activation transaction.
+   Network waits hold neither the launch gate nor the selection lock.
+   A concurrent handoff invalidates the old staging request.
+
+The [managed tests](../../tools/SumaFile.PilotTests/ManagedFeedTests.cs)
+use in-memory HTTP responses, disposable keys and two local trial builds.
+They exercise activation, rollback and rejection of a stale offer after
+rollback. The feed has no production endpoint or release trust root.
+The regular desktop still uses the [Setup updater](UPDATER_RELEASE.md).
+
+### Select a verified generation
+
 The [coordinator](../../src-winui/SimpleFile.Core/PilotInstallation.Activation.cs)
 persists the selection and lifecycle phase together. The trial child receives
 a bounded read-only shadow with the participant identity, compatibility
@@ -243,7 +274,8 @@ Release selection still requires comparison on verified distribution binaries.
   limit, below-normal process priority and a ten-second deadline. Each
   decoder accepts exactly one frame. A single staging lane in the
   coordinator yields between 64 KiB writes during observed transfer work.
-  The pilot has no network transport or cross-machine bandwidth control.
+  The delta worker reads local packages. The full-generation feed does
+  not deliver deltas or coordinate bandwidth across machines.
 * Invalid trust stops the transaction. A damaged or unsupported payload
   can try the signed whole replacement and then the signed full payload.
   There is at most one attempt per representation. Cancellation and

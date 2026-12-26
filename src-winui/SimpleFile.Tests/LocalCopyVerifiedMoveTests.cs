@@ -270,12 +270,29 @@ public sealed partial class LocalCopyPilotTests
     [LocalCopyServiceTheory]
     [InlineData("after-promotion", true)]
     [InlineData("before-source-retirement", true)]
+    [InlineData("after-retirement-prepared", true)]
     [InlineData("after-source-retirement", false)]
+    [InlineData("after-retirement-parked", false)]
+    [InlineData("after-retirement-published", false)]
     [InlineData("after-receipt", false)]
     public async Task LocalVerifiedMoveNeverRetriesSourceRetirementAfterInterruption(string cut, bool sourceVisible)
     {
         using var f = new VerifiedMoveFixture(nested: true);
         await AssertVerifiedMoveInterruptionAsync(f, cut, sourceVisible);
+    }
+
+    // Even a complete three-row journal is not a committed terminal receipt.
+    private static (string Phase, string Original, string Copy, string Checksum)[] RetirementJournal(VerifiedMoveFixture f)
+    {
+        using var db = new LocalDatabase(f.Ticket, readOnly: true);
+        using var query = db.Prepare("SELECT version,phase,original,replacement,checksum FROM replacement_steps ORDER BY rowid");
+        var rows = new List<(string, string, string, string)>();
+        while (query.Read())
+        {
+            Assert.Equal(0, query.Int(0));
+            rows.Add((query.Text(1), query.Text(2), query.Text(3), query.Text(4)));
+        }
+        return rows.ToArray();
     }
 
     private static async Task AssertVerifiedMoveInterruptionAsync(VerifiedMoveFixture f, string cut, bool sourceVisible)
@@ -286,19 +303,42 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal(IpcErrorKind.Transport, lost.Kind);
         }, promotions: 1, cut: cut);
         f.CheckFiles(sourceVisible, false);
+        var journal = RetirementJournal(f);
+        var count = cut switch
+        {
+            "after-promotion" or "before-source-retirement" => 0,
+            "after-retirement-prepared" or "after-source-retirement" => 1,
+            "after-retirement-parked" => 2,
+            "after-retirement-published" or "after-receipt" => 3,
+            _ => throw new ArgumentOutOfRangeException(nameof(cut)),
+        };
+        Assert.Equal(new[] { "prepared", "parked", "published" }.Take(count), journal.Select(row => row.Phase));
+        foreach (var row in journal)
+        {
+            Assert.Equal(row.Phase == "prepared" ? f.Original : FileRevision.Read(f.Retained), row.Original);
+            Assert.Equal(FileRevision.Read(f.Target), row.Copy);
+            Assert.Equal(64, row.Checksum.Length);
+        }
         if (!sourceVisible) File.WriteAllText(f.Source, "fresh occupant");
         var before = f.Snapshot();
         var committed = cut == "after-receipt";
-        await f.RunAsync(async (client, epoch, ct) =>
+        LocalCopyReceipt? first = null;
+        for (var restart = 0; restart < 2; restart++)
         {
-            var receipt = await LocalCopyPilot.GetReceiptAsync(client, f.Profile, f.Id, ct);
-            Assert.Equal(committed ? "completed" : "needsReview", receipt.Status);
-            Assert.Equal(committed ? "verifiedMove" : "interrupted", receipt.Reason);
-            Assert.Equal(committed, receipt.UndoEligible);
-            Assert.Equal(receipt, await f.Move(client, epoch, ct));
-        });
-        Assert.Equal(before, f.Snapshot());
-        f.Files.CheckHistory(1, committed ? 1 : 0);
+            await f.RunAsync(async (client, epoch, ct) =>
+            {
+                var receipt = await LocalCopyPilot.GetReceiptAsync(client, f.Profile, f.Id, ct);
+                first ??= receipt;
+                Assert.Equal(first, receipt);
+                Assert.Equal(committed ? "completed" : "needsReview", receipt.Status);
+                Assert.Equal(committed ? "verifiedMove" : "interrupted", receipt.Reason);
+                Assert.Equal(committed, receipt.UndoEligible);
+                Assert.Equal(receipt, await f.Move(client, epoch, ct));
+            });
+            Assert.Equal(before, f.Snapshot());
+            Assert.Equal(journal, RetirementJournal(f));
+            f.Files.CheckHistory(1, committed ? 1 : 0);
+        }
     }
 
     [LocalCopyServiceTheory]

@@ -7,6 +7,10 @@ import { parseVersion, releaseLabel } from './lib/release-version.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 
+// Match the Windows client's independent limits in updater/transport.rs.
+const maxInstallerBytes = 512 * 1024 * 1024;
+const maxManifestBytes = 256 * 1024;
+
 function fail(message) {
   console.error(`latest-winui.json failed: ${message}`);
   process.exit(1);
@@ -50,6 +54,9 @@ if (sha256 && !/^[a-f0-9]{64}$/iu.test(sha256)) {
 }
 if (!/^\d+$/u.test(named.size ?? '0') || !Number.isSafeInteger(size)) {
   fail('--size must be a non-negative integer byte count.');
+}
+if (size > maxInstallerBytes) {
+  fail('--size exceeds the automatic updater limit of 512 MiB.');
 }
 if (!['true', 'false'].includes(named['require-installable'] ?? 'false')) {
   fail('--require-installable must be true or false.');
@@ -112,7 +119,9 @@ const payload = {
   },
 };
 
+const json = `${JSON.stringify(payload, null, 2)}\n`;
+if (Buffer.byteLength(json) > maxManifestBytes) fail('Manifest exceeds the automatic updater limit of 256 KiB.');
 fs.mkdirSync(outDir, { recursive: true });
 const outPath = path.join(outDir, 'latest-winui.json');
-fs.writeFileSync(outPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+fs.writeFileSync(outPath, json, 'utf8');
 console.log(`Wrote ${outPath}`);

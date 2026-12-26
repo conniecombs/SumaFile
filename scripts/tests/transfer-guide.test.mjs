@@ -214,18 +214,18 @@ test('a picture of the guide is rendered whole, opaque, and checked not to be em
 
 test('the pictures show what the tutorial describes', () => {
   const helper = read(`${app}/UiSmoke/UiSmokeDriver.TransferGuide.cs`);
-  // The tutorial copies from the left pane to the right: the left pane is the active one, so the toolbar reads
-  // "Copy to right pane", and no message of an earlier scenario lies above the panes.
+  // With the left pane active, the Transfer menu should offer the destination shown in the tutorial.
   const mainWindow = helper.slice(0, helper.indexOf('SmokeGuideShotAsync("main-window"'));
   assert.match(mainWindow, /workspace\.ActivatePane\(PaneId\.Primary\)/u);
   assert.match(mainWindow, /MessageBar\.IsOpen = false/u);
-  assert.match(mainWindow, /Copy to right pane/u, 'and the smoke checks what the toolbar reads');
+  assert.match(mainWindow, /ClassicMenuEntry\("copy-to-pane"\)/u);
+  assert.match(mainWindow, /Text: "Copy to right pane"/u, 'the visible menu entry names the destination');
   // A running task is pictured once bytes have moved, so that its row has a speed.
   const transfers = read(`${app}/UiSmoke/UiSmokeDriver.Transfers.cs`);
   const running = transfers.slice(0, transfers.indexOf('SmokeGuideShotAsync("transfers-running"'));
   assert.match(running.slice(-900), /operation\.ProgressPercent >= 15/u);
   const guideText = guide();
-  assert.match(guideText, /"Copy to right pane"/u, 'the toolbar button as it reads with two panes');
+  assert.match(guideText, /Transfer → Copy to right pane/u, 'the tutorial gives the same menu path');
 });
 
 test('the scenario leaves the settings as it found them', () => {

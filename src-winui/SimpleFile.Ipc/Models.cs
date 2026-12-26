@@ -1907,6 +1907,13 @@ public sealed class AppAboutInfo
     [JsonPropertyName("repository")] public string Repository { get; set; } = "";
 }
 
+public sealed record UpdateOffer(
+    [property: JsonPropertyName("version")] string Version,
+    [property: JsonPropertyName("channel")] string? Channel,
+    [property: JsonPropertyName("url")] string Url,
+    [property: JsonPropertyName("sha256")] string Sha256,
+    [property: JsonPropertyName("size")] long Size);
+
 public sealed class UpdateInfo
 {
     [JsonPropertyName("version")] public string Version { get; set; } = "";

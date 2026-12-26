@@ -136,6 +136,30 @@ Run [the supervised NTFS check](../../scripts/test-media-remount.ps1) from Power
 
 The script never formats, ejects or detaches storage. If the original was independently reformatted, `-Phase reformatted` checks that recovery refuses to scan it. This is a separate negative result. Keep the local evidence private as it contains device identifiers. An interrupted test can leave its test directory for manual inspection. This procedure covers recovery between processes after safe removal. It does not simulate pulling power during a write.
 
+### Power-loss qualification
+
+Use isolated local fixtures. Keep the results of these checks separate.
+
+| Check | Evidence required |
+| --- | --- |
+| Ordinary transfer crash sweeps | Set `SUMAFILE_CRASH_SWEEPS=3` and run `cargo test --offline --locked --all-features -p simplefile-service --lib progress::crash::`. After the child exits, recovery runs twice for the original tree, for modeled loss of unflushed writes where durability is promised, and for lost bytes read as zeros in resumable files. The second recovery must preserve names and bytes. |
+| Verified move pilot | With a matching `SUMAFILE_ENGINE_TEST_ROOT` and `SUMAFILE_COPY_TEST_SERVICE`, run `dotnet test tools/SumaFile.PilotTests --filter FullyQualifiedName~VerifiedMove`. Check the executed test names and skips. Service exits at retirement journal boundaries must preserve the original and the copy. Only a committed receipt permits completed history. |
+| Modeled loss after commit | The verified move cases revert input and output renames independently and together, before and after Undo. Run the same pilot project with `--filter FullyQualifiedName~DataLossWithIntactMetadata` for Copy, Keep both, Replace and verified move. Each case changes a byte on one side and restores the recorded NTFS metadata. Two fresh services must refuse unsafe history changes and preserve the intact data. |
+| Fixed NTFS remount | Follow the [pilot procedure](ENGINE_PILOT.md#disconnect-and-remount-the-pilot-output). Record the result separately from the ordinary USB test. |
+
+**Physical power loss remains an independent release gate.** Use only a
+dedicated disposable lab machine or an independently powered sacrificial
+test device with operator authorization. Never interrupt power to a working
+PC or a drive containing personal data. Keep reference bytes and a manifest
+on independent storage. Record which device lost power and the observed
+transfer phase, including active copying, publication and source retirement.
+After reconnecting, inspect both volumes before retrying. Check receipts,
+file identities, names and bytes against the independent reference. Restart
+twice. Require no missing last good copy, duplicate mutation, false success
+or changes on the second recovery. Preserve ambiguous files for review and
+record unobserved phases as untested. Process exits, simulated data loss
+and virtual disk detachments do not establish physical durability.
+
 ### Controls
 
 | Input | Meaning |

@@ -410,8 +410,8 @@ public sealed partial class NamedPipeJsonClient
     public Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)
         => InvokeAsync<UpdateInfo?>(Protocol.CheckForUpdateMethod, new { }, ct);
 
-    public Task InstallUpdateAsync(CancellationToken ct = default)
-        => InvokeAsync<object?>(Protocol.InstallUpdateMethod, new { }, ct);
+    public Task InstallUpdateAsync(UpdateOffer offer, CancellationToken ct = default)
+        => InvokeAsync<object?>(Protocol.InstallCheckedUpdateMethod, offer, ct);
 
     public Task OpenTerminalAsync(string path, CancellationToken ct = default)
         => InvokeAsync<object?>(Protocol.OpenTerminalMethod, new { path }, ct);

@@ -249,7 +249,7 @@ public interface ISimpleFileIpc : IAsyncDisposable
     Task<SmartFolder[]> DeleteSmartFolderAsync(string id, CancellationToken ct = default);
     Task<AppAboutInfo> GetAppAboutInfoAsync(CancellationToken ct = default);
     Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default);
-    Task InstallUpdateAsync(CancellationToken ct = default);
+    Task InstallUpdateAsync(UpdateOffer offer, CancellationToken ct = default);
     Task OpenTerminalAsync(string path, CancellationToken ct = default);
     Task OpenPowershellAdminAsync(string path, CancellationToken ct = default);
 }

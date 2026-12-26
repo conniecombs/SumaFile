@@ -269,7 +269,7 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             BlockingLane::General,
             simplefile_core::updater::check_for_update,
         ),
-        METHOD_INSTALL_UPDATE => async_ops::install_update(request),
+        METHOD_INSTALL_CHECKED_UPDATE => async_ops::install_update(request),
         METHOD_GET_HOME_DIR => reply_result(request, dirs_home()),
         METHOD_LIST_DRIVES => match parse_nullable_params::<DriveListParams>(request) {
             Ok(p) if p.mode.as_deref() == Some("light") => reply_blocking(

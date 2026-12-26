@@ -46,12 +46,27 @@ public sealed partial class LocalCopyPilotTests
     public async Task WriterModeOrdinaryServiceExcludesOtherProfilesThroughExit(bool crash)
     {
         var f = new ProfileFixture();
+        await WithOrdinaryServiceAsync(f, async (_, ct) =>
+        {
+            using (WriterModeGate.EnterOrdinary()) { }
+            Assert.Throws<IOException>(() => WriterModeGate.EnterEngine());
+            await AssertLaunchRefusedAsync(f.Profile, "Cannot join SumaFile writer mode", ct);
+            Assert.Empty(Directory.EnumerateFiles(f.Profile, "metadata.db*"));
+        }, crash);
+    }
+
+    private static async Task WithOrdinaryServiceAsync(ProfileFixture f,
+        Func<NamedPipeJsonClient, CancellationToken, Task> exercise, bool crash = false)
+    {
         var ordinary = Directory.CreateDirectory(Path.Combine(f.Root, "independent")).FullName;
         var id = Guid.NewGuid();
         var pipe = $"SumaFile.Independent.{id:N}";
         var start = StartInfo(ordinary, id, null, pipe);
         start.Environment.Remove("SUMAFILE_COPY_PILOT_ID");
         start.Environment.Remove("SUMAFILE_COPY_TEST_TRACE");
+        // Never let an updater test fall through to the public feed.
+        start.Environment.Remove("SIMPLEFILE_UPDATE_MANIFEST_JSON");
+        start.Environment["SIMPLEFILE_UPDATE_MANIFEST_PATH"] = Path.Combine(f.Root, "local-update.json");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
         using var job = JobObject.CreateKillOnCloseOnly();
@@ -67,10 +82,7 @@ public sealed partial class LocalCopyPilotTests
                 PipeOptions.CurrentUserOnly, stream => BackendSession.RequireServer(
                     BackendSession.ServerProcessId(stream), service.Id), ct);
             Assert.Equal(Protocol.DomainMethodCount, (await client.HandshakeAsync(secret, ct)).MethodCount);
-            using (WriterModeGate.EnterOrdinary()) { }
-            Assert.Throws<IOException>(() => WriterModeGate.EnterEngine());
-            await AssertLaunchRefusedAsync(f.Profile, "Cannot join SumaFile writer mode", ct);
-            Assert.Empty(Directory.EnumerateFiles(f.Profile, "metadata.db*"));
+            await exercise(client, ct);
             if (crash) service.Kill();
             else await client.ShutdownAsync(ct);
             await service.WaitForExitAsync(ct);

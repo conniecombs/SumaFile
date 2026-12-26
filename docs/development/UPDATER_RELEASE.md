@@ -104,13 +104,18 @@ Settings reports that the latest version is installed.
 When it is newer, the service also reports whether the update is installable
 in the app. It is installable only when the manifest's entry for this platform
 has a trusted URL, a signature, a 64-character hex SHA-256 and a non-zero
-size, and this build has a public key. Settings then offers **Download and
+size up to 512 MiB, this build has a public key and Setup owns the running
+copy. Settings then offers **Download and
 install**. Otherwise it offers **Open download page**, which opens the
 repository's releases page.
 
-**Download and install** calls `install_update`, which is fail-closed:
+**Download and install** calls `install_checked_update` with the version,
+channel, URL, SHA-256 and byte count captured when the check succeeded.
+The old parameterless command is retired. A mixed client and service
+cannot silently fall back to installing a different package.
 
-1. It reads the manifest again and requires a newer version.
+1. It reads the manifest again and requires the same offer and a newer
+   version. A withdrawn offer stops installation.
 2. It requires the package URL to start with
    `https://github.com/conniecombs/SumaFile/releases/`, to end with
    `_x64-winui-setup.exe`, and to contain no backslash or space.
@@ -119,13 +124,22 @@ repository's releases page.
 4. It downloads the setup into the temporary folder and stops as soon as more
    bytes arrive than the manifest declares.
 5. It compares the byte count and the SHA-256 with the manifest.
-6. It reads the downloaded file back from disk and verifies the Ed25519
-   signature against the compiled-in public key.
-7. Only then does it start the setup, silently (`/S`).
+6. It opens the downloaded file for read sharing only, checks its length
+   and digest again, verifies the Ed25519 signature against the compiled-in
+   public key and checks the executable version.
+7. It fetches the manifest once more and checks the offer, signature and
+   installation ownership. It holds the verified file open through process
+   creation. Setup starts silently (`/S`).
 
-A failed download or verification deletes the downloaded file. Any failure
-returns its error; Settings shows it and switches its button to **Open
-download page**.
+The [transport](../../crates/simplefile-core/src/updater/transport.rs)
+limits decoded UTF-8 manifests to 256 KiB, including local overrides.
+HTTP requests require HTTPS through at most five redirects. A manifest
+request has a 60-second deadline and an installer download has 30 minutes.
+The installer limit also bounds the bytes held in memory for signature
+verification. The manifest writer enforces the same size limits.
+
+On failure the service attempts to remove the temporary installer.
+Settings shows the error and switches its button to **Open download page**.
 
 The setup ends matching processes in the selected installation. On silent
 success it relaunches SumaFile if setup stopped the running SumaFile app
@@ -185,7 +199,10 @@ setup: `npm run smoke:winui-installer` and `npm run smoke:winui-upgrade` do,
 and the [release runbook](../../.github/RELEASE.md#local-packaging) lists what
 each needs.
 
-No smoke test runs `install_update` end to end. The upgrade smokes run the
+The [ordinary service test](../../src-winui/SimpleFile.Tests/LocalCopyUpdateOfferTests.cs)
+checks a changed or withdrawn offer over the named pipe with a local
+manifest. It stops before download. No smoke test runs `install_checked_update`
+through installation. The upgrade smokes run the
 same NSIS setup silently over an NSIS install, but they do not go through the
 updater's download and verification, and none covers an in-app update of an
 MSI install or a portable copy. Proving the in-app path needs a signed test

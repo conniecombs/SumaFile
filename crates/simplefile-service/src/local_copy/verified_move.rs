@@ -118,14 +118,17 @@ pub(super) fn finish(
             replacement: revision,
         };
         job.record_swap(0, "prepared", &pair)?;
+        boundary(fixture, id, "after-retirement-prepared");
         history::verify_owned(&target, &pair.replacement)?;
         history::verify_owned(&original, &pair.original)?;
         pair.original = replacement::rename(&original, &pair.original, &paths.retained)?;
         boundary(fixture, id, "after-source-retirement");
         job.record_swap(0, "parked", &pair)?;
+        boundary(fixture, id, "after-retirement-parked");
         history::verify_owned(&original, &pair.original)?;
         history::verify_owned(&target, &pair.replacement)?;
         job.record_swap(0, "published", &pair)?;
+        boundary(fixture, id, "after-retirement-published");
         Ok((original, target, pair.replacement))
     };
     match retire() {

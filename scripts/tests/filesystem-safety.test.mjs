@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const script = ['lib/test-disk-guard.ps1', 'lib/filesystem-suite.ps1', 'test-on-filesystem.ps1']
+const script = ['lib/test-disk-guard.ps1', 'lib/test-vhd.ps1', 'lib/filesystem-suite.ps1', 'test-on-filesystem.ps1']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8').replaceAll('\r\n', '\n'))
   .join('\n');
 

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
+using SimpleFile.Ipc;
 
 namespace SimpleFile.App;
 
@@ -13,7 +14,9 @@ public sealed partial class SettingsWindow
     private const string RepositoryUrl = "https://github.com/conniecombs/SumaFile";
     private const string DownloadUrl = RepositoryUrl + "/releases/latest";
     private FileOperationService? _fileOps;
-    private bool _checkedUpdateIsInstallable;
+    private UpdateOffer? _checkedUpdate;
+    // Settings can reopen while a previous window is still installing.
+    private static int s_updateInProgress;
 
     public Func<XamlRoot, Task>? ManageMemory { get; set; }
 
@@ -134,26 +137,52 @@ public sealed partial class SettingsWindow
         }
     }
 
+    private bool BeginUpdateAction()
+    {
+        if (IsClosed) return false;
+        if (Interlocked.CompareExchange(ref s_updateInProgress, 1, 0) != 0)
+        {
+            UpdateStatusText.Text = "An update check or installation is already in progress.";
+            return false;
+        }
+        CheckUpdatesButton.IsEnabled = false;
+        InstallUpdateButton.IsEnabled = false;
+        return true;
+    }
+
+    private void EndUpdateAction()
+    {
+        Interlocked.Exchange(ref s_updateInProgress, 0);
+        if (IsClosed) return;
+        CheckUpdatesButton.IsEnabled = true;
+        InstallUpdateButton.IsEnabled = true;
+    }
+
+    private void ShowUpdateAction(UpdateOffer? offer)
+    {
+        _checkedUpdate = offer;
+        InstallUpdateButton.Content = offer is null ? "Open download page" : "Download and install";
+        InstallUpdateButton.Visibility = Visibility.Visible;
+    }
+
     private async void OnCheckUpdatesClicked(object sender, RoutedEventArgs e)
     {
-        if (_fileOps == null) return;
-        CheckUpdatesButton.IsEnabled = false;
+        if (_fileOps is not { } fileOps || !BeginUpdateAction()) return;
         InstallUpdateButton.Visibility = Visibility.Collapsed;
-        _checkedUpdateIsInstallable = false;
+        _checkedUpdate = null;
         UpdateStatusText.Text = "Checking for updates…";
         try
         {
-            var update = await _fileOps.CheckForUpdateAsync().ConfigureAwait(true);
+            var update = await fileOps.CheckForUpdateAsync().ConfigureAwait(true);
+            if (IsClosed) return;
             if (update != null)
             {
-                InstallUpdateButton.Visibility = Visibility.Visible;
-                InstallUpdateButton.IsEnabled = true;
-                _checkedUpdateIsInstallable = update.Installable;
-                InstallUpdateButton.Content = update.Installable ? "Download and install" : "Open download page";
+                var offer = UpdateInstallGuard.Capture(update);
+                ShowUpdateAction(offer);
                 var release = string.IsNullOrWhiteSpace(update.Version)
                     ? "An update"
                     : $"Version {ReleaseText.DisplayVersion(update.Version)}";
-                UpdateStatusText.Text = update.Installable
+                UpdateStatusText.Text = offer is not null
                     ? $"{release} is available. SumaFile checks the signed installer before running it."
                     : $"{release} is available. Download it from the release page.";
             }
@@ -167,15 +196,17 @@ public sealed partial class SettingsWindow
         }
         catch (OperationCanceledException)
         {
-            UpdateStatusText.Text = "Update check cancelled.";
+            if (!IsClosed) UpdateStatusText.Text = "Update check cancelled.";
         }
         catch (Exception exception)
         {
+            if (IsClosed) return;
+            ShowUpdateAction(null);
             UpdateStatusText.Text = $"Couldn’t check for updates. {exception.Message}";
         }
         finally
         {
-            CheckUpdatesButton.IsEnabled = true;
+            EndUpdateAction();
         }
     }
 
@@ -184,24 +215,20 @@ public sealed partial class SettingsWindow
 
     private async Task InstallUpdateAsync()
     {
-        if (_fileOps == null) return;
-        if (_checkedUpdateIsInstallable && !await ConfirmUpdateOverTransfersAsync())
-        {
-            return;
-        }
-
+        if (_fileOps is not { } fileOps || !BeginUpdateAction()) return;
+        var offer = _checkedUpdate;
         var installerStarted = false;
-        InstallUpdateButton.IsEnabled = false;
-        UpdateStatusText.Text = _checkedUpdateIsInstallable
-            ? "Downloading and verifying the installer…"
-            : "Opening the download page…";
+        var downloading = false;
         try
         {
-            if (_checkedUpdateIsInstallable)
+            if (offer is not null)
             {
+                if (!await ConfirmUpdateOverTransfersAsync(offer) || IsClosed) return;
+                UpdateStatusText.Text = "Downloading and verifying the installer…";
                 var progress = new Progress<long[]>(values =>
                 {
-                    if (values.Length >= 2)
+                    // Progress callbacks can still be queued after the service returns.
+                    if (downloading && !IsClosed && values.Length >= 2)
                     {
                         var downloaded = values[0];
                         var total = values[1];
@@ -223,31 +250,42 @@ public sealed partial class SettingsWindow
                     }
                 }
 
-                await _fileOps.InstallUpdateAsync(progress).ConfigureAwait(true);
+                if (IsClosed) return;
+                downloading = true;
+                await fileOps.InstallUpdateAsync(offer, progress).ConfigureAwait(true);
                 installerStarted = true;
                 UpdateInstallStartedAction?.Invoke();
-                UpdateStatusText.Text = "The installer is running. SumaFile closes and opens again when the update has finished.";
+                if (!IsClosed)
+                    UpdateStatusText.Text = "The installer is running. SumaFile closes and opens again when the update has finished.";
             }
             else
             {
-                await _fileOps.OpenExternalUrlAsync(DownloadUrl).ConfigureAwait(true);
-                UpdateStatusText.Text = "Download the latest release from the page that opened.";
+                UpdateStatusText.Text = "Opening the download page…";
+                await fileOps.OpenExternalUrlAsync(DownloadUrl).ConfigureAwait(true);
+                if (!IsClosed) UpdateStatusText.Text = "Download the latest release from the page that opened.";
             }
         }
-        catch (Exception exception)
+        catch (OperationCanceledException)
         {
-            InstallUpdateButton.Content = "Open download page";
-            _checkedUpdateIsInstallable = false;
-            UpdateStatusText.Text = $"The update couldn't be installed here. Download it from {DownloadUrl} instead. {exception.Message}";
+            if (!IsClosed) UpdateStatusText.Text = "Update cancelled.";
+        }
+        catch (Exception exception) when (!installerStarted)
+        {
+            if (IsClosed) return;
+            ShowUpdateAction(null);
+            UpdateStatusText.Text = offer is null
+                ? $"Couldn’t open {DownloadUrl}. {exception.Message}"
+                : $"The update couldn't be installed here. Download it from {DownloadUrl} instead. {exception.Message}";
         }
         finally
         {
-            // A second run of the setup beside the first helps nobody: the button stays off once it runs.
-            InstallUpdateButton.IsEnabled = !installerStarted;
+            downloading = false;
+            // The installer closes this process. Prevent a second launch until then.
+            if (!installerStarted) EndUpdateAction();
         }
     }
 
-    private async Task<bool> ConfirmUpdateOverTransfersAsync()
+    private async Task<bool> ConfirmUpdateOverTransfersAsync(UpdateOffer offer)
     {
         var (active, queued) = UnfinishedTransfers?.Invoke() ?? (0, 0);
         if (UpdateInstallGuard.ConfirmText(active, queued) is not { } question)
@@ -257,7 +295,7 @@ public sealed partial class SettingsWindow
 
         var dialog = new ContentDialog
         {
-            Title = "Install the update now?",
+            Title = $"Install version {ReleaseText.DisplayVersion(offer.Version)} now?",
             Content = question,
             PrimaryButtonText = "Install and stop transfers",
             CloseButtonText = "Not now",

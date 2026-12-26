@@ -120,7 +120,7 @@ public static partial class Protocol
     public const string GetAppVersionMethod = "get_app_version";
     public const string GetAppAboutInfoMethod = "get_app_about_info";
     public const string CheckForUpdateMethod = "check_for_update";
-    public const string InstallUpdateMethod = "install_update";
+    public const string InstallCheckedUpdateMethod = "install_checked_update";
     public const string ShowMainWindowMethod = "show_main_window";
     public const string GetAllTagsMethod = "get_all_tags";
     public const string CreateTagMethod = "create_tag";
@@ -266,7 +266,7 @@ public static partial class Protocol
         "get_app_version",
         "get_app_about_info",
         "check_for_update",
-        "install_update",
+        "install_checked_update",
         "show_main_window",
         "get_all_tags",
         "create_tag",

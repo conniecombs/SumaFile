@@ -939,19 +939,23 @@ public class FileOperationServiceTests
         Assert.Equal(seenAfterCancel, seen.Count);
     }
 
+    private static readonly UpdateOffer CheckedUpdate =
+        new("2.0.0", "stable", "https://example.invalid/setup.exe", new string('b', 64), 100);
+
     [Fact]
-    public async Task InstallUpdateAsync_ReportsProgressAndDisposesSubscription()
+    public async Task InstallUpdateAsync_ForwardsCheckedOfferReportsProgressAndDisposesSubscription()
     {
         var seen = new List<long[]>();
         var stub = new ConfigurableIpc();
-        stub.InstallUpdateHandler = ct =>
+        stub.InstallUpdateHandler = (offer, ct) =>
         {
+            Assert.Same(CheckedUpdate, offer);
             stub.Emit(Protocol.UpdateChunkEvent, new long[] { 42, 100 });
             return Task.CompletedTask;
         };
         var service = new FileOperationService(stub);
 
-        await service.InstallUpdateAsync(new InlineProgress<long[]>(seen.Add));
+        await service.InstallUpdateAsync(CheckedUpdate, new InlineProgress<long[]>(seen.Add));
 
         Assert.Single(seen);
         Assert.Equal(new long[] { 42, 100 }, seen[0]);
@@ -959,6 +963,28 @@ public class FileOperationServiceTests
 
         stub.Emit(Protocol.UpdateChunkEvent, new long[] { 100, 100 });
         Assert.Single(seen);
+    }
+
+    [Fact]
+    public async Task InstallUpdateAsync_CancellationReleasesProgressAndClosesJournalEntry()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var journal = TempJournal();
+        var stub = new ConfigurableIpc
+        {
+            InstallUpdateHandler = (offer, ct) =>
+            {
+                Assert.Same(CheckedUpdate, offer);
+                Assert.Equal(cancellation.Token, ct);
+                cancellation.Cancel();
+                return Task.FromCanceled(ct);
+            }
+        };
+        var service = new FileOperationService(stub, journal);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.InstallUpdateAsync(
+            CheckedUpdate, new InlineProgress<long[]>(_ => { }), cancellation.Token));
+        Assert.Equal(0, stub.SubscriptionCount(Protocol.UpdateChunkEvent));
+        Assert.Single(journal.ReadEntries(), entry => entry.OperationType == "update" && entry.State == "cancelled");
     }
 
     [Fact]
@@ -1044,7 +1070,7 @@ public class FileOperationServiceTests
                 return lostReply ? Task.FromCanceled<TransferResult[]>(cts.Token) : Task.FromResult(Array.Empty<TransferResult>());
             },
             CancelOperationHandler = (operationId, ct) => Task.CompletedTask,
-            InstallUpdateHandler = ct => throw new InvalidOperationException("signature mismatch"),
+            InstallUpdateHandler = (_, _) => throw new InvalidOperationException("signature mismatch"),
         };
         var service = new FileOperationService(stub, journal);
 
@@ -1053,7 +1079,7 @@ public class FileOperationServiceTests
             Assert.Equal(IpcErrorKind.Transport, (await Assert.ThrowsAsync<IpcException>(() => copy)).Kind);
         else
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => copy);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.InstallUpdateAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.InstallUpdateAsync(CheckedUpdate));
 
         var entries = journal.ReadEntries();
         Assert.Contains(entries, entry => entry.OperationType == "copy" && entry.State == (lostReply ? "failed" : "cancelled"));

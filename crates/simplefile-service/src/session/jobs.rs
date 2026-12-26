@@ -650,13 +650,17 @@ pub(super) fn spawn_install_update(
     scheduler: BlockingScheduler,
     events: EventSink,
     id: Option<Value>,
+    offer: simplefile_core::updater::UpdateOffer,
 ) {
     tokio::spawn(async move {
         let result = scheduler
             .run_general(move || {
-                simplefile_core::updater::install_update_with_progress(|downloaded, total| {
-                    events.emit(UPDATE_CHUNK, &[downloaded, total]);
-                })
+                simplefile_core::updater::install_update_with_progress(
+                    &offer,
+                    |downloaded, total| {
+                        events.emit(UPDATE_CHUNK, &[downloaded, total]);
+                    },
+                )
             })
             .await;
 

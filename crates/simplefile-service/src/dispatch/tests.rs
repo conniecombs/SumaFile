@@ -136,6 +136,7 @@ fn explorer_browser_enforces_its_advertised_methods_before_parsing_params() {
         "register_archive_engine",
         "create_archive",
         "install_update",
+        "install_checked_update",
         "submit_local_copy",
         "submit_local_move",
         "submit_local_folder",
@@ -931,6 +932,29 @@ fn assert_domain_method_is_wired(state: &mut SessionState, method: &str, id: u64
 }
 
 #[test]
+fn installation_requires_the_checked_offer_and_refuses_the_old_command() {
+    let mut state = SessionState {
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    for (method, code) in [
+        ("install_update", ERR_METHOD_NOT_FOUND),
+        ("install_checked_update", ERR_INVALID_PARAMS),
+    ] {
+        let response = reply(dispatch(&mut state, &request(method, 1, json!({}))));
+        assert_eq!(response.error.unwrap().code, code);
+    }
+    let offer = json!({
+        "version": "0.9.9", "channel": null, "url": "https://example.invalid/setup.exe",
+        "sha256": "a".repeat(64), "size": 123
+    });
+    assert!(matches!(
+        dispatch(&mut state, &request("install_checked_update", 2, offer)),
+        Dispatch::InstallUpdate { .. }
+    ));
+}
+
+#[test]
 fn leftover_domain_methods_are_wired() {
     let _lock = METADATA_DB.blocking_lock();
     let db_path = temp_file("leftover-domain-db", b"");
@@ -957,7 +981,6 @@ fn leftover_domain_methods_are_wired() {
         (25, "get_app_about_info"),
         (26, "cancel_disk_cleanup"),
         (27, "cancel_duplicate_check"),
-        (28, "install_update"),
     ] {
         assert_domain_method_is_wired(&mut state, method, id, json!({}));
     }

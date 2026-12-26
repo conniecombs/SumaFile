@@ -1240,8 +1240,9 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
     public Task<AppAboutInfo> GetAppAboutInfoAsync(CancellationToken ct = default) => _ipc.GetAppAboutInfoAsync(ct);
     public Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default) => _ipc.CheckForUpdateAsync(ct);
 
-    public async Task InstallUpdateAsync(IProgress<long[]>? progress = null, CancellationToken ct = default)
+    public async Task InstallUpdateAsync(UpdateOffer offer, IProgress<long[]>? progress = null, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(offer);
         var ipc = _ipc;
         var operationId = GenerateOperationId();
         _journal?.Started("update", operationId);
@@ -1255,7 +1256,7 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
         }
         try
         {
-            await ipc.InstallUpdateAsync(ct).ConfigureAwait(false);
+            await ipc.InstallUpdateAsync(offer, ct).ConfigureAwait(false);
             _journal?.Completed("update", operationId);
         }
         catch (OperationCanceledException)

@@ -260,6 +260,7 @@ pub(crate) enum Dispatch {
     },
     InstallUpdate {
         id: Option<Value>,
+        offer: simplefile_core::updater::UpdateOffer,
     },
     GenerateThumbnail {
         id: Option<Value>,

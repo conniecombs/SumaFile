@@ -229,6 +229,8 @@ public sealed partial class LocalCopyPilotTests
     [InlineData("substitute", true)]
     [InlineData("edit", false)]
     [InlineData("edit", true)]
+    [InlineData("lost-bytes", false)]
+    [InlineData("lost-bytes", true)]
     [InlineData("vacancy", false)]
     [InlineData("vacancy", true)]
     [InlineData("parent", false)]
@@ -252,6 +254,11 @@ public sealed partial class LocalCopyPilotTests
                 break;
             case "edit":
                 File.WriteAllText(undone ? move.Source : move.Target, "another revision");
+                break;
+            case "lost-bytes":
+                // Before Undo this is the retained original. After Undo
+                // this is the parked copy on the destination volume.
+                DamageVerifiedPayload(retained);
                 break;
             case "vacancy":
                 File.WriteAllText(undone ? move.Target : move.Source, "new occupant");

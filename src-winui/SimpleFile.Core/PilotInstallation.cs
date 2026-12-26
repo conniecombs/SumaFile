@@ -17,7 +17,7 @@ internal sealed record PilotRelease(byte[] Manifest, byte[] Signature, bool Incl
     // even if control returns to that caller while participants drain.
     internal PilotRelease Snapshot()
     {
-        if (Manifest is not { Length: > 0 and <= 16384 } || Signature is not { Length: 64 })
+        if (Manifest is not { Length: > 0 and <= PilotInventory.MaxManifestBytes } || Signature is not { Length: 64 })
             throw new InvalidDataException("Invalid release envelope.");
         return this with { Manifest = [.. Manifest], Signature = [.. Signature] };
     }

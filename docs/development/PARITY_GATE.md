@@ -221,7 +221,7 @@ The eleven Git methods (`get_git_status`, `get_git_repository_status`, `get_git_
 | `get_app_version` | Updates tab | Settings | Settings load | Settings → Updates | `MANUAL` |
 | `get_app_about_info` | About | Settings About + dialog | IPC | About panel | `MANUAL` |
 | `check_for_update` | Check updates | Settings Updates | Rust signed-metadata tests + schema | Check for updates | `PASS` |
-| `install_update` | Install + restart handshake | Settings install; the service verifies the download and starts the installer with `/S`, and no restart event is sent | Rust verify path + FileOperationService progress tests | Signed build smoke | `PASS` |
+| `install_checked_update` | Install + restart handshake | Settings sends the checked offer. The service verifies the download, rechecks the offer and starts the installer with `/S`. No restart event is sent. | Rust verification, named-pipe refusal and FileOperationService progress tests | Signed build smoke | `PASS` |
 
 ### 2.6 FTP/SFTP (plugin `com.sumafile.remote`)
 
