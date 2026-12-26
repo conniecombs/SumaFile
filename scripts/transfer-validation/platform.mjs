@@ -4,30 +4,40 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { checkoutPlugins } from '../lib/plugin-inputs.mjs';
 import { root, windows } from './engine.mjs';
+import { virtualFilesystems } from './options.mjs';
 
 // Keep running the complete groups. A passing sibling cannot stand in for
 // any of these filesystem checks, even if their names share a prefix.
+const verifiedTransfer = 'progress::fidelity::on_the_test_drive::verified_copy_replace_and_move_keep_bytes_and_attributes';
+const fatDownload = 'progress::fidelity::a_download_needs_consent_on_a_drive_without_streams_or_eas';
+const virtualCases = [
+  'journal::tests::renumbered_recovery::replacement_records_use_the_test_volumes_native_layout',
+  'progress::crash::a_replace_without_a_record_leaves_no_backup_name_at_any_point',
+  'interrupted::tests::an_unresolved_replacement_blocks_replay_of_the_crashed_move',
+  'open_list::tests::the_first_line_names_the_task_and_is_on_disk_at_once',
+  'progress::fidelity::on_the_test_drive::a_folder_with_a_stream_goes_whole_to_the_drive',
+  'progress::fidelity::on_the_test_drive::encrypted_files_go_encrypted_or_fail_one_by_one',
+  verifiedTransfer,
+];
+// Only FAT-family destinations must exercise the no-streams/no-EAs paths.
+const fatCases = [
+  ...virtualCases,
+  'file_ops::metadata_preserve::tests::fat_metadata::an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas',
+  fatDownload,
+];
 export const filesystemCases = {
   ntfs: [
+    verifiedTransfer,
     'progress::fidelity::a_copied_or_moved_download_keeps_its_mark_and_its_other_streams',
     'progress::fidelity::a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permissions',
     'progress::fidelity::links::a_copied_folder_keeps_its_junction_as_a_junction',
     'progress::fidelity::efs::an_encrypted_file_copied_into_a_plain_folder_is_encrypted_there',
   ],
-  // At least one completed case per test-on-filesystem.ps1 filter. Both
-  // the service and Core exercise drives without streams or EAs.
-  fat: [
-    'journal::tests::renumbered_recovery::replacement_records_use_the_test_volumes_native_layout',
-    'progress::crash::a_replace_without_a_record_leaves_no_backup_name_at_any_point',
-    'interrupted::tests::an_unresolved_replacement_blocks_replay_of_the_crashed_move',
-    'open_list::tests::the_first_line_names_the_task_and_is_on_disk_at_once',
-    'file_ops::metadata_preserve::tests::fat_metadata::an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas',
-    'progress::fidelity::a_download_needs_consent_on_a_drive_without_streams_or_eas',
-    'progress::fidelity::on_the_test_drive::a_folder_with_a_stream_goes_whole_to_the_drive',
-    'progress::fidelity::on_the_test_drive::encrypted_files_go_encrypted_or_fail_one_by_one',
-  ],
+  fat32: fatCases,
+  exfat: fatCases,
+  refs: virtualCases,
 };
-const exactCases = new Set([...filesystemCases.ntfs, ...filesystemCases.fat]);
+const exactCases = new Set(Object.values(filesystemCases).flat());
 
 // Hardware runners can substitute a measurement adapter without controlling
 // expected hashes, cleanup, trial order or regression thresholds.
@@ -75,6 +85,24 @@ function share(c) {
   });
 }
 
+// Enumerate the assigned letters without opening other volumes or network mappings.
+function assignedDrives(c) {
+  return c.command('pwsh', ['-NoProfile', '-Command', '[Environment]::GetLogicalDrives()'])
+    .trim().toUpperCase().split(/\r?\n/);
+}
+
+export function virtualDiskResults(log, fs) {
+  assert(virtualFilesystems.includes(fs), 'unknown virtual filesystem');
+  assert.doesNotMatch(log, /test disk could not be detached/i);
+  // The script prints this only after verifying the mounted filesystem, running
+  // the tests and detaching the owned disk. FAT32 and exFAT share test names.
+  const lines = log.trimEnd().split(/\r?\n/);
+  const markers = lines.filter(line => line.startsWith('SUMAFILE_FILESYSTEM_VERIFIED '));
+  assert.deepEqual(markers, ['SUMAFILE_FILESYSTEM_VERIFIED ' + fs], 'expected completion for ' + fs);
+  assert.equal(lines.at(-1), markers[0], 'expected completion after cleanup');
+  return { filesystem: fs, ...rustResults(log, filesystemCases[fs]) };
+}
+
 export async function filesystem(c) {
   assert(windows, 'filesystem validation requires Windows');
   const selected = c.options.filesystem;
@@ -95,21 +123,25 @@ export async function filesystem(c) {
       'NTFS fidelity, junctions, permissions, EFS and streams',
       ['progress::fidelity::', ...filesystemCases.ntfs],
       { SUMAFILE_EFS: 'required' },
+      [fatDownload, 'progress::fidelity::links::on_a_real_share_a_junction_fails_its_item_and_the_rest_is_copied'],
     );
   }
-  for (const fs of ['fat32', 'exfat'])
+  for (const fs of virtualFilesystems)
     if (selected === 'all' || selected === fs) {
       await c.test(fs + ' VHD recovery and fidelity', () => {
-        const letter = [...'TSRQPONMLKJIHGFED'].find(l => !existsSync(l + ':\\'));
+        const occupied = assignedDrives(c);
+        const letter = [...'TSRQPONMLKJIHGFED'].find(l => !occupied.includes(l + ':\\'));
         assert(letter, 'no unused drive letter for the validation VHD');
-        const log = c.powershell('../test-on-filesystem.ps1', ['-FileSystem', fs, '-Letter', letter], {
+        const args = ['-FileSystem', fs, '-Letter', letter];
+        if (fs === 'refs' && c.options['refs-dev-drive']) args.push('-DevDrive');
+        const log = c.powershell('../test-on-filesystem.ps1', args, {
           SUMAFILE_CRASH_SWEEPS: String(c.options.sweeps),
-          TMP: c.dir,
-          TEMP: c.dir,
+          SUMAFILE_SMB_SHARE: undefined,
+          SIMPLEFILE_APP_DATA_DIR: c.dir,
+          SIMPLEFILE_METADATA_DB: join(c.dir, 'backend.db'),
         });
-        assert(!existsSync(letter + ':\\'), 'test volume is still attached');
-        assert.doesNotMatch(log, /test disk could not be detached/i);
-        return rustResults(log, filesystemCases.fat);
+        assert(!assignedDrives(c).includes(letter + ':\\'), 'test volume is still attached');
+        return virtualDiskResults(log, fs);
       });
     }
 }

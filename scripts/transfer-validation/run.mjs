@@ -79,6 +79,7 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
     log = 0;
   const isolation = {
     SUMAFILE_TEST_ROOT: undefined,
+    SUMAFILE_TEST_FILESYSTEM: undefined,
     SUMAFILE_SMB_SHARE: undefined,
     SIMPLEFILE_METADATA_DB: join(dir, 'backend.db'),
     SIMPLEFILE_APP_DATA_DIR: dir,
@@ -130,10 +131,11 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
         if (keep) throw error;
       }
     },
-    service: (name, filters, extra = {}) =>
-      c.test(name, () =>
-        rustResults(command(c.exe, ['--test-threads=1', ...filters], { ...isolation, ...extra }), filters),
-      ),
+    service: (name, filters, extra = {}, skip = []) =>
+      c.test(name, () => {
+        const args = ['--test-threads=1', ...filters, ...skip.flatMap(test => ['--skip', test])];
+        return rustResults(command(c.exe, args, { ...isolation, ...extra }), filters);
+      }),
     cargo: (name, args) =>
       c.test(name, () => rustResults(command('cargo', ['test', '--locked', ...args], isolation))),
   };

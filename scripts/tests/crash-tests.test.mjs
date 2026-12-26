@@ -64,8 +64,9 @@ test('the tests on the disk are the build of the test step before, with the name
   const before = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? '')).run.trim().split('\n')[0];
   const script = read('scripts/test-on-filesystem.ps1');
   const onDisk = /&\s+(cargo test [^\n]*)/u.exec(script)?.[1].trim();
-  // With the copies to a drive without named streams or extended attributes, which only such a disk can test.
-  assert.equal(onDisk, `${before} -- journal crash interrupted:: open_list:: drive_without_streams_or_eas on_the_test_drive::`);
+  assert.equal(onDisk, `${before} -- @filters`);
+  assert.match(script, /\$filters = @\('journal', 'crash', 'interrupted::', 'open_list::', 'on_the_test_drive::'\)/u);
+  assert.match(script, /if \(\$FileSystem -ne 'refs'\) \{ \$filters \+= 'drive_without_streams_or_eas' \}/u);
 });
 
 test('CI tests EFS, and a host that cannot encrypt does not pass the tests untested', () => {

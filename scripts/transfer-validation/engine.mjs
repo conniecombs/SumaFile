@@ -61,6 +61,7 @@ export function engine(exe, dir, timeout = 120_000) {
       env: {
         ...process.env,
         SUMAFILE_TEST_ROOT: undefined,
+        SUMAFILE_TEST_FILESYSTEM: undefined,
         SUMAFILE_SMB_SHARE: undefined,
         SIMPLEFILE_APP_DATA_DIR: dir,
         SIMPLEFILE_METADATA_DB: join(dir, 'settings.db'),

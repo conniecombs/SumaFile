@@ -32,7 +32,7 @@ on:
       filesystem:
         description: Target for the filesystem module
         type: choice
-        options: [all, ntfs, exfat, fat32, smb]
+        options: [all, ntfs, exfat, fat32, refs, smb]
         default: all
       seed:
         description: Unsigned 32-bit seed, blank derives it from the commit

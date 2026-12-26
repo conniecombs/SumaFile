@@ -1,10 +1,11 @@
 #Requires -Version 7
+#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
 Runs the transfer engine's recovery and crash tests on a disk of another file system.
 
 .DESCRIPTION
-Recovery tells the files a transfer left by their file IDs. NTFS keeps a file's ID for its life; FAT and exFAT give
+Recovery tells the files a transfer left by their file IDs. NTFS and ReFS keep a file's ID for its life. FAT and exFAT give
 a file another ID when it is renamed, and there the records of a Replace also say what its files look like. This
 makes a small virtual disk, formats it, runs the tests with their folders on it (SUMAFILE_TEST_ROOT), and takes the
 disk away again.
@@ -17,14 +18,25 @@ second time.
 
 .EXAMPLE
 ./scripts/test-on-filesystem.ps1 -FileSystem exfat
+
+.EXAMPLE
+./scripts/test-on-filesystem.ps1 -FileSystem refs
+
+.EXAMPLE
+./scripts/test-on-filesystem.ps1 -FileSystem refs -DevDrive
+On Windows clients with Dev Drive support enabled, use a dynamic 64 GiB image.
+This does not enable Dev Drives or change the host's filter settings.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('exfat', 'fat32')][string]$FileSystem,
-    [ValidatePattern('^[A-Z]$')][string]$Letter = 'T'
+    [Parameter(Mandatory)][ValidateSet('exfat', 'fat32', 'refs')][string]$FileSystem,
+    [ValidatePattern('^[A-Z]$')][string]$Letter = 'T',
+    [switch]$DevDrive
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$FileSystem = $FileSystem.ToLowerInvariant()
+if ($DevDrive -and $FileSystem -ne 'refs') { throw 'Dev Drive requires ReFS.' }
 $Letter = $Letter.ToUpperInvariant()
 $id = [guid]::NewGuid().ToString('N')
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "sumafile-$id"
@@ -112,8 +124,17 @@ function Invoke-DiskPart([string[]]$Lines) {
         } finally {
             $file.Dispose()
         }
-        $output = & (Join-Path ([Environment]::SystemDirectory) 'diskpart.exe') /s $commands 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "diskpart failed ($LASTEXITCODE):`n$($output -join "`n")" }
+        # Do not let the commands change between validation and execution.
+        $guard = [IO.File]::OpenRead($commands)
+        try {
+            if (![Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($bytes, [IO.File]::ReadAllBytes($commands))) {
+                throw "The DiskPart instructions changed."
+            }
+            $output = & (Join-Path ([Environment]::SystemDirectory) 'diskpart.exe') /s $commands 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "diskpart failed ($LASTEXITCODE):`n$($output -join "`n")" }
+        } finally {
+            $guard.Dispose()
+        }
     } finally {
         Remove-Item -LiteralPath $commands
     }
@@ -134,18 +155,54 @@ function Get-TestImage {
     return $images[0]
 }
 
-function Assert-TestVolume {
+# VHDX volumes are partitions on a disk. On Windows clients the direct
+# Get-Volume -DiskImage association can return no volume for these images.
+function Get-TestPartition {
     $image = Get-TestImage
-    if ($image.Attached -ne $true) { throw "The new virtual disk is not attached." }
-    $volumes = @(Get-Volume -DiskImage $image -ErrorAction Stop)
+    if ($image.Attached -ne $true -or $null -eq $image.Number -or
+        $image.DevicePath -ne "\\.\PhysicalDrive$($image.Number)") {
+        throw "Cannot identify the attached image's disk. Device '$($image.DevicePath)', number '$($image.Number)'."
+    }
+    $partitions = @(Get-Partition -DiskNumber $image.Number -ErrorAction Stop)
+    if ($partitions.Count -ne 1 -or $partitions[0].DiskNumber -ne $image.Number) {
+        throw "Expected a single partition on the attached test image. Found $($partitions.Count)."
+    }
+    return $partitions[0]
+}
+
+function Assert-TestVolume {
+    $partition = Get-TestPartition
+    $volumes = @(Get-Volume -Partition $partition -ErrorAction Stop)
     $assigned = @(Get-Volume -DriveLetter $Letter -ErrorAction Stop)
     if ($volumes.Count -ne 1 -or $assigned.Count -ne 1 -or
         [string]::IsNullOrWhiteSpace($volumes[0].UniqueId) -or
         $volumes[0].UniqueId -ne $assigned[0].UniqueId -or
         $assigned[0].DriveLetter -ne $Letter -or $assigned[0].FileSystem -ne $FileSystem -or
         $assigned[0].FileSystemLabel -ne $label) {
-        throw "The test disk, drive letter, label and file system do not match."
+        throw "Expected $label ($FileSystem) on $Letter. Found $($assigned[0].FileSystemLabel) ($($assigned[0].FileSystem)), image volume '$($volumes[0].UniqueId)', assigned '$($assigned[0].UniqueId)'."
     }
+}
+
+function Get-EmptyDevPartition {
+    $partition = Get-TestPartition
+    $disk = Get-Disk -Number $partition.DiskNumber -ErrorAction Stop
+    $raw = @(Get-Volume -Partition $partition -ErrorAction Stop)
+    if ($disk.BusType -ne 'File Backed Virtual' -or $disk.IsBoot -ne $false -or $disk.IsSystem -ne $false -or
+        $raw.Count -ne 1 -or $raw[0].FileSystemType -notin 'Unknown','RAW' -or
+        $partition.Size -lt 50GB -or $partition.Size -gt 64GB) {
+        throw "Expected an unformatted Dev Drive test partition. Bus '$($disk.BusType)', type '$($raw[0].FileSystemType)', bytes $($partition.Size)."
+    }
+    return $partition
+}
+
+function Initialize-TestDevDrive {
+    # Format only the new, empty partition reached through the pinned image.
+    # Never select a format target by drive letter or a supplied disk number.
+    $partition = Get-EmptyDevPartition
+    Assert-FreeTestLetter
+    [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $false)
+    Format-Volume -Partition $partition -FileSystem ReFS -DevDrive -NewFileSystemLabel $label -Confirm:$false -ErrorAction Stop | Out-Null
+    Add-PartitionAccessPath -InputObject $partition -AccessPath "${Letter}:\" -ErrorAction Stop
 }
 
 # Says what happened, in the log and in the run summary.
@@ -172,7 +229,9 @@ function Invoke-TestSuite {
         Write-Outcome "Recovery, crash and metadata suite on $FileSystem with $sweeps crash sweep(s) per scenario."
         Push-Location -LiteralPath $root
         try {
-            & cargo test --locked --all-features --no-fail-fast -- journal crash interrupted:: open_list:: drive_without_streams_or_eas on_the_test_drive::
+            $filters = @('journal', 'crash', 'interrupted::', 'open_list::', 'on_the_test_drive::')
+            if ($FileSystem -ne 'refs') { $filters += 'drive_without_streams_or_eas' }
+            & cargo test --locked --all-features --no-fail-fast -- @filters
             $code = $LASTEXITCODE
         } finally {
             Pop-Location
@@ -201,7 +260,10 @@ try {
         throw "Choose a short local ASCII temporary directory for DiskPart."
     }
     Assert-FreeTestLetter
-    Get-Command -Name Get-DiskImage, Get-Volume -ErrorAction Stop | Out-Null
+    Get-Command -Name Get-DiskImage, Get-Partition, Get-Volume -ErrorAction Stop | Out-Null
+    if ($DevDrive -and !(Get-Command Format-Volume).Parameters.ContainsKey('DevDrive')) {
+        throw 'Dev Drive formatting is unavailable on this host.'
+    }
     if (-not [SumaFile.TestDiskGuard]::CreateDirectoryW($scratch, [IntPtr]::Zero)) {
         throw "Could not create a new private test directory at $scratch."
     }
@@ -209,20 +271,26 @@ try {
     if (Test-Path -LiteralPath $vhd) { throw "The test image path is already occupied." }
     # Separate creation from attachment. An interrupted attach may leave
     # the image mounted without a letter, while a failed create owns nothing.
-    Invoke-DiskPart @("create vdisk file=`"$vhd`" maximum=512 type=expandable")
+    # Allow space for ReFS metadata without preallocating the image.
+    $sizeMiB = if ($DevDrive) { 65536 } elseif ($FileSystem -eq 'refs') { 4096 } else { 512 }
+    Invoke-DiskPart @("create vdisk file=`"$vhd`" maximum=$sizeMiB type=expandable")
     $imagePin = [SumaFile.TestDiskGuard]::Pin($vhd, $false, $false)
     Assert-FreeTestLetter
     [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $false)
-    Invoke-DiskPart @(
+    $layout = @(
         "select vdisk file=`"$vhd`"",
         'attach vdisk',
-        'create partition primary',
-        "format fs=$FileSystem quick label=$label",
-        "assign letter=$Letter"
+        'create partition primary'
     )
+    if (!$DevDrive) {
+        $layout += "format fs=$FileSystem quick label=$label", "assign letter=$Letter"
+    }
+    Invoke-DiskPart $layout
     [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $false)
+    if ($DevDrive) { Initialize-TestDevDrive }
     Assert-TestVolume
     Invoke-TestSuite
+    Assert-TestVolume
 } catch {
     $failure = "The $FileSystem test run failed. $_"
 } finally {
@@ -252,3 +320,4 @@ if ($failure) {
     Write-Outcome $failure
     throw $failure
 }
+Write-Host "SUMAFILE_FILESYSTEM_VERIFIED $FileSystem"

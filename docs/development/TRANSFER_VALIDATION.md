@@ -78,6 +78,8 @@ npm run validate:transfers -- --modules randomized --cases 10000 --seed 4031
 npm run validate:transfers -- --modules performance-regression --size small --runs 5
 npm run validate:transfers -- --profile release --group performance --working-tree
 npm run validate:transfers -- --modules filesystem --filesystem exfat
+npm run validate:transfers -- --modules filesystem --filesystem refs
+npm run validate:transfers -- --modules filesystem --filesystem refs --refs-dev-drive
 npm run validate:transfers -- --modules endurance --seconds 1800
 ```
 
@@ -90,7 +92,24 @@ npm run build:plugins
 npm run validate:transfers -- --modules ipc,ui
 ```
 
-Use a disposable Windows VM for the filesystem and network modules. The FAT tests attach a temporary VHD, NTFS fidelity enables EFS checks which can create a user certificate, and the SMB tests temporarily create a local share. These require an administrator, available drive letters, EFS support and the Windows Server service. A missing required capability fails its test. The named share, VHDs and local test fixtures are generated for the run. The runner never asks for a production destination or NAS credentials.
+Use a disposable Windows VM for the filesystem and network modules. The network module creates a temporary local share and requires an administrator and the Windows Server service. To test only local volumes, select `--modules filesystem` and omit `smb`. The runner generates the share, VHDs and test fixtures. It never asks for a production destination or NAS credentials.
+
+### Qualify local filesystems
+
+Use an NTFS temporary directory. The EFS checks require encryption support and can create a certificate for the current user. Run the virtual disk tests from an elevated PowerShell 7 session in a trusted checkout. The tests require a free drive letter and use new, expandable VHDX files. They never format a supplied device.
+
+| Target | Test volume | Required evidence |
+| --- | --- | --- |
+| `ntfs` | Local temporary directory | Verified copy, replacement and move, permissions, streams, junctions and encryption |
+| `fat32` and `exfat` | Separate 512 MiB images | Recovery when a rename can change identity, interrupted replacement, consent for metadata loss and refusal to expose encrypted data |
+| `refs` | 4 GiB image on hosts supporting ordinary ReFS formatting | Recovery with stable file identities, published revisions, stream handling and encryption policy |
+| `refs` with `--refs-dev-drive` | 64 GiB expandable ReFS image on Windows clients with Dev Drive formatting enabled | Same ReFS checks using the host's existing Dev Drive configuration |
+
+On a Windows client that rejects ordinary ReFS formatting, explicitly add `--refs-dev-drive` to the `refs` or `all` command. It changes only the ReFS fixture. No host filter or Dev Drive settings are changed. For a direct run use `.\scripts\test-on-filesystem.ps1 -FileSystem refs -DevDrive`. An unavailable format fails the run.
+
+Each virtual disk runs the recovery, crash and transfer suites. The runner checks the image's partition, the assigned volume ID, format and label before and after the tests. Native tests also read the destination filesystem through an open directory handle. The report requires named passing cases and one matching `SUMAFILE_FILESYSTEM_VERIFIED` line after cleanup. If cleanup cannot establish ownership, inspect the reported path and attachment before retrying.
+
+These runs exercise the ordinary transfer engine. They leave the isolated pilot's fixed NTFS requirement in place. Record removable media, hardware interruption, physical power loss, network behavior and ReFS block cloning separately.
 
 ### Controls
 
@@ -98,7 +117,7 @@ Use a disposable Windows VM for the filesystem and network modules. The FAT test
 | --- | --- |
 | `profile` | Preset above. Local default is quick. |
 | `modules` | `profile`, `all` or comma-separated IDs below. Selecting performance-regression automatically includes benchmark. |
-| `filesystem` | `all` runs NTFS, FAT32 and exFAT. Select `ntfs`, `fat32`, `exfat` or `smb` to focus the filesystem module. Network always includes SMB, with duplicate work suppressed. |
+| `filesystem` | `all` runs NTFS, FAT32, exFAT and ReFS. Select `ntfs`, `fat32`, `exfat`, `refs` or `smb` to focus the filesystem module. Network always includes SMB, with duplicate work suppressed. |
 | `size` | `small`, `standard` or `extended`. Changes the benchmark corpus only. |
 | `seed` | Unsigned 32-bit integer. GitHub defaults to the first eight hex digits of the commit. Local default is 42. |
 | `cases`, `sweeps` | 1–100,000 generated operations and 1–25 crash sweeps per scenario. |
@@ -116,7 +135,7 @@ The CLI uses these names with `--`. Local-only options include `--plan`, `--grou
 | 2 | `operations` | Real copies and moves cover skip, replace, keep both, replace older, replace different, merge, empty and nested folders, Unicode, zero-byte and buffer-boundary files. |
 | 3 | `crash` | Existing child processes terminate at filesystem mutation boundaries. Recovery is checked twice, including a model that discards unflushed bytes, damaged checkpoints, resumed work and journal parsing. Actual machine power loss remains a hardware test. |
 | 4 | `faults` | Read, write, cancellation and transient faults at 64 KiB during replacement check original preservation and retry. Service tests cover full disks, locks, failed verification and rollback. Mid-file cancellation waits for worker acknowledgement. |
-| 5 | `filesystem` | NTFS fidelity checks exercise EFS, streams, permissions, junctions and long names. Fresh FAT32 and exFAT virtual disks exercise recovery where file identity and metadata differ. |
+| 5 | `filesystem` | NTFS fidelity checks exercise EFS, streams, permissions, junctions and long names. Fresh FAT32, exFAT and ReFS virtual disks exercise recovery where file identity and metadata differ. |
 | 6 | `benchmark` | Release builds exercise ten reproducible datasets. Timings exclude independent verification. Every result must pass the manifest and byte checks before entering the comparison. |
 | 7 | `performance-regression` | Candidate and baseline alternate first position on the same worker against the same generated source. Each measurement uses a separate settings DB. Missing samples fail. |
 | 8 | `concurrency` | Two separate service test processes race for one unowned name. Exactly one must commit, both sources must survive, and the destination must match the winner. Additional tests cover scheduler overlap, cancellation and write races. |

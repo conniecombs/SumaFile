@@ -21,6 +21,7 @@ export const groups = {
   endurance: ['endurance'],
 };
 export const modules = Object.values(groups).flat();
+export const virtualFilesystems = ['fat32', 'exfat', 'refs'];
 
 const presets = {
   quick: { cases: 100, sweeps: 1, runs: 3, seconds: 60, size: 'small' },
@@ -39,6 +40,7 @@ const keys = [
   'size',
   'seconds',
   'filesystem',
+  'refs-dev-drive',
   'strict',
   'baseline',
 ];
@@ -81,7 +83,12 @@ export function settings(raw = {}, defaultSeed = 42) {
   const size = raw.size && raw.size !== 'profile' ? raw.size : defaults.size;
   const filesystem = raw.filesystem || 'all';
   assert(['small', 'standard', 'extended'].includes(size), 'unknown workload size');
-  assert(['all', 'ntfs', 'fat32', 'exfat', 'smb'].includes(filesystem), 'unknown filesystem');
+  assert(['all', 'ntfs', ...virtualFilesystems, 'smb'].includes(filesystem), 'unknown filesystem');
+  const devDrive = raw['refs-dev-drive'] ?? false;
+  assert(typeof devDrive === 'boolean', 'refs-dev-drive must be boolean');
+  if (devDrive) {
+    assert(chosen.includes('filesystem') && ['all', 'refs'].includes(filesystem), '--refs-dev-drive requires ReFS');
+  }
   const strict = raw.strict === '' ? false : (raw.strict ?? false);
   assert([true, false, 'true', 'false'].includes(strict), 'strict must be boolean');
   const baseline = raw.baseline || 'HEAD^';
@@ -94,6 +101,7 @@ export function settings(raw = {}, defaultSeed = 42) {
     modules: chosen,
     size,
     filesystem,
+    ...(devDrive && { 'refs-dev-drive': true }),
     baseline,
     strict: strict === true || strict === 'true',
     seed: number('seed', 0, 4294967295),
@@ -138,6 +146,7 @@ export function parse(args, env = process.env) {
     options: {
       ...Object.fromEntries([...keys, 'group', 'out', 'driver', 'replay'].map(k => [k, { type: 'string' }])),
       strict: { type: 'boolean' },
+      'refs-dev-drive': { type: 'boolean' },
       plan: { type: 'boolean' },
       'keep-failed': { type: 'boolean' },
       'working-tree': { type: 'boolean' },

@@ -90,7 +90,8 @@ encryption makes a certificate for the user. A detach is tried whenever the disk
 `diskpart` stopped half-way. That is the test step's own command with the test names added, so nothing is built a
 second time. A disk that cannot be made and a failing test both fail the step; the
 outcome is also in the run summary. The script needs an administrator, which the runners are, and can be run on a
-PC the same way.
+PC the same way. The separate [transfer validation filesystem module](TRANSFER_VALIDATION.md#qualify-local-filesystems)
+also tests ReFS. Its ReFS selection omits the FAT-specific tests for drives without streams or extended attributes.
 
 The branch protection baseline in `.github/branch-protection.json` requires
 the `CI required` check on an up-to-date branch.

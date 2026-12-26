@@ -200,8 +200,9 @@ and writes a TRX report per direction. Require ten passes in each report.
 Coverage includes late occupants, interrupted publication and source
 retirement, verified contents and distinct volume identities, managed
 update and rollback, and Undo and Redo after relaunch. These checks cover
-the staged pilot on the selected disks. FAT32 and exFAT use a separate
-administrative VHD fixture in `scripts/test-on-filesystem.ps1`.
+the staged pilot on the selected disks. The ordinary transfer engine has a
+separate [FAT32, exFAT and ReFS procedure](TRANSFER_VALIDATION.md#qualify-local-filesystems).
+Those results do not expand the pilot's fixed NTFS admission rules.
 
 ### Reviewed alternate names
 

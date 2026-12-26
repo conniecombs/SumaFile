@@ -9,7 +9,9 @@ import { assess, growth, workloads, corpus, metrics } from '../transfer-validati
 import { execFileSync } from 'node:child_process';
 import { dimensions, pairwise } from '../transfer-validation/policy.mjs';
 import { modules, settings, matrix, parse, planComparison } from '../transfer-validation/options.mjs';
-import { checkSettingsPages, checkUi, filesystemCases, rustResults } from '../transfer-validation/platform.mjs';
+import {
+  checkSettingsPages, checkUi, filesystem, filesystemCases, rustResults, virtualDiskResults,
+} from '../transfer-validation/platform.mjs';
 import { combine, failed, failure, writeReport, schema } from '../transfer-validation/report.mjs';
 import { parseWorkflow } from '../lib/workflow-policy.mjs';
 
@@ -328,28 +330,87 @@ test('a successful process without actual Rust or UI coverage is insufficient', 
   );
 });
 
-test('filesystem qualification requires exact passing cases from every selected Rust group', () => {
-  const log = names => [
+function rustLog(names) {
+  return [
     ...names.map(name => 'test ' + name + ' ... ok'),
     'test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored',
   ].join('\r\n');
-  const fat = filesystemCases.fat;
-  for (const filter of ['journal::', '::crash::', 'interrupted::', 'open_list::', 'on_the_test_drive::'])
-    assert(fat.some(name => name.includes(filter)), 'missing filesystem filter ' + filter);
-  assert(fat.some(name => name.endsWith('replacement_records_use_the_test_volumes_native_layout')));
-  assert(fat.includes('file_ops::metadata_preserve::tests::fat_metadata::an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas'));
-  assert(fat.includes('progress::fidelity::a_download_needs_consent_on_a_drive_without_streams_or_eas'));
-  for (const required of [filesystemCases.ntfs, fat]) {
-    const complete = log(required.slice(0, 2)) + '\r\n' + log(required.slice(2));
+}
+
+test('filesystem qualification requires exact passing cases from every selected Rust group', () => {
+  const { ntfs, fat32, exfat, refs } = filesystemCases;
+  assert.deepEqual(fat32, exfat);
+  for (const disk of [fat32, refs]) {
+    for (const filter of ['journal::', '::crash::', 'interrupted::', 'open_list::', 'on_the_test_drive::'])
+      assert(disk.some(name => name.includes(filter)), 'missing filesystem filter ' + filter);
+    assert(disk.some(name => name.endsWith('replacement_records_use_the_test_volumes_native_layout')));
+  }
+  assert(fat32.includes('file_ops::metadata_preserve::tests::fat_metadata::an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas'));
+  assert(fat32.includes('progress::fidelity::a_download_needs_consent_on_a_drive_without_streams_or_eas'));
+  assert(!refs.some(name => name.includes('drive_without_streams_or_eas')));
+  for (const required of [ntfs, fat32, refs]) {
+    assert(required.includes('progress::fidelity::on_the_test_drive::verified_copy_replace_and_move_keep_bytes_and_attributes'));
+    const complete = rustLog(required.slice(0, 2)) + '\r\n' + rustLog(required.slice(2));
     assert.deepEqual(rustResults(complete, required).names, required);
     assert.throws(() => rustResults(complete + '\ntest unrelated ... ok', required), /pass counts disagree/);
     for (const missing of required) {
-      const partial = log(required.filter(name => name !== missing));
+      const partial = rustLog(required.filter(name => name !== missing));
       const skipped = 'test ' + missing + ' ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored';
-      for (const misleading of ['filter: ' + missing, skipped, log([missing + '_other'])])
+      for (const misleading of ['filter: ' + missing, skipped, rustLog([missing + '_other'])])
         assert.throws(() => rustResults(partial + '\n' + misleading, required), /no passing Rust test/);
     }
   }
+});
+
+test('virtual disk evidence must identify exactly one matching completed filesystem', () => {
+  for (const fs of ['fat32', 'exfat', 'refs']) {
+    const cases = filesystemCases[fs];
+    const log = rustLog(cases);
+    const marker = '\r\nSUMAFILE_FILESYSTEM_VERIFIED ' + fs + '\r\n';
+    assert.equal(virtualDiskResults(log + marker, fs).filesystem, fs);
+    for (const invalid of [log, marker + log, log + marker + marker, log + marker.replace(fs, 'ntfs')])
+      assert.throws(() => virtualDiskResults(invalid, fs), /expected completion/);
+    assert.throws(() => virtualDiskResults(rustLog(cases.slice(1)) + marker, fs), /no passing Rust test/);
+  }
+});
+
+test('filesystem selection runs only the requested local volumes', { skip: !windows }, async () => {
+  for (const selected of ['ntfs', 'fat32', 'exfat', 'refs', 'all']) {
+    const flags = selected === 'all' ? ['--refs-dev-drive'] : [];
+    const options = parse(['--modules', 'filesystem', '--filesystem', selected, ...flags], {}).options;
+    const ran = [];
+    await filesystem({
+      dir: 'fixture',
+      options,
+      test: (_name, run) => run(),
+      command: (_program, args) => args.at(-1).includes('GetLogicalDrives') ? 'C:\\\r\nT:\\\r\n' : 'NTFS',
+      service: (_name, filters, env, skip) => {
+        assert.deepEqual(filters, ['progress::fidelity::', ...filesystemCases.ntfs]);
+        assert.equal(env.SUMAFILE_EFS, 'required');
+        assert(skip.some(name => name.includes('drive_without_streams_or_eas')));
+        assert(skip.some(name => name.includes('on_a_real_share')));
+        ran.push('ntfs');
+      },
+      powershell: (script, args, env) => {
+        const fs = args[1];
+        assert.equal(script, '../test-on-filesystem.ps1');
+        const extra = selected === 'all' && fs === 'refs' ? ['-DevDrive'] : [];
+        assert.deepEqual(args, ['-FileSystem', fs, '-Letter', 'S', ...extra]);
+        assert.equal(env.SUMAFILE_CRASH_SWEEPS, String(options.sweeps));
+        ran.push(fs);
+        return rustLog(filesystemCases[fs]) + '\nSUMAFILE_FILESYSTEM_VERIFIED ' + fs;
+      },
+    });
+    assert.deepEqual(ran, selected === 'all' ? ['ntfs', 'fat32', 'exfat', 'refs'] : [selected]);
+  }
+});
+
+test('Dev Drive formatting requires a ReFS target and an explicit boolean', () => {
+  const args = ['--modules', 'filesystem', '--refs-dev-drive', '--filesystem'];
+  assert.equal(parse([...args, 'refs'], {}).options['refs-dev-drive'], true);
+  assert.throws(() => parse([...args, 'exfat'], {}), /requires ReFS/);
+  assert.throws(() => parse(['--modules', 'operations', '--refs-dev-drive'], {}), /requires ReFS/);
+  assert.throws(() => settings({ modules: 'filesystem', 'refs-dev-drive': 'false' }), /must be boolean/);
 });
 
 const goodSettings = {
