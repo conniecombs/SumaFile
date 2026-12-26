@@ -27,18 +27,37 @@ internal static class PilotDeltaWorker
         CancellationToken ct = default, Action<PilotWorkerUsage>? measure = null) =>
         Run(build, basis, patch, targetLength, false, ct, measure);
 
+    internal static byte[] DecodeNext(PilotGeneration build, byte[] basis, byte[] patch, int targetLength,
+        CancellationToken ct, Action<PilotWorkerUsage>? measure = null) =>
+        Run(build, basis, patch, targetLength, false, ct, measure, next: true);
+
+    internal static void ProbeNext(PilotGeneration build, CancellationToken ct)
+    {
+        // The separately pinned worker must read frames produced by the old one.
+        var basis = new byte[131073];
+        new Random(821).NextBytes(basis);
+        var target = (byte[])basis.Clone();
+        target[126] ^= 73;
+        var patch = Encode(build, basis, target, ct);
+        if (!DecodeNext(build, basis, patch, target.Length, ct).AsSpan().SequenceEqual(target))
+            throw new InvalidDataException("Delta worker compatibility probe failed.");
+    }
+
     private static byte[] Run(PilotGeneration build, byte[] basis, byte[] payload, int targetLength,
-        bool encode, CancellationToken ct, Action<PilotWorkerUsage>? measure = null)
+        bool encode, CancellationToken ct, Action<PilotWorkerUsage>? measure = null, bool next = false)
     {
         ct.ThrowIfCancellationRequested();
         if (!build.HasDelta || basis.Length is <= 0 or > MaxBytes || payload.Length is <= 0 or > MaxBytes ||
             targetLength is <= 0 or > MaxBytes)
             throw new InvalidDataException("Missing delta worker or unsupported size.");
 
-        var start = new ProcessStartInfo(Path.Combine(build.Root, Executable))
+        if (next && build.NextWorkerDigest is null)
+            throw new InvalidDataException("The next worker is not pinned.");
+        var directory = next ? Path.Combine(build.Root, "worker-next") : build.Root;
+        var start = new ProcessStartInfo(Path.Combine(directory, Executable))
         {
             ArgumentList = { encode ? "encode" : "decode" },
-            WorkingDirectory = build.Root, UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false),
         };

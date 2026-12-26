@@ -46,7 +46,8 @@ internal sealed record PilotDrainReply(LocalCopyPause Observed, bool Cancellatio
 internal sealed record PilotSelection(int Version, string InstallId, string Runtime, byte[] Publisher,
     PilotMember[] Members, long Revision, long SequenceFloor, PilotPhase Phase, PilotRelease Selected,
     PilotRelease? Predecessor, PilotRelease? Candidate, PilotConsent? Consent, PilotEvidence[] Evidence, string Result,
-    PilotManagedRegistration? Registration = null)
+    PilotManagedRegistration? Registration = null, string? PortableDigest = null, PilotRetention? Retention = null,
+    PilotWorkerTicket? Worker = null)
 {
     internal bool AllowsLaunch => Phase is PilotPhase.Stable or PilotPhase.RolledBack or PilotPhase.Deferred;
 }
@@ -111,11 +112,12 @@ internal sealed partial class PilotInstallation
 
     // Called once, before any engine for this fixture is started. Missing or
     // damaged selection records never become a new blank installation.
-    internal void Initialize(PilotGeneration build, PilotRelease baseline, byte[] publisher)
+    internal void Initialize(PilotGeneration build, PilotRelease baseline, byte[] publisher, PilotPortable? portable = null)
     {
         baseline = baseline.Snapshot();
         if (publisher is not { Length: > 0 and <= 256 }) throw new InvalidDataException("Invalid publisher.");
         publisher = [.. publisher];
+        portable?.Revalidate(_root, publisher);
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
         using var verified = baseline.Verify(_root, publisher, 0);
         var members = Members();
@@ -132,11 +134,12 @@ internal sealed partial class PilotInstallation
         }
         Directory.CreateDirectory(Path.Combine(_root, "shadows"));
         Save(new(1, _identity, build.Digest, publisher, members, 1, baseline.Sequence,
-            PilotPhase.Stable, baseline, null, null, null, [], "Initialized"));
+            PilotPhase.Stable, baseline, null, null, null, [], "Initialized", PortableDigest: portable?.Digest));
     }
 
     private void Save(PilotSelection state)
     {
+        using var portable = PilotPortable.Validate(_root, state);
         if (PilotInventory.InstallIdentity(_root) != _identity || !Members().SequenceEqual(state.Members))
             throw new InvalidDataException("The installation or its owner set changed.");
         var data = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(state, Strict), _entropy,
@@ -157,6 +160,7 @@ internal sealed partial class PilotInstallation
             state.Selected.Sequence > state.SequenceFloor || !Enum.IsDefined(state.Phase) ||
             !Members().SequenceEqual(state.Members))
             throw new InvalidDataException("Invalid installation selection or membership.");
+        using var portable = PilotPortable.Validate(_root, state);
         return state;
     }
 

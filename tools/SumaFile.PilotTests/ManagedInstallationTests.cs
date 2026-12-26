@@ -16,8 +16,10 @@ public sealed partial class LocalCopyPilotTests
         internal readonly CancellationTokenSource Deadline = new(TimeSpan.FromSeconds(55));
         internal readonly List<Process> Supervisors = [];
         internal readonly List<ProfileFixture> Profiles = [];
-        internal readonly string Root = Directory.CreateDirectory(Path.Combine(
-            Directory.CreateTempSubdirectory("sf-managed-").FullName, "pilot-install")).FullName;
+        internal readonly string Root;
+        internal ManagedSetup(string? portableRoot = null) =>
+            Root = portableRoot ?? Directory.CreateDirectory(Path.Combine(
+                Directory.CreateTempSubdirectory("sf-managed-").FullName, "pilot-install")).FullName;
         internal PilotInstallation Install => new(Root);
         internal CancellationToken Ct => Deadline.Token;
         internal PilotRelease Baseline { get; private set; } = null!;

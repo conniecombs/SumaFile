@@ -41,11 +41,13 @@ internal static class PilotUpdate
         if (count is 0 or >= 32769) return 2;
         var request = JsonSerializer.Deserialize<Request>(input.AsSpan(0, count), PilotInstallation.Strict);
         if (request is null || request.Consent.BridgeSignature is not null || Path.GetFullPath(request.Root) != request.Root ||
-            Directory.GetParent(request.Root) is not { } fixture ||
-            !fixture.Name.StartsWith("sf-managed-", StringComparison.Ordinal) ||
+            Directory.GetParent(request.Root) is not { } fixture) return 2;
+        var portable = PilotPortable.IsFixtureRoot(request.Root);
+        if (!portable && (!fixture.Name.StartsWith("sf-managed-", StringComparison.Ordinal) ||
             !string.Equals(fixture.Parent?.FullName, Path.TrimEndingDirectorySeparator(Path.GetTempPath()),
-                StringComparison.OrdinalIgnoreCase)) return 2;
+                StringComparison.OrdinalIgnoreCase))) return 2;
         var installation = new PilotInstallation(request.Root);
+        if (portable != (installation.Read().PortableDigest is not null)) return 2;
         var result = await installation.ActivateAsync(build, request.Target, request.Consent, deadline.Token,
             cut: phase =>
             {

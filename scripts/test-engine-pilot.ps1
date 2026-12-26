@@ -9,11 +9,14 @@ param(
     [switch] $DesktopSmoke,
     [switch] $MaintenanceOnly,
     [switch] $Bridge,
-    [switch] $Delta
+    [switch] $Delta,
+    [switch] $Msi,
+    [switch] $Soak
 )
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'lib\assert-pilot-token.ps1')
 if ($MaintenanceOnly -and ($DesktopSmoke -or $Desktop)) { throw 'Run desktop and maintenance-only suites separately.' }
+if ($Soak -and !$Delta) { throw 'The combined soak requires -Delta.' }
 $WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($WorkRoot))
 if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') {
@@ -43,16 +46,32 @@ $env:SIMPLEFILE_APP_DATA_DIR = Join-Path $env:TEMP ('pilot-' + [guid]::NewGuid()
 $env:SIMPLEFILE_METADATA_DB = Join-Path $env:SIMPLEFILE_APP_DATA_DIR 'metadata.db'
 $stage = Join-Path $WorkRoot ('stage-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $env:SIMPLEFILE_APP_DATA_DIR, $stage -Force | Out-Null
+if ($Msi) {
+    & (Join-Path $PSScriptRoot 'build-pilot-msi.ps1') -Stage $stage
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
 if ($Bridge) {
     & (Join-Path $PSScriptRoot 'build-pilot-bridge.ps1') -WorkRoot $WorkRoot -OutputFile (Join-Path $stage 'SumaFile.PilotBridge.exe')
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 if ($Delta) {
+    if ($Soak) { $env:SUMAFILE_DELTA_SOAK_ROUNDS = '8192' }
     cargo test --offline --locked -p sumafile-pilot-delta
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     cargo build --offline --locked -p sumafile-pilot-delta
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug\sumafile-pilot-delta.exe') -Destination $stage
+    if ($Soak) {
+        # Build a distinct compatible executable in Cargo's disposable target.
+        # Never replace a helper in the stage or in a running installation.
+        cargo rustc --offline --locked -p sumafile-pilot-delta --bin sumafile-pilot-delta -- -Copt-level=1
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $next = New-Item -ItemType Directory -Path "$stage\worker-next"
+        Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug\sumafile-pilot-delta.exe') -Destination $next.FullName
+        if ((Get-FileHash "$stage\sumafile-pilot-delta.exe").Hash -eq (Get-FileHash "$next\sumafile-pilot-delta.exe").Hash) {
+            throw 'The worker refresh requires two distinct executables.'
+        }
+    }
 }
 
 cargo build --offline --locked -p simplefile-service --features engine-pilot --bins
@@ -92,6 +111,8 @@ if ($Desktop) {
 $env:SUMAFILE_ENGINE_TEST_ROOT = $stage
 $env:SUMAFILE_BRIDGE_PILOT = if ($Bridge) { '1' } else { $null }
 $env:SUMAFILE_DELTA_PILOT = if ($Delta) { '1' } else { $null }
+$env:SUMAFILE_MSI_PILOT = if ($Msi) { '1' } else { $null }
+$env:SUMAFILE_PILOT_SOAK = if ($Soak) { '1' } else { $null }
 $env:SUMAFILE_ENGINE_DESKTOP_SMOKE = if ($DesktopSmoke) { '1' } else { $null }
 $env:SUMAFILE_COPY_TEST_SERVICE = Join-Path $stage 'simplefile-service.exe'
 $filter = @()
@@ -109,6 +130,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($Delta) {
     Write-PilotEvidence $stage $results $sourceInputs $binaries ([ordered]@{
         bridge=[bool]$Bridge; delta=$true; desktopSmoke=[bool]$DesktopSmoke; maintenanceOnly=[bool]$MaintenanceOnly
+        msi=[bool]$Msi; soak=[bool]$Soak
     })
 }
 if ($Desktop) {

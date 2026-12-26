@@ -220,7 +220,7 @@ internal sealed partial class PilotInventory
                 if (Hash(bytes) != part.BaseSha256) throw new BundleUnavailable();
                 try
                 {
-                    output = PilotDeltaWorker.Decode(request.Build, bytes, compressed, (int)file.Length,
+                    output = PilotInstallation.DecodeForInstall(_install, request.Build, bytes, compressed, (int)file.Length,
                         request.Token, DecoderRuns.Add);
                 }
                 catch (Exception e) when (e is InvalidDataException or TimeoutException or IOException)

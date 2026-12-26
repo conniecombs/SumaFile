@@ -20,10 +20,11 @@ public sealed partial class LocalCopyPilotTests
 {
     private sealed partial class ManagedSetup
     {
-        internal string Packages => Path.Combine(Root, "packages");
+        private string? _packageWorkspace;
+        internal string Packages => Path.Combine(_packageWorkspace ?? Root, "packages");
         internal PilotBundleSet Bundles { get; private set; } = null!;
         internal PilotBundleManifest Plans => JsonSerializer.Deserialize<PilotBundleManifest>(Bundles.Manifest)!;
-        internal string Source(int n) => Path.Combine(Root, "release-" + n);
+        internal string Source(int n) => Path.Combine(_packageWorkspace ?? Root, "release-" + n);
         internal byte[] Publisher => _key.ExportSubjectPublicKeyInfo();
         private readonly Dictionary<int, PilotRelease> _releases = [];
 

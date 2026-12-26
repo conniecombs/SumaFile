@@ -331,7 +331,7 @@ internal sealed partial class PilotInventory : IDisposable
             StringComparison.OrdinalIgnoreCase)) throw Invalid();
     }
 
-    private static IEnumerable<string> Ancestors(string path)
+    internal static IEnumerable<string> Ancestors(string path)
     {
         var folders = new Stack<string>();
         for (var dir = new DirectoryInfo(path); dir.Parent is not null; dir = dir.Parent)
@@ -339,7 +339,7 @@ internal sealed partial class PilotInventory : IDisposable
         return folders;
     }
 
-    private static IDisposable PinFolder(string path)
+    internal static IDisposable PinFolder(string path)
     {
         var revision = FileRevision.Read(path);
         // Sibling activity in a shared ancestor can change its timestamps

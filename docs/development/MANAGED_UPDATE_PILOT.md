@@ -196,6 +196,82 @@ establish real network cost, cold-cache speed, p95 interference or release
 eligibility. Use the [candidate checklist](UPDATE_CANDIDATE_CHECKLIST.md)
 before making any release decision.
 
+## G12 installation ownership
+
+Use unelevated PowerShell on fixed NTFS, the installed WiX 3.14.1 or later
+3.x toolset, NSIS and offline build caches. Leave room for the test copies.
+
+~~~powershell
+pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:TEMP 'SumaFile-Pilot') -DesktopSmoke -Bridge -Delta -Msi -Soak
+~~~
+
+**Portable.** The [portable fixture](../../src-winui/SimpleFile.Core/PilotPortable.cs)
+requires explicit opt-in and creates a fresh `pilot-install` child. It leaves
+an existing child and neighboring files untouched. The signed marker binds
+the root, parent, marker file and current account. The protected selection
+holds the marker digest. A missing marker, unexpected root entry, redirected
+path, installer overlap or second writer blocks the switch. All profiles
+participate in the usual drain, trial, rollback and receipt replay.
+
+If the path disappears, leave it absent. Reconnect the original volume at
+the original path and verify ownership again before recovery. Preserve a
+moved or copied tree for inspection. Use a fresh manual ZIP in a separate
+folder if identity remains uncertain. The tests rename a temporary folder
+during coordinator interruption. Physical disconnection, drive letter
+changes, live user plugins and other file systems need separate tests.
+
+**MSI.** The [builder](../../scripts/build-pilot-msi.ps1) uses the WiX
+LifecycleSmoke identity, two synthetic versions and inert feature payloads.
+Both databases carry a blocking launch condition. The
+[reader](../../src-winui/SimpleFile.Core/PilotMsiDatabase.cs) opens them
+read-only and checks owner registry rows, feature mapping, version policy,
+migration and downgrade rules. The [handoff](../../src-winui/SimpleFile.Core/PilotMsiUpdate.cs)
+verifies the signed whole-package offer, length, hash and package identities.
+It rechecks consent, ownership, features, policy and writers after transfer.
+The transport, installer outcome and registration source are simulated.
+No installation, repair, registry write, NSIS substitution or MSI patch runs.
+
+Keep `msi-handoff.pending` and the staged package after an uncertain result.
+Reconcile the protected claim with the registered product, version, location
+and features. Codes 1641 and 3010 require a restart check. Treat 1602 as
+cancellation, 1618 as busy and 1625 as policy denial. A missing, damaged
+or mismatched claim requires review. A zero exit code alone cannot confirm
+success. The one-shot fixture retains the claim even on success. Start a
+fresh fixture for another exercise. The shipped MSI has `ARPNOREPAIR=1`.
+Real maintenance, upgrade and removal must pass the
+[installation matrix](UPDATE_CANDIDATE_CHECKLIST.md) before enabling a
+production action.
+
+## G13 hardening and recovery
+
+- `-Soak` requires `-Delta`. It exercises 8,192 deterministic frame mutations
+  and clean retries. A second optimized build of the same worker is staged
+  separately. The [refresh check](../../src-winui/SimpleFile.Core/PilotWorkerRefresh.cs)
+  authorizes one signed change after a cross-build decode probe. The next
+  decode reads the protected selection. A damaged selection or incompatible
+  bootstrap requires repair. Preserve both images and the selection.
+  Never overwrite the running launcher or silently downgrade.
+- `combined-load.json` records 20 rounds each of an 8 MiB copy alone and
+  alongside full, whole-file and hybrid staging in rotated order. Each copy
+  needs a published receipt and matching output hash. The nearest-rank p95
+  covers second-client admission, copy completion and staging. Overlap counts
+  indicate observed pacing. Memory and handle samples cover the test host,
+  with separate measurements for the delta child. UI responsiveness, physical
+  drives, metered downloads and release budgets remain unqualified.
+- [Retention](../../src-winui/SimpleFile.Core/PilotInstallation.Retention.cs)
+  requires two consecutive healthy switches and runs only before relaunch.
+  It verifies both retained generations and permits one exact older selection.
+  A reader, unexpected entry, changed file identity or stale evidence prevents
+  collection. Authority is consumed before deleting individual held files.
+  Preserve leftovers after interruption for review. Never recursively remove
+  a generation or restore an older user profile.
+- The trust probe below exercises expired metadata, signer rotation, withdrawal
+  and interrupted promotion. Keep the last coherent install until authorization
+  is available. Never lower the sequence floor or reuse withdrawn content.
+
+Keep cross-version checkpoint migration, unsupported file systems and
+automatic restart disabled until their independent recovery checks pass.
+
 ## Offline release feasibility checks
 
 The [TUF probe](../../scripts/probe-updater-trust.mjs) uses a separately

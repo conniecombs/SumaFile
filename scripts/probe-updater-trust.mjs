@@ -1,4 +1,4 @@
-// Standalone G7 feasibility checks. Never loads real release keys or a live feed.
+// Standalone G7 and G13 drills. Never loads real release keys or a live feed.
 // Pass an explicit path to an already installed tuf-js package. No install step.
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
@@ -44,13 +44,13 @@ function envelope(type, version, data, signers, expires = valid) {
   return bytes({ signed, signatures });
 }
 
-function root(version, roles, signers) {
+function root(version, roles, signers, expires = valid) {
   return envelope('root', version, {
     consistent_snapshot: false,
     keys: Object.fromEntries(Object.values(roles).map(({ keyid, key }) => [keyid, key])),
     roles: Object.fromEntries(Object.entries(roles).map(([role, { keyid }]) =>
       [role, { keyids: [keyid], threshold: 1 }])),
-  }, signers);
+  }, signers, expires);
 }
 
 // The transport only returns these in-memory buffers. Use the library's
@@ -79,12 +79,16 @@ function repository(t) {
   const files = fetcher.files;
   writeFileSync(rootFile, root(1, { ...keys, root: old }, [old]));
   files.set('/meta/2.root.json', root(2, keys, [old, keys.root]));
-  files.set('/files/' + artifact, payload);
-  function publish({ version = 2, expires = valid, targetsSigner = keys.targets, delegate = false } = {}) {
+  function publish({
+    version = 2, expiry = {}, targetsSigner = keys.targets, delegate = false,
+    withdrawn = false, content = payload,
+  } = {}) {
+    files.set('/files/' + artifact, content);
     const meta = {};
-    const listing = { targets: { [artifact]: describe(payload) } };
+    const listing = { targets: withdrawn ? {} : { [artifact]: describe(content) } };
     if (delegate) {
       const platform = roleKey();
+      const delegatedTargets = listing.targets;
       listing.targets = {};
       listing.delegations = {
         keys: { [platform.keyid]: platform.key },
@@ -93,16 +97,16 @@ function repository(t) {
       };
       // A platform signer can list another path, but the parent must grant it.
       const delegated = envelope('targets', version, { targets: {
-        [artifact]: describe(payload), 'other/trial.json': describe(payload),
-      } }, [platform]);
+        ...delegatedTargets, 'other/trial.json': describe(content),
+      } }, [platform], expiry.windows);
       meta['windows.json'] = { version, ...describe(delegated) };
       files.set('/meta/windows.json', delegated);
     }
-    const targets = envelope('targets', version, listing, [targetsSigner]);
+    const targets = envelope('targets', version, listing, [targetsSigner], expiry.targets);
     meta['targets.json'] = { version, ...describe(targets) };
-    const snapshot = envelope('snapshot', version, { meta }, [keys.snapshot]);
+    const snapshot = envelope('snapshot', version, { meta }, [keys.snapshot], expiry.snapshot);
     const timestamp = envelope('timestamp', version,
-      { meta: { 'snapshot.json': { version, ...describe(snapshot) } } }, [keys.timestamp], expires);
+      { meta: { 'snapshot.json': { version, ...describe(snapshot) } } }, [keys.timestamp], expiry.timestamp);
     files.set('/meta/targets.json', targets);
     files.set('/meta/snapshot.json', snapshot);
     files.set('/meta/timestamp.json', timestamp);
@@ -114,7 +118,7 @@ function repository(t) {
       metadataDir: dir, targetDir: dir, fetcher,
       metadataBaseUrl: origin + '/meta/', targetBaseUrl: origin + '/files/',
       config: {
-        maxRootRotations: current === 1 ? 1 : 0, maxDelegations: 2,
+        maxRootRotations: files.has('/meta/' + (current + 1) + '.root.json') ? 1 : 0, maxDelegations: 2,
         rootMaxLength: 8192, timestampMaxLength: 2048,
         snapshotMaxLength: 4096, targetsMaxLength: 4096,
       },
@@ -161,10 +165,88 @@ test('accept a delegated target only within the signed platform scope', async (t
   assert.equal(await updater.getTargetInfo('other/trial.json'), undefined);
 });
 
-test('reject an expired timestamp', async (t) => {
+test('require a valid successor to an expired root before accepting any target', async (t) => {
   const repo = repository(t);
-  repo.publish({ expires: expired });
-  await assert.rejects(repo.open().refresh(), /timestamp.json is expired/);
+  repo.files.set('/meta/2.root.json', root(2, repo.keys, [repo.old, repo.keys.root], expired));
+  await assert.rejects(repo.open().getTargetInfo(artifact), /root\.json is expired/);
+  assert.equal(existsSync(join(repo.dir, 'timestamp.json')), false);
+  const successor = roleKey();
+  repo.files.set('/meta/3.root.json', root(3, { ...repo.keys, root: successor }, [repo.keys.root, successor]));
+  assert.equal((await repo.open().getTargetInfo(artifact)).hashes.sha256, sha256(payload));
+  assert.equal(JSON.parse(readFileSync(repo.rootFile)).signed.version, 3);
+});
+
+for (const role of ['timestamp', 'snapshot', 'targets', 'windows']) {
+  test('reject expired ' + role + ' on restart and recover with fresh metadata', async (t) => {
+    const repo = repository(t);
+    const delegate = role === 'windows';
+    repo.publish({ delegate });
+    const updater = repo.open();
+    await updater.downloadTarget(await updater.getTargetInfo(artifact), repo.destination);
+    const next = bytes({ install: 'fixture', generation: 3 });
+    repo.publish({ version: 3, expiry: { [role]: expired }, delegate, content: next });
+    await assert.rejects(repo.open().getTargetInfo(artifact), new RegExp(role + '\\.json is expired'));
+    assert.deepEqual(readFileSync(repo.destination), payload);
+    repo.publish({ version: 4, delegate, content: next });
+    const fresh = repo.open();
+    const target = await fresh.getTargetInfo(artifact);
+    assert.equal(target.hashes.sha256, sha256(next));
+    assert.equal(await fresh.findCachedTarget(target, repo.destination), undefined);
+  });
+}
+
+test('a rotated root retires the old targets signer even after a failed refresh', async (t) => {
+  const repo = repository(t);
+  await repo.open().refresh();
+  const next = { ...repo.keys, root: roleKey(), targets: roleKey() };
+  repo.files.set('/meta/3.root.json', root(3, next, [repo.keys.root, next.root]));
+  repo.publish({ version: 3 });
+  await assert.rejects(repo.open().refresh(), /targets was signed by 0\/1 keys/);
+  assert.equal(JSON.parse(readFileSync(repo.rootFile)).signed.version, 3);
+  await assert.rejects(repo.open().refresh(), /targets was signed by 0\/1 keys/);
+  repo.publish({ version: 4, targetsSigner: next.targets });
+  await repo.open().refresh();
+  assert.equal(JSON.parse(readFileSync(join(repo.dir, 'targets.json'))).signed.version, 4);
+});
+
+test('a signed withdrawal supersedes a cached download until a newer offer', async (t) => {
+  const repo = repository(t);
+  const updater = repo.open();
+  const offered = await updater.getTargetInfo(artifact);
+  await updater.downloadTarget(offered, repo.destination);
+  // A hold here removes the target from the signed listing. The bytes are
+  // still available. A fresh lookup must precede use of a downloaded file.
+  repo.publish({ version: 3, withdrawn: true });
+  const held = repo.open();
+  assert.equal(await held.getTargetInfo(artifact), undefined);
+  assert.equal(await held.findCachedTarget(offered, repo.destination), repo.destination);
+  repo.publish({ version: 2 });
+  await assert.rejects(repo.open().refresh(), /timestamp version 2 is less than current version 3/);
+  repo.publish({ version: 4 });
+  const resumed = repo.open();
+  assert.equal(await resumed.findCachedTarget(await resumed.getTargetInfo(artifact), repo.destination), repo.destination);
+});
+
+test('an interrupted promotion keeps the prior target and resumes from the new timestamp floor', async (t) => {
+  const repo = repository(t);
+  const updater = repo.open();
+  await updater.downloadTarget(await updater.getTargetInfo(artifact), repo.destination);
+  const prior = readFileSync(join(repo.dir, 'targets.json'));
+  const next = bytes({ install: 'fixture', generation: 3 });
+  repo.publish({ version: 3, content: next });
+  const promoted = new Map(repo.files);
+  repo.files.delete('/meta/targets.json');
+  await assert.rejects(repo.open().refresh(), /Unexpected request \/meta\/targets\.json/);
+  assert.deepEqual(readFileSync(join(repo.dir, 'targets.json')), prior);
+  assert.deepEqual(readFileSync(repo.destination), payload);
+  repo.publish({ version: 2 });
+  await assert.rejects(repo.open().refresh(), /timestamp version 2 is less than current version 3/);
+  for (const [path, data] of promoted) repo.files.set(path, data);
+  const resumed = repo.open();
+  const candidate = join(repo.dir, 'candidate.json');
+  await resumed.downloadTarget(await resumed.getTargetInfo(artifact), candidate);
+  assert.deepEqual(readFileSync(candidate), next);
+  assert.deepEqual(readFileSync(repo.destination), payload);
 });
 
 test('reject a timestamp rollback after restart', async (t) => {

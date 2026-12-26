@@ -35,6 +35,7 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
     }
     # Keep reports with the test log and compare every other staged file.
     $names = @('delta-measurements.json','delta-apphost.json')
+    if ($Modes.soak) { $names += 'combined-load.json' }
     if ($Modes.desktopSmoke) {
         $menu = @(Get-ChildItem -LiteralPath $Stage -File | Where-Object Name -Match '^menu-[0-9a-f]{32}\.json$')
         if ($menu.Count -ne 1) { throw 'Expected one classic menu report.' }
@@ -52,6 +53,19 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
     [xml]$trx = Get-Content -LiteralPath (Join-Path $Results 'pilot.trx') -Raw
     $counts = $trx.TestRun.ResultSummary.Counters
     if ([int]$counts.passed -le 0 -or [int]$counts.failed -gt 0) { throw 'Missing or unsuccessful pilot tests.' }
+    $suites = [ordered]@{}
+    if ($Modes.msi -or $Modes.soak) {
+        $required = @('Portable','Retention')
+        if ($Modes.msi) { $required += 'Msi' }
+        if ($Modes.soak) { $required += 'WorkerRefresh' }
+        foreach ($name in $required) {
+            $cases = @($trx.TestRun.Results.UnitTestResult | Where-Object testName -Like "*ManagedTransaction$name*")
+            if (!$cases.Count -or ($cases | Where-Object outcome -NE 'Passed')) {
+                throw "Missing, skipped or failed $name scenarios."
+            }
+            $suites[$name] = $cases.Count
+        }
+    }
     $reports = @(foreach ($name in 'delta-measurements.json','delta-apphost.json') {
         $report = Get-Content -LiteralPath (Join-Path $Results $name) -Raw | ConvertFrom-Json
         $observed = @($report.samples | ForEach-Object { "$($_.copying)-$($_.delivery.Kind)" } | Sort-Object)
@@ -60,6 +74,21 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
         }
         $report
     })
+    $load = $null
+    if ($Modes.soak) {
+        $load = Get-Content -LiteralPath (Join-Path $Results 'combined-load.json') -Raw | ConvertFrom-Json
+        $pair = @($reports | Where-Object corpus -EQ 'recompiled-apphost')
+        if ($pair.Count -ne 1 -or $load.target -cne $pair[0].target -or $load.samples.Count -ne 80 -or
+            $load.rounds -ne 20 -or $load.copyBytes -ne 8MB) { throw 'Incomplete combined load comparison.' }
+        foreach ($mode in 'copy','full','whole','delta') {
+            $series = @($load.samples | Where-Object Mode -CEQ $mode)
+            $rounds = @($series.Round | Sort-Object)
+            if (($rounds -join ',') -ne ((0..19) -join ',') -or
+                ($mode -ne 'copy' -and !($series | Where-Object PacedChunks -GT 0))) {
+                throw "Missing or uncontended load series $mode"
+            }
+        }
+    }
     $record = [ordered]@{
         schema=1; scope='Local test fixtures only'; releaseQualified=$false
         utc=[DateTime]::UtcNow.ToString('o'); source=$Inputs; modes=$Modes; files=$Binaries
@@ -67,7 +96,7 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
         storage=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Stage)).DriveFormat
         sdk=(dotnet --version); rust=(rustc --version)
         pilotTests=[ordered]@{total=[int]$counts.total; passed=[int]$counts.passed; failed=[int]$counts.failed; skipped=[int]$counts.notExecuted}
-        comparisons=$reports
+        scenarios=$suites; comparisons=$reports; combinedLoad=$load
     }
     $path = Join-Path $Results 'pilot-evidence.json'
     $record | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $path -Encoding utf8 -NoClobber

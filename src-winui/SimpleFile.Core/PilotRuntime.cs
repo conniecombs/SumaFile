@@ -16,10 +16,11 @@ internal sealed class PilotGeneration : IDisposable
 {
     internal const string Launcher = "SumaFile.PilotSupervisor.exe";
     internal const string Engine = "sumafile-engine.exe";
-    private readonly List<FileStream> _pins = [];
+    private readonly List<IDisposable> _pins = [];
     internal string Root { get; }
     internal string Digest { get; }
     internal bool HasDelta { get; private set; }
+    internal string? NextWorkerDigest { get; private set; }
 
     internal PilotGeneration(string root)
     {
@@ -67,6 +68,19 @@ internal sealed class PilotGeneration : IDisposable
             }
             Digest = Convert.ToHexStringLower(hash.GetHashAndReset());
             HasDelta = files.Contains(PilotDeltaWorker.Executable);
+            // Optional second worker is separately authenticated. Merely staging
+            // it must not change the identity of a running engine or launcher.
+            var next = Path.Combine(Root, "worker-next");
+            if (HasDelta && Directory.Exists(next))
+            {
+                PilotInventory.CheckDirectory(next);
+                _pins.Add(PilotInventory.PinFolder(next));
+                var worker = FileRevision.OpenOrdinaryFile(Path.Combine(next, PilotDeltaWorker.Executable));
+                _pins.Add(worker);
+                if (!FileRevision.IsPlainInventoryFile(worker.SafeFileHandle) || worker.Length is <= 0 or > 64 * 1024 * 1024)
+                    throw new InvalidDataException("Invalid staged worker.");
+                NextWorkerDigest = Convert.ToHexStringLower(SHA256.HashData(worker));
+            }
         }
         catch { Dispose(); throw; }
     }
@@ -74,6 +88,7 @@ internal sealed class PilotGeneration : IDisposable
     public void Dispose()
     {
         HasDelta = false;
+        NextWorkerDigest = null;
         foreach (var pin in _pins) pin.Dispose();
     }
 

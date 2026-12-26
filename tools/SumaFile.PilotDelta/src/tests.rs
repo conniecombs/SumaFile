@@ -159,3 +159,91 @@ fn every_single_bit_mutation_fails_closed_or_preserves_exact_bytes() {
         }
     }
 }
+
+#[test]
+fn refuses_a_frame_requesting_an_external_dictionary() {
+    let mut patch = encode(b"base", b"target").unwrap();
+    // The low two bits select the dictionary ID field, before content size.
+    patch[4] |= 1;
+    patch.insert(5, 1);
+    let Ok(FrameHeaderStatus::Complete(header)) = z::get_frame_header(&patch) else {
+        panic!("expected a valid frame header");
+    };
+    assert_eq!(header.dictID, 1);
+    assert_eq!(header.frameContentSize, 6);
+    refused(Mode::Decode, &request(b"base", &patch, 6));
+}
+
+#[test]
+fn a_broken_input_pipe_is_never_end_of_message() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    let patch = encode(b"base", b"target").unwrap();
+    for (encoding, message) in [
+        (true, request(b"base", b"target", 6)),
+        (false, request(b"base", &patch, 6)),
+    ] {
+        // Include a fault at the trailing read that normally proves EOF.
+        for end in 0..=message.len() {
+            let mut output = Vec::new();
+            let input = (&message[..end]).chain(Broken);
+            let direction = if encoding { Mode::Encode } else { Mode::Decode };
+            let err = run(direction, input, &mut output).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+            assert!(output.is_empty());
+        }
+    }
+}
+
+#[test]
+fn seeded_frame_mutations_and_clean_retries_across_block_boundaries() {
+    // A fixed corpus prefix makes a longer run reproducible by round number.
+    let rounds = std::env::var("SUMAFILE_DELTA_SOAK_ROUNDS")
+        .map(|v| v.parse::<usize>().expect("numeric delta soak round count"))
+        .unwrap_or(256);
+    assert!((256..=8192).contains(&rounds));
+    let mut seed = 0xf120_2401u32;
+    let mut choose = |limit: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % limit
+    };
+    let sizes = [
+        1, 255, 256, 1023, 4096, 65535, 65536, 131071, 131072, 131073,
+    ];
+    let corpus = noise(131073 + 4096);
+    for round in 0..rounds {
+        let size = sizes[round % sizes.len()];
+        let start = choose(4096);
+        let base = &corpus[start..start + size];
+        let mut target = base.to_vec();
+        let change = choose(size);
+        let width = 1 + choose((size - change).min(256));
+        target[change..change + width].fill(choose(256) as u8);
+        if round % 3 == 0 {
+            target.extend_from_slice(&corpus[..1 + choose(128)]);
+        }
+        let expected = target.len();
+        let patch = accepted(Mode::Encode, &request(base, &target, expected));
+        let mut damaged = patch.clone();
+        let offset = choose(damaged.len());
+        let span = 1 + choose((damaged.len() - offset).min(8));
+        for byte in &mut damaged[offset..offset + span] {
+            *byte ^= 1 + choose(255) as u8;
+        }
+        let message = request(base, &damaged, expected);
+        let mut output = Vec::new();
+        if run(Mode::Decode, &message[..], &mut output).is_ok() {
+            assert_eq!(output, target, "mutation round {round}");
+        } else {
+            assert!(output.is_empty(), "partial output in round {round}");
+        }
+        let cut = choose(patch.len());
+        refused(Mode::Decode, &request(base, &patch[..cut], expected));
+        let retry = accepted(Mode::Decode, &request(base, &patch, expected));
+        assert_eq!(retry, target, "clean retry round {round}");
+    }
+}

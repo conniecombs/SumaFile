@@ -15,6 +15,9 @@ internal sealed partial class PilotInstallation
         target = target.Snapshot();
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
         var state = Read();
+        using var portable = PilotPortable.Validate(_root, state);
+        if (portable is not null && consent.BridgeSignature is not null)
+            throw new InvalidDataException("Portable roots cannot be bridged.");
         if (state.Runtime != build.Digest || target.Digest != consent.Target || Fingerprint(target) != consent.Artifact ||
             !Guid.TryParseExact(consent.Transaction, "N", out var transaction) || transaction == Guid.Empty)
             throw new InvalidDataException("Wrong transaction binding.");
@@ -76,7 +79,8 @@ internal sealed partial class PilotInstallation
             RequireCurrentConsent(consent, ct);
             // The registration and both shortcut projections become visible
             // in the same durable record that reopens admission.
-            return Publish(state with { Candidate = null, Registration = bridge?.Projection ?? state.Registration },
+            return Publish(state with { Candidate = null, Registration = bridge?.Projection ?? state.Registration,
+                    Retention = CaptureRetention(state, previous) },
                 PilotPhase.Stable, "Candidate ready");
         }
         catch (PilotTrialExitUnverified)
@@ -95,6 +99,7 @@ internal sealed partial class PilotInstallation
     {
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
         var state = Read();
+        using var portable = PilotPortable.Validate(_root, state);
         if (state.Runtime != build.Digest) throw new InvalidDataException("Wrong recovery runtime.");
         if (state.AllowsLaunch || state.Phase == PilotPhase.Rescue) return state;
         try

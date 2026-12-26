@@ -29,7 +29,7 @@ for fixtures, installed packages and physical storage separate.
 | Check | Evidence required | Result and evidence |
 | --- | --- | --- |
 | Source and contracts | Run `npm run check` and [recovery validation](TRANSFER_VALIDATION.md). Check catalog replay, interrupted copies, command availability and Undo after two restarts. | |
-| Managed pilot | Run [the desktop, bridge and delta suite](MANAGED_UPDATE_PILOT.md) with `-DesktopSmoke -Bridge -Delta` from unelevated PowerShell. Test a paused copy, competing launch, lost reply, expired consent, failed startup and rollback. Require one selection and one receipt per completed operation. | |
+| Managed pilot | Run [the expanded offline suite](MANAGED_UPDATE_PILOT.md#g12-installation-ownership) with `-DesktopSmoke -Bridge -Delta -Msi -Soak` from unelevated PowerShell. Test a paused copy, competing launch, lost reply, expired consent, failed startup and rollback. Require one selection and one receipt per completed operation. | |
 | Delivery | Compare full, whole-file and binary delta paths against the same signed target. Verify exact final paths, lengths and hashes. Exercise corrupt or missing bases, truncated changes, output limits and low space. Record fallback, transferred bytes including overhead, temporary disk, CPU, peak memory and wall time idle and while copying. | |
 | Package contents | Run [package verification](../../scripts/verify-winui-packages.ps1) against the candidate. Check ZIP, Setup and MSI payloads, optional components and startup. Save extraction results separately from installation. | |
 | Installed lifecycle | Complete the disposable VM checks below with the actual historic and candidate packages. Record setup logs and ownership before and after each transition. | |
