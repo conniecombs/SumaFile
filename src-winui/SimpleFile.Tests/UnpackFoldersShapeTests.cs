@@ -25,13 +25,15 @@ public class UnpackFoldersShapeTests
     [Fact]
     public void TheMenuIsToldWhetherTheSelectionIsInsideAnArchive()
     {
-        var commands = Read("MainWindow.Commands.cs");
+        var request = Method(Read("MainWindow.Commands.cs"), "private ContextMenuRequest BuildContextMenuRequest(");
+        var archive = Slice(request, "SelectionInsideArchive =", ",\n");
 
-        // Asked only when it matters, several folders: it looks at the disk, and the menu is built on the
-        // window's thread.
+        // The classic menu inspects the active location. The context menu only probes the disk for several folders.
+        Assert.Contains("SelectionInsideArchive = classicMenu", archive);
+        Assert.Contains("ArchivePaths.IsArchiveMenuPath(current.Active.Path, current.Active.PathIsNetwork)", archive);
         Assert.Contains(
-            "SelectionInsideArchive = selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(",
-            commands);
+            ": selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(selected[0].Path)",
+            archive);
     }
 
     /// <summary>Search results can hold folders of different places: the menu is told, and does not offer it.</summary>

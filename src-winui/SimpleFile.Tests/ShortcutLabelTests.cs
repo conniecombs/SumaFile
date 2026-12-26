@@ -96,7 +96,12 @@ public class ShortcutLabelTests
         var commands = UiAuditSprint3Tests.Read("MainWindow.Commands.cs");
         Assert.Contains("WithEffectiveShortcuts(", commands);
         Assert.Contains("ShortcutLabelFor(entry.Id)", commands);
-        Assert.Contains("ShortcutLabelFor(action.Id)", UiAuditSprint3Tests.Read("MainWindow.CommandSurface.cs"));
+        var surface = UiAuditSprint3Tests.Read("MainWindow.CommandSurface.cs");
+        Assert.Contains("ToolTipService.SetToolTip(button, WithShortcutSuffix(tooltipLabel, action.Id))", surface);
+        var shortcuts = UiAuditSprint3Tests.Read("MainWindow.Shortcuts.cs");
+        var suffix = UiAuditSprint3Tests.Slice(shortcuts, "private string WithShortcutSuffix(", ";");
+        Assert.Contains("ShortcutLabelFor(commandId)", suffix);
+        Assert.Contains("KeyboardShortcutMap.BindingFor(shortcutId, _workspace?.Settings.ShortcutOverrides)", shortcuts);
 
         var toolbar = UiAuditSprint3Tests.Read("PrimaryToolbarView.xaml");
         Assert.DoesNotContain("(F6)", toolbar);

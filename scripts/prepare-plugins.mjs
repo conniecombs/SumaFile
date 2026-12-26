@@ -1,18 +1,31 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildEnvironment, checkoutPlugins, readJson, root } from './lib/plugin-inputs.mjs';
-import { acquireArchive, archivePin, expandArchive, readBuild, verifyMetadata } from './lib/plugin-archives.mjs';
+import {
+  acquireArchive, archivePin, compareStage, expandArchive, localDirectory, offlineArchive, readBuild, verifyMetadata,
+} from './lib/plugin-archives.mjs';
 import { compareSets, importSet, verifyPayload } from './lib/plugin-set.mjs';
 
 const target = join(root, 'target');
 const receipt = configuration => join(target, 'plugin-stage', configuration, 'receipt.json');
+const offline = options => options.offline || options['verify-stage'] || options['archive-dir'] !== undefined;
 
 export function validateOptions(options, env = process.env) {
   assert(['Debug', 'Release'].includes(options.configuration), 'Use Debug or Release');
   assert(!options.test || options.configuration === 'Debug', 'Source tests require Debug');
+  for (const name of ['archive-dir', 'stage-root', 'verify']) {
+    if (options[name] !== undefined) assert(options[name].trim(), 'Missing path for --' + name);
+  }
+  assert(options['stage-root'] === undefined || offline(options), '--stage-root requires offline preparation or --verify-stage');
+  if (offline(options)) {
+    assert(!options.test && !options['checkout-only'] && options.source === undefined &&
+      options['sdk-source'] === undefined && options.verify === undefined,
+      'Offline plugin qualification cannot use source, checkout, test or payload verification options');
+  }
   if (options.source !== undefined || options['sdk-source'] !== undefined) {
     assert(options.configuration === 'Debug' && !env.CI && !env.GITHUB_ACTIONS,
       'Local plugin sources are only allowed for local Debug development');
@@ -46,6 +59,8 @@ async function prepare() {
     configuration: { type: 'string', default: 'Debug' }, source: { type: 'string' },
     'sdk-source': { type: 'string' }, 'checkout-only': { type: 'boolean' },
     test: { type: 'boolean' }, verify: { type: 'string' },
+    offline: { type: 'boolean' }, 'verify-stage': { type: 'boolean' },
+    'archive-dir': { type: 'string' }, 'stage-root': { type: 'string' },
   } });
   validateOptions(options);
   const configuration = options.configuration;
@@ -57,26 +72,32 @@ async function prepare() {
     console.log(checkoutPlugins(options.source, options['sdk-source']));
     return;
   }
-  mkdirSync(target, { recursive: true });
-  const work = mkdtempSync(join(target, 'prepare-'));
+  // Resolve a pinned archive before creating any workspace. Offline checks
+  // never create a repository cache or need a plugin or SDK checkout.
+  const local = offline(options) ? await offlineArchive(configuration, options['archive-dir']) : undefined;
+  const stageRoot = options['stage-root'] ?? join(target, 'plugin-stage');
+  const stage = join(local ? localDirectory(stageRoot) : stageRoot, configuration);
+  if (!local) mkdirSync(target, { recursive: true });
+  const work = mkdtempSync(join(local ? localDirectory(tmpdir()) : target, 'prepare-'));
   try {
     let build;
     if (options.source !== undefined || options['sdk-source'] !== undefined) {
       build = buildSource(work, options);
     } else {
       const entry = archivePin(configuration);
-      const archive = await acquireArchive(work, entry.url, entry.sha256);
+      const archive = local ?? await acquireArchive(work, entry.url, entry.sha256);
       build = expandArchive(work, configuration, archive);
       verifyMetadata(build, configuration);
       // CI exercises the source independently, but stages the reviewed bytes.
       if (options.test) {
-        const local = buildSource(work, options);
-        const comparison = compareSets(build.source, local.source, configuration, build.digest, local.digest);
+        const rebuilt = buildSource(work, options);
+        const comparison = compareSets(build.source, rebuilt.source, configuration, build.digest, rebuilt.digest);
         console.log('Recompiled plugin differences:', comparison.differences);
       }
     }
-    const stage = join(target, 'plugin-stage', configuration);
-    const index = importSet(build.source, stage, configuration, build.digest, build);
+    const destination = options['verify-stage'] ? join(work, 'expected') : stage;
+    const index = importSet(build.source, destination, configuration, build.digest, build);
+    if (options['verify-stage']) await compareStage(destination, stage);
     console.log('Verified', index.plugins.length, 'plugins at', index.sourceCommit, 'in', stage);
   } finally {
     rmSync(work, { recursive: true, force: true, maxRetries: 3 });

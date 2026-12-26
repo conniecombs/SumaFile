@@ -87,7 +87,18 @@ function readMarketplace(root) {
               $manifest = [Convert]::ToBase64String($bytes)
               $hash = $sha.ComputeHash($bytes)
             } else {
-              $hash = $sha.ComputeHash($stream)
+              # The ZIP length is a claim. Enforce it on the decompressed bytes too.
+              $buffer = [byte[]]::new(65536)
+              $count = 0L
+              $sha.Initialize()
+              while (($n = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $count += $n
+                if ($count -gt $entry.Length) { throw "Oversized $name in $ui" }
+                [void]$sha.TransformBlock($buffer, 0, $n, $buffer, 0)
+              }
+              if ($count -ne $entry.Length) { throw "Truncated $name in $ui" }
+              [void]$sha.TransformFinalBlock($buffer, 0, 0)
+              $hash = $sha.Hash
             }
             $entries[$name] = [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
           } finally { $stream.Dispose() }
@@ -107,7 +118,9 @@ function inspectContents(root, configuration, expectedFiles) {
   const files = {};
   for (const path of layout(configuration).keys()) {
     const file = join(root, path);
-    assert(lstatSync(file).size > 0, `Empty file ${path}`);
+    const size = lstatSync(file).size;
+    assert(size > 0, `Empty file ${path}`);
+    assert(size <= (path.endsWith('/plugin.json') ? 1 : 512) * 1024 * 1024, 'Oversized file ' + path);
     files[path] = fileHash(file);
     if (expectedFiles) assert.equal(files[path], expectedFiles[path], `SHA-256 mismatch for ${path}`);
   }
@@ -305,8 +318,19 @@ function inspectPayload(payload, configuration) {
   }
   const a = inspectContents(payload, configuration);
   const plugins = bundled.map(({ id }) => ({ id, manifestSha256: a.files[manifest(id)] }));
-  assert.deepEqual(json(readFileSync(join(payload, 'plugins/bundled.json'))), { plugins }, 'Unexpected portable approvals');
+  const approvals = join(payload, 'plugins/bundled.json');
+  assert(lstatSync(approvals).size <= 1024 * 1024, 'Oversized portable approvals');
+  assert.deepEqual(json(readFileSync(approvals)), { plugins }, 'Unexpected portable approvals');
   return a;
+}
+
+// A clean copy of an installed payload can demonstrate compatibility but has
+// neither a trusted set index nor the original archive. Never emit a receipt.
+export function inventoryPayload(payload, versions) {
+  const { plugins, files } = inspectPayload(payload, 'Release');
+  assert.deepEqual(Object.fromEntries(plugins.map(p => [p.id, p.version])), versions,
+    'Installed plugin versions differ from plugins.lock.json');
+  return { archiveVerified: false, plugins, files };
 }
 
 // Run again after MSBuild publish and the final payload copy. No rebuilt files

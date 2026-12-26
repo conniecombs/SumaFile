@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { acquireArchive, archivePin, archiveUrl, metadataHash, verifyMetadata } from '../lib/plugin-archives.mjs';
+import {
+  acquireArchive, archivePin, archiveUrl, compareStage, localDirectory, metadataHash, offlineArchive, verifyMetadata,
+} from '../lib/plugin-archives.mjs';
 import { pin } from '../lib/plugin-inputs.mjs';
 import { archiveEntries } from '../lib/plugin-set.mjs';
 import { validateOptions } from '../prepare-plugins.mjs';
@@ -70,6 +74,86 @@ test('failed and substituted downloads never populate the pinned cache', async t
     const { work, cache } = workspace(t);
     await assert.rejects(acquireArchive(work, url, digest, { cache, request }), error);
     assert(!existsSync(join(cache, digest + '.zip')));
+  }
+});
+
+test('offline modes never combine archive qualification with source fetches or alternate payloads', () => {
+  for (const mode of [{ offline: true }, { 'verify-stage': true }, { 'archive-dir': 'archives' }]) {
+    const options = { configuration: 'Debug', ...mode, 'stage-root': 'qualification' };
+    validateOptions(options, {});
+    validateOptions({ ...options, configuration: 'Release' }, {});
+    for (const conflict of [{ source: '.' }, { 'sdk-source': '.' }, { 'checkout-only': true },
+      { test: true }, { verify: 'payload' }]) {
+      assert.throws(() => validateOptions({ ...options, ...conflict }, {}), /Offline plugin qualification/u);
+    }
+  }
+  assert.throws(() => validateOptions({ configuration: 'Debug', 'stage-root': 'elsewhere' }, {}), /requires offline/u);
+  for (const name of ['archive-dir', 'stage-root', 'verify']) {
+    assert.throws(() => validateOptions({ configuration: 'Release', [name]: ' ' }, {}), /Missing path/u);
+  }
+});
+
+for (const configuration of ['Debug', 'Release']) {
+  test('offline ' + configuration + ' accepts only reviewed bytes without populating a cache', async t => {
+    const { cache } = workspace(t);
+    const lock = structuredClone(pin);
+    const entry = lock.archives[configuration];
+    entry.sha256 = digest;
+    await assert.rejects(offlineArchive(configuration, cache, lock), /Missing pinned/u);
+    assert(!existsSync(cache));
+    mkdirSync(cache);
+    const named = join(cache, entry.url.split('/').at(-1));
+    const hashed = join(cache, digest + '.zip');
+    writeFileSync(named, data);
+    assert.deepEqual(await offlineArchive(configuration, cache, lock), { file: named, sha256: digest });
+    assert(!existsSync(hashed));
+    writeFileSync(hashed, data);
+    writeFileSync(named, 'corrupted');
+    await assert.rejects(offlineArchive(configuration, cache, lock), /SHA-256 mismatch/u);
+    rmSync(named);
+    assert.deepEqual(await offlineArchive(configuration, cache, lock), { file: hashed, sha256: digest });
+    writeFileSync(hashed, 'changed after first read');
+    await assert.rejects(offlineArchive(configuration, cache, lock), /SHA-256 mismatch/u);
+    assert.deepEqual(readdirSync(cache), [digest + '.zip']);
+  });
+}
+
+test('verification of a staged tree checks the generated receipt and Debug test tools without repairing them', async t => {
+  const { work } = workspace(t);
+  const expected = join(work, 'reference');
+  const actual = join(work, 'Debug');
+  mkdirSync(join(expected, 'test-tools', 'template'), { recursive: true });
+  const tool = 'test-tools/template/Example.Plugin.dll';
+  writeFileSync(join(expected, tool), 'original');
+  writeFileSync(join(expected, 'receipt.json'), 'reviewed');
+  cpSync(expected, actual, { recursive: true });
+  await compareStage(expected, actual);
+  for (const file of [tool, 'receipt.json']) {
+    const path = join(actual, file);
+    writeFileSync(path, 'tampered');
+    await assert.rejects(compareStage(expected, actual), /Staged bytes differ/u);
+    assert.equal(readFileSync(path, 'utf8'), 'tampered');
+    writeFileSync(path, readFileSync(join(expected, file)));
+  }
+  mkdirSync(join(actual, 'extra'));
+  await assert.rejects(compareStage(expected, actual), /Unexpected or missing stage entries/u);
+  rmSync(join(actual, 'extra'), { recursive: true });
+  rmSync(join(actual, tool));
+  await assert.rejects(compareStage(expected, actual), /Unexpected or missing stage entries/u);
+  linkSync(join(expected, tool), join(actual, tool));
+  await assert.rejects(compareStage(expected, actual), /Unexpected staged file/u);
+});
+
+test('offline paths reject redirected ancestors and a linked stage', async t => {
+  const { work } = workspace(t);
+  const expected = join(work, 'reference');
+  const link = join(work, 'redirect');
+  mkdirSync(expected);
+  symlinkSync(expected, link, 'junction');
+  assert.throws(() => localDirectory(join(link, 'missing')), /Unsafe plugin directory/u);
+  await assert.rejects(compareStage(expected, link), /Unsafe plugin stage/u);
+  if (process.platform === 'win32') {
+    assert.throws(() => localDirectory('\\\\server\\archive'), /local drive path/u);
   }
 });
 

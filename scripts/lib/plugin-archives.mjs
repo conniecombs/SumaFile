@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, renameSync,
+  copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync,
 } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, parse, resolve } from 'node:path';
 import { buildEnvironment, checkPin, pin, readJson, root } from './plugin-inputs.mjs';
 import { archiveEntries, verifySet } from './plugin-set.mjs';
 
@@ -36,6 +36,65 @@ async function hashFile(file) {
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(file)) hash.update(bytes);
   return hash.digest('hex');
+}
+
+// Offline qualification has no fetch or cache-population path. Check ancestors
+// from the root first so no descendant of a junction is probed.
+export function localDirectory(path) {
+  assert(path?.trim(), 'Expected a local plugin directory');
+  const full = resolve(path);
+  if (process.platform === 'win32') {
+    assert(/^[a-z]:\\/i.test(full) && !/[:*?"<>|]|[. ](?:\\|$)/.test(full.slice(2)),
+      'Expected a local drive path');
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '$ErrorActionPreference = "Stop"; if ([IO.DriveInfo]::new($env:SF_PLUGIN_DRIVE).DriveType -notin "Fixed","Removable","Ram") { exit 1 }'], {
+      env: { ...buildEnvironment(), SF_PLUGIN_DRIVE: parse(full).root },
+    });
+  }
+  const parents = [];
+  for (let dir = full; dir !== dirname(dir); dir = dirname(dir)) parents.push(dir);
+  for (const dir of parents.reverse()) {
+    const stat = lstatSync(dir, { throwIfNoEntry: false });
+    if (!stat) break;
+    assert(stat.isDirectory(), 'Unsafe plugin directory: ' + dir);
+  }
+  return full;
+}
+
+export async function offlineArchive(configuration, directory = join(root, 'target', 'plugin-archives'), lock = pin) {
+  const { url, sha256 } = archivePin(configuration, lock);
+  const folder = localDirectory(directory);
+  const names = [sha256 + '.zip', url.split('/').at(-1)];
+  // If both names exist, never silently accept one while ignoring corrupt bytes.
+  let file;
+  for (const name of names) {
+    const source = join(folder, name);
+    if (!lstatSync(source, { throwIfNoEntry: false })) continue;
+    assert.equal(await hashFile(source), sha256, 'Offline plugin SHA-256 mismatch: ' + source);
+    file ??= source;
+  }
+  assert(file, 'Missing pinned ' + configuration + ' archive in ' + folder + ': ' + names.join(' or '));
+  return { file, sha256 };
+}
+
+// Compare against a fresh import from the reviewed ZIP, including the receipt,
+// generated approvals and nonshipping Debug tools omitted by verifyPayload.
+export async function compareStage(expected, actual) {
+  assert(lstatSync(actual).isDirectory(), 'Unsafe plugin stage: ' + actual);
+  const names = readdirSync(expected).sort();
+  assert.deepEqual(readdirSync(actual).sort(), names, 'Unexpected or missing stage entries at ' + actual);
+  for (const name of names) {
+    const source = join(expected, name);
+    const path = join(actual, name);
+    if (lstatSync(source).isDirectory()) {
+      await compareStage(source, path);
+    } else {
+      const stat = lstatSync(path);
+      assert(stat.isFile() && stat.nlink === 1 && stat.size === lstatSync(source).size,
+        'Unexpected staged file: ' + path);
+      assert.equal(await hashFile(path), await hashFile(source), 'Staged bytes differ: ' + path);
+    }
+  }
 }
 
 async function download(url, path, request) {

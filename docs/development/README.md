@@ -29,6 +29,45 @@ plugins and three offline marketplace packages go to `target/plugin-stage/Debug`
 - `npm run build:plugins -- -Test` also tests and compares the pinned Debug source
   build with the archive. It needs the pinned plugin and SDK commits.
 
+#### Verify plugin archives offline
+
+Use a local directory containing the ZIPs from the [backup](PLUGIN_REPOSITORY_PLAN.md#source-backups-and-offline-builds).
+Each file can use its published name from `plugins.lock.json` or `<sha256>.zip`.
+If both names exist, both must match. The following checks use a separate stage
+and leave the normal build directories alone.
+
+```powershell
+$archives = 'D:\Backups\SumaFile\archives'
+$stage = Join-Path $env:TEMP 'sumafile-plugin-check'
+foreach ($config in 'Debug', 'Release') {
+    $inputs = @('--configuration', $config, '--archive-dir', $archives, '--stage-root', $stage)
+    node scripts/prepare-plugins.mjs @inputs
+    if ($LASTEXITCODE) { throw "Failed to import $config" }
+    node scripts/prepare-plugins.mjs @inputs --verify-stage
+    if ($LASTEXITCODE) { throw "Failed to verify $config" }
+}
+```
+
+`--archive-dir` and `--verify-stage` each imply `--offline`. With no archive
+directory, `--offline` reads `target/plugin-archives`. With no stage root, the
+destination is `target/plugin-stage/<configuration>`. Preparation replaces a
+valid prior stage. To check an existing stage **without repairing it**, run
+only the second command. It compares every file with a fresh temporary import,
+including the receipt, bundled approvals and Debug test tools. Missing or
+changed inputs fail without downloading files or checking out source. These
+options apply only to this command. Source tests still require the pinned Git
+objects and the release pipeline still requires the reviewed ZIPs.
+
+For compatibility testing when only unpacked files are available, run
+`node scripts/inspect-plugin-payload.mjs <folder>` on a clean copy of the
+shipping `plugins` and `marketplace` folders. Exclude setup state and user
+plugins from this copy. The inventory checks manifest approvals, SDK and
+version compatibility, package layout and entry hashes. It reports observed
+hashes and `archiveVerified: false`. It cannot authenticate binaries or create
+a release receipt.
+
+#### Build plugins from local source
+
 For local Debug builds from source, supply a Git repository containing the pinned
 plugin commit. Optionally add `-SdkSource` and a SumaFile repository containing
 the pinned SDK commit. Build the solution directly to retain the source-built files.

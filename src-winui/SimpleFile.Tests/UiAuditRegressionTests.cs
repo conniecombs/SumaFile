@@ -669,14 +669,13 @@ public class Sprint2ShellTests
     public void TypeAhead_MatchesTheRowsThePaneShowsAndReplacesAMultiSelection()
     {
         var events = File.ReadAllText(Path.Combine(AppRoot(), "MainWindow.FileListEvents.cs"));
-        var typeAhead = events[events.IndexOf("TypeAhead.TryMapKey(", StringComparison.Ordinal)..];
-        typeAhead = typeAhead[..typeAhead.IndexOf("private static bool IsKeyDown", StringComparison.Ordinal)];
+        var typeAhead = UiAuditSprint3Tests.Slice(events.ReplaceLineEndings("\n"), "TypeAhead.TryMapKey(", "\n    }\n");
 
         Assert.Contains("_search?.IsActiveForPane(pane) == true ? _search.Results : null", typeAhead);
         Assert.Contains("MatchTypeAheadPath(character, pane, searchResults)", typeAhead);
         Assert.Contains("SelectRow(pane, matchPath, replaceSelection: true)", typeAhead);
 
-        // Only explicit type-ahead, Search everywhere and disk map reveals can replace a multi-selection.
+        // Only explicit type-ahead and the shared reveal path can replace a multi-selection.
         var chrome = File.ReadAllText(Path.Combine(AppRoot(), "MainWindow.Chrome.cs"));
         Assert.Contains("if (several && !replaceSelection)", chrome);
         Assert.Contains("list.SelectedItems.Clear();", chrome);
@@ -1075,8 +1074,15 @@ public class Sprint2WindowTests
                 continue;
             }
 
+            var source = File.ReadAllText(file);
+            if (name == "MainWindow.ClassicSmoke.cs")
+            {
+                // The offscreen probe forces compact and expanded sizes only in pilot builds.
+                source = Regex.Replace(source, @"(?m)^#if SUMAFILE_PILOT_DESKTOP\r?\n[^#]*^#endif\b", "");
+            }
+
             Assert.False(
-                File.ReadAllText(file).Contains("AppWindow.Resize(new SizeInt32(", StringComparison.Ordinal),
+                source.Contains("AppWindow.Resize(new SizeInt32(", StringComparison.Ordinal),
                 $"{name} sizes its window in physical pixels.");
         }
 

@@ -9,7 +9,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { comparePortable, compareSets, exportSet, importSet, verifyPayload, verifySet } from '../lib/plugin-set.mjs';
+import {
+  archiveEntries, comparePortable, compareSets, exportSet, importSet, inventoryPayload, verifyPayload, verifySet,
+} from '../lib/plugin-set.mjs';
+import { archiveUrl, metadataHash } from '../lib/plugin-archives.mjs';
 import { validateOptions } from '../prepare-plugins.mjs';
 import { buildEnvironment, checkPin } from '../lib/plugin-inputs.mjs';
 
@@ -92,6 +95,89 @@ function clone(from = original) {
   return dir;
 }
 
+function syntheticArchive(host, configuration) {
+  const source = join(host, configuration);
+  const index = { ...data(join(original, 'set.json')), configuration };
+  cpSync(original, join(source, 'set'), { recursive: true });
+  write(source, 'set/set.json', JSON.stringify(index));
+  write(source, 'set.sha256', sha256(join(source, 'set/set.json')));
+  write(source, 'LICENSE.txt');
+  write(source, 'THIRD-PARTY-NOTICES.txt');
+  const inventory = {
+    schema: 1, packages: ['fixture'], noticesSha256: sha256(join(source, 'THIRD-PARTY-NOTICES.txt')),
+  };
+  write(source, 'THIRD-PARTY.json', JSON.stringify(inventory));
+  const entries = archiveEntries(configuration);
+  for (const path of entries) if (path.startsWith('test-tools/')) write(source, path);
+  const url = archiveUrl('1.0.0', configuration);
+  const archive = join(host, 'archives', url.split('/').at(-1));
+  mkdirSync(dirname(archive), { recursive: true });
+  // Give each nested ZIP entry its canonical slash-separated name on Windows PowerShell.
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::Open($env:SF_ZIP, 'Create')
+    try {
+      foreach ($name in ($env:SF_ENTRIES | ConvertFrom-Json)) {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $PWD $name), $name)
+      }
+    } finally { $zip.Dispose() }`],
+  { cwd: source, env: { ...buildEnvironment(), SF_ZIP: archive, SF_ENTRIES: JSON.stringify(entries) } });
+  const entry = { url, sha256: sha256(archive), metadataSha256: metadataHash({ index, inventory }) };
+  write(host, 'plugins.lock.json', JSON.stringify({
+    repository: 'https://github.com/conniecombs/sumafile-plugins.git', commit: sourceCommit, sdkCommit,
+    versions: Object.fromEntries(index.plugins.map(p => [p.id, p.version])),
+    archives: { version: '1.0.0', [configuration]: entry },
+  }));
+  return { archive, entry, index };
+}
+
+for (const configuration of ['Debug', 'Release']) {
+  test('offline CLI imports and verifies an isolated ' + configuration + ' archive without repairing drift',
+    { skip: process.platform !== 'win32' }, () => {
+      const host = mkdtempSync(join(root, 'host-'));
+      for (const file of ['prepare-plugins.mjs', 'expand-plugin-archive.ps1', 'lib/plugin-archives.mjs',
+        'lib/plugin-inputs.mjs', 'lib/plugin-set.mjs']) {
+        write(host, 'scripts/' + file, readFileSync(join(dirname(cli), '..', file)));
+      }
+      write(host, 'offline.mjs', 'globalThis.fetch = () => { throw Error("Unexpected network request") };');
+      const { archive, entry, index } = syntheticArchive(host, configuration);
+      const stage = join(host, 'stages', configuration);
+      const run = (...args) => execFileSync(process.execPath, [
+        '--import', './offline.mjs', 'scripts/prepare-plugins.mjs', '--configuration', configuration,
+        '--archive-dir', 'archives', '--stage-root', 'stages', ...args,
+      ], {
+        cwd: host, encoding: 'utf8', stdio: 'pipe', windowsHide: true,
+        env: { ...buildEnvironment(), GIT_ALLOW_PROTOCOL: 'file', GIT_NO_LAZY_FETCH: '1' },
+      });
+      assert.match(run('--offline'), /Verified 6 plugins/u);
+      const receipt = join(stage, 'receipt.json');
+      assert.deepEqual(data(receipt).index, index);
+      assert.equal(data(receipt).archiveSha256, entry.sha256);
+      verifyPayload(stage, configuration, index);
+      const snapshot = () => readdirSync(stage, { recursive: true }).sort().map(path => {
+        const file = join(stage, path);
+        const stat = fs.statSync(file, { bigint: true });
+        return [path, stat.ino, stat.mtimeNs, stat.isFile() && sha256(file)];
+      });
+      const imported = snapshot();
+      assert.match(run('--verify-stage'), /Verified 6 plugins/u);
+      assert.deepEqual(snapshot(), imported);
+      const victim = configuration === 'Debug' ? 'test-tools/template/Example.Plugin.dll' : 'receipt.json';
+      write(stage, victim, 'tampered');
+      const changed = snapshot();
+      assert.throws(() => run('--verify-stage'), /Unexpected staged file/u);
+      assert.deepEqual(snapshot(), changed);
+      appendFileSync(archive, 'tampered');
+      assert.throws(() => run('--offline'), /Offline plugin SHA-256 mismatch/u);
+      rmSync(archive);
+      assert.throws(() => run('--verify-stage'), /Missing pinned/u);
+      assert.throws(() => run('--offline'), /Missing pinned/u);
+      assert.deepEqual(snapshot(), changed);
+      assert(!fs.existsSync(join(host, 'target')));
+    });
+}
+
 test('the app pin independently constrains source, SDK, plugin IDs and versions', () => {
   const index = data(join(original, 'set.json'));
   const versions = Object.fromEntries(index.plugins.map(p => [p.id, p.version]));
@@ -127,6 +213,17 @@ test('export and independently import all six with a host-owned bundled list and
   });
   assert.equal(sha256(join(stage, tagger)), sha256(join(fixture, 'target/marketplace/Debug/SumaFile.IntelligentAutoTagger.sfplugin')));
   assert.equal(sha256(join(stage, pkg)), sha256(join(fixture, 'target/marketplace/Debug/SumaFile.FileMix.sfplugin')));
+});
+
+test('compatibility inventory checks versions and approvals without claiming archive provenance', () => {
+  const stage = join(root, 'inventory');
+  const { plugins, files } = importSet(original, stage, 'Debug', pin);
+  const versions = Object.fromEntries(plugins.map(p => [p.id, p.version]));
+  assert.deepEqual(inventoryPayload(stage, versions), { archiveVerified: false, plugins, files });
+  assert.deepEqual(readdirSync(stage).sort(), ['marketplace', 'plugins']);
+  assert.throws(() => inventoryPayload(stage, { ...versions, [plugins[0].id]: '9.0.0' }), /versions differ/);
+  write(stage, 'plugins/bundled.json', '{"plugins":[]}');
+  assert.throws(() => inventoryPayload(stage, versions), /Unexpected portable approvals/);
 });
 
 test('changed DLL, changed marketplace package, missing file, extra paths and wrong pin or configuration leave prior staging intact', () => {
