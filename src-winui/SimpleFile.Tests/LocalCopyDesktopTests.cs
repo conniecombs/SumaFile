@@ -6,6 +6,20 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
+    [Theory]
+    [InlineData("catalogFull")]
+    [InlineData("pendingFull")]
+    [InlineData("unknownFutureLimit")]
+    public void DesktopStopsNewProposalsAtCapacityWithoutFreezingExistingWork(string reason)
+    {
+        var file = new PilotFile("next.txt", "revision", 3);
+        var state = new PilotDesktopState(new("input", [file], true, false), new("output", [], true, false),
+            [], false, false, false, false, false, 1, reason);
+        Assert.False(state.Frozen);
+        Assert.False(state.CanStart(file));
+        Assert.True((state with { CapacityBlock = null }).CanStart(file));
+    }
+
     [Fact]
     public async Task OfflineWindowListsBothFoldersWithoutConnectingOrSubmitting()
     {
@@ -126,12 +140,44 @@ public sealed partial class LocalCopyPilotTests
                 if (safeMode)
                 {
                     await Assert.ThrowsAsync<InvalidOperationException>(() => desktop.StartAsync(file, ct));
+                    await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        desktop.ChangeHistoryAsync(state.Copies.Single(c => c.Id == original), ct));
                     Assert.False(File.Exists(f.Output(file.Name)));
                     Assert.False(File.Exists(Path.Combine(f.Profile, "copy-history.db")));
                     Assert.Equal(before, File.ReadAllBytes(workspace));
                 }
                 else
                 {
+                    var copied = state.Copies.Single(c => c.Id == original);
+                    await using (var peer = new PilotDesktopController(root, f.Profile, false))
+                    {
+                        var stale = (await peer.RefreshAsync(true, ct)).Copies.Single(c => c.Id == original);
+                        await desktop.ChangeHistoryAsync(copied, ct);
+                        Assert.False(File.Exists(f.Output("first.bin")));
+                        var undone = (await desktop.RefreshAsync(true, ct)).Copies.Single(c => c.Id == original);
+                        Assert.True(undone.RedoEligible);
+                        Assert.False(undone.UndoEligible);
+                        var fresh = await desktop.RefreshAsync(true, ct);
+                        var waiting = undone with
+                        {
+                            History = undone.History! with { State = "needsReview", Revision = null },
+                            RedoEligible = false,
+                        };
+                        var reviewing = fresh with { Copies = [waiting] };
+                        Assert.False(reviewing.CanStart(fresh.Input.Files.Single(i => i.Name == waiting.Name)));
+                        Assert.True(reviewing.CanStart(file));
+                        await Assert.ThrowsAsync<InvalidOperationException>(() => peer.ChangeHistoryAsync(stale, ct));
+                        var seen = (await peer.RefreshAsync(true, ct)).Copies.Single(c => c.Id == original);
+                        Assert.Equal(undone.History, seen.History);
+                        await peer.ChangeHistoryAsync(seen, ct);
+                    }
+                    state = await desktop.RefreshAsync(true, ct);
+                    var restored = state.Copies.Single(c => c.Id == original);
+                    Assert.True(restored.UndoEligible);
+                    Assert.False(restored.RedoEligible);
+                    Assert.Equal("Restored", restored.Status);
+                    Assert.Equal(Hash(f.Input("first.bin")), Hash(f.Output("first.bin")));
+                    f.CheckHistory(1, 1);
                     await desktop.StartAsync(file, ct);
                     var id = PilotWorkspaceCheckpoint.Load(f.Profile).OperationIds[0];
                     do

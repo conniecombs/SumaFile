@@ -67,7 +67,7 @@ public sealed partial class MainWindow
             };
         }
         var layout = ClassicMenuLayout.Project(PaletteCatalog(), scope, CanRun, pins);
-        return new(ClassicMenuChrome.WithFlyouts(layout, !scope.InRecycleBin), target, epochs);
+        return new(ClassicMenuChrome.WithFlyouts(layout, !scope.InRecycleBin, workspace.Settings.ShortcutOverrides), target, epochs);
     }
 
     internal MenuFlyoutItem? ClassicMenuEntry(string id, bool pinned = false) =>
@@ -85,6 +85,8 @@ public sealed partial class MainWindow
 
         if (entry.Action == ClassicMenuAction.TogglePanel)
             await _panelHost.TogglePluginPanelAsync(entry.Id);
+        else if (entry.Id == "selection.all")
+            await RunKeyboardShortcutAsync(entry.Id);
         else if (entry.Id == "new:empty")
             await RunNewItemCommandAsync(entry.Id, ActiveUiPane);
         else if (entry.Id is "view-options" or "profiles")

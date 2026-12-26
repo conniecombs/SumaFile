@@ -31,6 +31,7 @@ internal sealed class ClassicMenuView : Grid
     private readonly TextBlock _caption = new() { Text = "Commands", FontSize = 13 };
     private readonly List<Button> _buttons = [];
     private Button? _open;
+    private string[] _shortcuts = [];
 
     internal ClassicMenuView(Style? style, Func<ClassicMenuSnapshot?> capture, Func<MenuFlyoutItem, Task> invoke,
         Func<ClassicMenuItem, string> describe, Action commands)
@@ -77,7 +78,8 @@ internal sealed class ClassicMenuView : Grid
 
     internal void SetKeys(IEnumerable<string> shortcuts, string? commandKeys)
     {
-        var keys = ClassicMenuChrome.AccessKeys(shortcuts);
+        _shortcuts = shortcuts.ToArray();
+        var keys = ClassicMenuChrome.AccessKeys(_shortcuts);
         foreach (var button in _buttons) button.AccessKey = keys[(string)button.Content];
         _compact.AccessKey = keys["File"];
         ToolTipService.SetToolTip(_commands, string.IsNullOrEmpty(commandKeys) ? "Commands" : $"Commands ({commandKeys})");
@@ -103,10 +105,12 @@ internal sealed class ClassicMenuView : Grid
                 else if (title == "Menu")
                 {
                     var sub = new MenuFlyoutSubItem { Text = menu.Title };
+                    Identify(sub, "Menu." + menu.Title, menu.Title);
                     Populate(sub.Items, menu, snapshot);
                     flyout.Items.Add(sub);
                 }
             }
+            ApplyItemKeys(flyout.Items, title == "Menu");
         };
         flyout.Closed += (_, _) => { if (_open == button) _open = null; };
         button.PointerEntered += (_, _) =>
@@ -115,6 +119,20 @@ internal sealed class ClassicMenuView : Grid
         };
         button.PreviewKeyDown += OnArrow;
         return button;
+    }
+
+    private void ApplyItemKeys(IList<MenuFlyoutItemBase> items, bool compactHeadings = false)
+    {
+        var actions = items.Where(item => item is MenuFlyoutItem or MenuFlyoutSubItem).ToArray();
+        var labels = actions.Select(item => item is MenuFlyoutItem leaf ? leaf.Text : ((MenuFlyoutSubItem)item).Text).ToArray();
+        var keys = compactHeadings
+            ? _buttons.Select(button => button.AccessKey).ToArray()
+            : ClassicMenuChrome.ItemKeys(labels, _shortcuts);
+        for (var i = 0; i < actions.Length; i++)
+        {
+            actions[i].AccessKey = keys[i];
+            if (actions[i] is MenuFlyoutSubItem sub) ApplyItemKeys(sub.Items);
+        }
     }
 
     private void SwitchTo(Button next)
@@ -146,6 +164,7 @@ internal sealed class ClassicMenuView : Grid
             if (nested)
             {
                 var sub = new MenuFlyoutSubItem { Text = group.Title };
+                Identify(sub, "Group." + group.Title, group.Title);
                 foreach (var entry in group.Items) sub.Items.Add(Create(snapshot.Capture(entry)));
                 items.Add(sub);
                 continue;

@@ -279,11 +279,36 @@ public sealed partial class LocalCopyPilotTests
         var start = StartInfo(profile, id, null, $"SumaFile.CopyTest.{id:N}");
         if (legacy) start.Environment.Remove("SUMAFILE_COPY_PILOT_ID");
         using var other = Process.Start(start)!;
-        job.Assign(other);
-        other.StandardInput.Close();
-        await other.WaitForExitAsync(token);
-        Assert.Equal(1, other.ExitCode);
-        Assert.Contains(expected, await other.StandardError.ReadToEndAsync(token));
+        try
+        {
+            job.Assign(other);
+            other.StandardInput.Close();
+            await other.WaitForExitAsync(token);
+            Assert.Equal(1, other.ExitCode);
+            Assert.Contains(expected, await other.StandardError.ReadToEndAsync(token));
+        }
+        finally
+        {
+            await ReapCopyFixtureAsync(other);
+        }
+    }
+
+    private static async Task ReapCopyFixtureAsync(Process process)
+    {
+        // A failed test may have exhausted its deadline. Reap only this launch
+        // before disposing its redirected streams or deleting the profile.
+        if (process.HasExited) return;
+        try
+        {
+            process.Kill();
+        }
+        catch (Exception error) when (
+            error is InvalidOperationException or System.ComponentModel.Win32Exception && process.HasExited)
+        {
+            return; // Normal exit raced cleanup.
+        }
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await process.WaitForExitAsync(cleanup.Token);
     }
 
     private static async Task<int> WithServiceAsync(string profile, Guid id, string? cut,
@@ -299,31 +324,38 @@ public sealed partial class LocalCopyPilotTests
         var crash = cut is not (null or "hold-before-promotion" or "hold-after-acceptance");
         using var job = JobObject.CreateKillOnCloseOnly();
         using var process = Process.Start(start)!;
-        job.Assign(process);
-        var stdout = process.StandardOutput.ReadToEndAsync(token);
-        var stderr = process.StandardError.ReadToEndAsync(token);
-        var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await process.StandardInput.WriteLineAsync(secret);
-        process.StandardInput.Close();
         try
         {
-            await using var client = await NamedPipeJsonClient.ConnectAsync(pipe, TimeSpan.FromSeconds(10),
-                PipeOptions.CurrentUserOnly, stream => BackendSession.RequireServer(
-                    BackendSession.ServerProcessId(stream), process.Id), token);
-            var handshake = await client.HandshakeAsync(secret, token);
-            Assert.Equal(Protocol.PilotDomainMethodCount, handshake.MethodCount);
-            await exercise(client);
-            if (!crash) await client.ShutdownAsync(token);
+            job.Assign(process);
+            var stdout = process.StandardOutput.ReadToEndAsync(token);
+            var stderr = process.StandardError.ReadToEndAsync(token);
+            var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            await process.StandardInput.WriteLineAsync(secret);
+            process.StandardInput.Close();
+            try
+            {
+                await using var client = await NamedPipeJsonClient.ConnectAsync(pipe, TimeSpan.FromSeconds(10),
+                    PipeOptions.CurrentUserOnly, stream => BackendSession.RequireServer(
+                        BackendSession.ServerProcessId(stream), process.Id), token);
+                var handshake = await client.HandshakeAsync(secret, token);
+                Assert.Equal(Protocol.PilotDomainMethodCount, handshake.MethodCount);
+                await exercise(client);
+                if (!crash) await client.ShutdownAsync(token);
+            }
+            catch (Exception error) when (process.HasExited)
+            {
+                throw new InvalidOperationException($"Copy fixture exited with {process.ExitCode}: {await stderr}", error);
+            }
+            await process.WaitForExitAsync(token);
+            Assert.True(process.ExitCode == (crash ? 86 : 0), await stderr);
+            var events = (await stdout).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            if (crash) Assert.Contains($"{id:N} {cut}", events);
+            return events.Count(line => shared ? line.EndsWith(" after-promotion", StringComparison.Ordinal)
+                : line == $"{id:N} after-promotion");
         }
-        catch (Exception error) when (process.HasExited)
+        finally
         {
-            throw new InvalidOperationException($"Copy fixture exited with {process.ExitCode}: {await stderr}", error);
+            await ReapCopyFixtureAsync(process);
         }
-        await process.WaitForExitAsync(token);
-        Assert.True(process.ExitCode == (crash ? 86 : 0), await stderr);
-        var events = (await stdout).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        if (crash) Assert.Contains($"{id:N} {cut}", events);
-        return events.Count(line => shared ? line.EndsWith(" after-promotion", StringComparison.Ordinal)
-            : line == $"{id:N} after-promotion");
     }
 }

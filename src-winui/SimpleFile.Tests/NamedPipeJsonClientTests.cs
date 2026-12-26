@@ -85,6 +85,8 @@ public class NamedPipeJsonClientTests
         Assert.Contains(Protocol.GetLocalCopyProgressMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyPauseMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.SetLocalCopyPauseMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.GetLocalCopyHistoryMethod, Protocol.PilotDomainMethods);
+        Assert.Contains(Protocol.ApplyLocalCopyHistoryMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.CancelLocalCopyMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.GetLocalCopyConflictMethod, Protocol.PilotDomainMethods);
         Assert.Contains(Protocol.ResolveLocalCopyConflictMethod, Protocol.PilotDomainMethods);
@@ -244,6 +246,53 @@ public class NamedPipeJsonClientTests
     }
 
     [Theory]
+    [InlineData("redo", "restored")]
+    [InlineData("review", "needsReview")]
+    public async Task LocalCopyHistoryBindsActionsToTheReceiptAndVersion(string finalRequest, string outcomeState)
+    {
+        using var fixture = ReadCopyGolden("local-copy-history.json");
+        var examples = fixture.RootElement;
+        var query = examples.GetProperty("get").GetProperty("params");
+        var epoch = query.GetProperty("epoch").GetString()!;
+        var operation = query.GetProperty("operationId").GetString()!;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        var (server, client) = await FakeIpcServer.ConnectAsync(ct);
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+
+        async Task ExchangeAsync(string command, string outcome)
+        {
+            var example = examples.GetProperty(command);
+            var args = example.GetProperty("params");
+            var call = command is "get" or "review" ? client.GetLocalCopyHistoryAsync(epoch, operation, ct) :
+                client.ApplyLocalCopyHistoryAsync(epoch, operation, args.GetProperty("commandId").GetString()!,
+                    args.GetProperty("expectedVersion").GetInt64(), command, args.GetProperty("receiptId").GetString()!,
+                    args.GetProperty("intentDigest").GetString()!, ct);
+            var request = await server.ReadRequestAsync(ct);
+            Assert.Equal(example.GetProperty("id").GetInt32(), request.Id);
+            Assert.Equal(example.GetProperty("method").GetString(), request.Method);
+            Assert.True(JsonElement.DeepEquals(args, Assert.IsType<JsonElement>(request.Params)));
+            var reply = examples.GetProperty(outcome);
+            Assert.Equal(reply.GetProperty("id").GetInt32(), request.Id);
+            var result = reply.GetProperty("result");
+            await server.SendResultAsync(request.Id, result, ct);
+            var history = await call;
+            Assert.Equal(epoch, history.Epoch);
+            Assert.Equal(operation, history.OperationId);
+            Assert.Equal(outcome, history.State);
+            Assert.Equal(result.GetProperty("version").GetInt64(), history.Version);
+            Assert.Equal(result.GetProperty("commandId").GetString(), history.CommandId);
+            Assert.Equal(result.GetProperty("revision").GetString(), history.Revision);
+        }
+
+        await ExchangeAsync("get", "copied");
+        await ExchangeAsync("undo", "undone");
+        // Alternatively a second client interrupted Redo and only a query is safe.
+        await ExchangeAsync(finalRequest, outcomeState);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task LocalCopySkipUsesBothReviewedRevisionsAndSurfacesStaleDecisions(bool stale)
@@ -320,6 +369,7 @@ public class NamedPipeJsonClientTests
         Assert.Equal(0L, open.Version);
         Assert.False(open.Frozen);
         Assert.False(open.Drained);
+        Assert.Null(open.CapacityBlock);
 
         async Task<LocalCopyAdmission> FreezeAsync(string key)
         {
@@ -336,6 +386,28 @@ public class NamedPipeJsonClientTests
         var freezing = await FreezeAsync("freezing");
         Assert.Equal(open with { Version = 1, Frozen = true }, freezing);
         Assert.Equal(freezing with { Drained = true }, await FreezeAsync("drained"));
+    }
+
+    [Theory]
+    [InlineData("catalogFull")]
+    [InlineData("pendingFull")]
+    public async Task LocalCopyAdmissionReportsCapacityIndependentlyOfFreeze(string reason)
+    {
+        using var fixture = ReadCopyGolden("local-copy-admission.json");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = deadline.Token;
+        var (server, client) = await FakeIpcServer.ConnectAsync(token);
+        await using var serverLifetime = server;
+        await using var clientLifetime = client;
+        var pending = client.GetLocalCopyAdmissionAsync(token);
+        var request = await server.ReadRequestAsync(token);
+        Assert.Equal(Protocol.GetLocalCopyAdmissionMethod, request.Method);
+        await server.SendResultAsync(request.Id, fixture.RootElement.GetProperty(reason).GetProperty("result"), token);
+        var state = await pending;
+        Assert.Equal(reason, state.CapacityBlock);
+        Assert.Equal(0L, state.Version);
+        Assert.False(state.Frozen);
+        Assert.False(state.Drained);
     }
 
     [Theory]

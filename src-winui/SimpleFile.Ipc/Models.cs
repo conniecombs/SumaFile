@@ -778,6 +778,23 @@ public sealed record LocalCopyPause
     public required bool Paused { get; init; }
 }
 
+/// <summary>Current Undo or Redo state, independent of the immutable copy receipt.</summary>
+public sealed record LocalCopyHistory
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("version")]
+    public required long Version { get; init; }
+    [JsonPropertyName("state")]
+    public required string State { get; init; }
+    [JsonPropertyName("commandId")]
+    public required string? CommandId { get; init; }
+    [JsonPropertyName("revision")]
+    public required string? Revision { get; init; }
+}
+
 /// <summary>Exact source and destination revisions reviewed for a create-only copy.</summary>
 public sealed record LocalCopyConflict
 {
@@ -806,6 +823,9 @@ public sealed record LocalCopyAdmission
     public required bool Frozen { get; init; }
     [JsonPropertyName("drained")]
     public required bool Drained { get; init; }
+    [JsonPropertyName("capacityBlock")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CapacityBlock { get; init; }
 }
 
 public sealed class TransferResult

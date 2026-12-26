@@ -311,18 +311,7 @@ internal static class LocalCopyPilot
     // carries the original revision so UndoStack also rechecks it at use time.
     internal static TransferResult? UndoCandidate(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
     {
-        ValidateReceipt(profile, id, receipt, ct);
-        if (!receipt.UndoEligible) return null;
-        using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct, readOnly: true);
-        using var query = db.Prepare("""
-            SELECT 1 FROM copy_history WHERE receipt_id=? AND operation_id=? AND attempt_id=? AND intent_digest=?
-                AND source=? AND destination=? AND revision=? AND source_revision=? AND sequence=2
-                AND status='completed' AND reason='published' AND undo_eligible=1
-            """);
-        if (!query.Bind(1, receipt.ReceiptId).Bind(2, receipt.OperationId).Bind(3, receipt.AttemptId)
-                .Bind(4, receipt.IntentDigest).Bind(5, receipt.Source).Bind(6, receipt.Destination)
-                .Bind(7, receipt.Revision).Bind(8, receipt.SourceRevision).Read()
-            || FileRevision.Read(receipt.Destination) != receipt.Revision)
+        if (!HasProjectedCopy(profile, id, receipt, ct) || FileRevision.Read(receipt.Destination) != receipt.Revision)
             return null;
         return new TransferResult
         {
@@ -330,5 +319,20 @@ internal static class LocalCopyPilot
             Destination = receipt.Destination,
             Revision = receipt.Revision,
         };
+    }
+
+    internal static bool HasProjectedCopy(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
+    {
+        ValidateReceipt(profile, id, receipt, ct);
+        if (!receipt.UndoEligible) return false;
+        using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct, readOnly: true);
+        using var query = db.Prepare("""
+            SELECT 1 FROM copy_history WHERE receipt_id=? AND operation_id=? AND attempt_id=? AND intent_digest=?
+                AND source=? AND destination=? AND revision=? AND source_revision=? AND sequence=2
+                AND status='completed' AND reason='published' AND undo_eligible=1
+            """);
+        return query.Bind(1, receipt.ReceiptId).Bind(2, receipt.OperationId).Bind(3, receipt.AttemptId)
+                .Bind(4, receipt.IntentDigest).Bind(5, receipt.Source).Bind(6, receipt.Destination)
+                .Bind(7, receipt.Revision).Bind(8, receipt.SourceRevision).Read();
     }
 }

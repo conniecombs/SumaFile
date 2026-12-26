@@ -1,0 +1,96 @@
+{
+  "get": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "get_local_copy_history",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76"
+    }
+  },
+  "copied": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "version": 0,
+      "state": "copied",
+      "commandId": null,
+      "revision": "owned-revision"
+    }
+  },
+  "undo": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "apply_local_copy_history",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "commandId": "9ab1c5e646d841c6b58acc64bb84b038",
+      "expectedVersion": 0,
+      "action": "undo",
+      "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+      "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0"
+    }
+  },
+  "undone": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "version": 1,
+      "state": "undone",
+      "commandId": "9ab1c5e646d841c6b58acc64bb84b038",
+      "revision": "held-revision"
+    }
+  },
+  "redo": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "apply_local_copy_history",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "commandId": "4dac202bb16047f5ad675813353608e2",
+      "expectedVersion": 1,
+      "action": "redo",
+      "receiptId": "c1361d246222446899a03208b65ade76-1-terminal",
+      "intentDigest": "40a09860573221536bf229bd2556e20c036e26437d4209e014969ce591a553b0"
+    }
+  },
+  "restored": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "version": 2,
+      "state": "restored",
+      "commandId": "4dac202bb16047f5ad675813353608e2",
+      "revision": "restored-revision"
+    }
+  },
+  "review": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "get_local_copy_history",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76"
+    }
+  },
+  "needsReview": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "version": 2,
+      "state": "needsReview",
+      "commandId": "4dac202bb16047f5ad675813353608e2",
+      "revision": null
+    }
+  }
+}

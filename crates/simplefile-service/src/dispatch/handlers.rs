@@ -84,6 +84,22 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                     Err(response) => Dispatch::Reply(response),
                 }
             }
+            METHOD_GET_LOCAL_COPY_HISTORY => {
+                match parse_params::<crate::local_copy::HistoryRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::history_status(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_APPLY_LOCAL_COPY_HISTORY => {
+                match parse_params::<crate::local_copy::HistoryCommand>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                        crate::local_copy::apply_history(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
             METHOD_CANCEL_LOCAL_COPY => {
                 match parse_params::<crate::local_copy::CancelRequest>(request) {
                     Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {

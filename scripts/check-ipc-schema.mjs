@@ -290,6 +290,7 @@ const requiredGoldens = [
   'local-copy-admission.json',
   'local-copy-progress.json',
   'local-copy-pause.json',
+  'local-copy-history.json',
   'local-copy-conflict.json',
   'list_directory.chunk.event.json',
   'update-chunk.event.json',
@@ -343,6 +344,7 @@ const pages = readJson('goldens/local-copy-page.json');
 const admission = readJson('goldens/local-copy-admission.json');
 const counters = readJson('goldens/local-copy-progress.json');
 const pauses = readJson('goldens/local-copy-pause.json');
+const history = readJson('goldens/local-copy-history.json');
 const preflight = readJson('goldens/local-copy-conflict.json');
 const operation = copy?.submit?.params?.operationId;
 const ack = copy?.acknowledge?.params;
@@ -350,6 +352,7 @@ const jobRequests = [
   copy?.submit, copy?.lookup, copy?.acknowledge, snapshot?.request,
   counters?.request, counters?.cancel, preflight?.request, preflight?.resolve,
   pauses?.pause, pauses?.get, pauses?.resume,
+  history?.get, history?.undo, history?.redo, history?.review,
 ];
 for (const request of [...jobRequests, pages?.request, pages?.wait, admission?.get, admission?.set]) {
   if (!pilotMethods.has(request?.method)) {
@@ -453,6 +456,35 @@ for (const [key, version, active, requested, paused] of [
   }
 }
 
+const historyQuery = { epoch: poll?.epoch, operationId: operation };
+for (const [name, id] of [['get', 1], ['review', 3]]) {
+  if (!isDeepStrictEqual(history?.[name], { jsonrpc: '2.0', id, method: 'get_local_copy_history', params: historyQuery })) {
+    fail('local-copy-history golden must query one copy in the current epoch');
+  }
+}
+const undo = history?.undo?.params?.commandId;
+const redo = history?.redo?.params?.commandId;
+for (const [action, commandId, expectedVersion] of [['undo', undo, 0], ['redo', redo, 1]]) {
+  if (!/^[a-f0-9]{32}$/.test(commandId) || undo === redo || !isDeepStrictEqual(history?.[action], {
+    jsonrpc: '2.0', id: expectedVersion + 2, method: 'apply_local_copy_history',
+    params: { ...historyQuery, commandId, expectedVersion, action, receiptId: ack?.receiptId, intentDigest: ack?.intentDigest },
+  })) {
+    fail('local-copy-history golden must bind distinct actions to the receipt, intent and history version');
+  }
+}
+for (const [state, commandId, version] of [
+  ['copied', null, 0], ['undone', undo, 1], ['restored', redo, 2], ['needsReview', redo, 2],
+]) {
+  const revision = history?.[state]?.result?.revision;
+  if ((state === 'needsReview' ? revision !== null : typeof revision !== 'string' || !revision)
+    || (state === 'copied' && revision !== copy?.completed?.result?.revision)
+    || !isDeepStrictEqual(history?.[state], {
+      jsonrpc: '2.0', id: version + 1, result: { ...historyQuery, version, state, commandId, revision },
+    })) {
+    fail('local-copy-history golden must distinguish copied, undone, restored and review outcomes');
+  }
+}
+
 const reviewed = preflight?.conflict?.result;
 const decision = preflight?.resolve?.params;
 const conflictVersion = createHash('sha256').update([
@@ -472,10 +504,16 @@ if (admission?.get?.params !== null || !freeze?.epoch || !/^[a-f0-9]{32}$/.test(
   || freeze.expectedVersion !== 0 || freeze.frozen !== true) {
   fail('local-copy-admission golden must read and then freeze the open profile');
 }
-for (const key of ['open', 'freezing', 'drained']) {
+const admissionFields = ['epoch', 'version', 'frozen', 'drained', 'capacityBlock'];
+if (JSON.stringify(types.types?.LocalCopyAdmission?.fields) !== JSON.stringify(admissionFields)) {
+  fail('LocalCopyAdmission must declare the optional capacityBlock field after drained');
+}
+for (const key of ['open', 'freezing', 'drained', 'catalogFull', 'pendingFull']) {
   const state = admission?.[key]?.result;
-  if (!state?.epoch || state.epoch !== freeze?.epoch || state.version !== (key === 'open' ? 0 : 1)
-    || state.frozen !== (key !== 'open') || state.drained !== (key === 'drained')) {
+  const frozen = key === 'freezing' || key === 'drained';
+  const capacityBlock = key === 'catalogFull' || key === 'pendingFull' ? key : undefined;
+  if (!state?.epoch || state.epoch !== freeze?.epoch || state.version !== (frozen ? 1 : 0)
+    || state.frozen !== frozen || state.drained !== (key === 'drained') || state.capacityBlock !== capacityBlock) {
     fail(`local-copy-admission golden has an inconsistent ${key} result`);
   }
 }

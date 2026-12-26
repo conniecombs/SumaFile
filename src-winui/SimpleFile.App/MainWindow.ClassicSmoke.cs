@@ -43,6 +43,8 @@ public sealed partial class MainWindow
             Require(!PrimaryMoreButton.IsLoaded || PrimaryMoreButton.Visibility == Visibility.Collapsed, "More");
             Require(PrimaryActionsHost.Children.SequenceEqual(new UIElement[] { DualPaneButton, PrimaryViewButton }), "Navigation");
             Require(ClassicMenuEntry("settings") is { IsEnabled: true }, "Edit settings");
+            Require(ClassicMenuEntry("selection.all") is { IsEnabled: true, KeyboardAcceleratorTextOverride: "Ctrl+A" },
+                "Edit select all");
             Require(ClassicMenuEntry("delete") is { IsEnabled: false }, "Empty selection");
             Require(ClassicMenuEntry("view-options") != null && ClassicMenuEntry("new:empty") != null, "Flyouts");
             foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
@@ -57,9 +59,7 @@ public sealed partial class MainWindow
                     for (var i = 0; !menu.IsOpen && i < 100; i++) await Task.Delay(10);
                     times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                     Require(menu.IsOpen && menu.Items.Count != 0, $"Opening {button.Content}");
-                    foreach (var item in menu.Items.OfType<MenuFlyoutItem>())
-                        Require(item.Tag is ClassicMenuInvocation && !string.IsNullOrEmpty(AutomationProperties.GetName(item)),
-                            $"Command binding {button.Content}");
+                    CheckItems(menu.Items);
                     menu.Hide();
                     await Task.Delay(100);
                 }
@@ -72,6 +72,9 @@ public sealed partial class MainWindow
             flyout.ShowAt(compact);
             await Task.Delay(150);
             Require(flyout.Items.OfType<MenuFlyoutSubItem>().Count() == 8, "Compact headings");
+            CheckItems(flyout.Items);
+            Require(flyout.Items.Select(item => item.AccessKey).SequenceEqual(buttons.Select(button => button.AccessKey)),
+                "Compact access keys");
             flyout.Hide();
             AppWindow.Resize(new SizeInt32(1440, 900));
             await Task.Delay(300);
@@ -88,6 +91,19 @@ public sealed partial class MainWindow
             JsonSerializer.Serialize(file, new { passed = failure is null, failure, openMilliseconds = times });
             file.Flush(true);
             Close();
+        }
+
+        static void CheckItems(IList<MenuFlyoutItemBase> items)
+        {
+            var tips = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in items)
+            {
+                if (item is MenuFlyoutSeparator) continue;
+                Require(!string.IsNullOrEmpty(AutomationProperties.GetName(item)), "Accessible menu item");
+                Require(item.AccessKey is { Length: > 0 } key && tips.Add(key), "Unique menu access key");
+                if (item is MenuFlyoutSubItem sub) CheckItems(sub.Items);
+                else Require(item.Tag is ClassicMenuInvocation, "Command binding");
+            }
         }
 
         static void Require(bool satisfied, string name)

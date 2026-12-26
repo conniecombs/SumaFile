@@ -419,6 +419,16 @@
       "result": "LocalCopyPause",
       "notes": "Reconnectable engine pilot only. Request pause or resume using the current pause version and a new command GUID. Up to 32 pairs per active copy. Exact retries return current state without repeating the transition. Never starts or recovers a copy."
     },
+    "get_local_copy_history": {
+      "params": { "epoch": "string", "operationId": "string" },
+      "result": "LocalCopyHistory",
+      "notes": "Shared-profile pilot only. Read the current history action state and version for a published copy without applying a command or changing the terminal receipt."
+    },
+    "apply_local_copy_history": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "expectedVersion": "number", "action": "string", "receiptId": "string", "intentDigest": "string" },
+      "result": "LocalCopyHistory",
+      "notes": "Shared-profile pilot only. Request undo or redo with the current history version, a fresh command GUID and the exact receipt ID and intent digest. Each new action requires open admission. Retry the same command after a lost reply. Never use a new GUID to replay an uncertain result."
+    },
     "cancel_local_copy": {
       "params": { "epoch": "string", "operationId": "string", "commandId": "string", "expectedVersion": "number" },
       "result": "boolean",

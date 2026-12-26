@@ -242,6 +242,12 @@ public sealed partial class NamedPipeJsonClient
     public Task<LocalCopyPause> SetLocalCopyPauseAsync(string epoch, string operationId, string commandId, long expectedVersion, bool paused, CancellationToken ct = default)
         => InvokeAsync<LocalCopyPause>(Protocol.SetLocalCopyPauseMethod, new { epoch, operationId, commandId, expectedVersion, paused }, ct);
 
+    public Task<LocalCopyHistory> GetLocalCopyHistoryAsync(string epoch, string operationId, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyHistory>(Protocol.GetLocalCopyHistoryMethod, new { epoch, operationId }, ct);
+
+    public Task<LocalCopyHistory> ApplyLocalCopyHistoryAsync(string epoch, string operationId, string commandId, long expectedVersion, string action, string receiptId, string intentDigest, CancellationToken ct = default)
+        => InvokeAsync<LocalCopyHistory>(Protocol.ApplyLocalCopyHistoryMethod, new { epoch, operationId, commandId, expectedVersion, action, receiptId, intentDigest }, ct);
+
     public Task<bool> CancelLocalCopyAsync(string epoch, string operationId, string commandId, long expectedVersion, CancellationToken ct = default)
         => InvokeAsync<bool>(Protocol.CancelLocalCopyMethod, new { epoch, operationId, commandId, expectedVersion }, ct);
 

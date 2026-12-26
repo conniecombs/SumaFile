@@ -434,6 +434,10 @@ fn missing_or_altered_pending_destinations_block_new_acceptance_and_restart() {
 #[test]
 fn unresolved_capacity_rejects_new_work_without_eviction_and_still_allows_settlement() {
     fixture(|profile, shared| {
+        assert_eq!(
+            shared.control("session", None).unwrap().capacity_block,
+            None
+        );
         let mut first = attached(profile, &shared, FIRST);
         first.accept("first-revision").unwrap();
         for n in 1..64 {
@@ -443,17 +447,57 @@ fn unresolved_capacity_rejects_new_work_without_eviction_and_still_allows_settle
         }
         proposal(profile, SECOND, "waiting");
         let mut waiting = attached(profile, &shared, SECOND);
-        assert!(waiting.accept("waiting-revision").is_err());
+        let blocked = shared.control("session", None).unwrap();
+        assert_eq!(blocked.capacity_block.as_deref(), Some("pendingFull"));
+        assert!(!blocked.frozen && !blocked.drained);
+        assert!(waiting
+            .accept("waiting-revision")
+            .unwrap_err()
+            .contains("pendingFull"));
         let page = shared.page("session", request(0, 0, 64)).unwrap();
         assert_eq!(page.high_water, 64);
         assert_eq!(page.entries[0].operation_id, FIRST);
         let receipt = first.finish("failed", "destinationExists", None).unwrap();
         first.acknowledge(&ack(&receipt)).unwrap();
+        let available = shared.control("session", None).unwrap();
+        assert_eq!(available.capacity_block, None);
+        assert_eq!(available.version, blocked.version);
         waiting.accept("waiting-revision").unwrap();
         let tail = shared.page("session", request(64, 0, 64)).unwrap();
         assert_eq!(tail.high_water, 67);
         assert_eq!(tail.entries[0].receipt.as_ref(), Some(&receipt));
         assert_eq!(tail.entries[2].operation_id, SECOND);
+    });
+}
+
+#[test]
+fn catalog_limit_stops_fresh_work_but_allows_settlement_and_replay() {
+    fixture(|profile, shared| {
+        let mut accepted = attached(profile, &shared, FIRST);
+        accepted.accept("revision").unwrap();
+        // Inject the high count on an already-open test fixture. The startup
+        // checks for missing tickets remain independently enforced.
+        let index = Connection::open(profile.join("transfer-queue").join("copy-index.db")).unwrap();
+        index
+            .execute("UPDATE profile SET jobs=4096 WHERE id=1", [])
+            .unwrap();
+        let blocked = shared.control("session", None).unwrap();
+        assert_eq!(blocked.capacity_block.as_deref(), Some("catalogFull"));
+        assert!(!blocked.frozen && !blocked.drained);
+        proposal(profile, SECOND, "other");
+        let mut waiting = attached(profile, &shared, SECOND);
+        assert!(waiting
+            .accept("waiting-revision")
+            .unwrap_err()
+            .contains("catalogFull"));
+        let receipt = accepted
+            .finish("failed", "destinationExists", None)
+            .unwrap();
+        accepted.acknowledge(&ack(&receipt)).unwrap();
+        let page = shared.page("session", request(0, 0, 64)).unwrap();
+        assert_eq!(page.high_water, 3);
+        assert_eq!(page.entries[1].receipt.as_ref(), Some(&receipt));
+        assert_eq!(shared.control("session", None).unwrap(), blocked);
     });
 }
 

@@ -248,7 +248,7 @@ impl Shared {
             let tx = db.transaction().map_err(error)?;
             initialize_schema(&tx, "main")?;
             tx.commit().map_err(error)?;
-        } else if version != 1 {
+        } else if !matches!(version, 1 | 2) {
             return Err("Unsupported copy index version".into());
         }
         let (frozen, high_water) = validate_index(&db, "main")?;
@@ -272,6 +272,7 @@ impl Shared {
             .query_one("SELECT jobs FROM profile WHERE id=1", [], |r| r.get(0))
             .map_err(error)?;
         shared.validate_queue(profile, jobs)?;
+        super::history::validate_schema(&db)?;
         enable_pause_commands(&mut db)?;
         if initialize {
             fs::remove_file(fresh).map_err(|e| e.to_string())?;
@@ -329,6 +330,10 @@ impl Shared {
             return Err("Missing accepted copy queue ticket".into());
         }
         Ok(())
+    }
+
+    pub(super) fn history_connection(&self) -> Result<Connection, String> {
+        connection(&self.path)
     }
 
     pub(super) fn pause_version(&self, operation: &str) -> Result<i64, String> {
@@ -482,6 +487,7 @@ impl Shared {
             )
             .map_err(error)?;
         if !clear
+            || super::history::unsettled(&db)?
             || !frozen
                 .as_ref()
                 .ok_or("Freeze admission before shutdown")?
@@ -531,6 +537,7 @@ impl Shared {
         if frozen != freeze.is_some() {
             return Err("Copy admission needs recovery".into());
         }
+        let mut pending_freeze = None;
         if let Some(cmd) = request {
             if cmd.epoch != epoch || !valid_id(&cmd.command_id) {
                 return Err("Stale service epoch or invalid command ID".into());
@@ -564,7 +571,7 @@ impl Shared {
                 // Close the live gate before persisting freeze. On thaw, keep
                 // it closed through commit. Acceptance checks the DB as well.
                 if cmd.frozen {
-                    *freeze = Some(self.admission.freeze()?);
+                    pending_freeze = Some(self.admission.freeze()?);
                 }
                 tx.execute(
                     "UPDATE profile SET version=version+1, frozen=?1 WHERE id=1",
@@ -575,12 +582,19 @@ impl Shared {
                 version += 1;
             }
         }
-        let unresolved: bool = tx
-            .query_one("SELECT EXISTS(SELECT 1 FROM pending)", [], |r| r.get(0))
+        // Capacity can change without a freeze transition. Observe it in the
+        // same snapshot and let submit recheck it inside the acceptance write.
+        let (jobs, pending): (i64, i64) = tx
+            .query_one(
+                "SELECT jobs,(SELECT count(*) FROM pending) FROM profile WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .map_err(error)?;
+        let unresolved = pending != 0 || super::history::unsettled(&tx)?;
         tx.commit().map_err(error)?;
-        if !frozen {
-            *freeze = None;
+        if pending_freeze.is_some() || !frozen {
+            *freeze = pending_freeze;
         }
         let drained = match freeze.as_ref() {
             Some(guard) => !unresolved && guard.is_drained()?,
@@ -591,6 +605,7 @@ impl Shared {
             version,
             frozen,
             drained,
+            capacity_block: capacity_block(jobs, pending).map(str::to_owned),
         })
     }
 
@@ -662,6 +677,16 @@ pub(super) fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
+fn capacity_block(jobs: i64, pending: i64) -> Option<&'static str> {
+    if jobs >= MAX_JOBS {
+        Some("catalogFull")
+    } else if pending >= MAX_PENDING {
+        Some("pendingFull")
+    } else {
+        None
+    }
+}
+
 // Called exclusively inside the ticket's SQLite transaction.
 pub(super) fn accept(
     db: &Connection,
@@ -676,10 +701,14 @@ pub(super) fn accept(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(error)?;
-    if frozen || jobs >= MAX_JOBS {
-        return Err("Copy admission frozen or retention limit reached".into());
+    if frozen {
+        return Err("Copy admission frozen".into());
     }
-    check_pending(db, "catalog", Some(destination))?;
+    let pending = check_pending(db, "catalog", Some(destination))?;
+    if let Some(reason) = capacity_block(jobs, pending) {
+        return Err(format!("Copy admission capacity reached: {reason}"));
+    }
+    super::history::check_destination(db, "catalog", destination)?;
     db.execute(
         "INSERT INTO catalog.pending VALUES(?1,?2,?3)",
         params![id, destination, pending_checksum(id, destination)],
@@ -696,7 +725,11 @@ fn pending_checksum(id: &str, destination: &str) -> String {
 
 // A lost or misdirected pending row must not turn an abandoned acceptance
 // or an acknowledged review into permission to reuse that destination.
-fn check_pending(db: &Connection, schema: &str, destination: Option<&str>) -> Result<(), String> {
+pub(super) fn check_pending(
+    db: &Connection,
+    schema: &str,
+    destination: Option<&str>,
+) -> Result<i64, String> {
     let consistent: bool = db
         .query_one(
             &format!(
@@ -739,10 +772,10 @@ fn check_pending(db: &Connection, schema: &str, destination: Option<&str>) -> Re
             return Err("A previous copy still owns this destination or needs review".into());
         }
     }
-    if count > MAX_PENDING || (destination.is_some() && count == MAX_PENDING) {
+    if count > MAX_PENDING {
         return Err("Too many unresolved copies".into());
     }
-    Ok(())
+    Ok(count)
 }
 
 pub(super) fn append(

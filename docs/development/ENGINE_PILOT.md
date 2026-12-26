@@ -59,11 +59,15 @@ Set-Location -LiteralPath $env:SUMAFILE_ENGINE_TEST_ROOT
 2. Choose **Close and continue** during a copy. Run the same command in the
    same stage and check Recent copies, output bytes and Undo eligibility.
    Reopening a window never resubmits a copy. An idle engine stops on close.
-3. Try Pause, Resume and Cancel on a sufficiently long copy. The worker
+3. Select the completed copy and choose **Undo copy**. Check that the source
+   remains intact and the output disappears. Reopen the same stage, select
+   the undone copy, choose **Redo copy** and compare the output to the input.
+   Redo requires a vacant output name. Neither action overwrites a file.
+4. Try Pause, Resume and Cancel on a sufficiently long copy. The worker
    confirms a pause only at a safe checkpoint. A request during I/O may
    display **Pausing…** until the next checkpoint. The 64-transition budget
    applies to pause and resume. Cancel uses an independent command.
-4. With the window closed, `--stop-desktop` asks a running engine to stop
+5. With the window closed, `--stop-desktop` asks a running engine to stop
    if it is idle. A refusal leaves the engine alone. Reopen the original
    stage to review outstanding work. Keep the binaries and profile together.
 
@@ -73,6 +77,36 @@ two failures within five minutes the UI uses read-only safe mode. A third
 stops automatic retries. When engine discovery fails, the offline view lists
 the two folders without opening a session, replaying history or writing a
 checkpoint. Reopen the pilot to retry discovery.
+
+### What Undo retains
+
+For an acknowledged, eligible copy, Undo moves the verified output into
+`workspace\profile\undo-<operationId>.kept`. Redo returns that file to
+its original name. Both actions check the original source and the current
+file revision. The engine keeps the original receipt and records each
+action separately. It allows up to 32 pairs per copy. Refresh after a
+lost reply or an action in another window.
+
+The first admitted Undo upgrades the shared pilot catalog to version 2.
+Keep this stage together with its profile. Older engines and the current
+managed update trial require version 1. Use separate disposable workspaces
+for those tests. Reading history alone leaves a version 1 catalog unchanged.
+
+If a rename was interrupted, **History needs review** blocks another
+action, reuse of that destination and a successful maintenance drain.
+Preserve the input, output, retained file and entire profile. Record hashes
+and inspect the surviving files separately. The pilot has no automatic
+repair or purge command. It never guesses whether to repeat a rename.
+
+### Copy limits
+
+The window stops offering new copies at 64 unresolved copies or 4,096
+accepted operations in the shared catalog. A fresh admission check runs
+before creating a proposal. The engine checks again on acceptance. Existing
+copies can still settle and clients can replay receipts. If pending work
+clears, refresh to check for space. The catalog keeps all accepted IDs.
+At its lifetime limit, preserve the workspace and use a fresh disposable
+stage for further tests. Never clear the index or tickets to regain space.
 
 ### Check the classic menus
 

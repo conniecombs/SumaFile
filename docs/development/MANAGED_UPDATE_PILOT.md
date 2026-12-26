@@ -36,6 +36,12 @@ profiles under `pilot-install/profiles/<id>/profile`. Membership includes
 the directory's volume and file ID. An unknown participant, stale engine
 epoch or unverified build prevents admission.
 
+Use fresh version 1 catalogs for this trial. An Undo in the
+[desktop copy pilot](ENGINE_PILOT.md#what-undo-retains) creates a version 2
+history ledger and may retain a file for Redo. The current trial refuses
+that catalog. Keep it with its original stage. Do not downgrade the catalog,
+discard retained files or rerun the trial on a partial profile.
+
 1. The coordinator checks the staged generation and a user-bound request
    covering source, target, selection revision, owner epochs, transaction ID
    and deadline. The tests issue consent directly. No production consent UI

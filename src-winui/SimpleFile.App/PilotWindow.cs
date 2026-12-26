@@ -26,13 +26,14 @@ internal sealed class PilotWindow : Window
     private readonly Button _start = ActionButton("Copy to output", "Start");
     private readonly Button _pause = ActionButton("Pause", "Pause");
     private readonly Button _cancel = ActionButton("Cancel copy", "Cancel");
+    private readonly Button _history = ActionButton("Undo copy", "History");
     private readonly ProgressBar _progress = new() { Maximum = 100, Visibility = Visibility.Collapsed };
     private PilotDesktopState? _state;
     internal bool ReadyForSmoke => _state is { EngineId: > 0, Input.Available: true, Output.Available: true };
     internal bool ShowsSmokeCopy(Guid id, bool parked) =>
         ReadyForSmoke && SelectedCopy is { } copy && copy.Id == id &&
         (parked ? copy.Pause?.Paused == true && _pause.IsEnabled && _cancel.IsEnabled :
-            copy.UndoEligible && !_pause.IsEnabled && !_cancel.IsEnabled);
+            copy.UndoEligible && _history.IsEnabled && !_pause.IsEnabled && !_cancel.IsEnabled);
     private bool _busy, _closed, _connected, _rendering, _selectLatest;
     private int _failures;
 
@@ -57,6 +58,7 @@ internal sealed class PilotWindow : Window
         _copies.Height = 126;
         page.Children.Add(_copies);
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        controls.Children.Add(_history);
         controls.Children.Add(_pause);
         controls.Children.Add(_cancel);
         page.Children.Add(Pair(_detail, controls));
@@ -87,6 +89,11 @@ internal sealed class PilotWindow : Window
         {
             if (SelectedCopy is { } copy)
                 await UpdateAsync(manual: true, ct => _desktop.ControlAsync(copy, null, ct));
+        };
+        _history.Click += async (_, _) =>
+        {
+            if (SelectedCopy is { } copy)
+                await UpdateAsync(manual: true, ct => _desktop.ChangeHistoryAsync(copy, ct));
         };
         detach.Click += (_, _) => Close();
         _timer.Tick += async (_, _) => await UpdateAsync(manual: false);
@@ -194,10 +201,22 @@ internal sealed class PilotWindow : Window
         _pause.IsEnabled = ready && copy?.CanPauseOrResume == true;
         _pause.Content = copy?.Pause?.Requested == true ? "Resume" : "Pause";
         _cancel.IsEnabled = ready && copy?.CanControl == true;
+        _history.Visibility = copy?.History is null ? Visibility.Collapsed : Visibility.Visible;
+        _history.IsEnabled = ready && _state is { SafeMode: false, Frozen: false }
+            && copy is { UndoEligible: true } or { RedoEligible: true };
+        var redo = copy?.History?.State == "undone";
+        _history.Content = redo ? "Redo copy" : "Undo copy";
+        AutomationProperties.SetName(_history, (string)_history.Content);
+        ToolTipService.SetToolTip(_history, redo
+            ? "Restore the retained file to Output without replacing another file."
+            : "Move the verified copy from Output into the pilot profile for Redo.");
         _hint.Text = _state switch
         {
             { SafeMode: true } => "Read-only safe mode. Copy controls and history updates are off.",
             { Frozen: true } => "The engine has stopped accepting new copies.",
+            { CapacityBlock: "catalogFull" } => "Copy history is full. Keep this workspace intact and use a fresh pilot stage for new copies.",
+            { CapacityBlock: "pendingFull" } => "Too many unresolved copies. Wait for active copies or review interrupted work, then refresh.",
+            { CapacityBlock: not null } => "The engine has reached a copy limit. Refresh to check availability.",
             { Input.Available: false } or { Output.Available: false } => "A folder is unavailable. Restore it and select Refresh.",
             { Submitting: true } => "The engine is processing your copy.",
             _ when file is null => "Choose one input file. Existing files are never replaced.",
@@ -205,7 +224,11 @@ internal sealed class PilotWindow : Window
             _ => "The copy keeps its original name.",
         };
         _detail.Text = copy is null ? "No copies to show." : $"{copy.Status}   ·   {copy.Id:N}";
-        if (copy?.UndoEligible == true) _detail.Text += "   ·   Original output verified";
+        if (copy?.History?.State == "needsReview") _detail.Text += "   ·   Keep both locations for review";
+        else if (copy?.UndoEligible == true) _detail.Text += "   ·   Original output verified";
+        else if (copy?.RedoEligible == true) _detail.Text += "   ·   File retained for Redo";
+        else if (copy?.History is not null && _state?.SafeMode == false)
+            _detail.Text += copy.History.Version >= 64 ? "   ·   History limit reached" : "   ·   Check the files and refresh";
         _progress.Visibility = copy?.Active == true ? Visibility.Visible : Visibility.Collapsed;
         _progress.IsIndeterminate = copy?.Active == true && copy.Progress is null;
         if (copy?.Progress is { } sample)

@@ -45,5 +45,27 @@
       "frozen": true,
       "drained": true
     }
+  },
+  "catalogFull": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": {
+      "epoch": "fixture-session-a",
+      "version": 0,
+      "frozen": false,
+      "drained": false,
+      "capacityBlock": "catalogFull"
+    }
+  },
+  "pendingFull": {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "result": {
+      "epoch": "fixture-session-a",
+      "version": 0,
+      "frozen": false,
+      "drained": false,
+      "capacityBlock": "pendingFull"
+    }
   }
 }

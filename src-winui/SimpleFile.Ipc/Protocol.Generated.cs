@@ -8,7 +8,7 @@ namespace SimpleFile.Ipc;
 public static partial class Protocol
 {
     public const int DomainMethodCount = 112;
-    public const int PilotDomainMethodCount = 14;
+    public const int PilotDomainMethodCount = 16;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -143,6 +143,8 @@ public static partial class Protocol
     public const string GetLocalCopyProgressMethod = "get_local_copy_progress";
     public const string GetLocalCopyPauseMethod = "get_local_copy_pause";
     public const string SetLocalCopyPauseMethod = "set_local_copy_pause";
+    public const string GetLocalCopyHistoryMethod = "get_local_copy_history";
+    public const string ApplyLocalCopyHistoryMethod = "apply_local_copy_history";
     public const string CancelLocalCopyMethod = "cancel_local_copy";
     public const string GetLocalCopyConflictMethod = "get_local_copy_conflict";
     public const string ResolveLocalCopyConflictMethod = "resolve_local_copy_conflict";
@@ -288,6 +290,8 @@ public static partial class Protocol
         GetLocalCopyProgressMethod,
         GetLocalCopyPauseMethod,
         SetLocalCopyPauseMethod,
+        GetLocalCopyHistoryMethod,
+        ApplyLocalCopyHistoryMethod,
         CancelLocalCopyMethod,
         GetLocalCopyConflictMethod,
         ResolveLocalCopyConflictMethod,

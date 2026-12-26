@@ -6,11 +6,13 @@ mod catalog;
 mod conflict;
 #[cfg(feature = "engine-pilot")]
 pub(crate) mod handoff;
+mod history;
 mod live;
 mod migration;
 mod store;
 pub(crate) use catalog::Waiter;
 pub(crate) use conflict::{inspect_conflict, resolve_conflict, ConflictRequest, ResolveConflict};
+pub(crate) use history::{apply_history, history_status, HistoryCommand, HistoryRequest};
 pub(crate) use live::{
     cancel, pause_state, progress, set_pause, CancelRequest, ProgressRequest, SetPause,
 };
@@ -93,6 +95,8 @@ pub(crate) struct LocalCopyAdmission {
     version: i64,
     frozen: bool,
     drained: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capacity_block: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -609,9 +613,13 @@ mod tests {
             let page: LocalCopyPage = serde_json::from_value(expected.clone()).unwrap();
             assert_eq!(serde_json::to_value(page).unwrap(), *expected);
         }
-        for key in ["open", "freezing", "drained"] {
+        for key in ["open", "freezing", "drained", "catalogFull", "pendingFull"] {
             let expected = &controls[key]["result"];
             let state: LocalCopyAdmission = serde_json::from_value(expected.clone()).unwrap();
+            assert_eq!(
+                state.capacity_block.as_deref(),
+                matches!(key, "catalogFull" | "pendingFull").then_some(key)
+            );
             assert_eq!(serde_json::to_value(state).unwrap(), *expected);
         }
         let _: WaitRequest = serde_json::from_value(pages["wait"]["params"].clone()).unwrap();

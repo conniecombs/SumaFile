@@ -113,6 +113,23 @@ Cancellation wakes a paused worker. A restart retains command history and
 reconciles the accepted job without resuming it. A pause never advances
 the receipt stream or grants permission to publish.
 
+For the shared-profile pilot, first project and acknowledge a published
+copy receipt with Undo eligibility. Read `get_local_copy_history` with
+the current epoch and operation ID. The [history examples](v1/goldens/local-copy-history.json)
+show a copy at version 0, Undo at version 1 and Redo at version 2. History
+has its own version. The terminal receipt stays unchanged.
+
+Send `apply_local_copy_history` with `undo` or `redo`, the observed history
+version as `expectedVersion`, a fresh command GUID, the epoch and operation ID,
+and the original `receiptId` and `intentDigest`. Each new action requires
+open admission. A copy allows up to 32 Undo and Redo pairs. After a lost
+reply, reuse the original command identity for any retry. Query history
+again for the latest state because an exact retry of a completed command
+returns its recorded result. The `review` example queries the alternative
+outcome of an interrupted Redo. Stop on `needsReview` and preserve the
+evidence. During maintenance drain, clients can read history but cannot
+initiate Undo or Redo.
+
 To request cancellation before publication, send `cancel_local_copy`
 with the active job's epoch and operation ID, a new command GUID and
 `expectedVersion` 1. A true reply confirms that the service recorded the
@@ -132,8 +149,13 @@ receipt preserves the claim. This status covers only the isolated shared
 profile and cannot authorize application maintenance.
 
 Each profile retains up to 4,096 jobs and 4,096 freeze or reopen commands.
-At most 64 destinations may remain unresolved. New admissions stop at
-capacity. Existing jobs can still record their outcomes and acknowledge
+At most 64 copy destinations may remain unresolved. Both admission calls
+return an optional `capacityBlock` for new copy submissions. The value is
+`catalogFull` at the job limit or `pendingFull` at the unresolved copy
+limit. The job limit takes precedence when both apply. The field is
+omitted when neither applies. Capacity can change without advancing the
+freeze version. The service checks capacity again when accepting a new
+copy. Existing jobs can still record their outcomes and acknowledge
 receipts. There is no automatic eviction or reuse of an accepted ID.
 Set `SUMAFILE_COPY_TEST_TRACE=1` only in the test harness that consumes
 the service's publication markers on standard output.

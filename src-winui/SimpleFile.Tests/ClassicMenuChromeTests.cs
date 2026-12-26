@@ -14,6 +14,55 @@ public sealed class ClassicMenuChromeTests
         Assert.Equal(assigned.Count, assigned.Values.Distinct().Count());
     }
 
+    [Fact]
+    public void FlyoutKeysAreUniquePerLevelEvenForRepeatedDynamicLabels()
+    {
+        string[] shortcuts = ["alt+c", "Alt+T", "Ctrl+F"];
+        var labels = new[] { "Copy", "Transfer", "Filter", "東京" }
+            .Concat(Enumerable.Repeat("My workflow", 32)).ToArray();
+        var tips = ClassicMenuChrome.ItemKeys(labels, shortcuts);
+        Assert.Equal(labels.Length, tips.Distinct().Count());
+        Assert.All(tips, key =>
+        {
+            Assert.NotEmpty(key);
+            Assert.DoesNotContain(key[0], "PDCT");
+            Assert.DoesNotContain(tips, other => other.Length > key.Length && other.StartsWith(key, StringComparison.Ordinal));
+        });
+        Assert.Equal("F", tips[2]);
+        Assert.Equal(tips[0], ClassicMenuChrome.ItemKeys(["Copy"], shortcuts).Single());
+        Assert.Equal(tips, ClassicMenuChrome.ItemKeys(labels, shortcuts));
+    }
+
+    [Fact]
+    public void ReservedAlphabetNeverStealsAnApplicationShortcut()
+    {
+        var reserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".Select(c => "Alt+" + c);
+        Assert.All(ClassicMenuChrome.ItemKeys(["Delete", "Settings"], reserved), key => Assert.Empty(key));
+    }
+
+    [Fact]
+    public void EditSelectAllKeepsTheExistingActionWhenItsShortcutChangesOrIsCleared()
+    {
+        var layout = ClassicMenuLayout.Project(AppCommandCatalog.BuiltIn, new ContextMenuRequest(),
+            (_, _) => true, new(CommandSurfaceLayout.CreateDefault(), ToolbarActionCatalog.All, [], _ => false));
+        ClassicMenuItem Selection(Dictionary<string, List<string>>? overrides)
+        {
+            var edit = ClassicMenuChrome.WithFlyouts(layout, true, overrides).Single(m => m.Title == "Edit");
+            return Assert.Single(edit.Groups.SelectMany(g => g.Items), item => item.Id == "selection.all");
+        }
+        var original = Selection(null);
+        Assert.Equal("Select all", original.Label);
+        Assert.Equal("Ctrl+A", original.Shortcut);
+        Assert.Equal(original with { Shortcut = "Ctrl+Alt+A" }, Selection(new() { ["selection.all"] = ["Ctrl+Alt+A"] }));
+        Assert.Equal(original with { Shortcut = "" }, Selection(new() { ["selection.all"] = [] }));
+
+        var pane = new ExplorerPane(PaneId.Primary);
+        var opened = new ClassicMenuInvocation(original, new(pane, []));
+        Assert.True(opened.CanDispatch(new(original, new(pane, []))));
+        pane.BumpContentVersion();
+        Assert.False(opened.CanDispatch(new(original, new(pane, []))));
+    }
+
     [Theory]
     [InlineData(600, "labels", true, false)]
     [InlineData(420, "labels", false, false)]
